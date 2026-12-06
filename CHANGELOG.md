@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.1.1 — 2026-12-06
+
+- **Copy-mode deploy restored** (operator request, LOCA-9): the repo is
+  source-only again — the machine runs deployed copies, never the repo tree.
+  `install.sh` is now mode-aware: a copy-mode run replaces leftover `--link`
+  symlinks with real copies (backed up first); the old "already in place"
+  check silently kept the repo tree live in copy mode. New smoke check
+  covers the link→copy transition (red first, then green).
+- **Watcher-managed** (LOCA-6 resolved = yes, LOCA-9): `~/work/local-claude`
+  added to `WATCH_SCAN_DIRS` + `paca-projects.json` (repo seed and live
+  config), priority pinned; Sprint 1 created and the prepared backlog
+  activated into Todo so watcher sessions can implement it.
+- Docs: CLAUDE.md / README / ROADMAP synced to copy-mode deployment and
+  watcher management.
+
 ## 0.1.0 — 2026-12-06
 
 - **Initial packaging.** The wrapper and the task-rotation watcher imported

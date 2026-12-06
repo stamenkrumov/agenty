@@ -18,8 +18,10 @@ the keyboard. Two pieces:
 
 Everything is plain bash + tmux + systemd user services — no container, no
 database. **This repo is the source of truth**: `install.sh` deploys the
-pieces into the standard XDG locations, and in `--link` mode the live system
-runs straight from the repo, so a commit is a deploy.
+pieces into the standard XDG locations as real copies — the machine always
+runs deployed copies, never the repo tree. (`--link` mode, which symlinks the
+live paths back into the repo, exists for development; it is not the
+machine's mode.)
 
 ## Quick start
 
@@ -121,8 +123,12 @@ stack updates whenever the task-rotation watcher has nothing to do.
   each commit.
 - Every commit runs the verification gate (`.githooks/pre-commit` →
   `tests/smoke.sh`); never bypass with `--no-verify`.
-- In `--link` mode, saving an edit here edits the running system — check
-  `git status` and `bash -n` before committing, and verify with
-  `local-claude watch --status` afterwards.
+- The machine runs deployed copies: after merging to `main`, deploy with
+  `./install.sh` + `systemctl --user restart local-claude-watch` (see
+  CLAUDE.md → Deploy), then verify with `local-claude watch --status`.
+  In `--link` mode (development), saving an edit here edits the running
+  system — check `git status` and `bash -n` before committing.
+- This repo's Paca board (LOCA tasks) is watcher-managed like the sibling
+  projects — worker sessions implement the active sprint (LOCA-9).
 - The watcher never does board work itself and never rotates a session a human
   is attached to (full rules in `docs/DESIGN.md`).

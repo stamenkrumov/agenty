@@ -5,18 +5,22 @@ tmux-hosted Claude Code sessions against the local vLLM model, and the
 watcher daemon that rotates those sessions around the Paca boards. Plain
 bash + tmux + systemd user services; no container, no database.
 
-**In `--link` install mode (the current mode on this machine) the checked-out
-tree IS the live system** — `~/.local/bin/local-claude` and
-`~/.local/share/local-claude/watch.sh` are symlinks into this repo, so every
-edit is a production change. Check the wiring before editing anything:
+**The machine runs DEPLOYED COPIES of this repo (copy-mode install): the repo
+is the source of truth, not the live system.** `install.sh` copies the
+wrapper, the watcher and DESIGN.md into the XDG locations; updating the
+machine is `./install.sh` + a watcher restart (Deploy section). `--link` mode
+(symlinks back into this repo) exists for development but is NOT the
+machine's mode — do not switch to it without an explicit operator decision.
+Check the wiring before editing anything:
 
 ```bash
 ls -l ~/.local/bin/local-claude ~/.local/share/local-claude/watch.sh
 ```
 
-Symlinks into this repo → live mode: `bash -n` every script you touch, keep
-`main` green, deploy per the Deploy section at the end of each task. Plain
-files → the repo is a staging copy; re-run `./install.sh` to go live.
+Regular files → copy mode (normal): edit the repo, deploy at the end of each
+task per the Deploy section. Symlinks into this repo → link mode (dev): every
+save is live immediately — `bash -n` everything you touch, keep `main` green,
+and switch the machine back with `./install.sh` when done.
 
 ## Nomenclature — everything is **local-claude** (LOCA)
 
@@ -70,15 +74,17 @@ wins and this list is stale — say so in one line): Backlog
 `c82d3c08-6ea3-4aa1-b908-63a57d2b5333`. Task types: Story
 `c28a2867-a73f-44cf-bf26-0f6d7e0db21b`, Task `d4284ee4-666d-487c-934f-ee5801cf93c6`.
 
-**Sprint model — no sprints yet; the backlog is staging.** This project is
-not watcher-managed (it is deliberately excluded from `WATCH_SCAN_DIRS` /
-`paca-projects.json` — see LOCA-6 and `docs/ROADMAP.md` §4); the board is
-maintained by human-driven sessions for visibility. Until the operator
-creates sprints: prepared tasks sit in `Backlog`, the operator activates
-work by moving a task to `Todo`, and sessions work what the user names or
-the next `Todo` item. If sprints appear, the sibling-project rule applies
-unchanged: workers pull only from active (non-completed) sprints, newest
-first, never from the product backlog.
+**Sprint model — watcher-managed since 2026-12-06 (operator decision,
+LOCA-6/LOCA-9; see `docs/ROADMAP.md` §4).** This repo is in `WATCH_SCAN_DIRS`
++ `paca-projects.json`, so the watcher pulls this board exactly like the
+sibling projects. Prepared tasks live in the product **Backlog** until
+activated; **Sprint 1** is the first active sprint. Worker rule (sibling
+projects, unchanged): pull only from active (non-completed) sprints, newest
+first — In Progress lane before Todo, highest importance first, then task
+number — and never from the product backlog. Activating work (moving a task
+into the newest active sprint) is the operator's step. The watcher never
+rotates a session a human started by hand (external/manual sessions are
+left alone).
 
 **Board queries — verify every status ID against this session's
 `list_task_statuses` output.** A `list_tasks` call filtered by a `statusId`
@@ -126,8 +132,7 @@ re-adopts it and rewrites `HANDOFF.md`.)
    merged into `main`, deployed and health-checked, comment posted.
 8. Handoff — rewrite `HANDOFF.md` per the protocol below; if the queue is
    exhausted, delete `HANDOFF.md`, write `.local-claude-done` and exit with
-   `/exit` (this matters only once this repo is watcher-managed; always
-   leave the board accurate either way).
+   `/exit`.
 
 **Code review findings** on this repo become `Bug`/`Task` items on this same
 board (LOCA-n), fixed through the normal loop — review findings never stay
@@ -220,11 +225,11 @@ Test quality rules (sibling-project standard):
 
 ## Git Flow
 
-Branches: `main` — integration **and the live source in link mode**; `feature/*`
-— all task work. **Never bypass pre-commit hooks (`--no-verify`).** Because
-link mode makes this tree live, `main` must be green at all times: if a task
-is abandoned or fails mid-flight, `git checkout main` restores the live
-system — never leave `main` broken.
+Branches: `main` — integration **and the source every deploy copies from**;
+`feature/*` — all task work. **Never bypass pre-commit hooks
+(`--no-verify`).** Because deployment copies from this tree, `main` must be
+green at all times: if a task is abandoned or fails mid-flight, the machine
+still runs the last deployed green version — never leave `main` broken.
 
 ### Every task (the worker's per-task branch flow)
 
@@ -273,10 +278,11 @@ the deploy happens **once per task, at the Done gate**.
 2. **Merge + bump** — per Git Flow (branch merged `--no-ff` into `main`;
    `VERSION` + `CHANGELOG.md` bumped and committed on the branch before the
    merge).
-3. **Install** — `./install.sh` from the repo on `main`. In link mode this
-   re-validates the wiring (idempotent no-op when nothing moved); in copy
-   mode this IS the deployment. Both modes also (re-)set `core.hooksPath`
-   and print the deployed version.
+3. **Install** — `./install.sh` from the repo on `main`. Copy mode (the
+   machine's mode) IS the deployment: replaced live files are backed up as
+   `*.bak-pre-repo-*` before being overwritten. (In link mode the same run
+   re-validates the symlinks — idempotent no-op.) Both modes also
+   (re-)set `core.hooksPath` and print the deployed version.
 4. **Restart the watcher** — `systemctl --user restart local-claude-watch`.
    The daemon loads its code at start; a restart is what makes it run the
    new watcher code. Sessions are unaffected (state is in files;
@@ -303,9 +309,12 @@ reverted properly with a new commit).
   local-claude-watch`). Restart it only as part of a Deploy step or when a
   change must go live immediately; state lives in files, so a restart is
   safe — but do not restart mid-iteration.
-- **Never add this repo to `WATCH_SCAN_DIRS` / `paca-projects.json`** without
-  an explicit operator decision (LOCA-6, `docs/ROADMAP.md` §4) — the watcher
-  must not edit and rotate the code it runs from.
+- **This repo IS watcher-managed** (operator decision 2026-12-06, LOCA-6 /
+  LOCA-9, `docs/ROADMAP.md` §4). The self-watch risk is mitigated by the
+  copy-mode deploy boundary: the daemon runs deployed copies, so a bad repo
+  edit cannot reach the running machinery before the gate suite approved it.
+  Do NOT switch the machine to `--link` mode (repo tree live) without an
+  explicit operator decision.
 - **`install.sh` must stay re-runnable**; config files are seeded only when
   missing and never overwritten; the systemd step is skipped gracefully when
   no user manager is reachable.

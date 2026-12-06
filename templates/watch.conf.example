@@ -13,7 +13,7 @@ WATCH_ROTATE_GRACE=180               # C-c sent -> hard kill if still alive (sec
 WATCH_SPAWN_COOLDOWN=300             # min seconds between spawns of one project
 WATCH_SPAWN_BACKOFF_MAX=1800         # cap of the x2 backoff after no-op check sessions
 WATCH_IDLE_SAMPLES=10                # (legacy) no longer used to gate spawns — the gate is now slot-based: a project spawns when the engine has a FREE KV slot (busy < SESS_CAP). Kept for reference/back-compat.
-WATCH_SCAN_DIRS="$HOME/work/value-screener $HOME/work/vodoravno $HOME/work/zasmeni"   # dirs scanned (depth <= 3) for project markers — 2026-10-16: restricted to the 3 allowed projects (was $HOME/work, which pulled in /home/i/work itself and game-generator)
+WATCH_SCAN_DIRS="$HOME/work/value-screener $HOME/work/vodoravno $HOME/work/zasmeni $HOME/work/local-claude"   # dirs scanned (depth <= 3) for project markers — 2026-10-16: restricted to the 3 allowed projects (was $HOME/work, which pulled in /home/i/work itself and game-generator); 2026-12-06: local-claude added on operator decision (LOCA-6/LOCA-9) — safe because deployment is copy-mode: the daemon runs deployed copies, never the repo tree
 WATCH_HANDOFF_NAME="HANDOFF.md"
 WATCH_NEW_SESSION_MODE=""          # "" = interactive REPL (default; attachable via local-claude --list), "-p" = headless
 WATCH_ALLOW_ATTACHED_ROTATION=0      # 1 = rotate even if a human is attached
@@ -65,7 +65,7 @@ WATCH_MAX_SESSIONS=auto              # auto | <int>   (falls back to WATCH_MAX_S
 # it has work assigned (and may preempt the lowest-priority watcher sessions —
 # only when the box is FULL, never manual ones, which the watcher always waits
 # for).
-WATCH_PRIORITY="vodoravno=10 value-screener=1 zasmeni=1"
+WATCH_PRIORITY="vodoravno=10 local-claude=5 value-screener=1 zasmeni=1"
 WATCH_PRIORITY_DEFAULT=5             # unlisted projects
 WATCH_TOP_IDLE_SAMPLES=3             # (legacy) no longer used to gate spawns (gate is slot-based now); kept for back-compat
 WATCH_PREEMPT=1                      # 1 = top project reclaims a lower-priority watcher session only when the box is FULL (no free KV slot) and it has a handoff

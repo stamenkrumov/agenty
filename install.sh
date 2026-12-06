@@ -77,12 +77,22 @@ note() { printf '   %s\n' "$*"; }
 rel()  { printf '%s' "${1#"$REPO"/}"; }
 
 # deploy_code SRC DST [MODE] — runnable code: copy (default) or --link.
-# Idempotent: an identical file (copy mode) or a correct symlink is left alone.
+# Idempotent: the current state that MATCHES the requested mode is left alone;
+# a mismatch is replaced (with backup) — a correct symlink counts as deployed
+# only in link mode, so a copy-mode run replaces it with a real file (the
+# machine default: repo = source only, live system = deployed copies).
 deploy_code() {
   local src="$1" dst="$2" mode="${3:-755}"
-  if [[ -L "$dst" ]] && [[ "$(readlink -f "$dst")" == "$(readlink -f "$src")" ]]; then
-    note "ok (already in place): $dst"
-    return 0
+  if [[ $LINK -eq 1 ]]; then
+    if [[ -L "$dst" ]] && [[ "$(readlink -f "$dst")" == "$(readlink -f "$src")" ]]; then
+      note "ok (already linked): $dst"
+      return 0
+    fi
+  else
+    if [[ -f "$dst" && ! -L "$dst" ]] && cmp -s "$src" "$dst"; then
+      note "ok (identical): $dst"
+      return 0
+    fi
   fi
   if [[ $DRY -eq 1 ]]; then
     if [[ $LINK -eq 1 ]]; then note "would link $(rel "$src") -> $dst"
@@ -91,10 +101,6 @@ deploy_code() {
   fi
   mkdir -p "$(dirname "$dst")"
   if [[ -e "$dst" || -L "$dst" ]]; then
-    if [[ $LINK -eq 0 && -f "$dst" && ! -L "$dst" ]] && cmp -s "$src" "$dst"; then
-      note "ok (identical): $dst"
-      return 0
-    fi
     cp -a "$dst" "$dst.bak-pre-repo-$TS"
     note "backed up old file as $(basename "$dst").bak-pre-repo-$TS"
     rm -rf "$dst"

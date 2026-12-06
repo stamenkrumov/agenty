@@ -114,6 +114,36 @@ sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
 [[ -f "$TMPHOME/.config/local-claude/watch.conf" ]] \
   && ok "uninstall: config kept"         || bad "uninstall: config was removed"
 
+echo "== link→copy transition (sandboxed HOME #2) =="
+# The machine's default mode is copy (repo = source only). A copy-mode run
+# must REPLACE a correct symlink with a real deployed copy — the old
+# "already in place" check accepted the symlink and silently kept the repo
+# tree live. Second sandbox so the uninstall semantics above stay intact.
+TMPHOME2="$(mktemp -d)"
+trap 'rm -rf "$TMPHOME" "$TMPHOME2"' EXIT
+sandbox2() {
+  ( export HOME="$TMPHOME2" XDG_RUNTIME_DIR="$TMPHOME2/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    unset LOCAL_CLAUDE_CONFIG_HOME
+    export LOCAL_CLAUDE_VLLM_URL="http://127.0.0.1:9"
+    "$@" )
+}
+sandbox2 "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
+  && ok "transition setup: link install exits 0" || bad "transition setup: link install exited non-zero"
+sandbox2 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+  && ok "copy-mode re-install over link exits 0" || bad "copy-mode re-install over link exited non-zero"
+link_left=0
+for f in ".local/bin/local-claude" ".local/share/local-claude/watch.sh"; do
+  [[ -L "$TMPHOME2/$f" ]] && { bad "copy-mode run left a symlink: $f"; link_left=1; }
+done
+if (( link_left == 0 )) \
+   && cmp -s "$ROOT/bin/local-claude" "$TMPHOME2/.local/bin/local-claude" \
+   && cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/local-claude/watch.sh"; then
+  ok "link→copy transition deployed identical real files (no symlinks)"
+else
+  bad "link→copy transition: deployed files missing or differ from the repo"
+fi
+
 echo "== live probes (optional) =="
 if curl -fsS --max-time 3 "${LOCAL_CLAUDE_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then
   if bash bin/local-claude --list-models >/dev/null 2>&1; then

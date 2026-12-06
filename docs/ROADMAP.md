@@ -40,14 +40,17 @@ prompts, selected by a `tools.toml`. Swapping Paca for another board tool
 would become a one-line config change. This repo's layout already leaves room
 for an `adapters/` directory; nothing is implemented yet.
 
-## 4. Self-watch policy — decision needed
+## 4. Self-watch policy — DECIDED (2026-12-06): yes, watcher-managed
 
-Should the task-rotation watcher also work on **this** repo's tasks (i.e. add
-`~/work/local-claude` to `WATCH_SCAN_DIRS` + `paca-projects.json`)? The risk:
-the watcher would edit, commit and rotate the very code it runs from — a bad
-edit breaks the rotation machinery mid-flight. Current default: **no** — this
-repo is maintained by human-driven sessions; tasks are tracked on the board
-for visibility only. Needs an explicit operator decision (LOCA-6).
+The operator decided the task-rotation watcher also works on **this** repo's
+board: `~/work/local-claude` is in `WATCH_SCAN_DIRS` + `paca-projects.json`
+(priority pinned), and Sprint 1 activates the prepared backlog tasks
+(LOCA-6 resolved; implemented by LOCA-9). The original risk — the watcher
+editing and rotating the very code it runs from — is mitigated by the
+**copy-mode deploy boundary**: the machine runs deployed copies of this repo,
+so a bad repo edit cannot reach the running machinery until the gate suite is
+green and a deploy actually happens. Remaining rule: never switch the machine
+to `--link` mode (repo tree live) without an explicit operator decision.
 
 ## Done in v0 (2026-12-06)
 
@@ -70,3 +73,16 @@ for visibility only. Needs an explicit operator decision (LOCA-6).
 - Paca project **local-claude** created (project id `7090e5c4…`), tasks
   LOCA-1…LOCA-7 for visibility; `Blocked` lane added to match the sibling
   boards.
+
+## Done in 0.1.1 (2026-12-06)
+
+- **Watcher init for this repo** (LOCA-6 resolved = yes, LOCA-9): scan dirs
+  + board map updated (repo seed template and live config), priority
+  pinned; Sprint 1 created and the prepared backlog (LOCA-3/4/5/7)
+  activated into Todo so watcher sessions can implement it.
+- **Copy-mode deploy restored** (LOCA-9): the repo is source-only again —
+  `~/.local/bin/local-claude` and friends are deployed copies. `install.sh`
+  is mode-aware: a copy-mode run replaces leftover `--link` symlinks with
+  real copies (backed up first); the old "already in place" check silently
+  kept the repo tree live. New smoke check covers the link→copy transition
+  (written red first, then green).

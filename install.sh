@@ -13,7 +13,9 @@
 #   templates/watch.conf.example           -> ~/.config/local-claude/watch.conf (seed)
 #   config/paca-projects.json              -> ~/.config/local-claude/ (seed if missing)
 #   config/MUTATION-SUSPENDED.md           -> ~/.config/local-claude/ (seed if missing)
+#   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
 #   systemd/local-claude-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
+#                                           (skipped gracefully when no user bus)
 #
 # Modes:
 #   ./install.sh             copy (default; anything replaced is backed up)
@@ -160,10 +162,40 @@ if [[ ! -e "$CONF_DIR/mcp-keep.json" ]]; then
   note "On a fresh box, create it from config/mcp-keep.template.json by hand."
 fi
 
+# ---------------------------------------------------------------- git hooks
+step "Git hooks (repo-local)"
+if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 && [[ -d "$REPO/.githooks" ]]; then
+  cur="$(git -C "$REPO" config core.hooksPath 2>/dev/null || true)"
+  if [[ $DRY -eq 1 ]]; then
+    note "would set core.hooksPath=.githooks in $REPO"
+  elif [[ "$cur" == ".githooks" ]]; then
+    note "ok: core.hooksPath already .githooks (pre-commit runs tests/smoke.sh)"
+  else
+    git -C "$REPO" config core.hooksPath .githooks
+    note "core.hooksPath -> .githooks (commits now run the verification gate)"
+  fi
+else
+  note "skipped (not a git checkout, or no .githooks directory)"
+fi
+
 # --------------------------------------------------------------------- systemd
+# Everything above is plain file work and always runs; the systemd steps need a
+# reachable user manager. When there is none (headless session, container, CI,
+# sandboxed test runs), skip gracefully instead of aborting under set -e — the
+# code/config deployment is still valid; re-run install.sh on a full session
+# to install the unit.
 step "systemd user service"
+if systemctl --user show-environment >/dev/null 2>&1; then
+  HAVE_BUS=1
+else
+  HAVE_BUS=0
+fi
 unit_dst="$SYSTEMD_DIR/$SERVICE"
-if [[ -e "$unit_dst" ]] && cmp -s "$REPO/systemd/$SERVICE" "$unit_dst"; then
+if [[ $HAVE_BUS -eq 0 ]]; then
+  note "warning: no systemd user manager on the session bus — unit NOT installed"
+  note "         (code+config above deployed fine; re-run ./install.sh from a"
+  note "          full user session to add the watcher service)"
+elif [[ -e "$unit_dst" ]] && cmp -s "$REPO/systemd/$SERVICE" "$unit_dst"; then
   note "ok (identical): $unit_dst"
 elif [[ $DRY -eq 1 ]]; then
   note "would install $SERVICE and daemon-reload"
@@ -177,21 +209,28 @@ else
   systemctl --user daemon-reload
   note "installed $SERVICE and daemon-reloaded"
 fi
-if [[ $ENABLE -eq 1 ]]; then
+if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
   if [[ $DRY -eq 1 ]]; then
     note "would run: systemctl --user enable $SERVICE"
+  elif systemctl --user enable "$SERVICE" >/dev/null 2>&1; then
+    note "enabled $SERVICE"
   else
-    systemctl --user enable "$SERVICE" >/dev/null 2>&1 && note "enabled $SERVICE"
+    note "warning: enable failed — start it manually: systemctl --user enable --now $SERVICE"
   fi
 fi
 
 # ---------------------------------------------------------------------- summary
 step "Done"
+version_note=""
+if [[ -f "$REPO/VERSION" ]]; then
+  version_note="framework version: $(cat "$REPO/VERSION")"
+fi
 if [[ $LINK -eq 1 ]]; then
   mode_note="link mode — repo edits go live immediately; verify with 'local-claude watch --status' after changes"
 else
   mode_note="copy mode — re-run ./install.sh after editing the repo"
 fi
+[[ -n "$version_note" ]] && note "$version_note"
 cat <<EOF
 Deployed from $REPO ($mode_note).
 

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#
+# Pre-commit gate: run the framework's verification pipeline (tests/smoke.sh).
+#
+# Like the other watcher-managed projects (husky pre-commit builds in
+# vodoravno / value-screener / zasmeni), the hook is the per-commit SAFETY
+# NET; the authoritative gate run is the full suite once at the task Done
+# gate (CLAUDE.md). Docs-only commits skip it — a .md/.txt/image change
+# cannot break the code; everything else must pass.
+#
+# NEVER bypass with --no-verify (CLAUDE.md → Git Flow): fix the failing
+# check instead.
+
+set -u
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "pre-commit: not inside a git repo" >&2; exit 1; }
+cd "$ROOT" || exit 1
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -n "$STAGED" ] && [ -z "$(printf '%s\n' "$STAGED" | grep -vE '\.(md|markdown|txt|png|jpe?g|gif|svg|webp|ico)(/|$)')" ]; then
+    echo "pre-commit: docs-only commit — test suite skipped."
+    exit 0
+fi
+
+echo "pre-commit: running tests/smoke.sh (verification gate)..."
+if tests/smoke.sh; then
+    echo "pre-commit: gate green — commit allowed."
+    exit 0
+fi
+
+echo "pre-commit: FAILED — commit rejected. Fix the failing checks above and re-commit." >&2
+exit 1

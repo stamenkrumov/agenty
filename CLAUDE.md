@@ -1,58 +1,315 @@
-# CLAUDE.md — local-claude repository
-
-## What this repo is
+# local-claude — Development Guide
 
 The source of truth for the local-claude framework: the wrapper that opens
 tmux-hosted Claude Code sessions against the local vLLM model, and the
 watcher daemon that rotates those sessions around the Paca boards. Plain
 bash + tmux + systemd user services; no container, no database.
 
-## Before editing anything — check the live wiring
+**In `--link` install mode (the current mode on this machine) the checked-out
+tree IS the live system** — `~/.local/bin/local-claude` and
+`~/.local/share/local-claude/watch.sh` are symlinks into this repo, so every
+edit is a production change. Check the wiring before editing anything:
 
 ```bash
 ls -l ~/.local/bin/local-claude ~/.local/share/local-claude/watch.sh
 ```
 
-If they are **symlinks into this repo** (install mode `--link`), then saving
-an edit changes the running system immediately. Treat every edit as a
-production change: `bash -n` the script, commit only green, and verify with
-`local-claude watch --status` plus a tail of
-`~/.local/state/local-claude/watch.log`. If they are plain files, the repo is
-a staging copy — re-run `./install.sh` to deploy changes.
+Symlinks into this repo → live mode: `bash -n` every script you touch, keep
+`main` green, deploy per the Deploy section at the end of each task. Plain
+files → the repo is a staging copy; re-run `./install.sh` to go live.
 
-## Ground rules
+## Nomenclature — everything is **local-claude** (LOCA)
+
+Paca project "local-claude" (id `7090e5c4-5ade-4dfd-8436-965212c249b0`,
+pinned — never call `list_projects` to find it), tasks numbered `LOCA-<n>`,
+commits/branches/versions prefixed accordingly. This applies to the repo, the
+installed wrapper, the watcher daemon and the systemd unit — one name
+everywhere.
+
+## Workflow
+
+1. **Plan** — create a todo list before starting any task.
+2. **TDD** — write the failing check first, then the minimal implementation
+   that passes it. For this repo the "test" is usually a new check in
+   `tests/smoke.sh` (see Verification pipeline): a behavior change lands
+   together with the smoke check that proves it — red before, green after.
+3. **Verify** — during iteration, run the checks relevant to what you touched
+   (`bash -n <script>` for a quick syntax pass, `tests/smoke.sh` for the
+   whole gate). The **gate** verification is the full `tests/smoke.sh` suite
+   run clean **exactly once, at the end of the task** — a targeted green run
+   is never a substitute for the gate. The pre-commit hook runs the same
+   suite on every commit as a safety net; it does not replace the gate.
+4. **Commit** — Conventional commits: `feat|fix|docs|refactor|test|chore:
+   description`. NEVER bypass hooks (`--no-verify`) — if the hook fails, fix
+   the underlying issue.
+5. **Merge & Deploy** — per-task branch → `--no-ff` merge into `main` →
+   deploy so the machine runs the new version (Deploy section below).
+6. **Long commands** — run them FOREGROUND with a generous Bash timeout; if
+   one must go to the background, wait for it in ONE blocking call — never
+   repeated `sleep; tail` polling turns (each is a full-context round trip on
+   the local model). The smoke suite takes seconds, so this rarely bites.
+7. **Never stop mid-task** — a session that adopted a task keeps working
+   until it reaches its **Done gate** or a legitimate **Blocked** parking
+   (see the board workflow below). Ending the turn is allowed ONLY at a task
+   boundary (task Done + `HANDOFF.md` rewritten, or queue exhausted +
+   `.local-claude-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
+   with the exact in-flight state.
+
+## Paca Board Workflow (tasks → fix → done)
+
+Use the `paca` MCP server (`PACA_API_URL=http://127.0.0.1:8002`, project
+pinned as above). Lanes: `Backlog → Todo → In Progress → Blocked → Done`.
+
+Status IDs (**cross-check only** — confirm against `list_task_statuses` at
+boot and use the live values; if the live result disagrees, the live result
+wins and this list is stale — say so in one line): Backlog
+`81bbd98f-e3d0-4606-afdd-99c0819fbf1e`, Todo
+`d2034a04-4899-433f-b918-159cdb91cb52`, In Progress
+`3570fdef-79bf-4e3d-928b-0eef7e002186`, Blocked
+`6d165cb1-92c3-4c07-b322-6786341fa9e5`, Done
+`c82d3c08-6ea3-4aa1-b908-63a57d2b5333`. Task types: Story
+`c28a2867-a73f-44cf-bf26-0f6d7e0db21b`, Task `d4284ee4-666d-487c-934f-ee5801cf93c6`.
+
+**Sprint model — no sprints yet; the backlog is staging.** This project is
+not watcher-managed (it is deliberately excluded from `WATCH_SCAN_DIRS` /
+`paca-projects.json` — see LOCA-6 and `docs/ROADMAP.md` §4); the board is
+maintained by human-driven sessions for visibility. Until the operator
+creates sprints: prepared tasks sit in `Backlog`, the operator activates
+work by moving a task to `Todo`, and sessions work what the user names or
+the next `Todo` item. If sprints appear, the sibling-project rule applies
+unchanged: workers pull only from active (non-completed) sprints, newest
+first, never from the product backlog.
+
+**Board queries — verify every status ID against this session's
+`list_task_statuses` output.** A `list_tasks` call filtered by a `statusId`
+that does not exist returns `success: true` with an **empty** item list —
+indistinguishable from a genuinely empty lane — so a remembered or
+hand-typed UUID silently reads as "nothing to do" (this exact failure parked
+a top-priority project in vodoravno on 2026-10-23). Copy status UUIDs
+verbatim from the live output; never invent or reuse them from memory. Keep
+the boot call budget tight: `list_task_statuses` once, then per-lane
+queries with `pageSize ≤ 20`; never dump the whole project.
+
+**One task at a time, strictly sequential.** Pick exactly one task, move it
+to `In Progress` **immediately upon adopting it** (before reproducing or
+inspecting), see it through to the Done gate, mark it Done — then pick the
+next. **The board IS the handover marker:** whatever sits in `In Progress`
+is the in-flight task and persists across sessions; leave the board
+accurate at every session end.
+
+**Blocked lane — the parked, non-workable state.** A task that genuinely
+cannot progress *right now* for a reason that will not be resolved by
+re-attempting — a human decision, a missing external dependency, absent
+input/credential, or an ambiguous request — is parked in `Blocked`, never
+left in `In Progress`. When parking: (1) post the specific blocking question
+as a comment **once**; (2) move to `Blocked`; (3) in a later session do not
+re-investigate it or re-post the same question; (4) proceed to the next
+workable task or treat the queue as exhausted. Never unilaterally mark a
+`Blocked` task Done. (A genuinely-blocked task left in `In Progress` is the
+root cause of the watcher's rotation loop — each rotated session
+re-adopts it and rewrites `HANDOFF.md`.)
+
+**Per-task loop** (all MCP tools take `projectId`):
+
+0. Plan — todo list for the task's steps before touching code.
+1. Read: `get_task_by_number(taskNumber)`.
+2. `update_task(taskId, statusId=In Progress)` immediately upon adopting.
+3. Implement (TDD; repo conventions below) — targeted runs during iteration,
+   then **one** clean full `tests/smoke.sh` gate run at the end.
+4. Git flow: per-task branch, version bump, merge `--no-ff` into `main`
+   (Git Flow section), then **Deploy**.
+5. Verify the deployed state (Deploy section health checks).
+6. Comment the outcome: `add_task_comment(taskId, content)` — what changed /
+   how verified + commit.
+7. `update_task(taskId, statusId=Done)` — only when the **Done gate** holds:
+   implementation complete, gate suite green at the task end, committed,
+   merged into `main`, deployed and health-checked, comment posted.
+8. Handoff — rewrite `HANDOFF.md` per the protocol below; if the queue is
+   exhausted, delete `HANDOFF.md`, write `.local-claude-done` and exit with
+   `/exit` (this matters only once this repo is watcher-managed; always
+   leave the board accurate either way).
+
+**Code review findings** on this repo become `Bug`/`Task` items on this same
+board (LOCA-n), fixed through the normal loop — review findings never stay
+as private chat notes.
+
+## Session handoff protocol (`HANDOFF.md`)
+
+`HANDOFF.md` (repo root, gitignored) is the between-sessions memory: what is
+in flight, what is queued, and how to resume without re-deriving anything.
+Rewrite it **after every completed task** (not on token pressure), with:
+
+- **Current task** — LOCA number, title, lane, and the exact next step.
+- **Branch / HEAD** — the per-task branch and its last commit, so a resumed
+  session checks out the SAME branch and never creates a new one.
+- **Queue** — the remaining work list in pull order (or "exhausted").
+- **Environment** — install mode (`--link` vs copy), watcher service state,
+  anything a fresh session must know (paused lanes, pending decisions).
+- **Verification state** — whether the gate suite has been run clean for the
+  current task yet.
+
+**Closing a session with no work left** (watcher rule, apply whenever this
+repo becomes watcher-managed): delete `HANDOFF.md`, write the
+`.local-claude-done` marker, and exit with `/exit` — never park on a bare
+"ending turn" message.
+
+## Commands
+
+```bash
+tests/smoke.sh                          # THE verification gate (also runs per commit via .githooks/pre-commit)
+bash -n bin/local-claude               # quick syntax pass on one script
+./install.sh --dry-run                  # preview the deploy plan, change nothing
+./install.sh                            # deploy (copy mode; backs up replaced files)
+./install.sh --link                      # dev mode: live system runs from this repo
+./uninstall.sh --dry-run                 # conservative removal preview (config/state kept)
+local-claude --list-models              # wrapper still talks to the engine
+local-claude watch --status             # watcher decision table (read-only)
+systemctl --user status local-claude-watch
+tail -f ~/.local/state/local-claude/watch.log
+cat VERSION                              # framework version (single source of truth)
+```
+
+## Verification pipeline & Test Quality
+
+The pipeline is `tests/smoke.sh` — one suite, three roles: per-commit safety
+net (pre-commit hook), iteration tool, and the authoritative task-end gate.
+It is **hermetic by construction**: it runs against the repo files and
+throwaway `$HOME` sandboxes only — never the live install, the running
+watcher daemon, real config or real credentials — so it is safe on every
+commit. Current checks:
+
+- **Syntax** — `bash -n` on every script in the repo.
+- **Executable bits** — all entry points executable.
+- **Secrets hygiene** — no credential-shaped strings in tracked files
+  (`paca_*` keys, private keys, `sk-*`), and the real MCP allowlists
+  (`config/mcp-keep*.json`) are never tracked.
+- **Installer/uninstaller functional tests** — full sandboxed round trip:
+  copy-mode install seeds config and code, second run is idempotent (no new
+  backups), `--link` mode symlinks at the repo, uninstall removes only
+  repo links and keeps config.
+- **Live probe (optional)** — wrapper `--list-models` against the engine,
+  SKIPs cleanly when no engine is reachable.
+
+Test quality rules (sibling-project standard):
+
+- A check must **fail when the behavior it guards is broken** — a smoke check
+  that passes against a broken implementation is a bug in the check.
+- Every new behavior, script or install step lands **together with** its
+  smoke check (TDD: red first, then implementation, then green).
+- The suite must stay hermetic and fast (seconds). Anything requiring a live
+  daemon, real HOME or network goes behind an optional probe that SKIPs.
+- New watchers (e.g. the maintenance watcher) add their checks to this suite,
+  not to a separate parallel framework.
+
+## Code Conventions (bash)
+
+- New scripts: `#!/usr/bin/env bash` + `set -euo pipefail`. **Exception:**
+  `watchers/task-rotation/watch.sh` predates that and uses `set -u` on
+  purpose — it must survive individual command failures; do not "modernize"
+  its error handling casually.
+- **Idempotence is a hard requirement** for anything that touches the live
+  layout: re-running must be a no-op (or a clean refresh), never a
+  destructive surprise.
+- Config is seeded only when missing and never overwritten; secrets never
+  enter the repo — tracked templates carry `<REPLACE_ME:...>` placeholders.
+- Comments explain **why**, with dated incident notes when a line exists
+  because of a past failure (the codebase convention).
+- systemd user units use specifiers (`%h` = home) for portability; inline
+  comments after a value are NOT allowed in unit files — put them on their
+  own line.
+
+## Git Flow
+
+Branches: `main` — integration **and the live source in link mode**; `feature/*`
+— all task work. **Never bypass pre-commit hooks (`--no-verify`).** Because
+link mode makes this tree live, `main` must be green at all times: if a task
+is abandoned or fails mid-flight, `git checkout main` restores the live
+system — never leave `main` broken.
+
+### Every task (the worker's per-task branch flow)
+
+One branch per task, 1:1 — never work two tasks on one branch, never start a
+task on `main`, never start a task on a previous task's branch.
+
+1. **Gate** — working tree clean (only gitignored session files:
+   `HANDOFF.md`, `.local-claude-*`, `.mcp/`).
+2. **Branch** — `git checkout -b feature/<loca-n>-<slug> main` (e.g.
+   `feature/loca-7-engineering-ruleset`). A task being **resumed** (In
+   Progress lane / `HANDOFF.md` Branch line) instead checks out its
+   EXISTING branch and never creates a new one.
+3. **Implement** — TDD loop; all commits on the per-task branch; the
+   pre-commit hook runs the smoke suite on each.
+4. **Version bump** — `VERSION` file (single source of truth), incremented
+   per the rule in `CHANGELOG.md`: `patch` for fixes/small work, `minor` for
+   a meaningful feature; **`major` ONLY if the task states it**. Commit on
+   the per-task branch BEFORE any merge: `chore: bump version to <x.y.z>
+   (LOCA-n)`. Add the release entry to `CHANGELOG.md` in the same bump
+   commit.
+5. **Merge** — `git checkout main && git merge --no-ff feature/<loca-n>-<slug>
+   -m "Merge feature/<loca-n>-<slug> into main (LOCA-n)"`, then delete the
+   branch (`git branch -d`).
+6. **Push** — until a git remote exists (tracked by LOCA-5), merges stay
+   local; once LOCA-5 lands, the sibling-project order applies: push the
+   per-task branch first, then `main`, then delete the remote branch.
+7. **Deploy** — per the Deploy section below, from `main`, exactly once, at
+   the Done gate.
+
+**Done gate (extended)** — a task is Done only when its branch is committed,
+merged `--no-ff` into `main`, version bumped, and the machine is deployed
+and health-checked at that version.
+
+**Failure rules** — if the suite is red or a merge conflicts: do NOT merge;
+the task stays In Progress; record the branch + failed step in `HANDOFF.md`;
+the next session resumes the SAME branch. A BLOCKED task's branch is kept
+(work preserved, pushed once a remote exists) but not merged.
+
+## Deploy — the end of every completed task
+
+The framework's "latest version on the machine": after the merge, make the
+running system the version `main` just became. Never deploy mid-iteration —
+the deploy happens **once per task, at the Done gate**.
+
+1. **Gate** — `tests/smoke.sh` green, run once, clean, at the task end.
+2. **Merge + bump** — per Git Flow (branch merged `--no-ff` into `main`;
+   `VERSION` + `CHANGELOG.md` bumped and committed on the branch before the
+   merge).
+3. **Install** — `./install.sh` from the repo on `main`. In link mode this
+   re-validates the wiring (idempotent no-op when nothing moved); in copy
+   mode this IS the deployment. Both modes also (re-)set `core.hooksPath`
+   and print the deployed version.
+4. **Restart the watcher** — `systemctl --user restart local-claude-watch`.
+   The daemon loads its code at start; a restart is what makes it run the
+   new watcher code. Sessions are unaffected (state is in files;
+   `KillMode=process`). This is also the ONLY sanctioned mid-flight restart
+   reason — a change that must go live immediately.
+5. **Health checks** — all three, in order:
+   - `systemctl --user is-active local-claude-watch` → `active`
+   - `local-claude watch --status` → renders the decision table without error
+   - `tail -n 30 ~/.local/state/local-claude/watch.log` → no new errors
+6. **Version check** — `cat VERSION` matches the top `CHANGELOG.md` entry.
+
+If a health check fails: the task is NOT Done — record the failure in
+`HANDOFF.md`, keep the task In Progress, and fix forward (do not roll the
+repo back to a broken-merge state; `main` stays green or the merge is
+reverted properly with a new commit).
+
+## Ground rules & safety
 
 - **No secrets in git.** Credentials (Paca API key, Penpot password) live only
   in `~/.config/local-claude/mcp-keep*.json`; the repo carries
-  `config/mcp-keep.template.json` with `<REPLACE_ME>` placeholders. Never copy
-  the real file into the repo.
-- **Shell style:** new scripts use `#!/usr/bin/env bash` + `set -euo pipefail`.
-  `watchers/task-rotation/watch.sh` predates that (uses `set -u` on purpose —
-  it must survive individual command failures); do not "modernize" its error
-  handling casually.
-- **Idempotence:** `install.sh` must stay re-runnable; config files are seeded
-  only when missing and never overwritten.
+  `config/mcp-keep.template.json` with `<REPLACE_ME>` placeholders. The smoke
+  suite enforces this on every commit. Never copy the real file into the repo.
 - **The watcher daemon is a running service** (`systemctl --user
-  local-claude-watch`). Restarting it mid-flight is allowed (state is in
-  files) but only do it when a change must go live immediately; otherwise the
-  next natural restart picks it up.
+  local-claude-watch`). Restart it only as part of a Deploy step or when a
+  change must go live immediately; state lives in files, so a restart is
+  safe — but do not restart mid-iteration.
 - **Never add this repo to `WATCH_SCAN_DIRS` / `paca-projects.json`** without
-  an explicit operator decision — the watcher must not edit and rotate the
-  code it runs from (see `docs/ROADMAP.md` §4).
-
-## Board workflow
-
-Tasks for this repo are tracked in the Paca project **local-claude**
-(create a task when you start work; handoff protocol as usual: rewrite
-`HANDOFF.md` after a completed task, write `.local-claude-done` when the
-queue is empty). This repo currently has no active sprint convention — tasks
-sit in the backlog until the operator schedules them.
-
-## Verifying changes
-
-```bash
-bash -n bin/local-claude watchers/task-rotation/watch.sh install.sh uninstall.sh
-local-claude --list-models        # wrapper still talks to the engine
-local-claude watch --status       # watcher decision table (read-only)
-./install.sh --dry-run            # installer plan is still sane
-```
+  an explicit operator decision (LOCA-6, `docs/ROADMAP.md` §4) — the watcher
+  must not edit and rotate the code it runs from.
+- **`install.sh` must stay re-runnable**; config files are seeded only when
+  missing and never overwritten; the systemd step is skipped gracefully when
+  no user manager is reachable.
+- Writing for humans: everything the user reads — Paca task titles and
+  descriptions, task comments, review findings, summaries — is high-level
+  first, plain language, with low-level terms (paths, IDs, commands) only
+  where they carry useful information.

@@ -64,10 +64,16 @@ config/
   mcp-keep.template.json          MCP allowlist template — placeholders only;
                                   the real file with API keys stays out of git
 systemd/local-claude-watch.service
+tests/smoke.sh                    the verification gate — hermetic suite that
+                                  the pre-commit hook runs on every commit
+.githooks/pre-commit              commit hook: runs the gate (docs-only skip)
 docs/
   DESIGN.md                       watcher runtime design (authoritative)
   PLAN-standalone-distribution.md the packaging/tool-agnostic plan (future)
   ROADMAP.md                      next features, incl. the maintenance watcher
+CLAUDE.md                         the engineering rules for agent sessions
+                                  (workflow, TDD, git flow, deploy)
+VERSION / CHANGELOG.md            framework version — single source of truth
 install.sh / uninstall.sh
 ```
 
@@ -99,13 +105,22 @@ per template:
 3. **Wrapper knobs** → `bin/local-claude` reads `LOCAL_CLAUDE_*` env vars;
    document new ones in its header comment.
 
+Whatever you add, the rules in `CLAUDE.md` apply: TDD (new behavior lands
+with a new check in `tests/smoke.sh`), the suite green at the task-end
+gate, the per-task branch flow, and the deploy step at the end — so the
+machine always runs the latest merged version.
+
 Planned work lives in `docs/ROADMAP.md` — including the operator's idea for an
 **idle maintenance watcher** that scans for vulnerabilities and proposes LTS
 stack updates whenever the task-rotation watcher has nothing to do.
 
 ## Ground rules
 
-- Never commit secrets. Credentials live in `~/.config/local-claude/` only.
+- Never commit secrets. Credentials live in `~/.config/local-claude/` only —
+  the smoke suite scans every tracked file for credential-shaped strings on
+  each commit.
+- Every commit runs the verification gate (`.githooks/pre-commit` →
+  `tests/smoke.sh`); never bypass with `--no-verify`.
 - In `--link` mode, saving an edit here edits the running system — check
   `git status` and `bash -n` before committing, and verify with
   `local-claude watch --status` afterwards.

@@ -1,0 +1,14 @@
+# Per-project runtime markers written by the wrapper / watcher
+.local-claude-session
+.local-claude-done
+.local-claude-mcp.json
+.local-claude-watch-pause
+HANDOFF.md
+
+# Local backups and caches
+*.bak-*
+__pycache__/
+
+# Real MCP allowlists hold API keys and live only in ~/.config/local-claude/
+config/mcp-keep.json
+config/mcp-keep.lean.json

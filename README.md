@@ -1,0 +1,113 @@
+# local-claude
+
+A small framework for running Claude Code sessions against the local vLLM
+model on this machine, and for keeping the work moving without a human at
+the keyboard. Two pieces:
+
+- **The wrapper (`local-claude`)** — run it from any project directory and it
+  picks the model the local engine serves, opens (or re-attaches to) one tmux
+  session per project, and keeps every session lean enough for a single-GPU
+  box: trimmed tool list, MCP allowlist, context-window caps derived from the
+  model's real limits.
+- **The watcher (`local-claude watch`)** — a small daemon that rotates those
+  sessions around the Paca boards. When a worker session finishes a task it
+  leaves a handoff note and the watcher starts a fresh session for the next
+  one; when a project has no live session and the engine has a free slot, the
+  watcher pulls the next task from the project's active sprint. It also
+  recovers sessions that died mid-turn.
+
+Everything is plain bash + tmux + systemd user services — no container, no
+database. **This repo is the source of truth**: `install.sh` deploys the
+pieces into the standard XDG locations, and in `--link` mode the live system
+runs straight from the repo, so a commit is a deploy.
+
+## Quick start
+
+```bash
+./install.sh --dry-run     # see exactly what would change
+./install.sh                # deploy (copy mode; backs up anything replaced)
+./install.sh --link          # development mode: live paths become symlinks
+                             # to this repo — edits here take effect at once
+```
+
+Then:
+
+```bash
+cd ~/work/any-project
+local-claude                # attach to (or start) this project's session
+local-claude --list         # list open sessions and pick one to resume
+local-claude watch --status # read-only view of what the watcher is doing
+```
+
+The watcher daemon runs as a systemd user service:
+
+```bash
+systemctl --user status local-claude-watch
+```
+
+## Repository layout
+
+```
+bin/local-claude                  the wrapper (session entry point)
+watchers/
+  task-rotation/watch.sh          the rotation daemon (installed as
+                                  ~/.local/share/local-claude/watch.sh)
+  maintenance/                    planned: idle-time security/update watcher
+                                  (design sketch only — no code yet)
+templates/
+  prompt-continue.md              worker prompt: resume from HANDOFF.md
+  prompt-pull.md                  worker prompt: pull the next board task
+  watch.conf.example              default WATCH_* knobs
+config/
+  paca-projects.json              project directory → Paca project mapping
+  MUTATION-SUSPENDED.md          operator policy note referenced by prompts
+  mcp-keep.template.json          MCP allowlist template — placeholders only;
+                                  the real file with API keys stays out of git
+systemd/local-claude-watch.service
+docs/
+  DESIGN.md                       watcher runtime design (authoritative)
+  PLAN-standalone-distribution.md the packaging/tool-agnostic plan (future)
+  ROADMAP.md                      next features, incl. the maintenance watcher
+install.sh / uninstall.sh
+```
+
+## Where things live at runtime
+
+| Thing | Location |
+|---|---|
+| Wrapper command | `~/.local/bin/local-claude` |
+| Watcher daemon | `~/.local/share/local-claude/watch.sh` |
+| Machine config (knobs, prompts, board map, MCP allowlist) | `~/.config/local-claude/` |
+| Watcher state + log | `~/.local/state/local-claude/` |
+| Per-project markers (`HANDOFF.md`, `.local-claude-done`, session marker) | inside each project repo, git-ignored there |
+
+`install.sh` **seeds config only when the file is missing** — a live config is
+never overwritten. Secret-bearing files (`mcp-keep*.json`) are never installed
+from this repo; fill in `config/mcp-keep.template.json` by hand on a fresh box.
+
+## Adding a new feature
+
+The framework is deliberately modular — one directory per watcher, one file
+per template:
+
+1. **New watcher** → `watchers/<name>/` with its entry script and a README.
+   Wire it into `install.sh` (deploy mapping) and give it a systemd unit or
+   timer. See `watchers/README.md` for the runtime conventions every watcher
+   inherits (state under `~/.local/state/`, never kill attached sessions, …).
+2. **New worker behavior** → templates in `templates/`; the watcher seeds them
+   into `~/.config/local-claude/`.
+3. **Wrapper knobs** → `bin/local-claude` reads `LOCAL_CLAUDE_*` env vars;
+   document new ones in its header comment.
+
+Planned work lives in `docs/ROADMAP.md` — including the operator's idea for an
+**idle maintenance watcher** that scans for vulnerabilities and proposes LTS
+stack updates whenever the task-rotation watcher has nothing to do.
+
+## Ground rules
+
+- Never commit secrets. Credentials live in `~/.config/local-claude/` only.
+- In `--link` mode, saving an edit here edits the running system — check
+  `git status` and `bash -n` before committing, and verify with
+  `local-claude watch --status` afterwards.
+- The watcher never does board work itself and never rotates a session a human
+  is attached to (full rules in `docs/DESIGN.md`).

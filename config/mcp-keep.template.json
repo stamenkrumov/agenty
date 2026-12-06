@@ -1,0 +1,43 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "type": "stdio",
+      "command": "playwright-mcp",
+      "args": [
+        "--headless",
+        "--isolated"
+      ],
+      "env": {}
+    },
+    "paca": {
+      "command": "paca",
+      "args": [],
+      "env": {
+        "PACA_API_KEY": "<REPLACE_ME:PACA_API_KEY>",
+        "PACA_API_URL": "http://127.0.0.1:8002",
+        "PACA_AGENT_ID": "<REPLACE_ME:PACA_AGENT_ID>"
+      }
+    },
+    "taiga": {
+      "type": "stdio",
+      "command": "/home/i/work/taiga/biome-s1/.venv/bin/python",
+      "args": [
+        "/home/i/work/taiga/service/taiga_mcp.py",
+        "--stdio",
+        "--daemon-url",
+        "http://127.0.0.1:8777"
+      ],
+      "env": {}
+    },
+    "unlimited_svg": {
+      "type": "stdio",
+      "command": "python3",
+      "args": [
+        "/home/i/ai-server/unlimited-svg-mcp/server.py"
+      ],
+      "env": {
+        "SVG_BRIDGE_URL": "http://localhost:8201"
+      }
+    }
+  }
+}

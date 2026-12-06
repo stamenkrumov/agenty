@@ -1,0 +1,601 @@
+#!/usr/bin/env bash
+#
+# local-claude — run Claude Code against a local vLLM model, from any folder.
+#
+# * Picks a model from vLLM (default http://localhost:8000/v1/models, first
+#   entry) and exports ANTHROPIC_MODEL + ANTHROPIC_DEFAULT_{SONNET,OPUS,HAIKU}_MODEL.
+# * Passes ALL remaining arguments through unchanged to the underlying
+#   `claude`, so you keep the native Claude Code CLI experience.
+# * Keeps one tmux session per project: a marker file (.local-claude-session)
+#   in the project root records the session name. If that session is alive the
+#   command re-attaches ("reloads") it; otherwise a new session is started.
+#
+# Wrapper-only flags (everything else is forwarded to claude verbatim):
+#   --list-models        show models served by vLLM and exit
+#   --list               list active tmux sessions; in a TTY you can pick one
+#                        by number to attach (resume) to
+#   --session <name>     use <name> as the tmux session name
+#   --new                force a new session even if one is already running
+#   --in-session         internal: exec claude directly, no tmux management
+#
+# Env overrides:
+#   LOCAL_CLAUDE_MODEL                 model id to use (validated against vLLM)
+#   LOCAL_CLAUDE_VLLM_URL              vLLM base URL (default http://localhost:8000)
+#   LOCAL_CLAUDE_SKIP_PERMISSIONS      1=pass --dangerously-skip-permissions (default 1)
+#   LOCAL_CLAUDE_BARE                  1=pass --bare (default 0 - see "LEAN MODE" below)
+#   LOCAL_CLAUDE_EXCLUDE_DYNAMIC_PROMPT 1=pass --exclude-dynamic-system-prompt-sections (default 1)
+#   LOCAL_CLAUDE_MARKER                marker filename (default .local-claude-session)
+#
+#   LEAN MODE (the default since 2026-10-25) - replaces the old all-or-nothing
+#   --bare. Measured standing-prompt size per turn against the local vLLM model
+#   (each token here is re-read from GB10 memory on EVERY decoded token):
+#
+#     bare, no MCP                      1,214   Bash/Edit/Read only, no CLAUDE.md
+#     bare + paca/penpot/playwright     9,202   still no Write/Grep/Glob/Task
+#     lean: --tools allowlist + 3 MCP  16,599   + Write/Glob/Grep/Task/CLAUDE.md
+#     normal claude + 3 MCP            33,040   25 builtins incl. dead WebSearch
+#     normal claude + all MCP          69,873   what you were paying per turn
+#
+#   Lean mode keeps the tools that actually help (Write, Glob, Grep, Task, LSP)
+#   and drops the ones that cost tokens without helping a local model - notably
+#   WebSearch, which is an Anthropic SERVER tool and cannot work via vLLM.
+#
+#   Escape hatches:
+#     LOCAL_CLAUDE_NORMAL=1   all Claude Code tools (no --tools filter)
+#     LOCAL_CLAUDE_BARE=1     old minimal mode; note --tools is IGNORED by
+#                             Claude Code under --bare (CLAUDE_CODE_SIMPLE=1
+#                             hard-clamps you to Bash/Edit/Read)
+#
+#   Tool / MCP tuning:
+#   LOCAL_CLAUDE_TOOLS       comma-separated builtin allowlist (see default below);
+#                            "" = pass no --tools at all, i.e. every builtin tool
+#   LOCAL_CLAUDE_MCP         off = do not pass --strict-mcp-config at all (use
+#                            every MCP server Claude Code finds)
+#   LOCAL_CLAUDE_MCP_CONFIG  path to an mcp-config JSON; overrides both the
+#                            per-project .local-claude-mcp.json and the global
+#                            ~/.config/local-claude/mcp-keep.json
+#   LOCAL_CLAUDE_NO_SKILLS   1 = also pass --disable-slash-commands (~3.1k tokens)
+#
+#   The wrapper also exports CLAUDE_CODE_AUTO_COMPACT_WINDOW (Claude Code's
+#   auto-compact threshold, ~230k) and CLAUDE_CODE_MAX_CONTEXT_TOKENS, both
+#   AUTHORITATIVE against the selected model's vLLM max_model_len. Unlike the
+#   other knobs here, a pre-exported value does NOT simply win: if it exceeds
+#   max_model_len it is clamped down with a warning, because such a value is
+#   inherited staleness rather than intent (this is what silently kept 400000
+#   alive against a 262144-token model). A value at or below the model's limit
+#   is respected.
+#
+# Examples:
+#   local-claude                          attach or (re)start this project's session
+#   local-claude -p "hello"               new session running: claude -p "hello"
+#   local-claude --model some/model       native claude --model passthrough
+#   LOCAL_CLAUDE_MODEL=some/model local-claude
+#   local-claude --list-models
+#   local-claude --list                   list open tmux sessions, pick one to resume
+#
+# Framework subcommand (not forwarded to claude):
+#   local-claude watch …          per-project session watcher: rotates a session
+#                                 that left HANDOFF.md and spawns a new one when a
+#                                 project has no live session and the model is idle.
+#                                 See ~/.local/share/local-claude/DESIGN.md
+if [[ "${1:-}" == "watch" || "${1:-}" == "--watch" ]]; then
+  shift
+  exec "${LOCAL_CLAUDE_HOME:-$HOME/.local/share/local-claude}/watch.sh" watch "$@"
+fi
+
+set -euo pipefail
+
+VLLM_URL="${LOCAL_CLAUDE_VLLM_URL:-http://localhost:8000}"
+SKIP_PERMISSIONS="${LOCAL_CLAUDE_SKIP_PERMISSIONS:-1}"
+BARE="${LOCAL_CLAUDE_BARE:-0}"
+NORMAL="${LOCAL_CLAUDE_NORMAL:-0}"
+EXCLUDE_DYNAMIC_PROMPT="${LOCAL_CLAUDE_EXCLUDE_DYNAMIC_PROMPT:-1}"
+NO_SKILLS="${LOCAL_CLAUDE_NO_SKILLS:-0}"
+
+# Lean mode hands back the Task tool (subagents), and subagents issue CONCURRENT
+# requests at your single GPU - which is already sized for ~2 concurrent long
+# sessions (max_num_seqs: 8, ~654k KV tokens at gpu_memory_utilization 0.745).
+# Ungoverned fan-out would have the parent waiting on its own children, so bound
+# the fan-out. Raise it only if you have KV headroom: check
+#   curl -s localhost:8000/metrics | grep -o 'kv_cache_max_concurrency="[^"]*"'
+# and num_preemptions_total before/after.
+MAX_SUBAGENTS="${LOCAL_CLAUDE_MAX_SUBAGENTS:-2}"
+MARKER_NAME="${LOCAL_CLAUDE_MARKER:-.local-claude-session}"
+
+# Builtin tool allowlist for LEAN MODE. Only names Claude Code 2.1.247 actually
+# accepts are listed (verified against the init payload's `tools` array); an
+# unknown name is silently dropped, so re-verify after a Claude Code upgrade:
+#   local-claude --new ... ; then in the session: /status
+# Deliberately EXCLUDED, with reasons:
+#   WebSearch  - Anthropic server-side tool; vLLM has no server tools, so it can
+#                only ever fail, while tempting the model to call it.
+#   WebFetch   - IS included below: it fetches client-side, so it works locally.
+#   Workflow, SendMessage, Cron*, ScheduleWakeup, EnterWorktree/ExitWorktree,
+#   ReportFindings - heavy schemas, no value for local single-user dev.
+#
+# LSP caveat (verified 2026-10-25): the LSP tool needs TWO things or it errors
+# and burns a turn - (a) `typescript-language-server` on PATH (installed globally
+# via npm; Claude Code spawns it as `typescript-language-server --stdio`), and
+# (b) a workspace-local `typescript` with lib/tsserver.js. It therefore works in
+# work/value-screener/frontend/value-screener (has both) and fails in trees with
+# neither (e.g. the Java side, or any scratch dir). Valid operations are
+# hover/definition/references/documentSymbol/workspaceSymbol/... - there is NO
+# "diagnostics" operation; LSP is navigation, not a linter. Requires the
+# typescript-lsp plugin to be enabled, since LSP is not a built-in tool.
+DEFAULT_TOOLS="Bash,Edit,Read,Write,Glob,Grep,Task,TaskCreate,TaskUpdate,TaskList,NotebookEdit,WebFetch,LSP,Skill"
+# NOTE: `${VAR-default}` without the colon, so an EXPLICIT `LOCAL_CLAUDE_TOOLS=""`
+# is preserved (and means "pass no --tools at all", i.e. every builtin) instead of
+# silently falling back to the allowlist the way `${VAR:-default}` would.
+TOOLS="${LOCAL_CLAUDE_TOOLS-$DEFAULT_TOOLS}"
+
+# MCP allowlist. --strict-mcp-config is what removes the plugin-supplied figma
+# and chrome-devtools servers (~37k tokens/turn between them) that you do not
+# use. Resolution order: explicit env > <project>/.local-claude-mcp.json >
+# global keep-file. mcp-doctor (and watch.sh rotation) depend on paca and
+# playwright being present, so the keep-file must always contain them.
+MCP_MODE="${LOCAL_CLAUDE_MCP:-on}"
+
+die()  { printf 'local-claude: error: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'local-claude: %s\n' "$*" >&2; }
+
+# Print a string bold (ANSI [1m]) when stdout is a TTY, otherwise plain.
+bold() {
+  if [[ -t 1 ]]; then printf '\033[1m%s\033[0m' "$1"; else printf '%s' "$1"; fi
+}
+
+# The default (large-context) model: the served model with the largest
+# max_model_len (first one wins ties). BOTH the default model selection and
+# the "(default)" marker derive from this, so they can never diverge.
+default_model_id() {
+  local json="$1"
+  [[ -n "$json" ]] || return 0
+  jq -r '(.data | map(.max_model_len // 0) | max) as $m
+         | .data[] | select((.max_model_len // 0) == $m) | .id' <<<"$json" | head -n 1
+}
+
+# Attach to a session: switch the current tmux client if possible, otherwise
+# attach when a TTY is available, otherwise report how to attach later.
+attach_session() {
+  local s="$1"
+  if [[ -n "${TMUX:-}" ]] && tmux switch-client -t "$s" 2>/dev/null; then
+    exit 0
+  elif [[ -t 1 ]]; then
+    exec tmux attach-session -t "$s"
+  else
+    echo "No TTY to attach to (or no tmux client to switch). Attach later with:  tmux attach -t $s"
+    exit 0
+  fi
+}
+
+# --------------------------------------------------------------- parse flags
+IN_SESSION=0
+FORCE_NEW=0
+LIST_MODELS=0
+LIST_SESSIONS=0
+SESSION_OVERRIDE=""
+CLAUDE_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --in-session)  IN_SESSION=1; shift ;;
+    --new)         FORCE_NEW=1; shift ;;
+    --list-models) LIST_MODELS=1; shift ;;
+    --list)        LIST_SESSIONS=1; shift ;;
+    --session)
+      [[ $# -ge 2 ]] || die "--session requires a value"
+      SESSION_OVERRIDE="$2"; shift 2 ;;
+    *)             CLAUDE_ARGS+=("$1"); shift ;;
+  esac
+done
+
+# ------------------------------------------------------------ vLLM queries
+fetch_models_json() {
+  curl -fsS --max-time 5 "${VLLM_URL}/v1/models" 2>/dev/null || true
+}
+
+if [[ $LIST_MODELS -eq 1 ]]; then
+  json="$(fetch_models_json)"
+  [[ -n "$json" ]] || die "cannot reach vLLM at ${VLLM_URL}"
+  echo "Models served by vLLM at ${VLLM_URL} (the first one is the default):"
+  term=0; [[ -t 1 ]] && term=1
+  jq -r --argjson t "$term" '.data | to_entries[]
+         | "  [\(.key)]  \(if $t == 1 then "\u001b[1m" else "" end)\(.value.id)\(if $t == 1 then "\u001b[0m" else "" end)\(if .key == 0 then "   (default)" else "" end)"' <<<"$json"
+  echo
+  echo "Pick one:  LOCAL_CLAUDE_MODEL=<id> local-claude     (or:  local-claude --model <id>)"
+  exit 0
+fi
+
+# ------------------------------------------------------- --list: tmux list
+# List active tmux sessions; in a TTY offer interactive selection to attach.
+list_tmux_sessions() {
+  local lines
+  lines="$(tmux list-sessions -F $'#{session_name}\t#{session_windows}\t#{session_created}\t#{session_path}' 2>/dev/null)" || lines=""
+  if [[ -z "$lines" ]]; then
+    echo "No active tmux sessions."
+    return 0
+  fi
+
+  # highlight the session that plain `local-claude` would pick in this project
+  local root base derived cur
+  root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$root" ]] || root="$PWD"
+  base="$(basename "$root" | tr -cd 'A-Za-z0-9_-')"
+  [[ -n "$base" ]] || base="root"
+  derived="lc-${base}-$(printf '%s' "$root" | md5sum | cut -c1-8)"
+  cur="$(tmux display-message -p '#{session_name}' 2>/dev/null || true)"
+
+  # models are shown bold, like the REPL's /model output; (default) marks the
+  # default large-context model — the one plain local-claude selects
+  local default_model
+  default_model="$(default_model_id "$(fetch_models_json)")"
+
+  echo "Active tmux sessions:"
+  local i=1 name wins created path mark model model_disp
+  while IFS=$'\t' read -r name wins created path; do
+    mark=""
+    [[ "$name" == "$derived" ]] && mark=" [this project]"
+    [[ -n "$cur" && "$name" == "$cur" ]] && mark+=" [current]"
+    model=""
+    if [[ -n "$path" && -r "$path/.local-claude-session" ]]; then
+      # only show the model when the marker actually belongs to this session
+      local m_sess
+      m_sess="$(sed -n 's/^session=//p' "$path/.local-claude-session" | head -n 1)"
+      if [[ "$m_sess" == "$name" ]]; then
+        model="$(sed -n 's/^model=//p' "$path/.local-claude-session" | head -n 1)"
+      fi
+    fi
+    model_disp="$model"
+    if [[ -n "$model" ]]; then
+      local dtag=""; [[ "$model" == "$default_model" ]] && dtag=" (default)"
+      if [[ -t 1 ]]; then model_disp=$'\033[1m'"$model"$'\033[0m'"$dtag"; else model_disp="$model$dtag"; fi
+    fi
+    printf '  %2d. %s%s\n' "$i" "$name" "$mark"
+    printf '      %s window(s) | started %s | %s%s\n' \
+      "$wins" \
+      "$(date -d "@${created}" '+%Y-%m-%d %H:%M' 2>/dev/null || printf '?')" \
+      "${path/#$HOME/~}" \
+      "${model_disp:+ | model: $model_disp}"
+    i=$((i + 1))
+  done <<< "$lines"
+
+  # interactive selection only when attached to a real terminal
+  [[ -t 0 && -t 1 ]] || return 0
+
+  echo
+  local sel selname
+  read -rp "Attach to session [1-$((i - 1))], Enter to cancel: " sel || return 0
+  if [[ -z "$sel" || "$sel" == [qQ] ]]; then
+    echo "Cancelled."
+    return 0
+  fi
+  if [[ ! "$sel" =~ ^[0-9]+$ ]] || (( sel < 1 || sel > i - 1 )); then
+    warn "invalid selection '$sel'"
+    return 1
+  fi
+  selname="$(sed -n "${sel}p" <<<"$lines" | cut -f1)"
+  attach_session "$selname"
+}
+
+if [[ $LIST_SESSIONS -eq 1 ]]; then
+  if [[ ${#CLAUDE_ARGS[@]} -gt 0 ]]; then
+    warn "claude args are ignored with --list: ${CLAUDE_ARGS[*]}"
+  fi
+  list_tmux_sessions
+  exit 0
+fi
+
+MODEL="${LOCAL_CLAUDE_MODEL:-}"
+json="$(fetch_models_json)"
+
+if [[ -n "$MODEL" ]]; then
+  if [[ -n "$json" ]]; then
+    if ! jq -e --arg m "$MODEL" '.data[].id == $m' <<<"$json" >/dev/null; then
+      warn "'$MODEL' is not served by vLLM. Available models:"
+      jq -r '.data[].id | "  - " + .' <<<"$json" >&2
+      die "set LOCAL_CLAUDE_MODEL to one of the above (or drop it to use the default)"
+    fi
+  else
+    warn "vLLM at ${VLLM_URL} unreachable - using LOCAL_CLAUDE_MODEL='$MODEL' without validation"
+  fi
+else
+  [[ -n "$json" ]] || die "cannot reach vLLM at ${VLLM_URL} - is it running? (LOCAL_CLAUDE_MODEL=<id> bypasses auto-detection)"
+  MODEL="$(default_model_id "$json")"
+  [[ -n "$MODEL" ]] || die "vLLM at ${VLLM_URL} reports no models"
+fi
+
+# ------------------------------------------------------------- model export
+# Defaults mirror ~/.bashrc so the managed tmux pane works even when the tmux
+# server was started from a shell without these exports.
+export ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-$VLLM_URL}"
+export ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-vllm}"
+export ANTHROPIC_MODEL="$MODEL"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL"
+
+# ------------------------------------------------- MCP start-up timeout (env)
+# MCP_TIMEOUT (Claude Code, SECONDS) widens the MCP server start-up window beyond
+# the default 30 s. With the paca + playwright servers pinned to local binaries
+# (no npx/registry round-trip at start) the normal case starts in ~1.5 s, but a
+# degraded network or a cold first browser launch can exceed 30 s and mark the
+# server FAILED for the whole session life (Claude Code never auto-retries a
+# failed server). Defence in depth: give start-up 120 s. A value already
+# exported in the environment wins. VODO-99.
+#
+# NOTE (2026-09-08): the previous export used MCP_TIMEOUT_MS (ms), but Claude
+# Code 2.1.247 does NOT read that name — the binary references MCP_TIMEOUT
+# (verified by string dump of the claude binary; the MCP connection logs show
+# the 30000 ms default despite MCP_TIMEOUT_MS=120000 in the env), so the
+# defence was silently inert. MCP_TIMEOUT is in MILLISECONDS (proven 2026-09-08
+# by a live E2E test: MCP_TIMEOUT=120 produced "Starting connection with
+# timeout of 120ms" and an instant CONNECT_TIMEOUT) — 120000 = 120 s.
+export MCP_TIMEOUT="${MCP_TIMEOUT:-120000}"
+
+# API request timeout (2026-10-29): the ~600 s default fires "API Timeout.
+# Retrying" on cold turns when several large contexts queue serialized
+# prefills (~1.45K tok/s on this engine; measured: 3x200K-token cold turns
+# ~400-700 s). The retry then RESENDS the same giant prompt, churning the
+# ~640K-token KV pool and making every other session cold too — the banner
+# storm fed itself. Waiting is correct here; retrying is not. 1200 s = 20 min.
+export API_TIMEOUT_MS="${API_TIMEOUT_MS:-1200000}"
+
+# ------------------------------------------- context window caps (env)
+# Both window caps are made AUTHORITATIVE against vLLM's max_model_len.
+#
+# Claude Code has no built-in knowledge of this model's window (it logs
+# [claude-code:unrecognized_model] and auto-compacts within a window it merely
+# ASSUMES), so the wrapper sets them explicitly. They are also passed to the
+# pane with `tmux new-session -e`, because a pane otherwise inherits the tmux
+# SERVER's environment - which silently pinned the old CLAUDE_CODE_MAX_CONTEXT_
+# TOKENS=400000 (an impossible value for a 262144-token model; survivable only
+# because the unknown-model enforcement clamped it first).
+#
+# Precedence, deliberately unlike the rest of this script's "exported wins":
+#   unset             -> use the default below
+#   set but > model   -> CLAMP to the default and warn. A value above the
+#                        model's real limit is never a deliberate choice, it is
+#                        inherited staleness, so clamping is always safe.
+#   set and <= model  -> left alone (a legitimate, deliberate lowering).
+MML="$(jq -r --arg m "$MODEL" '[.data[] | select(.id == $m) | .max_model_len // 0] | max' <<<"${json:-}")"
+[[ "$MML" =~ ^[0-9]+$ && "$MML" -gt 0 ]] || MML=0
+
+clamp_to_model() {            # $1 = variable name, $2 = default when unset/too big
+  local -n _cv="$1"
+  local _cur="${_cv:-}"
+  if [[ -z "$_cur" ]]; then
+    _cv="$2"
+  elif [[ $MML -gt 0 && "$_cur" =~ ^[0-9]+$ && "$_cur" -gt $MML ]]; then
+    warn "$1=$_cur exceeds max_model_len=$MML for $MODEL; clamping to $2"
+    _cv="$2"
+  fi
+}
+
+# Auto-compact threshold (claude clamps to [100k, 1M]); 230k is a large usable
+# window for this 262144-token model.
+clamp_to_model CLAUDE_CODE_AUTO_COMPACT_WINDOW 230000
+# Hard request ceiling; the 1/8 leaves headroom for generated output so a
+# full-window request cannot 400 at the vLLM boundary. 262144 -> 229376.
+clamp_to_model CLAUDE_CODE_MAX_CONTEXT_TOKENS "$(( MML > 0 ? MML - MML / 8 : 230000 ))"
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CODE_MAX_CONTEXT_TOKENS
+
+# Harmless under --bare (no Task tool there), so exported unconditionally.
+export CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS="$MAX_SUBAGENTS"
+
+# -------------------------------------------------------- build claude cmd
+# project_root is needed here (per-project MCP allowlist), so resolve it before
+# the command is built; the tmux section below recomputes the same value.
+_pr="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+[[ -n "$_pr" ]] || _pr="$PWD"
+
+MCP_CONFIG=""
+if [[ $BARE -eq 0 && $NORMAL -eq 0 && "$MCP_MODE" != "off" ]]; then
+  if   [[ -n "${LOCAL_CLAUDE_MCP_CONFIG:-}" ]]; then MCP_CONFIG="$LOCAL_CLAUDE_MCP_CONFIG"
+  elif [[ -f "$_pr/.local-claude-mcp.json" ]];  then MCP_CONFIG="$_pr/.local-claude-mcp.json"
+  elif [[ -f "${LOCAL_CLAUDE_CONFIG_HOME:-$HOME/.config/local-claude}/mcp-keep.json" ]]; then
+    MCP_CONFIG="${LOCAL_CLAUDE_CONFIG_HOME:-$HOME/.config/local-claude}/mcp-keep.json"
+  fi
+  [[ -r "$MCP_CONFIG" ]] || die "MCP config '$MCP_CONFIG' is not readable (or set LOCAL_CLAUDE_MCP=off)"
+fi
+
+# ------------------------------------------------------ lean tool trim (all lean sessions)
+# 2026-10-29/30. The tool block alone is ~108 KB (~30K tokens) of EVERY request and
+# it is KV-resident; with a ~640K-token pool that churn is what evicts session
+# prefixes and produces the "API Timeout. Retrying" cold prefills (proved by
+# probe/evict_B.out: identical body = 100% hits resident, 0% after churn).
+# 14 days / 1143 worker transcripts showed these tools NEVER used or used once
+# (incidental). Applies to BOTH watcher workers and interactive lean sessions
+# (operator decision 2026-10-30: one trimmed set everywhere). Escapes:
+#   LOCAL_CLAUDE_NO_TRIM=1   -> full original surface (also restores penpot)
+#   LOCAL_CLAUDE_PENPOT=1    -> trimmed set PLUS the penpot server, on demand.
+#     MCP servers load at process start, so "on demand" = the WATCHER mounts it
+#     when the work calls for it: needs_penpot() in watch.sh scans HANDOFF.md
+#     and the active sprint's task titles+descriptions for design keywords
+#     (penpot/mockup/wireframe/figma/ui design/...) at spawn time; interactively
+#     just prefix the command. MCP cannot be added mid-session.
+# Kept: every paca tool the board flow calls (list_*/create/update/comment,
+# get_task_by_number, attachment flow incl. read_task_attachment +
+# get_attachment_download_url kept despite 1 use as functional pairs), the
+# playwright QA-gate set (drag/drop/file_upload/dialog/... removed), and every
+# used builtin (NotebookEdit removed). To restore any tool: delete it from
+# DISALLOW_CSV or remove it from the drop list here.
+DISALLOW_CSV=""
+if [[ $BARE -eq 0 && $NORMAL -eq 0 && "${LOCAL_CLAUDE_NO_TRIM:-0}" != 1 ]]; then
+  if [[ -n "$MCP_CONFIG" && "${LOCAL_CLAUDE_PENPOT:-0}" != 1 ]]; then
+    # penpot: 10 tools, zero uses in 14 days -> the server itself is dropped
+    # (also skips its python startup per pane) unless mounted on demand.
+    _wc="${LOCAL_CLAUDE_CONFIG_HOME:-$HOME/.config/local-claude}/mcp-keep.lean.json"
+    if [[ ! -f "$_wc" || "$MCP_CONFIG" -nt "$_wc" ]]; then
+      python3 - "$MCP_CONFIG" "$_wc.tmp" <<'PYEOF'
+import json, sys
+src, dst = sys.argv[1], sys.argv[2]
+d = json.load(open(src))
+(d.get("mcpServers") or d).pop("penpot", None)
+json.dump(d, open(dst, "w"), indent=2)
+PYEOF
+      mv "$_wc.tmp" "$_wc"
+    fi
+    MCP_CONFIG="$_wc"
+  fi
+  [[ -n "$TOOLS" ]] && TOOLS="${TOOLS//NotebookEdit,/}"
+  DISALLOW_CSV="mcp__paca__add_doc_comment,mcp__paca__add_project_member,mcp__paca__bulk_move_tasks,mcp__paca__complete_sprint,mcp__paca__create_automation,mcp__paca__create_custom_field,mcp__paca__create_project,mcp__paca__create_project_role,mcp__paca__create_sprint,mcp__paca__create_task_link,mcp__paca__create_task_status,mcp__paca__create_task_type,mcp__paca__create_view,mcp__paca__delete_automation,mcp__paca__delete_custom_field,mcp__paca__delete_doc,mcp__paca__delete_doc_comment,mcp__paca__delete_project,mcp__paca__delete_project_role,mcp__paca__delete_sprint,mcp__paca__delete_task_link,mcp__paca__delete_task_status,mcp__paca__delete_task_type,mcp__paca__delete_view,mcp__paca__get_automation,mcp__paca__get_custom_field,mcp__paca__get_my_project_permissions,mcp__paca__get_sprint,mcp__paca__get_view,mcp__paca__list_custom_fields,mcp__paca__list_doc_activities,mcp__paca__list_project_members,mcp__paca__list_project_roles,mcp__paca__list_task_links,mcp__paca__list_task_positions,mcp__paca__list_views,mcp__paca__move_doc,mcp__paca__move_task,mcp__paca__remove_project_member,mcp__paca__reorder_views,mcp__paca__set_default_task_status,mcp__paca__set_default_task_type,mcp__paca__update_automation,mcp__paca__update_custom_field,mcp__paca__update_doc_comment,mcp__paca__update_project,mcp__paca__update_project_member_role,mcp__paca__update_project_role,mcp__paca__update_sprint,mcp__paca__update_task_status,mcp__paca__update_task_type,mcp__paca__update_view,mcp__playwright__browser_drag,mcp__playwright__browser_drop,mcp__playwright__browser_file_upload,mcp__playwright__browser_navigate_back,mcp__playwright__browser_handle_dialog,mcp__playwright__browser_select_option,mcp__playwright__browser_network_request"
+fi
+
+claude_bin="$(command -v claude)" || die "claude not found in PATH"
+# Never let an inherited env var decide the mode: CLAUDE_CODE_SIMPLE is the env
+# form of --bare, and it silently overrides the --tools allowlist down to
+# Bash/Edit/Read. See the matching scrub in the tmux `inner` command below.
+unset CLAUDE_CODE_SIMPLE CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT
+
+CMD=("$claude_bin")
+
+# NOTE on ordering: --mcp-config and --tools are VARIADIC options in Claude Code
+# (`<values...>`), so each must be followed by another --flag rather than sit
+# directly before the user's args, or it will swallow them (e.g. a bare prompt).
+# That is why every option below is emitted before CMD+=("${CLAUDE_ARGS[@]}").
+if [[ $BARE -eq 1 ]]; then
+  # --bare implies CLAUDE_CODE_SIMPLE=1, which hard-clamps the builtin set to
+  # Bash/Edit/Read and IGNORES --tools, so do not pass it here.
+  CMD+=(--bare)
+else
+  if [[ -n "$MCP_CONFIG" ]]; then
+    CMD+=(--strict-mcp-config --mcp-config "$MCP_CONFIG")
+  fi
+  # An empty TOOLS (explicit LOCAL_CLAUDE_TOOLS="") omits --tools entirely, which
+  # is Claude Code's own "all builtins" behaviour - same as LOCAL_CLAUDE_NORMAL=1.
+  if [[ $NORMAL -eq 0 && -n "$TOOLS" ]]; then
+    CMD+=(--tools "$TOOLS")
+  fi
+  # Variadic like --tools: must be followed by a --flag (see ordering NOTE above).
+  if [[ -n "$DISALLOW_CSV" ]]; then
+    CMD+=(--disallowedTools "$DISALLOW_CSV")
+  fi
+fi
+if [[ $NO_SKILLS -eq 1 ]]; then
+  CMD+=(--disable-slash-commands)
+fi
+if [[ $EXCLUDE_DYNAMIC_PROMPT -eq 1 ]]; then
+  # Keeps the system prompt byte-stable across turns (cwd/env/git status move to
+  # the first user message), which is what holds vLLM's prefix-cache hit rate at
+  # ~97.7%. It matters MORE now that the standing prompt is ~17k tokens, not less.
+  CMD+=(--exclude-dynamic-system-prompt-sections)
+fi
+if [[ $SKIP_PERMISSIONS -eq 1 ]]; then
+  CMD+=(--dangerously-skip-permissions)
+fi
+CMD+=("${CLAUDE_ARGS[@]}")
+
+# Direct execution (no tmux management) - used inside the managed pane.
+if [[ $IN_SESSION -eq 1 ]]; then
+  exec "${CMD[@]}"
+fi
+
+# -------------------------------------------------------- tmux session mgmt
+project_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+[[ -n "$project_root" ]] || project_root="$PWD"
+
+base="$(basename "$project_root" | tr -cd 'A-Za-z0-9_-')"
+[[ -n "$base" ]] || base="root"
+path_hash="$(printf '%s' "$project_root" | md5sum | cut -c1-8)"
+derived_name="lc-${base}-${path_hash}"
+session="${SESSION_OVERRIDE:-$derived_name}"
+
+if [[ -w "$project_root" ]]; then
+  marker="$project_root/$MARKER_NAME"
+else
+  mkdir -p "$HOME/.local/state/local-claude"
+  marker="$HOME/.local/state/local-claude/${path_hash}.marker"
+fi
+
+session_alive() { tmux has-session -t "$1" 2>/dev/null; }
+
+marker_session=""
+if [[ -f "$marker" ]]; then
+  marker_session="$(sed -n 's/^session=//p' "$marker" | head -n 1)"
+fi
+
+attach_or_report() {
+  local s="$1" m_info="" s_info="" m_disp
+  if [[ -f "$marker" ]]; then
+    m_info="$(sed -n 's/^model=//p'   "$marker" | head -n 1)"
+    s_info="$(sed -n 's/^started=//p' "$marker" | head -n 1)"
+  fi
+  m_disp=""
+  if [[ -n "$m_info" ]]; then
+    local defm dtag=""
+    defm="$(default_model_id "$(fetch_models_json)")"
+    [[ "$m_info" == "$defm" ]] && dtag=" (default)"
+    if [[ -t 1 ]]; then m_disp=$'\033[1m'"$m_info"$'\033[0m'"$dtag"; else m_disp="$m_info$dtag"; fi
+  fi
+  echo "tmux session '$s' for $project_root is already running (model: ${m_disp:-?}, started: ${s_info:-?})."
+  if [[ ${#CLAUDE_ARGS[@]} -gt 0 ]]; then
+    warn "reloading the live session - these claude args are ignored: ${CLAUDE_ARGS[*]}"
+  fi
+  attach_session "$s"
+}
+
+# 1) marker points at a live session?  2) derived name live?  3) override name live?
+if [[ $FORCE_NEW -eq 0 ]]; then
+  for cand in "$marker_session" "$derived_name" "$SESSION_OVERRIDE"; do
+    [[ -n "$cand" ]] || continue
+    if session_alive "$cand"; then
+      attach_or_report "$cand"
+    fi
+  done
+fi
+
+if [[ $FORCE_NEW -eq 1 ]] && session_alive "$session"; then
+  die "session '$session' already exists (drop --new, or pass --session <other>)"
+fi
+
+# Inner command for the new pane: run claude directly (no tmux management).
+inner="local-claude --in-session"
+if [[ ${#CLAUDE_ARGS[@]} -gt 0 ]]; then
+  inner+=" $(printf '%q ' "${CLAUDE_ARGS[@]}")"
+fi
+inner+="; rc=\$?; printf '\n[local-claude] claude exited with code %s\n' \"\$rc\"; read -rp '[local-claude] press Enter to close the pane...' _"
+# Scrub mode-switching vars the pane may have inherited from the tmux SERVER
+# (VODO-99 class of bug, discovered 2026-10-25): `CLAUDE_CODE_SIMPLE=1` is what
+# --bare sets, and if it lingers in the server environment it silently reduces
+# every session to Bash/Edit/Read no matter what --tools says - a 57-tool config
+# degrades to 46 with 3 builtins and no warning at all. Same for the nested-
+# session markers, which make claude think it is running inside another claude.
+# Mode must be decided by the flags below and nothing else.
+inner="unset CLAUDE_CODE_SIMPLE CLAUDE_CODE_CHILD_SESSION CLAUDECODE CLAUDE_CODE_ENTRYPOINT; export PATH=\"$HOME/.local/bin:\$PATH\"; $inner"
+
+# A tmux pane inherits the tmux SERVER's environment, not this process's exports
+# (a plain export above would be lost to a pre-existing server); -e passes the
+# MCP start-up timeout to the new session explicitly. VODO-99.
+tmux new-session -d -s "$session" \
+  -e "MCP_TIMEOUT=$MCP_TIMEOUT" \
+  -e "API_TIMEOUT_MS=$API_TIMEOUT_MS" \
+  -e "LC_WORKER=${LC_WORKER:-0}" \
+  -e "LOCAL_CLAUDE_PENPOT=${LOCAL_CLAUDE_PENPOT:-0}" \
+  -e "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CLAUDE_CODE_MAX_CONTEXT_TOKENS" \
+  -e "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$CLAUDE_CODE_AUTO_COMPACT_WINDOW" \
+  -e "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" \
+  -c "$project_root" "$inner" \
+  || die "could not create tmux session '$session' (is the tmux server running?)"
+tmux set-option -t "$session" mode-keys vi 2>/dev/null || true
+
+# Which profile this session actually got, so "the tools silently were not
+# loaded" is visible at a glance instead of being inferred from behaviour.
+MODE="lean"
+[[ $BARE -eq 1 ]]    && MODE="bare"
+[[ $NORMAL -eq 1 ]]  && MODE="normal"
+mcp_tag="all"
+if [[ $BARE -eq 0 && $NORMAL -eq 0 ]]; then
+  [[ -n "$MCP_CONFIG" ]] && mcp_tag="allowlist($(basename "$MCP_CONFIG"))" || mcp_tag="off"
+fi
+
+{
+  printf 'session=%s\n' "$session"
+  printf 'project=%s\n' "$project_root"
+  printf 'model=%s\n'   "$MODEL"
+  printf 'mode=%s\n'    "$MODE"
+  printf 'mcp=%s\n'     "$mcp_tag"
+  printf 'started=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+} > "$marker"
+
+mout="$MODEL"; [[ -t 1 ]] && mout=$'\033[1m'"$MODEL"$'\033[0m'
+echo "Started tmux session '$session' in $project_root (model: $mout, mode: $MODE, mcp: $mcp_tag, subagents<=$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS)."
+attach_session "$session"

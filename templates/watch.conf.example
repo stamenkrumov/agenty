@@ -1,0 +1,71 @@
+# local-claude watcher configuration — sourced by `local-claude watch`.
+# Precedence: this file > environment > built-in defaults.
+#
+# WATCH_DRY_RUN is not set here or in the unit → the service runs LIVE
+# (decisions are acted on). For a manual dry pass use:
+#   WATCH_DRY_RUN=1 local-claude watch --once   (decide + log only, act on nothing)
+# `local-claude watch --status` is a read-only decision table (no state writes).
+
+WATCH_POLL=20                        # loop interval (seconds)
+WATCH_ROTATE_COOLDOWN=60             # min seconds between rotations of one project
+WATCH_DONE_COOLDOWN=1800             # min seconds between done-marker rotations (churn guard: an empty queue must not spin a rotate loop)
+WATCH_ROTATE_GRACE=180               # C-c sent -> hard kill if still alive (seconds)
+WATCH_SPAWN_COOLDOWN=300             # min seconds between spawns of one project
+WATCH_SPAWN_BACKOFF_MAX=1800         # cap of the x2 backoff after no-op check sessions
+WATCH_IDLE_SAMPLES=10                # (legacy) no longer used to gate spawns — the gate is now slot-based: a project spawns when the engine has a FREE KV slot (busy < SESS_CAP). Kept for reference/back-compat.
+WATCH_SCAN_DIRS="$HOME/work/value-screener $HOME/work/vodoravno $HOME/work/zasmeni"   # dirs scanned (depth <= 3) for project markers — 2026-10-16: restricted to the 3 allowed projects (was $HOME/work, which pulled in /home/i/work itself and game-generator)
+WATCH_HANDOFF_NAME="HANDOFF.md"
+WATCH_NEW_SESSION_MODE=""          # "" = interactive REPL (default; attachable via local-claude --list), "-p" = headless
+WATCH_ALLOW_ATTACHED_ROTATION=0      # 1 = rotate even if a human is attached
+WATCH_STUCK_MIN=10                   # reclaim a RUNNING session whose prompt was typed but never submitted (idles at the input box) after this many minutes
+WATCH_STALL_MIN=120                  # reclaim a RUNNING session with no markers and no conversation activity since spawn for this many minutes (finished under an unrecognized marker name / lingered without /exit)
+# A .local-claude-done appearing sooner than this after the session was spawned is a SUSPECT
+# "queue exhausted" verdict — a real board read (list_sprints + per-sprint In Progress/Todo lane
+# queries + the Epic drop) cannot finish that fast. Added after the 2026-10-23 incident: sessions
+# called list_tasks with fabricated statusIds, paca answered success:true/items:[] (not an error),
+# the queue looked empty in ~60 s, and the project silently sat in the no-op backoff while 7 Todo
+# tasks waited. The watcher logs it once per marker hash, prefixes the status-table row with
+# "SUSPECT fast done-marker", and escalates at 3 in a row ("the board is probably being MIS-READ").
+# Diagnostic only: it never changes rotation or the spawn backoff. 0 disables the check.
+WATCH_FAST_DONE_MIN=3
+# --- Monitor C — interrupted-session auto-recovery (2026-11-27) ------------
+# A watcher-owned session that died mid-turn (failed tool call, API error,
+# model abort) and sits idle at an EMPTY input box with no handoff/done marker
+# is "interrupted". The watcher detects it after this many minutes of
+# REPL-idle + conversation quietness + no in-flight descendant work (a
+# background build keeps the pane tree busy even while the REPL looks idle)
+# and RECOVERS it automatically: writes a recovery HANDOFF.md (reconstructed
+# from the conversation log tail, the pane task list and git state, so the
+# replacement session continues from there instead of starting blank), kills
+# the dead session, and the next pass spawns a fresh session with the CONTINUE
+# prompt when a free KV slot exists. The event is logged to watch.log
+# (no email — the recovery is automatic). 0 disables detection.
+WATCH_INTERRUPT_MIN=10
+# Concurrency ceiling. Default "auto" = vLLM's KV-cache max concurrency — the
+# number of FULL-context requests the KV cache can hold before OOM, read LIVE and
+# deterministically from the /metrics endpoint (the kv_cache_max_concurrency
+# label of the vllm:cache_config_info gauge; == kv_cache_size_tokens /
+# max_model_len). This is the memory-bound ceiling, and is deliberately more
+# conservative than --max-num-seqs (a hard cap the operator sets, which can sit
+# well above what the memory can serve). The effective cap is also never allowed
+# to exceed --max-num-seqs. Set to a positive int to pin a lower hard ceiling (it
+# can only lower, never raise above vLLM's number).
+WATCH_MAX_SESSIONS=auto              # auto | <int>   (falls back to WATCH_MAX_SESSIONS_FALLBACK=3 if neither vLLM metric is readable)
+
+# --- per-project priority (2026-09-30) --------------------------------------
+# Higher score = higher priority. The pass runs in this order; each project
+# may spawn when there is a FREE KV slot (engine busy < SESS_CAP). The top
+# project gets the free slot FIRST (one-per-pass), so it always holds a slot;
+# lower-priority projects take the remaining slots as headroom opens. This is
+# what makes 2x concurrency actually work: with SESS_CAP=2 a second project
+# (e.g. value-screener) starts into the free slot instead of waiting for the
+# whole machine to be sustained-idle (the old WATCH_IDLE_SAMPLES gate — which a
+# busy top session never allowed, so value-screener never auto-started after a
+# restart and was repeatedly preempted). vodoravno = highest: it starts whenever
+# it has work assigned (and may preempt the lowest-priority watcher sessions —
+# only when the box is FULL, never manual ones, which the watcher always waits
+# for).
+WATCH_PRIORITY="vodoravno=10 value-screener=1 zasmeni=1"
+WATCH_PRIORITY_DEFAULT=5             # unlisted projects
+WATCH_TOP_IDLE_SAMPLES=3             # (legacy) no longer used to gate spawns (gate is slot-based now); kept for back-compat
+WATCH_PREEMPT=1                      # 1 = top project reclaims a lower-priority watcher session only when the box is FULL (no free KV slot) and it has a handoff

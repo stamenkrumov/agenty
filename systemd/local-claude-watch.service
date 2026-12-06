@@ -1,0 +1,22 @@
+[Unit]
+Description=local-claude watcher (per-project handoff rotation + idle spawner)
+
+[Service]
+# only signal the daemon main PID on restart; do NOT tear down the whole cgroup
+# (systemd ignores inline comments after a value, so this must be its own line)
+KillMode=process
+MemoryHigh=48G
+MemoryMax=60G
+# %h = this user's home (systemd user-unit specifier) — keeps the unit portable
+# across machines. The nvm node bin is version-pinned so panes spawned by the
+# daemon (e.g. after a tmux-server restart) find node for the MCP servers even
+# when no interactive shell is around; watch.sh itself resolves the newest
+# node dir at runtime. Bump the version here after an nvm upgrade.
+Environment=PATH=%h/.nvm/versions/node/v24.15.0/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Type=simple
+ExecStart=%h/.local/bin/local-claude watch
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

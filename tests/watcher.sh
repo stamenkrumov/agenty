@@ -18,6 +18,12 @@
 # The watcher runs in --once mode (single deterministic pass, no flock, no
 # daemon) with all cooldowns at 0 and WATCH_NEW_SESSION_MODE=-p (headless
 # spawn path: no REPL typing, no MCP settle wait), so each pass is fast.
+# S18/S19 override WATCH_NEW_SESSION_MODE back to EMPTY and swap the stub
+# wrapper for one that really creates a session (fresh marker + tmux pane
+# running a fake REPL), so do_spawn's interactive typed-prompt path —
+# repl_ready gate, chunked send, Enter, the session-scoped conv_prompt_fresh
+# verify and its retry loop — runs end to end. That path needs a real pane,
+# so those scenarios are the slower ones (~10–70 s each).
 #
 # Coverage: discovery + decision table, PULL spawn on a board with work,
 # board-empty skip + recheck backoff, Blocked-lane exclusion, Epic-only lane
@@ -26,7 +32,10 @@
 # external-session exemption, handoff rotation (C-c → kill → CONTINUE),
 # done-marker rotation (board with work AND board empty), zombie (EXITED)
 # reclaim, stuck-session reclaim, stall reclaim, pause file, --status
-# read-only rendering.
+# read-only rendering, and the interactive typed-prompt verification
+# (S18: a <pasted_content>-wrapped submission — the claude 2.1.337 shape —
+# verifies on attempt 1; S19: an inconclusive verify with a BUSY REPL must
+# not re-type a duplicate prompt — both LOCA-11 guards).
 #
 # Exit: 0 = no failures, 1 = at least one FAIL. The sandbox dir is kept for
 # debugging when the suite fails (or always with LC_WATCHER_KEEP=1).
@@ -337,6 +346,88 @@ make_conv_dir() { # $1=proj → echoes fingerprint
   find "$d" -maxdepth 1 -name '*.jsonl' -printf '%s %f\n' | sort
 }
 
+# Interactive-spawn fixtures (LOCA-11): a wrapper stub that really creates a
+# session — fresh marker + tmux pane running a FAKE REPL — so do_spawn's
+# typed-prompt verify path (repl_ready gate, chunked send, Enter, the
+# session-scoped conv_prompt_fresh check and its retry loop) runs end to end,
+# hermetically. The fake REPL shows the idle footer repl_ready() greps for,
+# reads the typed line from the pane, then plays a busy turn — optionally
+# recording the prompt as a conversation entry wrapped in <pasted_content>
+# tags exactly like claude 2.1.337 records pasted input (the LOCA-11
+# regression shape). mode=wrap records the wrapped entry; mode=silent keeps
+# the conversation quiet (the verify can then never succeed — that is the
+# busy-REPL no-retype guard's input). Every received line is appended to
+# $3, so a scenario can count how many times the watcher typed.
+make_repl_stub() { # $1=mode(wrap|silent) $2=busy-seconds $3=record-file
+  local mode="$1" busy="$2" rec="$3"
+  cat > "$SUITE/fake-repl.py" <<'PYEOF'
+#!/usr/bin/env python3
+# Fake claude REPL for tests/watcher.sh S18/S19 (LOCA-11). Phases:
+#
+#   idle — clears the screen, prints the footer repl_ready() greps for, then
+#          blocks on input(): the watcher's tmux send-keys text + Enter
+#          arrive as one line through the pane pty (echo is off, set by the
+#          wrapper, so the footer stays on screen while text accumulates).
+#   turn — appends the received line to the record file, optionally writes
+#          the conversation entry WRAPPED in <pasted_content> tags (claude
+#          2.1.337 shape), shows a busy line with NO footer and sleeps.
+#
+# Loops until the suite's tmux kill-server ends it.
+import datetime, json, os, sys, time
+
+mode = sys.argv[1]          # wrap = record a wrapped conversation entry
+busy = float(sys.argv[2])  # seconds the fake turn stays busy
+rec = sys.argv[3]          # every received line is appended here
+
+proj = os.getcwd()          # the pane runs in the project dir, like claude
+convdir = os.path.expanduser("~/.claude/projects/" + proj.replace("/", "-"))
+os.makedirs(convdir, exist_ok=True)
+conv = os.path.join(convdir, "fakesess.jsonl")
+
+def show(text):
+    sys.stdout.write("\033[2J\033[H" + text)
+    sys.stdout.flush()
+
+while True:
+    show("fake claude (test REPL)\n\n❯ \n⏵⏵ bypass permissions on · shift+tab to cycle\n")
+    try:
+        line = input()
+    except EOFError:
+        break
+    with open(rec, "a") as f:
+        f.write(line + "\n")
+    if mode == "wrap" and line.strip():
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        content = '\n\n<pasted_content id="f001">\n' + line + '\n</pasted_content id="f001">\n'
+        with open(conv, "a") as f:
+            f.write(json.dumps({"type": "user",
+                                "message": {"content": content},
+                                "timestamp": ts}) + "\n")
+    show("✻ Working… (2s · ↓ 8 tok)\n⏵⏵ esc to interrupt\n")
+    time.sleep(busy)
+PYEOF
+  cat > "$SUITE/bin-claude-repl" <<EOF
+#!/usr/bin/env bash
+# Test wrapper for the INTERACTIVE spawn path (tests/watcher.sh S18/S19,
+# LOCA-11): records the invocation like the headless stub, then does what
+# the real wrapper does — writes a fresh session marker and creates the
+# tmux session — but the pane runs the fake REPL instead of claude.
+printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
+proj="\$PWD"
+base=\$(basename "\$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "\$base" ]] || base=root
+h=\$(printf '%s' "\$proj" | md5sum | cut -c1-8)
+sess="lc-\${base}-\${h}"
+{
+  printf 'session=%s\n' "\$sess"
+  printf 'project=%s\n' "\$proj"
+  printf 'started=%s\n' "\$(date '+%F %T')"
+} > "\$proj/.local-claude-session"
+tmux new-session -d -s "\$sess" -c "\$proj" "trap '' INT; stty -echo 2>/dev/null; exec python3 $SUITE/fake-repl.py $mode $busy $rec"
+exit 0
+EOF
+  chmod +x "$SUITE/bin-claude-repl"
+}
+
 # ---------------------------------------------------------- state helpers
 state_file() {
   printf '%s/%s.json' "$SB/home/.local/state/local-claude/watch" \
@@ -454,6 +545,12 @@ assert_sess_alive() { # sess label
 }
 assert_sess_gone() { # sess label
   if tmux_iso has-session -t "$1" 2>/dev/null; then bad "$2 — session $1 still alive"; else ok "$2"; fi
+}
+assert_nolog() { # fixed-string label  (watcher's own log file)
+  local lf="$SB/home/.local/state/local-claude/watch.log"
+  if grep -qF "$1" "$lf" 2>/dev/null; then
+    bad "$2 — watcher log unexpectedly contains: '$1'"
+  else ok "$2"; fi
 }
 
 # ============================================================ scenarios
@@ -777,23 +874,93 @@ s17_status_readonly() {
   assert_state_empty "$proj" last_spawn_at "--status never writes spawn state"
 }
 
-s01_spawn_pull_on_work
-s02_board_empty_skips
-s03_blocked_lane_not_pulled
-s04_epic_only_lane_is_empty
-s05_no_active_sprint
-s06_api_down_fail_open
-s07_unmapped_project_fail_open
-s08_busy_engine_no_slot
-s09_external_session_never_rotated
-s10_handoff_rotation
-s11_done_marker_with_work
-s12_done_marker_with_empty_board
-s13_zombie_reclaim
-s14_stuck_reclaim
-s15_stall_reclaim
-s16_pause_file
-s17_status_readonly
+# S18/S19 — the interactive typed-prompt path (LOCA-11). Both override the
+# headless default (WATCH_NEW_SESSION_MODE=) and use the REPL stub wrapper,
+# so do_spawn runs its real type → Enter → session-scoped verify loop
+# against the fake REPL. The prompt it types is the built-in PULL prompt
+# ("Check this project's Paca board …"), flattened to one line.
+
+s18_typed_prompt_wrap_verifies() {
+  echo "== S18 interactive spawn: <pasted_content>-wrapped submission verifies (LOCA-11) =="
+  new_sandbox s18
+  local proj now rec n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  rec="$SB/prompts-received.log"
+  # wrap + a short busy phase: the fake records the wrapped entry the moment
+  # Enter lands, so a correct verify succeeds on attempt 1 within ~1 s.
+  make_repl_stub wrap 3 "$rec"
+  run_watch "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
+    LOCAL_CLAUDE_BIN="$SUITE/bin-claude-repl"
+  assert_out "$SB/out.txt" "spawned PULL" "decision: PULL spawn (interactive path)"
+  assert_log "typed + VERIFIED" "wrapped paste (claude 2.1.337 shape) confirmed submitted"
+  assert_nolog "not confirmed submitted" "no false submission failure"
+  assert_nolog "attempt 2/3" "no retry attempts after a successful verify"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  if [[ "$n" == 1 ]] && grep -qF "Check this project" "$rec"; then
+    ok "the PULL prompt reached the REPL exactly once"
+  else
+    bad "expected the prompt once, got $n received line(s) in $rec"
+  fi
+}
+
+s19_busy_repl_no_retype() {
+  echo "== S19 busy REPL + inconclusive verify → no duplicate re-type (LOCA-11 guard) =="
+  new_sandbox s19
+  local proj now rec n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  rec="$SB/prompts-received.log"
+  # silent: the fake never writes a conversation entry, so the verify can
+  # never succeed; busy=25 s outlasts the 15 s verify window, so when the
+  # guard checks, the REPL is mid-turn (no idle footer on screen) — the
+  # state that means "Enter was received, the turn is running".
+  make_repl_stub silent 25 "$rec"
+  run_watch "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
+    LOCAL_CLAUDE_BIN="$SUITE/bin-claude-repl"
+  assert_log "REPL is BUSY" "busy-REPL guard fired on an inconclusive verify"
+  assert_nolog "attempt 2/3" "no re-type into a busy REPL"
+  assert_nolog "not confirmed submitted" "no false failure ERROR while the turn runs"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "prompt reached the REPL exactly once" \
+    || bad "prompt reached the REPL $n times — expected exactly 1"
+}
+
+ALL_SCENARIOS=(s01_spawn_pull_on_work
+  s02_board_empty_skips
+  s03_blocked_lane_not_pulled
+  s04_epic_only_lane_is_empty
+  s05_no_active_sprint
+  s06_api_down_fail_open
+  s07_unmapped_project_fail_open
+  s08_busy_engine_no_slot
+  s09_external_session_never_rotated
+  s10_handoff_rotation
+  s11_done_marker_with_work
+  s12_done_marker_with_empty_board
+  s13_zombie_reclaim
+  s14_stuck_reclaim
+  s15_stall_reclaim
+  s16_pause_file
+  s17_status_readonly
+  s18_typed_prompt_wrap_verifies
+  s19_busy_repl_no_retype)
+
+# LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
+# development aid for targeted iteration; the gate (tests/smoke.sh) and the
+# pre-commit hook never set it, so they always run the full suite.
+ONLY="${LC_WATCHER_ONLY:-}"
+for s in "${ALL_SCENARIOS[@]}"; do
+  if [[ -z "$ONLY" || ",$ONLY," == *",$s,"* ]]; then "$s"; fi
+done
 
 echo
 printf 'RESULT: %d passed, %d failed\n' "$PASS" "$FAIL"

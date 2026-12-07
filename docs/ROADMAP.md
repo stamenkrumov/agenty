@@ -30,6 +30,14 @@ implemented** — needs operator sign-off on scope before code.
   project — vodoravno, value-screener, zasmeni and future ones — keeping each
   project's stack-specific details. Every project's commit hook should run its
   test suite, the way `.githooks/pre-commit` runs `tests/smoke.sh` here.
+  **In progress (0.2.0):** skeleton landed with a smoke check guarding its
+  universal sections; applied to vodoravno (merged `develop`) and zasmeni
+  (merged `develop`, plus a new `.githooks/pre-commit` running its Gradle
+  build — the hook-wiring standard, docs-only commits skip); **value-screener
+  deferred** while a live worker session owns its integration branch `master`
+  with uncommitted SCRE-524 work (recipe recorded in `HANDOFF.md`); future
+  projects get the standard from day one via the skeleton. New projects and
+  the remaining application land with LOCA-7's Done gate.
 
 ## 3. Tool-agnostic adapters — future
 

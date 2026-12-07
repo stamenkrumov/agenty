@@ -35,13 +35,16 @@ task explicitly states it.
   the incremental Gradle build on every commit (docs-only commits
   skip; one-time `git config core.hooksPath .githooks` per clone),
   proven by its own docs-only skip firing on the alignment commit.
-- **value-screener application deferred** (recorded recipe in
-  `HANDOFF.md` and the LOCA-7 task comment): a live worker session
-  (pane `lc-value-screener-99bd9728`, SCRE-524 WIP) owns its
-  integration branch `master`; committing there mid-flight risks
-  racing a task that is not this session's. LOCA-7 stays In Progress
-  until that application, the full gate run, the merge into `main`
-  and the deploy complete.
+- **Applied to value-screener**: deferred at first (a live worker
+  session owned its `master` mid-SCRE-524), then applied once the
+  project went quiet — the worker finished SCRE-524's verification and
+  exited cleanly: the canonical MCP-first board workflow replaced the
+  raw-API/`paca.sh` section (Screeto project facts kept; the obsolete
+  "no Blocked status" workaround retired — the board's Blocked status
+  exists since 2026-10-03), workflow steps 6–7 and the box-wide
+  mutation-suspension note added, Deploy + Ground rules & safety
+  sections appended — merged into `master` locally (8ea739d), not
+  pushed (operator reviews sibling remotes).
 
 ## 0.1.4 — 2026-12-07
 

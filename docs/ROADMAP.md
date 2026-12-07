@@ -12,8 +12,10 @@ components are on current LTS versions, so the box stays secure and
 up-to-date without stealing GPU/CPU from agent sessions.
 
 Full design sketch, open questions and proposed safety rails:
-**`watchers/maintenance/README.md`**. Status: **idea recorded, not
-implemented** — needs operator sign-off on scope before code.
+**`watchers/maintenance/README.md`**. Status: **design finalized
+2026-12-07 (LOCA-3)** — proposed v0 decisions recorded in the sketch;
+awaiting operator sign-off on scope, cadence and severity thresholds
+before code.
 
 ## 2. Housekeeping — planned
 

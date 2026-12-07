@@ -258,6 +258,44 @@ Per-task loop, all MCP tools take `projectId`:
     delete `HANDOFF.md`, write the `.agenty-done` marker and **exit the
     session with `/exit`** (see "Closing a session with no work left" below).
 
+## Dependency maintenance
+
+The agenty framework runs a **dependency-maintenance watcher** on this machine
+(`agenty-maintenance.timer`, weekly Sunday 04:00). When the box is idle it
+scans the configured projects for outdated dependencies (Gradle, npm, pip)
+and known security advisories, and files **one board task per finding** in
+the project's dedicated **Maintenance** sprint. Critical security findings
+also get an email. The watcher **reports and schedules only** — it never
+edits code, commits, upgrades dependencies, restarts services or spawns
+sessions. Everything below is how a worker session handles what it files.
+
+**Pulling maintenance tasks.** They follow the normal sprint rules: pull from
+the newest active sprint, In Progress before Todo, highest importance first.
+Findings land in **Backlog** and are **activated (moved to Todo) by the
+watcher only once the product lanes are empty** — a Backlog maintenance task
+while product work is still open is expected, not broken. The watcher
+activates only tasks it created itself (each carries a `MAINT-FP:`
+fingerprint in its description) and never touches human tasks.
+
+**Breaking changes get a planning step.** A task whose description carries a
+`BREAKING CHANGE:` flag is a semver-major jump. Before writing any code,
+record an **impact analysis + migration plan** as a comment on the task
+(what breaks, what the upgrade touches, the rollback path), then proceed
+through the normal flow. **Framework-level majors additionally await
+operator review** — do not implement them unilaterally. Minors and patches
+need no planning step.
+
+**Dedupe is the watcher's job.** On re-scan, a finding that is still open
+gets a comment on the existing task instead of a duplicate — so closing a
+maintenance task is safe: the next scan files it again only if the problem
+truly persists.
+
+**Acceptance.** A maintenance task is Done exactly like any other:
+implemented, the project's full gate suite green at task end, committed and
+merged per the project's git flow, outcome commented on the task, then Done.
+A dependency upgrade must keep the project's own tests passing — an upgrade
+that only compiles is not done.
+
 ## Code Review → Paca Board Workflow
 
 When the user asks for **any kind of code review** of this project (whole

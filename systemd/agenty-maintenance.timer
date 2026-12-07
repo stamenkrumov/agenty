@@ -1,0 +1,15 @@
+[Unit]
+Description=weekly timer for the agenty dependency-maintenance watcher
+
+[Timer]
+# Sunday 04:00 — the design's proposed cadence (weekly, per the operator's
+# example). The idle gate at run time is what actually decides whether the
+# pass scans; the clock only picks the attempt.
+OnCalendar=Sun *-*-* 04:00:00
+# A missed fire (box off/asleep) is NOT replayed at boot: the watcher retries
+# inside a bounded window and then skips the cycle, and the next weekly fire
+# retries again — replaying at boot could land mid-product-work anyway.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

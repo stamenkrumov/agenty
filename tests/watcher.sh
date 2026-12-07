@@ -37,7 +37,11 @@
 # and the interactive typed-prompt verification
 # (S18: a <pasted_content>-wrapped submission — the claude 2.1.337 shape —
 # verifies on attempt 1; S19: an inconclusive verify with a BUSY REPL must
-# not re-type a duplicate prompt — both LOCA-11 guards).
+# not re-type a duplicate prompt — both LOCA-11 guards). The LOCA-4
+# dependency-maintenance watcher gets the M family (M01–M08, see the scenario
+# block): idle gate, one task per finding in the Maintenance sprint, dedupe
+# comments, breaking-change flagging, the activation gate, gradle report
+# parsing, and the --dry-run / --status read-only modes.
 #
 # Exit: 0 = no failures, 1 = at least one FAIL. The sandbox dir is kept for
 # debugging when the suite fails (or always with LC_WATCHER_KEEP=1).
@@ -61,6 +65,7 @@ unset TMUX
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 WATCH_SH="$ROOT/watchers/task-rotation/watch.sh"
+MAINT_SH="$ROOT/watchers/maintenance/maintenance.sh"
 BASH_RUN="$(command -v bash)"
 
 PASS=0; FAIL=0
@@ -97,6 +102,13 @@ trap cleanup EXIT
 # consume (sprints, task-statuses, task-types, tasks with server-side
 # sprint_id/status_id filtering). Anything else → 404 (curl -f fails → the
 # watcher's "unknown" fail-open path).
+#
+# LOCA-4 extends the stub with the write endpoints the maintenance watcher
+# uses (verified against the live paca stack v0.15.0): POST tasks / sprints /
+# task comments and PATCH tasks. Every write is appended as one JSON line to a
+# recording file under $SUITE/live (cleared per scenario by new_sandbox), and
+# is ALSO reflected into the board fixtures — created tasks and PATCHed
+# statuses show up in later GETs exactly like the real API would.
 cat > "$SUITE/stub_server.py" <<'PY'
 import http.server, json, os, sys, urllib.parse
 
@@ -151,6 +163,88 @@ class H(http.server.BaseHTTPRequestHandler):
                 return
         self._raw(404, "{}")
 
+    # -- write endpoints (maintenance watcher, LOCA-4) --------------------
+    def _record(self, name, obj):
+        with open(os.path.join(LIVE, name), "a") as f:
+            f.write(json.dumps(obj) + "\n")
+
+    def _board_tasks(self):
+        p = os.path.join(LIVE, "board-tasks.json")
+        try:
+            return json.loads(open(p).read())
+        except Exception:
+            return []
+
+    def _save_board_tasks(self, tasks):
+        with open(os.path.join(LIVE, "board-tasks.json"), "w") as f:
+            f.write(json.dumps(tasks))
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            b = json.loads(self.rfile.read(n) or b"{}")
+            return b if isinstance(b, dict) else {}
+        except Exception:
+            return {}
+
+    def do_POST(self):
+        body = self._body()
+        parts = [p for p in urllib.parse.urlparse(self.path).path.split("/") if p]
+        if len(parts) >= 5 and parts[:3] == ["api", "v1", "projects"]:
+            pid, rest = parts[3], parts[4:]
+            if rest == ["tasks"]:
+                tasks = self._board_tasks()
+                tid = "srv-t%d" % (len(tasks) + 1)
+                self._record("created-tasks.jsonl",
+                             dict(body, project_id=pid, id=tid))
+                tasks.append({"id": tid, "name": body.get("title", ""),
+                              "task_type_id": body.get("task_type_id"),
+                              "sprint_id": body.get("sprint_id"),
+                              "status_id": body.get("status_id"),
+                              "importance": body.get("importance"),
+                              "description": body.get("description")})
+                self._save_board_tasks(tasks)
+                self._raw(200, json.dumps({"success": True, "data": {"id": tid}}))
+                return
+            if rest == ["sprints"]:
+                p = os.path.join(LIVE, "board-sprints.json")
+                try:
+                    sp = json.loads(open(p).read())
+                except Exception:
+                    sp = {"success": True, "data": {"items": []}}
+                items = sp.setdefault("data", {}).setdefault("items", [])
+                name = body.get("name", "Maintenance")
+                if not any(s.get("name") == name for s in items):
+                    items.append({"id": "sp-maint", "name": name,
+                                  "status": "planned",
+                                  "created_at": "2026-12-07T00:00:00Z"})
+                with open(p, "w") as f:
+                    f.write(json.dumps(sp))
+                self._record("created-sprints.jsonl", dict(body, project_id=pid))
+                self._raw(200, json.dumps({"success": True, "data": {
+                    "id": "sp-maint", "name": name, "status": "planned"}}))
+                return
+            if (len(rest) == 4 and rest[0] == "tasks" and rest[2:] == ["activities", "comments"]):
+                self._record("created-comments.jsonl", {"task_id": rest[1], "body": body})
+                self._raw(200, json.dumps({"success": True, "data": {"id": "srv-c1"}}))
+                return
+        self._raw(404, "{}")
+
+    def do_PATCH(self):
+        body = self._body()
+        parts = [p for p in urllib.parse.urlparse(self.path).path.split("/") if p]
+        if len(parts) == 6 and parts[:3] == ["api", "v1", "projects"] and parts[4] == "tasks":
+            tid = parts[5]
+            self._record("patched.jsonl", {"task_id": tid, "body": body})
+            tasks = self._board_tasks()
+            for t in tasks:
+                if t.get("id") == tid:
+                    t.update(body)
+            self._save_board_tasks(tasks)
+            self._raw(200, json.dumps({"success": True, "data": {"id": tid}}))
+            return
+        self._raw(404, "{}")
+
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 with open(PORTFILE, "w") as f:
     f.write(str(srv.server_address[1]))
@@ -183,6 +277,34 @@ printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
 exit 0
 EOF
 chmod +x "$SUITE/bin-agenty-stub"
+
+# Stub `npm` (LOCA-4): serves the maintenance watcher's two npm reads from
+# per-scenario fixtures under $SUITE/live and records every call. The real
+# npm is shadowed by putting $SUITE/stubbin FIRST on the runner's PATH.
+mkdir -p "$SUITE/stubbin"
+cat > "$SUITE/stubbin/npm" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  outdated)
+    printf 'outdated\n' >> "$SUITE/live/npm-calls.log"
+    [[ -f "$SUITE/live/npm-outdated.json" ]] && cat "$SUITE/live/npm-outdated.json"
+    exit 0 ;;
+  audit)
+    printf 'audit\n' >> "$SUITE/live/npm-calls.log"
+    [[ -f "$SUITE/live/npm-audit.json" ]] && cat "$SUITE/live/npm-audit.json"
+    exit 0 ;;
+esac
+exit 0
+EOF
+chmod +x "$SUITE/stubbin/npm"
+
+# Stub spark-mail notifier: records subject/body instead of sending mail.
+cat > "$SUITE/bin-notify-stub" <<EOF
+#!/usr/bin/env bash
+printf 'notify\t%s\t%s\n' "\$1" "\$2" >> "$SUITE/live/notify.log"
+exit 0
+EOF
+chmod +x "$SUITE/bin-notify-stub"
 
 # ------------------------------------------------------------ fixtures
 tmux_iso() { TMUX_TMPDIR="$SUITE/tmux" tmux "$@"; }
@@ -262,6 +384,56 @@ write_boardmap() { # proj... → boardmap.json mapping each to a test project id
   local q='{}' p
   for p in "$@"; do q=$(jq -c --arg p "$p" '.[$p]="pid-test"' <<<"$q"); done
   printf '%s\n' "$q" > "$SB/boardmap.json"
+}
+
+# --------------------------------------------- maintenance fixtures (LOCA-4)
+# The maintenance watcher's config: targets + zeroed tunables so a pass never
+# sleeps (retry window 0 = skip immediately when the idle gate is closed).
+write_maint_conf() { # $@ = target specs "dir|ecosystem|subdir"
+  local conf="$SB/home/.config/agenty/maintenance.conf" t
+  mkdir -p "$(dirname "$conf")"
+  {
+    echo 'MAINT_TARGETS=('
+    for t in "$@"; do printf '  "%s"\n' "$t"; done
+    echo ')'
+    echo 'MAINT_IDLE_SAMPLES=2'
+    echo 'MAINT_RETRY_MIN=1'
+    echo 'MAINT_RETRY_WINDOW_MIN=0'
+    echo 'MAINT_SCAN_BUDGET_MIN=1'
+    echo 'MAINT_IMPORTANCE=40'
+    echo 'MAINT_BREAKING_IMPORTANCE=70'
+  } > "$conf"
+}
+
+# The rotation watcher's box-wide idle signal (~/.local/state/agenty/watch/
+# global.json): idle_run = consecutive zero-load engine samples. The gate
+# reads this plus a live /metrics probe and per-project backoff state.
+write_global_idle() { # $1=idle_run count
+  mkdir -p "$SB/home/.local/state/agenty/watch"
+  jq -n --argjson v "$1" '{idle_run: $v}' \
+    > "$SB/home/.local/state/agenty/watch/global.json"
+}
+
+# npm read fixtures for the stub npm (empty string = no fixture → stub prints
+# nothing; the watcher must treat that as "no findings", not as a crash).
+write_maint_npm() { # $1=outdated-json $2=audit-json
+  [[ -n "$1" ]] && printf '%s\n' "$1" > "$SUITE/live/npm-outdated.json"
+  [[ -n "$2" ]] && printf '%s\n' "$2" > "$SUITE/live/npm-audit.json"
+  return 0
+}
+
+# Gradle fixture: a stub gradlew in the project dir (records the call) plus
+# the versions-plugin report the real run would have produced, at the exact
+# path the watcher reads (verified shape, LOCA-4 spike against Gradle 9.1).
+write_maint_gradle() { # $1=proj-dir $2=report-json
+  mkdir -p "$1/build/dependencyUpdates"
+  printf '%s\n' "$2" > "$1/build/dependencyUpdates/maint-updates.json"
+  cat > "$1/gradlew" <<EOF
+#!/usr/bin/env bash
+printf 'gradlew cwd=%s args=%s\n' "\$PWD" "\$*" >> "$SUITE/live/gradle-calls.log"
+exit 0
+EOF
+  chmod +x "$1/gradlew"
 }
 
 # ------------------------------------------------------------- sandbox
@@ -495,6 +667,30 @@ run_status() { # $1=out-file — same env, --status (read-only) mode
     WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
     "$@" "$BASH_RUN" "$WATCH_SH" --status > "$out" 2>&1 || rc=$?
   (( rc != 0 )) && bad "watcher --status exited $rc (output: $out)"
+  return 0
+}
+
+# The maintenance watcher runner (LOCA-4): same isolation style — throwaway
+# HOME, stub board + metrics endpoints, stub npm/notify on PATH, per-scenario
+# config via AGENTY_MAINT_CONF. $2 picks the mode flag (--once | --dry-run |
+# --status); extra key=value arguments override the base env.
+run_maint() { # $1=out-file $2=mode-flag, rest = env overrides
+  local out="$1" flag="$2" rc=0
+  shift 2
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" \
+    AGENTY_MAINT_CONF="$SB/home/.config/agenty/maintenance.conf" \
+    AGENTY_MAINT_STATE="$SB/home/.local/state/agenty/maintenance" \
+    AGENTY_WATCH_STATE="$SB/home/.local/state/agenty/watch" \
+    MAINT_BOARD_API="$BASE_URL" \
+    MAINT_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    MAINT_BOARD_MAP="$SB/boardmap.json" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    MAINT_NOTIFY_BIN="$SUITE/bin-notify-stub" \
+    "$@" "$BASH_RUN" "$MAINT_SH" "$flag" > "$out" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    bad "maintenance watcher $flag exited $rc (output: $out)"
+    tail -n 5 "$out" | sed 's/^/    | /'
+  fi
   return 0
 }
 
@@ -966,6 +1162,288 @@ s20_legacy_done_marker() {
   assert_spawn_prompt pull "replacement carried the PULL prompt"
 }
 
+# =================================================== maintenance watcher (LOCA-4)
+# The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
+# its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
+# stub npm (PATH-shadowed), stub gradlew per project, stub notifier, per-
+# scenario config via AGENTY_MAINT_CONF, zeroed tunables (retry window 0 = the
+# busy path never sleeps). What the M family proves:
+#   M01 idle gate closed → cycle skipped, nothing scanned, nothing written
+#   M02 npm findings → one task per finding in the ensured Maintenance sprint,
+#       fingerprint marker embedded, critical security finding → spark-mail,
+#       inert (bash-only) target logged, product work present → no activation
+#   M03 dedupe → repeat finding comments on the existing open task instead of
+#       creating a duplicate; an existing sprint is found, not re-created
+#   M04 semver-major jump → breaking flag: importance 70 + planning-step rule
+#   M05 activation gate → product lanes empty: watcher-created backlog task is
+#       PATCHed to Todo; a human task in Backlog is NEVER touched
+#   M06 gradle → versions-plugin report parsed per coordinate, major jump
+#       breaking, scan runs via the project's own gradlew (cwd = project)
+#   M07 --dry-run → scans still run and are counted, ZERO board writes, no
+#       mail, report mirror marked DRY RUN
+#   M08 --status → read-only rendering: no scans, no writes, no report touch
+
+m01_idle_gate_skip() {
+  echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
+  new_sandbox m01
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 0
+  write_metrics 5 0
+  board_fixtures work
+  write_boardmap "$proj"
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "box NOT idle" "M01: closed idle gate reported"
+  assert_out "$SB/out1.txt" "cycle skipped" "M01: skip logged"
+  [[ ! -e "$SUITE/live/created-tasks.jsonl" ]] \
+    && ok "M01: no task created on a busy box" \
+    || bad "M01: unexpected task creation while the box is busy"
+  [[ ! -e "$SUITE/live/npm-calls.log" ]] \
+    && ok "M01: no scan ran while the gate was closed" \
+    || bad "M01: ecosystem scan ran despite the closed idle gate"
+  grep -qi 'skipped' "$SB/home/.local/state/agenty/maintenance/last-report.md" 2>/dev/null \
+    && ok "M01: report mirror records the skipped cycle" \
+    || bad "M01: report mirror missing the skip"
+}
+
+m02_npm_findings_create_tasks() {
+  echo "== M02 npm findings → tasks in the Maintenance sprint + critical mail =="
+  new_sandbox m02
+  local proj inert; proj=$(new_project proj1); inert=$(new_project agentyrepo)
+  write_maint_conf "$proj|npm|." "$inert|none|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj" "$inert"
+  # left-pad at a MINOR bump (a major jump would be a breaking finding → 70,
+  # which is M04's job); lodash critical → security finding, still 40.
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' \
+    '{"auditReportVersion":2,"vulnerabilities":{"lodash":{"severity":"critical","range":"<4.17.21","fixAvailable":{"name":"lodash","version":"4.17.21"}}},"metadata":{"vulnerabilities":{"critical":1}}}'
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "box idle" "M02: idle box scans"
+  assert_out "$SB/out1.txt" "inert ecosystem" "M02: bash-only target logged inert"
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 2 ]] && ok "M02: two tasks created (currency + security)" \
+    || bad "M02: expected 2 created tasks, got $n"
+  [[ "$(jq -rs 'map(.importance)|unique|join(",")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == 40 ]] \
+    && ok "M02: importance 40 on non-breaking findings" \
+    || bad "M02: importance not 40 on non-breaking findings"
+  [[ "$(jq -rs 'map(.sprint_id)|unique|join(",")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == sp-maint ]] \
+    && ok "M02: every task lands in the Maintenance sprint" \
+    || bad "M02: task(s) outside the Maintenance sprint"
+  jq -r '.description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'MAINT-FP' \
+    && ok "M02: fingerprint marker embedded for dedupe" \
+    || bad "M02: no MAINT-FP marker in the created descriptions"
+  grep -q 'Maintenance' "$SUITE/live/created-sprints.jsonl" 2>/dev/null \
+    && ok "M02: Maintenance sprint ensured via the API" \
+    || bad "M02: Maintenance sprint not created"
+  grep -qi 'critical' "$SUITE/live/notify.log" 2>/dev/null \
+    && ok "M02: critical security finding → spark-mail" \
+    || bad "M02: no spark-mail for the critical finding"
+  [[ ! -e "$SUITE/live/patched.jsonl" ]] \
+    && ok "M02: product work present → nothing activated" \
+    || bad "M02: activated while product lanes still hold work"
+  [[ -s "$SB/home/.local/state/agenty/maintenance/last-report.md" ]] \
+    && ok "M02: report mirror written" \
+    || bad "M02: report mirror missing"
+}
+
+m03_dedupe_comments_existing() {
+  echo "== M03 repeat finding → comment on the open task, never a duplicate =="
+  new_sandbox m03
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  # The Maintenance sprint already exists, and an OPEN backlog task already
+  # carries the left-pad fingerprint; one product-sprint task keeps the
+  # product lanes non-empty (so activation stays out of this scenario).
+  # NOTE: board-tasks.json is a PLAIN ARRAY (the shape board_fixtures writes;
+  # the stub wraps it into the API response on GET) — an API-shaped file
+  # crashes the stub's POST handler.
+  cat > "$SUITE/live/board-sprints.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"sp-maint","name":"Maintenance","status":"planned","created_at":"2026-12-07T00:00:00Z"},
+ {"id":"sp-old","status":"active","created_at":"2026-12-01T00:00:00Z"}]}}
+EOF
+  jq -n '[
+    {id:"t-existing",name:"deps(npm): left-pad 1.0.0 → 1.1.0",task_type_id:"ty-task",
+     sprint_id:"sp-maint",status_id:"st-backlog",importance:40,
+     description:[{type:"paragraph",content:[{type:"text",text:"MAINT-FP: maint:proj1:npm:left-pad"}],children:[]}]},
+    {id:"t1",name:"Real work item",task_type_id:"ty-task",
+     sprint_id:"sp-old",status_id:"st-todo",description:"neutral"}]' \
+    > "$SUITE/live/board-tasks.json"
+  write_boardmap "$proj"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' \
+    '{"auditReportVersion":2,"vulnerabilities":{"lodash":{"severity":"critical","range":"<4.17.21","fixAvailable":{"name":"lodash","version":"4.17.21"}}},"metadata":{"vulnerabilities":{"critical":1}}}'
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M03: only the NEW finding (lodash) became a task" \
+    || bad "M03: expected 1 created task, got $n"
+  jq -r '.title' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'lodash' \
+    && ok "M03: the created task is lodash" || bad "M03: created task is not lodash"
+  jq -r '.title' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'left-pad' \
+    && bad "M03: duplicate left-pad task created" \
+    || ok "M03: no duplicate left-pad task"
+  jq -r '.task_id' "$SUITE/live/created-comments.jsonl" 2>/dev/null | grep -q '^t-existing$' \
+    && ok "M03: repeat finding commented on the existing open task" \
+    || bad "M03: no comment on the existing task"
+  jq -r '.body|tostring' "$SUITE/live/created-comments.jsonl" 2>/dev/null | grep -q 're-scan' \
+    && ok "M03: the comment marks the re-scan" || bad "M03: comment lacks the re-scan note"
+  [[ ! -e "$SUITE/live/created-sprints.jsonl" ]] \
+    && ok "M03: existing Maintenance sprint found, not re-created" \
+    || bad "M03: sprint re-created despite existing"
+}
+
+m04_breaking_major_jump() {
+  echo "== M04 semver-major jump → breaking flag, importance 70, planning rule =="
+  new_sandbox m04
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_npm '{"express":{"current":"4.18.2","latest":"5.1.0"}}' ''
+  run_maint "$SB/out1.txt" --once
+  [[ "$(jq -r '.importance' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == 70 ]] \
+    && ok "M04: breaking finding gets importance 70" \
+    || bad "M04: breaking finding not elevated to importance 70"
+  jq -r '.description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'BREAKING' \
+    && ok "M04: BREAKING flag in the task body" || bad "M04: no BREAKING flag"
+  jq -r '.description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -qi 'migration plan' \
+    && ok "M04: planning-step rule embedded in the task" \
+    || bad "M04: planning-step rule missing"
+  # The missing audit fixture must NOT mask the currency finding.
+  [[ -s "$SUITE/live/created-tasks.jsonl" ]] \
+    && ok "M04: currency finding survived the unavailable audit" \
+    || bad "M04: currency finding lost"
+}
+
+m05_activation_gate() {
+  echo "== M05 product lanes empty → watcher task activated, human task untouched =="
+  new_sandbox m05
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures empty
+  # A human Backlog item (product sprint, no fingerprint): Backlog is not a
+  # workable lane, so product lanes count as empty — but the watcher must
+  # never touch this task. Plain-array shape (see the M03 note).
+  jq -n '[
+    {id:"t-human",name:"Human backlog item",task_type_id:"ty-task",
+     sprint_id:"sp-old",status_id:"st-backlog",importance:5,
+     description:[{type:"paragraph",content:[{type:"text",text:"neutral"}],children:[]}]}]' \
+    > "$SUITE/live/board-tasks.json"
+  write_boardmap "$proj"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"2.0.0"}}' ''
+  run_maint "$SB/out1.txt" --once
+  # The exact activation line — NOT the bare word "activated", which the
+  # "pass complete" counter line also contains ("activated: 0").
+  assert_out "$SB/out1.txt" "Todo (product lanes empty)" "M05: activation logged when product lanes are empty"
+  [[ "$(grep -c . "$SUITE/live/patched.jsonl" 2>/dev/null || true)" == 1 ]] \
+    && ok "M05: exactly one PATCH issued" \
+    || bad "M05: expected 1 PATCH, got $(grep -c . "$SUITE/live/patched.jsonl" 2>/dev/null || echo 0)"
+  # The stub numbers created tasks by board length (t-human is on the board),
+  # so compare the created id against the patched one instead of hard-coding.
+  local created_id patched_id
+  created_id=$(jq -r '.id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)
+  patched_id=$(jq -r '.task_id' "$SUITE/live/patched.jsonl" 2>/dev/null | head -1)
+  [[ -n "$created_id" && "$created_id" == "$patched_id" ]] \
+    && ok "M05: the PATCH targets the watcher-created task ($patched_id)" \
+    || bad "M05: PATCH did not target the created task (created=$created_id patched=$patched_id)"
+  jq -r '.body.status_id' "$SUITE/live/patched.jsonl" 2>/dev/null | grep -q 'st-todo' \
+    && ok "M05: activated to Todo" || bad "M05: PATCH did not set Todo"
+  grep -q 't-human' "$SUITE/live/patched.jsonl" 2>/dev/null \
+    && bad "M05: HUMAN task was patched — watcher touched a task it did not create" \
+    || ok "M05: human task untouched"
+  [[ "$(jq -r '.status_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == st-backlog ]] \
+    && ok "M05: created in Backlog first (prepared, not activated)" \
+    || bad "M05: task not created in Backlog"
+}
+
+m06_gradle_parse_and_breaking() {
+  echo "== M06 gradle report parsed per coordinate; major jump breaking =="
+  new_sandbox m06
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_gradle "$proj" '{"outdated":{"count":2,"dependencies":[
+    {"group":"org.example","name":"minor-lib","version":"1.0.0","available":{"release":"1.1.0"}},
+    {"group":"org.example","name":"major-lib","version":"2.0.0","available":{"release":"3.0.0"}}]}}'
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 2 ]] && ok "M06: both gradle coordinates reported" \
+    || bad "M06: expected 2 gradle tasks, got $n"
+  [[ "$(jq -r 'select(.title|test("major-lib"))|.importance' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == 70 ]] \
+    && ok "M06: major jump → importance 70" || bad "M06: major jump not flagged breaking"
+  [[ "$(jq -r 'select(.title|test("minor-lib"))|.importance' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == 40 ]] \
+    && ok "M06: minor bump → importance 40" || bad "M06: minor bump mis-flagged"
+  jq -r '.title' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'org.example:major-lib' \
+    && ok "M06: coordinate (group:name) in the title" || bad "M06: coordinate missing"
+  grep -q "cwd=$proj" "$SUITE/live/gradle-calls.log" 2>/dev/null \
+    && ok "M06: scan ran in the project directory" || bad "M06: gradlew not run in the project dir"
+  grep -q -- '--init-script' "$SUITE/live/gradle-calls.log" 2>/dev/null \
+    && ok "M06: versions plugin injected via --init-script (build files untouched)" \
+    || bad "M06: init-script injection missing"
+  [[ ! -e "$SUITE/live/npm-calls.log" ]] \
+    && ok "M06: npm not touched for a gradle target" || bad "M06: npm ran for a gradle target"
+}
+
+m07_dry_run_no_writes() {
+  echo "== M07 --dry-run → scans run and are counted, zero board writes =="
+  new_sandbox m07
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"2.0.0"}}' \
+    '{"auditReportVersion":2,"vulnerabilities":{"lodash":{"severity":"critical","range":"<4.17.21","fixAvailable":{"name":"lodash","version":"4.17.21"}}},"metadata":{"vulnerabilities":{"critical":1}}}'
+  run_maint "$SB/out1.txt" --dry-run
+  assert_out "$SB/out1.txt" "DRY RUN" "M07: dry-run banner in the output"
+  assert_out "$SB/out1.txt" "2 finding(s)" "M07: findings still counted in dry-run"
+  grep -q 'outdated' "$SUITE/live/npm-calls.log" 2>/dev/null \
+    && grep -q 'audit' "$SUITE/live/npm-calls.log" 2>/dev/null \
+    && ok "M07: both npm reads ran in dry-run" || bad "M07: scan did not run in dry-run"
+  [[ ! -e "$SUITE/live/created-tasks.jsonl" && ! -e "$SUITE/live/created-sprints.jsonl" \
+     && ! -e "$SUITE/live/created-comments.jsonl" && ! -e "$SUITE/live/patched.jsonl" ]] \
+    && ok "M07: zero board writes in dry-run" || bad "M07: dry-run wrote to the board"
+  [[ ! -e "$SUITE/live/notify.log" ]] \
+    && ok "M07: no mail in dry-run" || bad "M07: dry-run sent mail"
+  grep -qi 'DRY RUN' "$SB/home/.local/state/agenty/maintenance/last-report.md" 2>/dev/null \
+    && ok "M07: report mirror marked DRY RUN" || bad "M07: report mirror not marked DRY RUN"
+}
+
+m08_status_readonly() {
+  echo "== M08 --status renders the plan, never scans or writes =="
+  new_sandbox m08
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|." "$SB/projects/gone|npm|."
+  write_global_idle 3
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  run_maint "$SB/out1.txt" --status
+  assert_out "$SB/out1.txt" "maintenance status" "M08: status rendered"
+  assert_out "$SB/out1.txt" "proj1" "M08: configured target listed"
+  assert_out "$SB/out1.txt" "idle" "M08: idle signal shown"
+  assert_out "$SB/out1.txt" "missing" "M08: missing target dir reported"
+  [[ ! -e "$SUITE/live/npm-calls.log" ]] \
+    && ok "M08: no scan ran under --status" || bad "M08: scan ran under --status"
+  [[ ! -e "$SUITE/live/created-tasks.jsonl" && ! -e "$SUITE/live/patched.jsonl" ]] \
+    && ok "M08: no board writes under --status" || bad "M08: board writes under --status"
+  [[ ! -e "$SB/home/.local/state/agenty/maintenance/last-report.md" ]] \
+    && ok "M08: report mirror untouched under --status" \
+    || bad "M08: --status wrote the report mirror"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -985,7 +1463,15 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s17_status_readonly
   s18_typed_prompt_wrap_verifies
   s19_busy_repl_no_retype
-  s20_legacy_done_marker)
+  s20_legacy_done_marker
+  m01_idle_gate_skip
+  m02_npm_findings_create_tasks
+  m03_dedupe_comments_existing
+  m04_breaking_major_jump
+  m05_activation_gate
+  m06_gradle_parse_and_breaking
+  m07_dry_run_no_writes
+  m08_status_readonly)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

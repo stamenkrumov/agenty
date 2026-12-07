@@ -1,0 +1,21 @@
+[Unit]
+Description=agenty dependency-maintenance watcher (weekly scan → Paca maintenance tasks)
+# Report-and-schedule only: never edits code, never commits, never upgrades,
+# never spawns sessions (design: watchers/maintenance/README.md, hard limits).
+
+[Service]
+Type=oneshot
+# %h = this user's home (systemd user-unit specifier) — keeps the unit portable.
+ExecStart=%h/.local/share/agenty/maintenance.sh --once
+Nice=19
+CPUWeight=10
+# The idle-retry loop can hold the pass for hours inside the bounded window;
+# a weekly scan must never be killed by a start timeout.
+TimeoutStartSec=infinity
+# Gradle/npm scans are JVM- and node-heavy; cap memory so a long pass cannot
+# starve agent sessions or the GPU box (the design's Nice=19 companion bound).
+MemoryHigh=8G
+MemoryMax=12G
+# No [Install] section on purpose: the service is started only by the timer
+# (agenty-maintenance.timer) or by hand — enabling it standalone would fire a
+# scan at every boot.

@@ -293,10 +293,18 @@ write_marker() { # $1=proj $2=started_epoch → echoes the session name
 
 # A RUNNING session: tmux session with the derived framework name whose pane
 # runs the fake `claude` (sleep copy). Waits for the pane pid to exist.
+# The pane shell traps and IGNORES SIGINT before exec'ing the fake claude:
+# the real claude survives the watcher's gentle-stop C-c (it interrupts the
+# turn, the process lives on), and the C-c → grace → kill rotation machine
+# only advances while the session is still RUNNING — a pane process that dies
+# on C-c makes the tmux session vanish a pass early, so the handoff/done
+# scenarios never reach their kill stage (S10/S11/S12 failures, 2026-12-07).
+# An ignored disposition survives exec(2), so the pane process stays named
+# `claude` for session_state's pstree detection.
 make_running_session() { # $1=proj $2=started_epoch → echoes session name
   local proj="$1" started="$2" sess i
   sess=$(write_marker "$proj" "$started")
-  tmux_iso new-session -d -s "$sess" -c "$proj" "$FAKE_CLAUDE 600"
+  tmux_iso new-session -d -s "$sess" -c "$proj" "trap '' INT; exec $FAKE_CLAUDE 600"
   for i in $(seq 1 30); do
     tmux_iso list-panes -t "$sess" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
     sleep 0.2
@@ -429,6 +437,10 @@ assert_state_num_gt() { # proj field threshold label
   local v; v=$(state_get "$1" "$2")
   if [[ "$v" =~ ^[0-9]+$ ]] && (( v > $3 )); then ok "$4"; else bad "$4 — $2='$v' is not a number > $3"; fi
 }
+assert_state_num_ge() { # proj field threshold label
+  local v; v=$(state_get "$1" "$2")
+  if [[ "$v" =~ ^[0-9]+$ ]] && (( v >= $3 )); then ok "$4"; else bad "$4 — $2='$v' is not a number >= $3"; fi
+}
 assert_state_eq() { # proj field value label
   local v; v=$(state_get "$1" "$2")
   if [[ "$v" == "$3" ]]; then ok "$4"; else bad "$4 — $2='$v', expected '$3'"; fi
@@ -463,8 +475,11 @@ s01_spawn_pull_on_work() {
   assert_spawn_prompt pull "spawn carried the PULL prompt"
   grep -qF "cwd=$proj" "$KEEP_LOG" && ok "wrapper ran in the project dir" \
     || bad "wrapper did not run in the project dir"
-  assert_state_num_gt "$proj" spawned_at "$t0" "state records the spawn"
-  assert_state_num_gt "$proj" last_spawn_at "$t0" "state records last_spawn_at"
+  # >= not >: the watcher stamps these with its own pass clock, which lands
+  # in the SAME second as the scenario's t0 whenever the pass is fast —
+  # strict > made S01 flaky at the second boundary (2026-12-07 run 6).
+  assert_state_num_ge "$proj" spawned_at "$t0" "state records the spawn"
+  assert_state_num_ge "$proj" last_spawn_at "$t0" "state records last_spawn_at"
 }
 
 s02_board_empty_skips() {
@@ -477,7 +492,9 @@ s02_board_empty_skips() {
   board_fixtures empty
   write_boardmap "$proj"
   run_watch "$SB/out.txt"
-  assert_out "$SB/out.txt" "board empty (REST empty:" "decision: board empty, PULL skipped"
+  # The watcher renders the REST verdict with the "empty:" prefix stripped
+  # (watch.sh: "board empty (REST ${bv#empty:})") — pin that exact shape.
+  assert_out "$SB/out.txt" "board empty (REST sprints=sp-new,sp-old)" "decision: board empty, PULL skipped"
   assert_spawn_count 0 "no session spawned for an empty board"
   assert_state_num_gt "$proj" backoff_until "$((t0 + 800))" "recheck backoff armed (~900 s)"
 }
@@ -492,7 +509,7 @@ s03_blocked_lane_not_pulled() {
   board_fixtures blocked
   write_boardmap "$proj"
   run_watch "$SB/out.txt"
-  assert_out "$SB/out.txt" "board empty (REST empty:" "Blocked lane excluded from workable lanes"
+  assert_out "$SB/out.txt" "board empty (REST sprints=sp-new,sp-old)" "Blocked lane excluded from workable lanes"
   assert_spawn_count 0 "no spawn while the only task sits in Blocked"
 }
 
@@ -506,7 +523,7 @@ s04_epic_only_lane_is_empty() {
   board_fixtures epic
   write_boardmap "$proj"
   run_watch "$SB/out.txt"
-  assert_out "$SB/out.txt" "board empty (REST empty:" "Epic-only lane does not count as work"
+  assert_out "$SB/out.txt" "board empty (REST sprints=sp-new,sp-old)" "Epic-only lane does not count as work"
   assert_spawn_count 0 "no spawn for an Epic-only board"
 }
 
@@ -520,7 +537,7 @@ s05_no_active_sprint() {
   board_fixtures nosprint
   write_boardmap "$proj"
   run_watch "$SB/out.txt"
-  assert_out "$SB/out.txt" "empty:no-active-sprint" "no active sprint reads as empty"
+  assert_out "$SB/out.txt" "board empty (REST no-active-sprint)" "no active sprint reads as empty"
   assert_spawn_count 0 "no spawn without an active sprint"
 }
 
@@ -604,6 +621,10 @@ s10_handoff_rotation() {
   state_init "$proj"
   state_set "$proj" spawned_marker_started "$(date -d "@$((now - 3600))" +%s)"
   state_set "$proj" prev_handoff_hash "$hsha"
+  # The kill-stage CONTINUE spawn is gated on a free KV slot, and the gate
+  # needs the engine reachable (FREE_SLOT requires VLLM_UP=1) — without this
+  # the pass-2 rotation kills but never spawns ("no free slot").
+  write_metrics 0 0
   run_watch "$SB/out1.txt"
   assert_out "$SB/out1.txt" "C-c sent" "pass 1: gentle stop staged (C-c)"
   assert_sess_alive "$sess" "session survives the gentle stage"

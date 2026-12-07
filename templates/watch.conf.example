@@ -13,7 +13,7 @@ WATCH_ROTATE_GRACE=180               # C-c sent -> hard kill if still alive (sec
 WATCH_SPAWN_COOLDOWN=300             # min seconds between spawns of one project
 WATCH_SPAWN_BACKOFF_MAX=1800         # cap of the x2 backoff after no-op check sessions
 WATCH_IDLE_SAMPLES=10                # (legacy) no longer used to gate spawns — the gate is now slot-based: a project spawns when the engine has a FREE KV slot (busy < SESS_CAP). Kept for reference/back-compat.
-WATCH_SCAN_DIRS="$HOME/work/value-screener $HOME/work/vodoravno $HOME/work/zasmeni $HOME/work/local-claude"   # dirs scanned (depth <= 3) for project markers — 2026-10-16: restricted to the 3 allowed projects (was $HOME/work, which pulled in /home/i/work itself and game-generator); 2026-12-06: agenty added on operator decision (LOCA-6/LOCA-9) — safe because deployment is copy-mode: the daemon runs deployed copies, never the repo tree
+WATCH_SCAN_DIRS="$HOME/work/value-screener $HOME/work/vodoravno $HOME/work/zasmeni $HOME/work/agenty"   # dirs scanned (depth <= 3) for project markers — 2026-10-16: restricted to the 3 allowed projects (was $HOME/work, which pulled in /home/i/work itself and game-generator); 2026-12-06: agenty added on operator decision (LOCA-6/LOCA-9) — safe because deployment is copy-mode: the daemon runs deployed copies, never the repo tree; 2026-12-07: scan dir updated after the checkout move (LOCA-5)
 WATCH_HANDOFF_NAME="HANDOFF.md"
 WATCH_NEW_SESSION_MODE=""          # "" = interactive REPL (default; attachable via agenty --list), "-p" = headless
 WATCH_ALLOW_ATTACHED_ROTATION=0      # 1 = rotate even if a human is attached

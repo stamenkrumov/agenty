@@ -35,18 +35,18 @@ Concretely, the system must guarantee:
 
 ## What it watches
 
-Every repo listed in `~/.config/local-claude/paca-projects.json` (today:
-`zasmeni`, `vodoravno`, `value-screener`, `local-claude`). Each project's
+Every repo listed in `~/.config/agenty/paca-projects.json` (today:
+`zasmeni`, `vodoravno`, `value-screener`, `agenty`). Each project's
 **own board** carries its own maintenance tasks — a project's dependency
 updates are implemented by that project's worker sessions, under that
 project's conventions and gate suite. Per-project ecosystems are detected
 at enablement and listed in `watchers/maintenance/maintenance.conf`
 (repo → gradle / npm / pip), so adding a project or ecosystem is a one-line
-edit. `local-claude` is pure bash → an inert entry (nothing to check).
+edit. `agenty` is pure bash → an inert entry (nothing to check).
 
 ## When it runs
 
-A dedicated systemd **user timer** (`local-claude-maintenance.timer`),
+A dedicated systemd **user timer** (`agenty-maintenance.timer`),
 **weekly** — proposal: Sunday 04:00 — with `Nice=19` / low CPU weight so a
 long pass never competes with agent sessions or the GPU. A timer keeps the
 lifecycles decoupled; hooking the rotation daemon's idle branch instead
@@ -56,7 +56,7 @@ design's own objection — still valid).
 **Idle gate at run time.** The operator's "no other product work" condition
 is checked, not assumed from the clock: before scanning, the watcher reads
 the rotation watcher's per-project state
-(`~/.local/state/local-claude/watch/*.json` — live sessions, spawn-pending)
+(`~/.local/state/agenty/watch/*.json` — live sessions, spawn-pending)
 and uses the same sustained-idle engine signal Monitor B relies on (K
 consecutive zero samples of vLLM `/metrics`) as a backstop. If the box is
 busy at fire time, the pass retries every 30 minutes inside a bounded
@@ -118,7 +118,7 @@ instead of creating a duplicate.
 **Severity → notice:** critical security patches → spark-mail (fixed
 single recipient, per the global rule); everything else → task only. Plus
 a local audit mirror at
-`~/.local/state/local-claude/maintenance/last-report.md` (human-readable;
+`~/.local/state/agenty/maintenance/last-report.md` (human-readable;
 not the source of truth).
 
 ## Implementation of updates — normal worker flow, never watcher auto-repair

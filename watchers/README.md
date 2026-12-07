@@ -7,7 +7,7 @@ entry script into the live layout; systemd user units or timers live in
 
 | Watcher | Entry | Status |
 |---|---|---|
-| `task-rotation/` | `watch.sh` → installed as `~/.local/share/local-claude/watch.sh`, run by `local-claude watch` and the `local-claude-watch.service` unit | **live** |
+| `task-rotation/` | `watch.sh` → installed as `~/.local/share/agenty/watch.sh`, run by `agenty watch` and the `agenty-watch.service` unit | **live** |
 | `maintenance/` | — (design sketch only) | **planned** — idle-time security scan + LTS update checks |
 
 ## Conventions every watcher inherits
@@ -23,8 +23,8 @@ README:
 - **Never rotate a session a human is attached to** (unless an explicit opt-in
   knob is set). Human presence wins.
 - **State is per-project files**, not a database:
-  `~/.local/state/local-claude/<watcher>/…` plus a `flock` lock; the log is
-  `~/.local/state/local-claude/<watcher>.log`.
+  `~/.local/state/agenty/<watcher>/…` plus a `flock` lock; the log is
+  `~/.local/state/agenty/<watcher>.log`.
 - **Every decision path has a dry-run and a status view** (`--dry-run`,
   `--status`) — read-only, no state writes, no log spam.
 - **Graceful first**: `C-c` to the pane, grace period, then hard kill.

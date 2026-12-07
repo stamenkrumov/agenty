@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# local-claude — run Claude Code against a local vLLM model, from any folder.
+# agenty — run Claude Code against a local vLLM model, from any folder.
 #
 # * Picks a model from vLLM (default http://localhost:8000/v1/models, first
 #   entry) and exports ANTHROPIC_MODEL + ANTHROPIC_DEFAULT_{SONNET,OPUS,HAIKU}_MODEL.
 # * Passes ALL remaining arguments through unchanged to the underlying
 #   `claude`, so you keep the native Claude Code CLI experience.
-# * Keeps one tmux session per project: a marker file (.local-claude-session)
+# * Keeps one tmux session per project: a marker file (.agenty-session)
 #   in the project root records the session name. If that session is alive the
 #   command re-attaches ("reloads") it; otherwise a new session is started.
 #
@@ -19,12 +19,12 @@
 #   --in-session         internal: exec claude directly, no tmux management
 #
 # Env overrides:
-#   LOCAL_CLAUDE_MODEL                 model id to use (validated against vLLM)
-#   LOCAL_CLAUDE_VLLM_URL              vLLM base URL (default http://localhost:8000)
-#   LOCAL_CLAUDE_SKIP_PERMISSIONS      1=pass --dangerously-skip-permissions (default 1)
-#   LOCAL_CLAUDE_BARE                  1=pass --bare (default 0 - see "LEAN MODE" below)
-#   LOCAL_CLAUDE_EXCLUDE_DYNAMIC_PROMPT 1=pass --exclude-dynamic-system-prompt-sections (default 1)
-#   LOCAL_CLAUDE_MARKER                marker filename (default .local-claude-session)
+#   AGENTY_MODEL                 model id to use (validated against vLLM)
+#   AGENTY_VLLM_URL              vLLM base URL (default http://localhost:8000)
+#   AGENTY_SKIP_PERMISSIONS      1=pass --dangerously-skip-permissions (default 1)
+#   AGENTY_BARE                  1=pass --bare (default 0 - see "LEAN MODE" below)
+#   AGENTY_EXCLUDE_DYNAMIC_PROMPT 1=pass --exclude-dynamic-system-prompt-sections (default 1)
+#   AGENTY_MARKER                marker filename (default .agenty-session)
 #
 #   LEAN MODE (the default since 2026-10-25) - replaces the old all-or-nothing
 #   --bare. Measured standing-prompt size per turn against the local vLLM model
@@ -41,20 +41,20 @@
 #   WebSearch, which is an Anthropic SERVER tool and cannot work via vLLM.
 #
 #   Escape hatches:
-#     LOCAL_CLAUDE_NORMAL=1   all Claude Code tools (no --tools filter)
-#     LOCAL_CLAUDE_BARE=1     old minimal mode; note --tools is IGNORED by
+#     AGENTY_NORMAL=1   all Claude Code tools (no --tools filter)
+#     AGENTY_BARE=1     old minimal mode; note --tools is IGNORED by
 #                             Claude Code under --bare (CLAUDE_CODE_SIMPLE=1
 #                             hard-clamps you to Bash/Edit/Read)
 #
 #   Tool / MCP tuning:
-#   LOCAL_CLAUDE_TOOLS       comma-separated builtin allowlist (see default below);
+#   AGENTY_TOOLS       comma-separated builtin allowlist (see default below);
 #                            "" = pass no --tools at all, i.e. every builtin tool
-#   LOCAL_CLAUDE_MCP         off = do not pass --strict-mcp-config at all (use
+#   AGENTY_MCP         off = do not pass --strict-mcp-config at all (use
 #                            every MCP server Claude Code finds)
-#   LOCAL_CLAUDE_MCP_CONFIG  path to an mcp-config JSON; overrides both the
-#                            per-project .local-claude-mcp.json and the global
-#                            ~/.config/local-claude/mcp-keep.json
-#   LOCAL_CLAUDE_NO_SKILLS   1 = also pass --disable-slash-commands (~3.1k tokens)
+#   AGENTY_MCP_CONFIG  path to an mcp-config JSON; overrides both the
+#                            per-project .agenty-mcp.json and the global
+#                            ~/.config/agenty/mcp-keep.json
+#   AGENTY_NO_SKILLS   1 = also pass --disable-slash-commands (~3.1k tokens)
 #
 #   The wrapper also exports CLAUDE_CODE_AUTO_COMPACT_WINDOW (Claude Code's
 #   auto-compact threshold, ~230k) and CLAUDE_CODE_MAX_CONTEXT_TOKENS, both
@@ -66,31 +66,31 @@
 #   is respected.
 #
 # Examples:
-#   local-claude                          attach or (re)start this project's session
-#   local-claude -p "hello"               new session running: claude -p "hello"
-#   local-claude --model some/model       native claude --model passthrough
-#   LOCAL_CLAUDE_MODEL=some/model local-claude
-#   local-claude --list-models
-#   local-claude --list                   list open tmux sessions, pick one to resume
+#   agenty                          attach or (re)start this project's session
+#   agenty -p "hello"               new session running: claude -p "hello"
+#   agenty --model some/model       native claude --model passthrough
+#   AGENTY_MODEL=some/model agenty
+#   agenty --list-models
+#   agenty --list                   list open tmux sessions, pick one to resume
 #
 # Framework subcommand (not forwarded to claude):
-#   local-claude watch …          per-project session watcher: rotates a session
+#   agenty watch …          per-project session watcher: rotates a session
 #                                 that left HANDOFF.md and spawns a new one when a
 #                                 project has no live session and the model is idle.
-#                                 See ~/.local/share/local-claude/DESIGN.md
+#                                 See ~/.local/share/agenty/DESIGN.md
 if [[ "${1:-}" == "watch" || "${1:-}" == "--watch" ]]; then
   shift
-  exec "${LOCAL_CLAUDE_HOME:-$HOME/.local/share/local-claude}/watch.sh" watch "$@"
+  exec "${AGENTY_HOME:-$HOME/.local/share/agenty}/watch.sh" watch "$@"
 fi
 
 set -euo pipefail
 
-VLLM_URL="${LOCAL_CLAUDE_VLLM_URL:-http://localhost:8000}"
-SKIP_PERMISSIONS="${LOCAL_CLAUDE_SKIP_PERMISSIONS:-1}"
-BARE="${LOCAL_CLAUDE_BARE:-0}"
-NORMAL="${LOCAL_CLAUDE_NORMAL:-0}"
-EXCLUDE_DYNAMIC_PROMPT="${LOCAL_CLAUDE_EXCLUDE_DYNAMIC_PROMPT:-1}"
-NO_SKILLS="${LOCAL_CLAUDE_NO_SKILLS:-0}"
+VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
+SKIP_PERMISSIONS="${AGENTY_SKIP_PERMISSIONS:-1}"
+BARE="${AGENTY_BARE:-0}"
+NORMAL="${AGENTY_NORMAL:-0}"
+EXCLUDE_DYNAMIC_PROMPT="${AGENTY_EXCLUDE_DYNAMIC_PROMPT:-1}"
+NO_SKILLS="${AGENTY_NO_SKILLS:-0}"
 
 # Lean mode hands back the Task tool (subagents), and subagents issue CONCURRENT
 # requests at your single GPU - which is already sized for ~2 concurrent long
@@ -99,13 +99,13 @@ NO_SKILLS="${LOCAL_CLAUDE_NO_SKILLS:-0}"
 # the fan-out. Raise it only if you have KV headroom: check
 #   curl -s localhost:8000/metrics | grep -o 'kv_cache_max_concurrency="[^"]*"'
 # and num_preemptions_total before/after.
-MAX_SUBAGENTS="${LOCAL_CLAUDE_MAX_SUBAGENTS:-2}"
-MARKER_NAME="${LOCAL_CLAUDE_MARKER:-.local-claude-session}"
+MAX_SUBAGENTS="${AGENTY_MAX_SUBAGENTS:-2}"
+MARKER_NAME="${AGENTY_MARKER:-.agenty-session}"
 
 # Builtin tool allowlist for LEAN MODE. Only names Claude Code 2.1.247 actually
 # accepts are listed (verified against the init payload's `tools` array); an
 # unknown name is silently dropped, so re-verify after a Claude Code upgrade:
-#   local-claude --new ... ; then in the session: /status
+#   agenty --new ... ; then in the session: /status
 # Deliberately EXCLUDED, with reasons:
 #   WebSearch  - Anthropic server-side tool; vLLM has no server tools, so it can
 #                only ever fail, while tempting the model to call it.
@@ -123,20 +123,20 @@ MARKER_NAME="${LOCAL_CLAUDE_MARKER:-.local-claude-session}"
 # "diagnostics" operation; LSP is navigation, not a linter. Requires the
 # typescript-lsp plugin to be enabled, since LSP is not a built-in tool.
 DEFAULT_TOOLS="Bash,Edit,Read,Write,Glob,Grep,Task,TaskCreate,TaskUpdate,TaskList,NotebookEdit,WebFetch,LSP,Skill"
-# NOTE: `${VAR-default}` without the colon, so an EXPLICIT `LOCAL_CLAUDE_TOOLS=""`
+# NOTE: `${VAR-default}` without the colon, so an EXPLICIT `AGENTY_TOOLS=""`
 # is preserved (and means "pass no --tools at all", i.e. every builtin) instead of
 # silently falling back to the allowlist the way `${VAR:-default}` would.
-TOOLS="${LOCAL_CLAUDE_TOOLS-$DEFAULT_TOOLS}"
+TOOLS="${AGENTY_TOOLS-$DEFAULT_TOOLS}"
 
 # MCP allowlist. --strict-mcp-config is what removes the plugin-supplied figma
 # and chrome-devtools servers (~37k tokens/turn between them) that you do not
-# use. Resolution order: explicit env > <project>/.local-claude-mcp.json >
+# use. Resolution order: explicit env > <project>/.agenty-mcp.json >
 # global keep-file. mcp-doctor (and watch.sh rotation) depend on paca and
 # playwright being present, so the keep-file must always contain them.
-MCP_MODE="${LOCAL_CLAUDE_MCP:-on}"
+MCP_MODE="${AGENTY_MCP:-on}"
 
-die()  { printf 'local-claude: error: %s\n' "$*" >&2; exit 1; }
-warn() { printf 'local-claude: %s\n' "$*" >&2; }
+die()  { printf 'agenty: error: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'agenty: %s\n' "$*" >&2; }
 
 # Print a string bold (ANSI [1m]) when stdout is a TTY, otherwise plain.
 bold() {
@@ -201,7 +201,7 @@ if [[ $LIST_MODELS -eq 1 ]]; then
   jq -r --argjson t "$term" '.data | to_entries[]
          | "  [\(.key)]  \(if $t == 1 then "\u001b[1m" else "" end)\(.value.id)\(if $t == 1 then "\u001b[0m" else "" end)\(if .key == 0 then "   (default)" else "" end)"' <<<"$json"
   echo
-  echo "Pick one:  LOCAL_CLAUDE_MODEL=<id> local-claude     (or:  local-claude --model <id>)"
+  echo "Pick one:  AGENTY_MODEL=<id> agenty     (or:  agenty --model <id>)"
   exit 0
 fi
 
@@ -215,7 +215,7 @@ list_tmux_sessions() {
     return 0
   fi
 
-  # highlight the session that plain `local-claude` would pick in this project
+  # highlight the session that plain `agenty` would pick in this project
   local root base derived cur
   root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [[ -n "$root" ]] || root="$PWD"
@@ -225,7 +225,7 @@ list_tmux_sessions() {
   cur="$(tmux display-message -p '#{session_name}' 2>/dev/null || true)"
 
   # models are shown bold, like the REPL's /model output; (default) marks the
-  # default large-context model — the one plain local-claude selects
+  # default large-context model — the one plain agenty selects
   local default_model
   default_model="$(default_model_id "$(fetch_models_json)")"
 
@@ -236,12 +236,12 @@ list_tmux_sessions() {
     [[ "$name" == "$derived" ]] && mark=" [this project]"
     [[ -n "$cur" && "$name" == "$cur" ]] && mark+=" [current]"
     model=""
-    if [[ -n "$path" && -r "$path/.local-claude-session" ]]; then
+    if [[ -n "$path" && -r "$path/.agenty-session" ]]; then
       # only show the model when the marker actually belongs to this session
       local m_sess
-      m_sess="$(sed -n 's/^session=//p' "$path/.local-claude-session" | head -n 1)"
+      m_sess="$(sed -n 's/^session=//p' "$path/.agenty-session" | head -n 1)"
       if [[ "$m_sess" == "$name" ]]; then
-        model="$(sed -n 's/^model=//p' "$path/.local-claude-session" | head -n 1)"
+        model="$(sed -n 's/^model=//p' "$path/.agenty-session" | head -n 1)"
       fi
     fi
     model_disp="$model"
@@ -284,7 +284,7 @@ if [[ $LIST_SESSIONS -eq 1 ]]; then
   exit 0
 fi
 
-MODEL="${LOCAL_CLAUDE_MODEL:-}"
+MODEL="${AGENTY_MODEL:-}"
 json="$(fetch_models_json)"
 
 if [[ -n "$MODEL" ]]; then
@@ -292,13 +292,13 @@ if [[ -n "$MODEL" ]]; then
     if ! jq -e --arg m "$MODEL" '.data[].id == $m' <<<"$json" >/dev/null; then
       warn "'$MODEL' is not served by vLLM. Available models:"
       jq -r '.data[].id | "  - " + .' <<<"$json" >&2
-      die "set LOCAL_CLAUDE_MODEL to one of the above (or drop it to use the default)"
+      die "set AGENTY_MODEL to one of the above (or drop it to use the default)"
     fi
   else
-    warn "vLLM at ${VLLM_URL} unreachable - using LOCAL_CLAUDE_MODEL='$MODEL' without validation"
+    warn "vLLM at ${VLLM_URL} unreachable - using AGENTY_MODEL='$MODEL' without validation"
   fi
 else
-  [[ -n "$json" ]] || die "cannot reach vLLM at ${VLLM_URL} - is it running? (LOCAL_CLAUDE_MODEL=<id> bypasses auto-detection)"
+  [[ -n "$json" ]] || die "cannot reach vLLM at ${VLLM_URL} - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)"
   MODEL="$(default_model_id "$json")"
   [[ -n "$MODEL" ]] || die "vLLM at ${VLLM_URL} reports no models"
 fi
@@ -389,12 +389,12 @@ _pr="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
 MCP_CONFIG=""
 if [[ $BARE -eq 0 && $NORMAL -eq 0 && "$MCP_MODE" != "off" ]]; then
-  if   [[ -n "${LOCAL_CLAUDE_MCP_CONFIG:-}" ]]; then MCP_CONFIG="$LOCAL_CLAUDE_MCP_CONFIG"
-  elif [[ -f "$_pr/.local-claude-mcp.json" ]];  then MCP_CONFIG="$_pr/.local-claude-mcp.json"
-  elif [[ -f "${LOCAL_CLAUDE_CONFIG_HOME:-$HOME/.config/local-claude}/mcp-keep.json" ]]; then
-    MCP_CONFIG="${LOCAL_CLAUDE_CONFIG_HOME:-$HOME/.config/local-claude}/mcp-keep.json"
+  if   [[ -n "${AGENTY_MCP_CONFIG:-}" ]]; then MCP_CONFIG="$AGENTY_MCP_CONFIG"
+  elif [[ -f "$_pr/.agenty-mcp.json" ]];  then MCP_CONFIG="$_pr/.agenty-mcp.json"
+  elif [[ -f "${AGENTY_CONFIG_HOME:-$HOME/.config/agenty}/mcp-keep.json" ]]; then
+    MCP_CONFIG="${AGENTY_CONFIG_HOME:-$HOME/.config/agenty}/mcp-keep.json"
   fi
-  [[ -r "$MCP_CONFIG" ]] || die "MCP config '$MCP_CONFIG' is not readable (or set LOCAL_CLAUDE_MCP=off)"
+  [[ -r "$MCP_CONFIG" ]] || die "MCP config '$MCP_CONFIG' is not readable (or set AGENTY_MCP=off)"
 fi
 
 # ------------------------------------------------------ lean tool trim (all lean sessions)
@@ -405,8 +405,8 @@ fi
 # 14 days / 1143 worker transcripts showed these tools NEVER used or used once
 # (incidental). Applies to BOTH watcher workers and interactive lean sessions
 # (operator decision 2026-10-30: one trimmed set everywhere). Escapes:
-#   LOCAL_CLAUDE_NO_TRIM=1   -> full original surface (also restores penpot)
-#   LOCAL_CLAUDE_PENPOT=1    -> trimmed set PLUS the penpot server, on demand.
+#   AGENTY_NO_TRIM=1   -> full original surface (also restores penpot)
+#   AGENTY_PENPOT=1    -> trimmed set PLUS the penpot server, on demand.
 #     MCP servers load at process start, so "on demand" = the WATCHER mounts it
 #     when the work calls for it: needs_penpot() in watch.sh scans HANDOFF.md
 #     and the active sprint's task titles+descriptions for design keywords
@@ -419,11 +419,11 @@ fi
 # used builtin (NotebookEdit removed). To restore any tool: delete it from
 # DISALLOW_CSV or remove it from the drop list here.
 DISALLOW_CSV=""
-if [[ $BARE -eq 0 && $NORMAL -eq 0 && "${LOCAL_CLAUDE_NO_TRIM:-0}" != 1 ]]; then
-  if [[ -n "$MCP_CONFIG" && "${LOCAL_CLAUDE_PENPOT:-0}" != 1 ]]; then
+if [[ $BARE -eq 0 && $NORMAL -eq 0 && "${AGENTY_NO_TRIM:-0}" != 1 ]]; then
+  if [[ -n "$MCP_CONFIG" && "${AGENTY_PENPOT:-0}" != 1 ]]; then
     # penpot: 10 tools, zero uses in 14 days -> the server itself is dropped
     # (also skips its python startup per pane) unless mounted on demand.
-    _wc="${LOCAL_CLAUDE_CONFIG_HOME:-$HOME/.config/local-claude}/mcp-keep.lean.json"
+    _wc="${AGENTY_CONFIG_HOME:-$HOME/.config/agenty}/mcp-keep.lean.json"
     if [[ ! -f "$_wc" || "$MCP_CONFIG" -nt "$_wc" ]]; then
       python3 - "$MCP_CONFIG" "$_wc.tmp" <<'PYEOF'
 import json, sys
@@ -460,8 +460,8 @@ else
   if [[ -n "$MCP_CONFIG" ]]; then
     CMD+=(--strict-mcp-config --mcp-config "$MCP_CONFIG")
   fi
-  # An empty TOOLS (explicit LOCAL_CLAUDE_TOOLS="") omits --tools entirely, which
-  # is Claude Code's own "all builtins" behaviour - same as LOCAL_CLAUDE_NORMAL=1.
+  # An empty TOOLS (explicit AGENTY_TOOLS="") omits --tools entirely, which
+  # is Claude Code's own "all builtins" behaviour - same as AGENTY_NORMAL=1.
   if [[ $NORMAL -eq 0 && -n "$TOOLS" ]]; then
     CMD+=(--tools "$TOOLS")
   fi
@@ -502,8 +502,8 @@ session="${SESSION_OVERRIDE:-$derived_name}"
 if [[ -w "$project_root" ]]; then
   marker="$project_root/$MARKER_NAME"
 else
-  mkdir -p "$HOME/.local/state/local-claude"
-  marker="$HOME/.local/state/local-claude/${path_hash}.marker"
+  mkdir -p "$HOME/.local/state/agenty"
+  marker="$HOME/.local/state/agenty/${path_hash}.marker"
 fi
 
 session_alive() { tmux has-session -t "$1" 2>/dev/null; }
@@ -548,11 +548,11 @@ if [[ $FORCE_NEW -eq 1 ]] && session_alive "$session"; then
 fi
 
 # Inner command for the new pane: run claude directly (no tmux management).
-inner="local-claude --in-session"
+inner="agenty --in-session"
 if [[ ${#CLAUDE_ARGS[@]} -gt 0 ]]; then
   inner+=" $(printf '%q ' "${CLAUDE_ARGS[@]}")"
 fi
-inner+="; rc=\$?; printf '\n[local-claude] claude exited with code %s\n' \"\$rc\"; read -rp '[local-claude] press Enter to close the pane...' _"
+inner+="; rc=\$?; printf '\n[agenty] claude exited with code %s\n' \"\$rc\"; read -rp '[agenty] press Enter to close the pane...' _"
 # Scrub mode-switching vars the pane may have inherited from the tmux SERVER
 # (VODO-99 class of bug, discovered 2026-10-25): `CLAUDE_CODE_SIMPLE=1` is what
 # --bare sets, and if it lingers in the server environment it silently reduces
@@ -569,7 +569,7 @@ tmux new-session -d -s "$session" \
   -e "MCP_TIMEOUT=$MCP_TIMEOUT" \
   -e "API_TIMEOUT_MS=$API_TIMEOUT_MS" \
   -e "LC_WORKER=${LC_WORKER:-0}" \
-  -e "LOCAL_CLAUDE_PENPOT=${LOCAL_CLAUDE_PENPOT:-0}" \
+  -e "AGENTY_PENPOT=${AGENTY_PENPOT:-0}" \
   -e "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CLAUDE_CODE_MAX_CONTEXT_TOKENS" \
   -e "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$CLAUDE_CODE_AUTO_COMPACT_WINDOW" \
   -e "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" \

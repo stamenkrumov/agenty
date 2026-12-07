@@ -1,6 +1,6 @@
-# local-claude — Development Guide
+# agenty — Development Guide
 
-The source of truth for the local-claude framework: the wrapper that opens
+The source of truth for the agenty framework: the wrapper that opens
 tmux-hosted Claude Code sessions against the local vLLM model, and the
 watcher daemon that rotates those sessions around the Paca boards. Plain
 bash + tmux + systemd user services; no container, no database.
@@ -14,7 +14,7 @@ machine's mode — do not switch to it without an explicit operator decision.
 Check the wiring before editing anything:
 
 ```bash
-ls -l ~/.local/bin/local-claude ~/.local/share/local-claude/watch.sh
+ls -l ~/.local/bin/agenty ~/.local/share/agenty/watch.sh
 ```
 
 Regular files → copy mode (normal): edit the repo, deploy at the end of each
@@ -22,13 +22,18 @@ task per the Deploy section. Symlinks into this repo → link mode (dev): every
 save is live immediately — `bash -n` everything you touch, keep `main` green,
 and switch the machine back with `./install.sh` when done.
 
-## Nomenclature — everything is **local-claude** (LOCA)
+## Nomenclature — the framework is **agenty**; the board keeps **local-claude** (LOCA-14)
 
-Paca project "local-claude" (id `7090e5c4-5ade-4dfd-8436-965212c249b0`,
-pinned — never call `list_projects` to find it), tasks numbered `LOCA-<n>`,
-commits/branches/versions prefixed accordingly. This applies to the repo, the
-installed wrapper, the watcher daemon and the systemd unit — one name
-everywhere.
+The framework was renamed **local-claude → agenty** on 2026-12-07 (LOCA-14,
+operator directive) so its name is not tied to Claude and can admit pluggable
+agents: the command is `agenty`, the systemd unit `agenty-watch`, the XDG
+locations `~/.local/{bin,share,state}/agenty` and `~/.config/agenty`, env vars
+`AGENTY_*`, session markers `.agenty-*` (LOCA-14). The **Paca project keeps
+its pre-rename name** (id `7090e5c4-5ade-4dfd-8436-965212c249b0`, pinned —
+never call `list_projects` to find it) and tasks stay numbered
+`LOCA-<n>` — board identity predates the rename; commits/branches keep the
+LOCA prefix. The checkout directory is still `~/work/local-claude` (renaming
+it, and the future forge repo name, is a separate operator decision).
 
 ## Workflow
 
@@ -56,7 +61,7 @@ everywhere.
    until it reaches its **Done gate** or a legitimate **Blocked** parking
    (see the board workflow below). Ending the turn is allowed ONLY at a task
    boundary (task Done + `HANDOFF.md` rewritten, or queue exhausted +
-   `.local-claude-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
+   `.agenty-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
    with the exact in-flight state.
 
 ## Paca Board Workflow (tasks → fix → done)
@@ -131,7 +136,7 @@ re-adopts it and rewrites `HANDOFF.md`.)
    implementation complete, gate suite green at the task end, committed,
    merged into `main`, deployed and health-checked, comment posted.
 8. Handoff — rewrite `HANDOFF.md` per the protocol below; if the queue is
-   exhausted, delete `HANDOFF.md`, write `.local-claude-done` and exit with
+   exhausted, delete `HANDOFF.md`, write `.agenty-done` and exit with
    `/exit`.
 
 **Code review findings** on this repo become `Bug`/`Task` items on this same
@@ -155,22 +160,22 @@ Rewrite it **after every completed task** (not on token pressure), with:
 
 **Closing a session with no work left** (watcher rule, apply whenever this
 repo becomes watcher-managed): delete `HANDOFF.md`, write the
-`.local-claude-done` marker, and exit with `/exit` — never park on a bare
+`.agenty-done` marker, and exit with `/exit` — never park on a bare
 "ending turn" message.
 
 ## Commands
 
 ```bash
 tests/smoke.sh                          # THE verification gate (also runs per commit via .githooks/pre-commit)
-bash -n bin/local-claude               # quick syntax pass on one script
+bash -n bin/agenty               # quick syntax pass on one script
 ./install.sh --dry-run                  # preview the deploy plan, change nothing
 ./install.sh                            # deploy (copy mode; backs up replaced files)
 ./install.sh --link                      # dev mode: live system runs from this repo
 ./uninstall.sh --dry-run                 # conservative removal preview (config/state kept)
-local-claude --list-models              # wrapper still talks to the engine
-local-claude watch --status             # watcher decision table (read-only)
-systemctl --user status local-claude-watch
-tail -f ~/.local/state/local-claude/watch.log
+agenty --list-models              # wrapper still talks to the engine
+agenty watch --status             # watcher decision table (read-only)
+systemctl --user status agenty-watch
+tail -f ~/.local/state/agenty/watch.log
 cat VERSION                              # framework version (single source of truth)
 ```
 
@@ -179,7 +184,7 @@ cat VERSION                              # framework version (single source of t
 The pipeline is `tests/smoke.sh` — one suite, three roles: per-commit safety
 net (pre-commit hook), iteration tool, and the authoritative task-end gate.
 The hook runs the fast checks only — it sets
-`LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1` to skip the watcher behavior suite; the
+`AGENTY_SKIP_WATCHER_SUITE=1` to skip the watcher behavior suite; the
 task-end gate runs everything in one command.
 It is **hermetic by construction**: it runs against the repo files and
 throwaway `$HOME` sandboxes only — never the live install, the running
@@ -246,7 +251,7 @@ One branch per task, 1:1 — never work two tasks on one branch, never start a
 task on `main`, never start a task on a previous task's branch.
 
 1. **Gate** — working tree clean (only gitignored session files:
-   `HANDOFF.md`, `.local-claude-*`, `.mcp/`).
+   `HANDOFF.md`, `.agenty-*`, `.mcp/`).
 2. **Branch** — `git checkout -b feature/<loca-n>-<slug> main` (e.g.
    `feature/loca-7-engineering-ruleset`). A task being **resumed** (In
    Progress lane / `HANDOFF.md` Branch line) instead checks out its
@@ -292,15 +297,15 @@ the deploy happens **once per task, at the Done gate**.
    `*.bak-pre-repo-*` before being overwritten. (In link mode the same run
    re-validates the symlinks — idempotent no-op.) Both modes also
    (re-)set `core.hooksPath` and print the deployed version.
-4. **Restart the watcher** — `systemctl --user restart local-claude-watch`.
+4. **Restart the watcher** — `systemctl --user restart agenty-watch`.
    The daemon loads its code at start; a restart is what makes it run the
    new watcher code. Sessions are unaffected (state is in files;
    `KillMode=process`). This is also the ONLY sanctioned mid-flight restart
    reason — a change that must go live immediately.
 5. **Health checks** — all three, in order:
-   - `systemctl --user is-active local-claude-watch` → `active`
-   - `local-claude watch --status` → renders the decision table without error
-   - `tail -n 30 ~/.local/state/local-claude/watch.log` → no new errors
+   - `systemctl --user is-active agenty-watch` → `active`
+   - `agenty watch --status` → renders the decision table without error
+   - `tail -n 30 ~/.local/state/agenty/watch.log` → no new errors
 6. **Version check** — `cat VERSION` matches the top `CHANGELOG.md` entry.
 
 If a health check fails: the task is NOT Done — record the failure in
@@ -311,11 +316,11 @@ reverted properly with a new commit).
 ## Ground rules & safety
 
 - **No secrets in git.** Credentials (Paca API key, Penpot password) live only
-  in `~/.config/local-claude/mcp-keep*.json`; the repo carries
+  in `~/.config/agenty/mcp-keep*.json`; the repo carries
   `config/mcp-keep.template.json` with `<REPLACE_ME>` placeholders. The smoke
   suite enforces this on every commit. Never copy the real file into the repo.
 - **The watcher daemon is a running service** (`systemctl --user
-  local-claude-watch`). Restart it only as part of a Deploy step or when a
+  agenty-watch`). Restart it only as part of a Deploy step or when a
   change must go live immediately; state lives in files, so a restart is
   safe — but do not restart mid-iteration.
 - **This repo IS watcher-managed** (operator decision 2026-12-06, LOCA-6 /

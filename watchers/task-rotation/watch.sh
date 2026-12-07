@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 #
-# local-claude watch — per-project session watcher (part of the local-claude
-# framework). Design: ~/.local/share/local-claude/DESIGN.md
+# agenty watch — per-project session watcher (part of the agenty
+# framework). Design: ~/.local/share/agenty/DESIGN.md
 #
-# One independent state machine per project (state: ~/.local/state/local-claude/watch/):
+# One independent state machine per project (state: ~/.local/state/agenty/watch/):
 #
 #   Monitor A (handoff rotation): a RUNNING session that left a fresh, stable
 #     HANDOFF.md (written during this session's life, not yet consumed) is
 #     stopped — graceful C-c, grace period, then tmux kill-session — and
-#     restarted through `local-claude` with the static continue-prompt.
+#     restarted through `agenty` with the static continue-prompt.
 #
 #   Monitor A2 (done rotation): a RUNNING session that left a fresh, stable
-#     .local-claude-done marker (queue exhausted, declared by the session
+#     .agenty-done marker (queue exhausted, declared by the session
 #     during its life, not yet consumed) is stopped the same way and
 #     restarted with the static PULL prompt (nothing to continue — the board
 #     must be re-checked). Done rotations are rate-limited by
@@ -19,7 +19,7 @@
 #     The marker is deleted when consumed.
 #
 #   Monitor B (idle spawner): a project with no live claude session gets a new
-#     `local-claude` session when a handoff is left behind (CONTINUE prompt) or,
+#     `agenty` session when a handoff is left behind (CONTINUE prompt) or,
 #     with none present, when the vLLM model is sustained-idle (PULL prompt:
 #     check the project's Paca board — CURRENT ACTIVE SPRINT ONLY (newest
 #     sprint whose status is not completed; the product backlog is the
@@ -39,24 +39,24 @@
 #     kills the dead session, and the next pass spawns a fresh session with
 #     the CONTINUE prompt once a free KV slot exists. Related:
 #     adopt_orphan_sessions() restores a lost
-#     .local-claude-session marker when the repo dir was deleted/recreated,
+#     .agenty-session marker when the repo dir was deleted/recreated,
 #     so such a session is visible to discovery at all.
 #
-# CLI (invoked as `local-claude watch …`):
+# CLI (invoked as `agenty watch …`):
 #   (no args)        run the daemon (foreground; the systemd unit runs it)
 #   --once           single pass, then exit
 #   --status         print per-project state (decisions simulated, no actions,
 #                    no state writes, no log spam)
 #   --dry-run        decide and log only, act on nothing (WATCH_DRY_RUN=1)
 #   --project <P>    restrict the pass to one project root
-#   --pause <P>      write <P>/.local-claude-watch-pause (watcher skips it)
+#   --pause <P>      write <P>/.agenty-watch-pause (watcher skips it)
 #   --resume <P>     remove the pause file
 #
-# Config: ~/.config/local-claude/watch.conf (WATCH_* vars). Env overrides the
+# Config: ~/.config/agenty/watch.conf (WATCH_* vars). Env overrides the
 # built-in defaults and the conf (e.g. the unit forces WATCH_DRY_RUN=1).
-# Prompts: ~/.config/local-claude/prompt-{continue,pull}.md (built-in fallback).
-# State:   ~/.local/state/local-claude/watch/<sha8(project)>.json + global.json
-# Log:     ~/.local/state/local-claude/watch.log   Lock: watch.lock (flock)
+# Prompts: ~/.config/agenty/prompt-{continue,pull}.md (built-in fallback).
+# State:   ~/.local/state/agenty/watch/<sha8(project)>.json + global.json
+# Log:     ~/.local/state/agenty/watch.log   Lock: watch.lock (flock)
 
 set -u
 
@@ -68,11 +68,11 @@ export PATH="$HOME/.local/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/
 # only on the PATH of interactive shells, so resolve the newest nvm node dir.
 _nvm_node_dir="$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -n 1)/bin"
 [[ -d "$_nvm_node_dir" ]] && export PATH="$_nvm_node_dir:$PATH"
-LOCAL_CLAUDE_BIN="${LOCAL_CLAUDE_BIN:-$HOME/.local/bin/local-claude}"
+AGENTY_BIN="${AGENTY_BIN:-$HOME/.local/bin/agenty}"
 
-LC_STATE="$HOME/.local/state/local-claude"
-LC_CONF="${LOCAL_CLAUDE_CONFIG:-$HOME/.config/local-claude/watch.conf}"
-PROMPT_DIR="${LOCAL_CLAUDE_CONFIG_DIR:-$HOME/.config/local-claude}"
+LC_STATE="$HOME/.local/state/agenty"
+LC_CONF="${AGENTY_CONFIG:-$HOME/.config/agenty/watch.conf}"
+PROMPT_DIR="${AGENTY_CONFIG_DIR:-$HOME/.config/agenty}"
 WATCH_STATE_DIR="$LC_STATE/watch"
 LOG_FILE="$LC_STATE/watch.log"
 # Lock file. Generation 2 (2026-09-04, VODO-130 review): the gen-1 lock
@@ -86,7 +86,7 @@ LOG_FILE="$LC_STATE/watch.log"
 # the lock fd). If a future incident pins a new generation again, bump the
 # suffix once more and record it here.
 LOCK_FILE="$LC_STATE/watch.lock.gen2"
-VLLM_URL="${LOCAL_CLAUDE_VLLM_URL:-http://localhost:8000}"
+VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
 
 # ------------------------------------------------------- defaults
 # precedence: conf file (sourced last) > environment > built-in values.
@@ -106,7 +106,7 @@ WATCH_DRY_RUN="${WATCH_DRY_RUN:-0}"
 WATCH_DONE_COOLDOWN="${WATCH_DONE_COOLDOWN:-1800}"   # min seconds between done-marker rotations of one project (churn guard)
 WATCH_STUCK_MIN="${WATCH_STUCK_MIN:-10}"             # a RUNNING session whose conversation has NO submitted prompt for this many minutes is reclaimed (the first prompt was typed into the input box but never submitted)
 WATCH_STALL_MIN="${WATCH_STALL_MIN:-120}"            # a RUNNING session with no markers and no conversation activity since its spawn baseline for this many minutes is reclaimed (e.g. finished work under an unrecognized marker name, or lingered at the prompt instead of /exit)
-WATCH_FAST_DONE_MIN="${WATCH_FAST_DONE_MIN:-3}"       # a .local-claude-done written sooner than this after the session was spawned is a SUSPECT "queue exhausted" verdict (a real board read takes longer) — logged and counted, deliberately never used to change rotation or throttling
+WATCH_FAST_DONE_MIN="${WATCH_FAST_DONE_MIN:-3}"       # a .agenty-done written sooner than this after the session was spawned is a SUSPECT "queue exhausted" verdict (a real board read takes longer) — logged and counted, deliberately never used to change rotation or throttling
 # --- Monitor C — interrupted-session auto-recovery (2026-11-27) -------------
 # A watcher-owned session can die MID-TURN (a failed tool call, an API error,
 # the model aborting) and sit back at an EMPTY input box with no handoff/done
@@ -138,8 +138,8 @@ WATCH_INTERRUPT_MIN="${WATCH_INTERRUPT_MIN:-10}"
 WATCH_BOARD_REST="${WATCH_BOARD_REST:-1}"
 WATCH_BOARD_EMPTY_COOLDOWN="${WATCH_BOARD_EMPTY_COOLDOWN:-900}"  # recheck interval after an "empty" verdict (rides on the per-project spawn backoff)
 WATCH_BOARD_API="${WATCH_BOARD_API:-}"                 # default: PACA_API_URL from mcp-keep.json
-WATCH_BOARD_MCP_CFG="${WATCH_BOARD_MCP_CFG:-$HOME/.config/local-claude/mcp-keep.json}"
-WATCH_BOARD_MAP="${WATCH_BOARD_MAP:-$HOME/.config/local-claude/paca-projects.json}"
+WATCH_BOARD_MCP_CFG="${WATCH_BOARD_MCP_CFG:-$HOME/.config/agenty/mcp-keep.json}"
+WATCH_BOARD_MAP="${WATCH_BOARD_MAP:-$HOME/.config/agenty/paca-projects.json}"
 # --- per-project priority (2026-09-30) --------------------------------------
 # WATCH_PRIORITY: whitespace-separated "name=score" pairs (name = project dir
 # basename). Higher score = higher priority. Unlisted projects get
@@ -191,16 +191,16 @@ WATCH_MIN_FREE_MEM_KB="${WATCH_MIN_FREE_MEM_KB:-8000000}"  # don't spawn if syst
 [[ -f "$LC_CONF" ]] && source "$LC_CONF"
 
 # ------------------------------------------------------- built-in prompt fallbacks
-BUILTIN_CONTINUE_PROMPT='A previous session left HANDOFF.md at the repo root. Follow the session handoff protocol (reader) and the Paca Board Workflow in this project'"'"'s CLAUDE.md: read and verify HANDOFF.md, then — scoping to the CURRENT ACTIVE SPRINT only (list_sprints → the newest sprint whose status is not completed; a fresh sprint is planned; NEVER the product backlog, which is the preparation area where new tasks are drafted before being moved into the active sprint) — adopt the In Progress task of that sprint or the next open task from its Todo lane (working only concrete work items — a Task, Story or Bug — and never an Epic, which is a container that does not render on the board; a lane whose only candidate is an Epic counts as empty) per CLAUDE.md board rules (highest importance first, then oldest / task number), work it strictly to the Done gate. Follow the CLAUDE.md Git Flow section of this project for ALL branch/merge/version work: if it defines a git-flow (integration branch + per-task branches), every NEW task gets its own fresh per-task branch from the synced integration branch (never work on the integration/production branch itself or on a previous task branch); a RESUMED in-flight task continues on its existing per-task branch (the one in the Branch/HEAD line of HANDOFF.md) — never a new branch for it; the version bump is committed on the per-task branch before any push (decide patch vs minor from the task importance and size; major ONLY if the task description states it); push order is per-task branch first, then the integration branch after its --no-ff merge, then delete the merged remote per-task branch; the local environment is redeployed from the integration branch after the merge, never from the per-task branch; a release-type task (production builds / merge into the production branch, per the task description) follows the CLAUDE.md release procedure end-to-end instead (version bump through the integration branch on a release/<version> branch, merge integration → production branch and push it, build the release artifacts/variants the task specifies from the production branch into the git-ignored builds/ folder, verify each artifact, leave the working tree back on the integration branch). If CLAUDE.md has NO Git Flow section: work on the CURRENT branch (the git-context "Current branch:" line) — commit and push directly to it. The git-context "Main branch … for PRs" line is generic CLI boilerplate either way: merges are local merge commands per CLAUDE.md, never PRs. Use the paca MCP tools for all board operations — NEVER via bash/curl; the only sanctioned exception is the task-attachment upload flow documented in CLAUDE.md (initiate-upload → PUT → complete-upload). If the MCP tools are unavailable, do not fall back to bash: state it and end your turn. If the session'"'"'s starting directory no longer exists (repo renamed), re-derive the live repo root (the .local-claude-session marker'"'"'s project= field, or git) and use the live path. After the task is Done, rewrite HANDOFF.md per the writer rules and end your turn (the watcher rotates the session at the handoff). If the queue is exhausted (the active sprint has no In Progress / Todo task), delete HANDOFF.md, write the .local-claude-done marker at the repo root (untracked, never commit; fields: done=timestamp, last_task=VODO-n-or-none, reason=one line) and EXIT the session with /exit — do not linger at the prompt; the watcher reclaims the pane and schedules the next board check. If .local-claude-done exists at session start, delete it — a handoff means work continues; whenever you pick up or resume a task, delete .local-claude-done. BLOCKED: if a task cannot progress without an EXTERNAL input (a human decision is needed, an external dependency/input is missing, or the spec is ambiguous and only the requester can resolve it) and re-attempting will not resolve it — do NOT leave it In Progress (that re-triggers the rotation loop); post the specific question once, move it to the Blocked status (update_task statusId=Blocked), do NOT re-investigate/re-post it later, then take the next workable task (In Progress lane now empty → next from Todo) or treat the queue as exhausted (Blocked is not a workable lane); never unilaterally mark a Blocked task Done. If you must end mid-task, write HANDOFF.md first with the in-flight state. Never end a turn mid-task silently. MUTATION TESTING IS SUSPENDED ON THIS BOX (operator policy, 2026-10-23; see ~/.config/local-claude/MUTATION-SUSPENDED.md): never run PIT (mutationCoverage) or Stryker (mutationTestFrontend, npx stryker run, npm run test:mutation), never add such a command to a build file, script or hook, and never re-enable it — skipMutation=true in ~/.gradle/gradle.properties plus a stubbed node_modules/.bin/stryker are the switches, so do not remove, override, reinstall or work around them (no -PskipMutation=false, no direct calls to @stryker-mutator/core/bin/stryker.js, no LOCAL_CLAUDE_ALLOW_MUTATION=1). If a build reports mutation as skipped, record it in HANDOFF.md as SKIPPED — suspended by operator, and keep working: never report a mutation score as passed and never treat the skip as a failing gate to fix. Every other gate still applies and ./gradlew clean build is still the required green build / Done gate. Image and app builds (a Dockerfile step, docker compose build, a CI step) that invoke the mutation gates must be run with the repo escape hatch -PskipMutation — adding that flag is sanctioned; adding or re-enabling a mutation command is not.'
+BUILTIN_CONTINUE_PROMPT='A previous session left HANDOFF.md at the repo root. Follow the session handoff protocol (reader) and the Paca Board Workflow in this project'"'"'s CLAUDE.md: read and verify HANDOFF.md, then — scoping to the CURRENT ACTIVE SPRINT only (list_sprints → the newest sprint whose status is not completed; a fresh sprint is planned; NEVER the product backlog, which is the preparation area where new tasks are drafted before being moved into the active sprint) — adopt the In Progress task of that sprint or the next open task from its Todo lane (working only concrete work items — a Task, Story or Bug — and never an Epic, which is a container that does not render on the board; a lane whose only candidate is an Epic counts as empty) per CLAUDE.md board rules (highest importance first, then oldest / task number), work it strictly to the Done gate. Follow the CLAUDE.md Git Flow section of this project for ALL branch/merge/version work: if it defines a git-flow (integration branch + per-task branches), every NEW task gets its own fresh per-task branch from the synced integration branch (never work on the integration/production branch itself or on a previous task branch); a RESUMED in-flight task continues on its existing per-task branch (the one in the Branch/HEAD line of HANDOFF.md) — never a new branch for it; the version bump is committed on the per-task branch before any push (decide patch vs minor from the task importance and size; major ONLY if the task description states it); push order is per-task branch first, then the integration branch after its --no-ff merge, then delete the merged remote per-task branch; the local environment is redeployed from the integration branch after the merge, never from the per-task branch; a release-type task (production builds / merge into the production branch, per the task description) follows the CLAUDE.md release procedure end-to-end instead (version bump through the integration branch on a release/<version> branch, merge integration → production branch and push it, build the release artifacts/variants the task specifies from the production branch into the git-ignored builds/ folder, verify each artifact, leave the working tree back on the integration branch). If CLAUDE.md has NO Git Flow section: work on the CURRENT branch (the git-context "Current branch:" line) — commit and push directly to it. The git-context "Main branch … for PRs" line is generic CLI boilerplate either way: merges are local merge commands per CLAUDE.md, never PRs. Use the paca MCP tools for all board operations — NEVER via bash/curl; the only sanctioned exception is the task-attachment upload flow documented in CLAUDE.md (initiate-upload → PUT → complete-upload). If the MCP tools are unavailable, do not fall back to bash: state it and end your turn. If the session'"'"'s starting directory no longer exists (repo renamed), re-derive the live repo root (the .agenty-session marker'"'"'s project= field, or git) and use the live path. After the task is Done, rewrite HANDOFF.md per the writer rules and end your turn (the watcher rotates the session at the handoff). If the queue is exhausted (the active sprint has no In Progress / Todo task), delete HANDOFF.md, write the .agenty-done marker at the repo root (untracked, never commit; fields: done=timestamp, last_task=VODO-n-or-none, reason=one line) and EXIT the session with /exit — do not linger at the prompt; the watcher reclaims the pane and schedules the next board check. If .agenty-done exists at session start, delete it — a handoff means work continues; whenever you pick up or resume a task, delete .agenty-done. BLOCKED: if a task cannot progress without an EXTERNAL input (a human decision is needed, an external dependency/input is missing, or the spec is ambiguous and only the requester can resolve it) and re-attempting will not resolve it — do NOT leave it In Progress (that re-triggers the rotation loop); post the specific question once, move it to the Blocked status (update_task statusId=Blocked), do NOT re-investigate/re-post it later, then take the next workable task (In Progress lane now empty → next from Todo) or treat the queue as exhausted (Blocked is not a workable lane); never unilaterally mark a Blocked task Done. If you must end mid-task, write HANDOFF.md first with the in-flight state. Never end a turn mid-task silently. MUTATION TESTING IS SUSPENDED ON THIS BOX (operator policy, 2026-10-23; see ~/.config/agenty/MUTATION-SUSPENDED.md): never run PIT (mutationCoverage) or Stryker (mutationTestFrontend, npx stryker run, npm run test:mutation), never add such a command to a build file, script or hook, and never re-enable it — skipMutation=true in ~/.gradle/gradle.properties plus a stubbed node_modules/.bin/stryker are the switches, so do not remove, override, reinstall or work around them (no -PskipMutation=false, no direct calls to @stryker-mutator/core/bin/stryker.js, no AGENTY_ALLOW_MUTATION=1). If a build reports mutation as skipped, record it in HANDOFF.md as SKIPPED — suspended by operator, and keep working: never report a mutation score as passed and never treat the skip as a failing gate to fix. Every other gate still applies and ./gradlew clean build is still the required green build / Done gate. Image and app builds (a Dockerfile step, docker compose build, a CI step) that invoke the mutation gates must be run with the repo escape hatch -PskipMutation — adding that flag is sanctioned; adding or re-enabling a mutation command is not.'
 
-BUILTIN_PULL_PROMPT='Check this project'"'"'s Paca board (per the Paca Board Workflow in this project'"'"'s CLAUDE.md) and pick up work: if HANDOFF.md exists, read and verify it first; scope the check to the CURRENT ACTIVE SPRINT only — find it via list_sprints (the newest sprint whose status is not completed; a fresh sprint is planned): if a task is In Progress in that sprint (possibly abandoned), resume it; otherwise take exactly one open work item from that sprint'"'"'s Todo lane (working only concrete work items — a Task, Story or Bug — and never an Epic, which is a container that does not render on the board; a lane whose only candidate is an Epic counts as empty) per this project'"'"'s CLAUDE.md board rules (highest importance first, then oldest / task number), queried with list_tasks(sprintId=<active-sprint>, statusId=Todo/In Progress) dropping any Epic from the result; NEVER pull from the product backlog (sprintId=null / the Backlog lane), which is the preparation area where new tasks are drafted and their descriptions filled in before being moved into the active sprint. Work it strictly to the Done gate. Follow the CLAUDE.md Git Flow section of this project for ALL branch/merge/version work: if it defines a git-flow (integration branch + per-task branches), every NEW task gets its own fresh per-task branch from the synced integration branch (never work on the integration/production branch itself or on a previous task branch); a RESUMED in-flight task continues on its existing per-task branch (the one in the Branch/HEAD line of HANDOFF.md) — never a new branch for it; the version bump is committed on the per-task branch before any push (decide patch vs minor from the task importance and size; major ONLY if the task description states it); push order is per-task branch first, then the integration branch after its --no-ff merge, then delete the merged remote per-task branch; the local environment is redeployed from the integration branch after the merge, never from the per-task branch; a release-type task (production builds / merge into the production branch, per the task description) follows the CLAUDE.md release procedure end-to-end instead (version bump through the integration branch on a release/<version> branch, merge integration → production branch and push it, build the release artifacts/variants the task specifies from the production branch into the git-ignored builds/ folder, verify each artifact, leave the working tree back on the integration branch). If CLAUDE.md has NO Git Flow section: work on the CURRENT branch (the git-context "Current branch:" line) — commit and push directly to it. The git-context "Main branch … for PRs" line is generic CLI boilerplate either way: merges are local merge commands per CLAUDE.md, never PRs. Use the paca MCP tools for all board operations — NEVER via bash/curl; the only sanctioned exception is the task-attachment upload flow documented in CLAUDE.md (initiate-upload → PUT → complete-upload). If the MCP tools are unavailable, do not fall back to bash: state it and end your turn. If the session'"'"'s starting directory no longer exists (repo renamed), re-derive the live repo root (the .local-claude-session marker'"'"'s project= field, or git) and use the live path. After the task is Done, rewrite HANDOFF.md and end your turn (the watcher rotates the session at the handoff). If the queue is exhausted (the active sprint has no In Progress / Todo task), delete HANDOFF.md, write the .local-claude-done marker at the repo root (untracked, never commit; fields: done=timestamp, last_task=VODO-n-or-none, reason=queue exhausted) and EXIT the session with /exit — do not linger at the prompt; the watcher reclaims the pane and schedules the next board check. If there is no active sprint, or it has no open tasks (no In Progress, no Todo), confirm in one line that the queue is empty, write/refresh the .local-claude-done marker and EXIT the session with /exit. Whenever you pick up or resume a task, delete .local-claude-done. BLOCKED: if a task cannot progress without an EXTERNAL input (a human decision is needed, an external dependency/input is missing, or the spec is ambiguous and only the requester can resolve it) and re-attempting will not resolve it — do NOT leave it In Progress (that re-triggers the rotation loop); post the specific question once, move it to the Blocked status (update_task statusId=Blocked), do NOT re-investigate/re-post it later, then take the next workable task (In Progress lane now empty → next from Todo) or treat the queue as exhausted (Blocked is not a workable lane); never unilaterally mark a Blocked task Done. If you must end mid-task, write HANDOFF.md first with the in-flight state. Never end a turn mid-task silently. MUTATION TESTING IS SUSPENDED ON THIS BOX (operator policy, 2026-10-23; see ~/.config/local-claude/MUTATION-SUSPENDED.md): never run PIT (mutationCoverage) or Stryker (mutationTestFrontend, npx stryker run, npm run test:mutation), never add such a command to a build file, script or hook, and never re-enable it — skipMutation=true in ~/.gradle/gradle.properties plus a stubbed node_modules/.bin/stryker are the switches, so do not remove, override, reinstall or work around them (no -PskipMutation=false, no direct calls to @stryker-mutator/core/bin/stryker.js, no LOCAL_CLAUDE_ALLOW_MUTATION=1). If a build reports mutation as skipped, record it in HANDOFF.md as SKIPPED — suspended by operator, and keep working: never report a mutation score as passed and never treat the skip as a failing gate to fix. Every other gate still applies and ./gradlew clean build is still the required green build / Done gate. Image and app builds (a Dockerfile step, docker compose build, a CI step) that invoke the mutation gates must be run with the repo escape hatch -PskipMutation — adding that flag is sanctioned; adding or re-enabling a mutation command is not.'
+BUILTIN_PULL_PROMPT='Check this project'"'"'s Paca board (per the Paca Board Workflow in this project'"'"'s CLAUDE.md) and pick up work: if HANDOFF.md exists, read and verify it first; scope the check to the CURRENT ACTIVE SPRINT only — find it via list_sprints (the newest sprint whose status is not completed; a fresh sprint is planned): if a task is In Progress in that sprint (possibly abandoned), resume it; otherwise take exactly one open work item from that sprint'"'"'s Todo lane (working only concrete work items — a Task, Story or Bug — and never an Epic, which is a container that does not render on the board; a lane whose only candidate is an Epic counts as empty) per this project'"'"'s CLAUDE.md board rules (highest importance first, then oldest / task number), queried with list_tasks(sprintId=<active-sprint>, statusId=Todo/In Progress) dropping any Epic from the result; NEVER pull from the product backlog (sprintId=null / the Backlog lane), which is the preparation area where new tasks are drafted and their descriptions filled in before being moved into the active sprint. Work it strictly to the Done gate. Follow the CLAUDE.md Git Flow section of this project for ALL branch/merge/version work: if it defines a git-flow (integration branch + per-task branches), every NEW task gets its own fresh per-task branch from the synced integration branch (never work on the integration/production branch itself or on a previous task branch); a RESUMED in-flight task continues on its existing per-task branch (the one in the Branch/HEAD line of HANDOFF.md) — never a new branch for it; the version bump is committed on the per-task branch before any push (decide patch vs minor from the task importance and size; major ONLY if the task description states it); push order is per-task branch first, then the integration branch after its --no-ff merge, then delete the merged remote per-task branch; the local environment is redeployed from the integration branch after the merge, never from the per-task branch; a release-type task (production builds / merge into the production branch, per the task description) follows the CLAUDE.md release procedure end-to-end instead (version bump through the integration branch on a release/<version> branch, merge integration → production branch and push it, build the release artifacts/variants the task specifies from the production branch into the git-ignored builds/ folder, verify each artifact, leave the working tree back on the integration branch). If CLAUDE.md has NO Git Flow section: work on the CURRENT branch (the git-context "Current branch:" line) — commit and push directly to it. The git-context "Main branch … for PRs" line is generic CLI boilerplate either way: merges are local merge commands per CLAUDE.md, never PRs. Use the paca MCP tools for all board operations — NEVER via bash/curl; the only sanctioned exception is the task-attachment upload flow documented in CLAUDE.md (initiate-upload → PUT → complete-upload). If the MCP tools are unavailable, do not fall back to bash: state it and end your turn. If the session'"'"'s starting directory no longer exists (repo renamed), re-derive the live repo root (the .agenty-session marker'"'"'s project= field, or git) and use the live path. After the task is Done, rewrite HANDOFF.md and end your turn (the watcher rotates the session at the handoff). If the queue is exhausted (the active sprint has no In Progress / Todo task), delete HANDOFF.md, write the .agenty-done marker at the repo root (untracked, never commit; fields: done=timestamp, last_task=VODO-n-or-none, reason=queue exhausted) and EXIT the session with /exit — do not linger at the prompt; the watcher reclaims the pane and schedules the next board check. If there is no active sprint, or it has no open tasks (no In Progress, no Todo), confirm in one line that the queue is empty, write/refresh the .agenty-done marker and EXIT the session with /exit. Whenever you pick up or resume a task, delete .agenty-done. BLOCKED: if a task cannot progress without an EXTERNAL input (a human decision is needed, an external dependency/input is missing, or the spec is ambiguous and only the requester can resolve it) and re-attempting will not resolve it — do NOT leave it In Progress (that re-triggers the rotation loop); post the specific question once, move it to the Blocked status (update_task statusId=Blocked), do NOT re-investigate/re-post it later, then take the next workable task (In Progress lane now empty → next from Todo) or treat the queue as exhausted (Blocked is not a workable lane); never unilaterally mark a Blocked task Done. If you must end mid-task, write HANDOFF.md first with the in-flight state. Never end a turn mid-task silently. MUTATION TESTING IS SUSPENDED ON THIS BOX (operator policy, 2026-10-23; see ~/.config/agenty/MUTATION-SUSPENDED.md): never run PIT (mutationCoverage) or Stryker (mutationTestFrontend, npx stryker run, npm run test:mutation), never add such a command to a build file, script or hook, and never re-enable it — skipMutation=true in ~/.gradle/gradle.properties plus a stubbed node_modules/.bin/stryker are the switches, so do not remove, override, reinstall or work around them (no -PskipMutation=false, no direct calls to @stryker-mutator/core/bin/stryker.js, no AGENTY_ALLOW_MUTATION=1). If a build reports mutation as skipped, record it in HANDOFF.md as SKIPPED — suspended by operator, and keep working: never report a mutation score as passed and never treat the skip as a failing gate to fix. Every other gate still applies and ./gradlew clean build is still the required green build / Done gate. Image and app builds (a Dockerfile step, docker compose build, a CI step) that invoke the mutation gates must be run with the repo escape hatch -PskipMutation — adding that flag is sanctioned; adding or re-enabling a mutation command is not.'
 
 # ------------------------------------------------------- misc
 usage() {
   sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 }
-die()  { printf 'local-claude watch: error: %s\n' "$*" >&2; exit 1; }
-warn() { printf 'local-claude watch: %s\n' "$*" >&2; }
+die()  { printf 'agenty watch: error: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'agenty watch: %s\n' "$*" >&2; }
 
 # ------------------------------------------------------- flags
 ONCE=0; DRY="$WATCH_DRY_RUN"; STATUS=0; SIM_STATE=1
@@ -251,10 +251,25 @@ st_set() { # $1=file $2=field $3=value   (gated by SIM_STATE: --status never wri
 }
 
 # ------------------------------------------------------- marker helpers
+# LOCA-14 transitional (framework renamed local-claude -> agenty 2026-12-07):
+# the cut-over migration (install.sh) renames every marker that existed at that
+# moment, so an OLD-name marker (pre-rename prefix) seen afterwards is fresh —
+# written by a session spawned before the rename, whose prompt still names the
+# old files. Read those as valid; new code writes ONLY the .agenty-* names.
+# Drop this shim once no pre-rename session can exist anymore.
+LEGACY_MARKER_PREFIX=".local-claude-"  # LOCA-14 transitional read-only fallback prefix
+marker_path() { # $1=project $2=marker-suffix → existing marker path (new name first, then pre-rename), or empty
+  local p="$1" f
+  f="$p/.agenty-$2"
+  [[ -f "$f" && -r "$f" ]] && { printf '%s' "$f"; return 0; }
+  f="$p/${LEGACY_MARKER_PREFIX}$2"
+  [[ -f "$f" && -r "$f" ]] && printf '%s' "$f"
+  return 0
+}
 marker_for_project() { # $1=project → marker path (or empty)
   local p="$1" f h
-  f="$p/.local-claude-session"
-  [[ -f "$f" && -r "$f" ]] && { printf '%s' "$f"; return 0; }
+  f=$(marker_path "$p" session)
+  [[ -n "$f" ]] && { printf '%s' "$f"; return 0; }
   h=$(printf '%s' "$p" | md5sum | cut -c1-8)
   f="$LC_STATE/${h}.marker"
   [[ -f "$f" && -r "$f" ]] && printf '%s' "$f" || true
@@ -308,33 +323,40 @@ handoff_info() {
   return 0
 }
 
-# done_info $project → DONE_PRESENT DONE_HASH DONE_MTIME
-# .local-claude-done: the session's declaration that the queue is exhausted
+# done_info $project → DONE_PRESENT DONE_HASH DONE_MTIME DONE_PATH
+# .agenty-done: the session's declaration that the queue is exhausted
 # (no work left) — written when it exits with an empty queue (or refreshed by
 # an empty-board PULL check), deleted when a session picks up work. It is the
 # Monitor A2 trigger for stopping a lingering RUNNING session and spawning a
 # PULL session (a live idle session otherwise blocks the idle spawner).
+# DONE_PATH is the marker's ACTUAL path (LOCA-14: may carry the pre-rename
+# name via the transitional fallback) — consumption deletes that, never a
+# hard-coded new-name guess.
 done_info() {
-  local f="$1/.local-claude-done"
-  DONE_PRESENT=0; DONE_HASH=""; DONE_MTIME=0
+  local f; f=$(marker_path "$1" done)
+  DONE_PRESENT=0; DONE_HASH=""; DONE_MTIME=0; DONE_PATH=""
   if [[ -f "$f" && -r "$f" ]]; then
     DONE_PRESENT=1
+    DONE_PATH="$f"
     DONE_HASH=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
     DONE_MTIME=$(stat -c %Y "$f" 2>/dev/null || echo 0)
   fi
   return 0
 }
 
-# mcp_stale_info $project → MCP_PRESENT MCP_HASH MCP_MTIME
-# .local-claude-mcp-stale: the session's declaration (via mcp-doctor) that its
+# mcp_stale_info $project → MCP_PRESENT MCP_HASH MCP_MTIME MCP_PATH
+# .agenty-mcp-stale: the session's declaration (via mcp-doctor) that its
 # paca stdio MCP child died and claude will not respawn it. Monitor A rotates
 # the session (CONTINUE prompt) so a fresh claude process reconnects MCP and
-# resumes the in-flight task. Deleted when the marker is consumed.
+# resumes the in-flight task. Deleted when the marker is consumed — MCP_PATH
+# is the marker's ACTUAL path (LOCA-14 transitional fallback may be the
+# pre-rename name), never a hard-coded new-name guess.
 mcp_stale_info() {
-  local f="$1/.local-claude-mcp-stale"
-  MCP_PRESENT=0; MCP_HASH=""; MCP_MTIME=0
+  local f; f=$(marker_path "$1" mcp-stale)
+  MCP_PRESENT=0; MCP_HASH=""; MCP_MTIME=0; MCP_PATH=""
   if [[ -f "$f" && -r "$f" ]]; then
     MCP_PRESENT=1
+    MCP_PATH="$f"
     MCP_HASH=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
     MCP_MTIME=$(stat -c %Y "$f" 2>/dev/null || echo 0)
   fi
@@ -471,7 +493,7 @@ board_work() { # $1=proj
 }
 
 # needs_penpot $proj → rc 0 when the spawn should MOUNT THE PENPOT MCP SERVER.
-# Penpot is trimmed out of every lean session by default (local-claude's lean
+# Penpot is trimmed out of every lean session by default (agenty's lean
 # tool trim); this is the on-demand mount. MCP servers load at process start,
 # so the decision must happen BEFORE the session — the signals are read there:
 #   - HANDOFF.md text (CONTINUE spawns: the previous session records what the
@@ -614,7 +636,7 @@ pre_scan_project() { # $1=project
     sf=$(state_file_for "$proj")
     rec=$(st_get "$sf" spawned_marker_started "")
     # external ⇔ the watcher did not spawn THIS session (a human started it
-    # via local-claude): the marker's start epoch differs from the watcher's
+    # via agenty): the marker's start epoch differs from the watcher's
     # own spawn record (or there is no record). External sessions are never
     # rotated, stuck/stall-reclaimed or preempted.
     [[ -n "$rec" && "$rec" == "$started" ]] || SCAN_EXT["$proj"]=1
@@ -680,13 +702,15 @@ preempt_check() { # $1=top project
 
 # ------------------------------------------------------- discovery
 discover_markers() {
-  local d name path
+  local d name path mp
   for d in $WATCH_SCAN_DIRS; do
-    find "$d" -maxdepth 3 -name .local-claude-session 2>/dev/null
+    # LOCA-14 transitional: discover both the new and the pre-rename marker names.
+    find "$d" -maxdepth 3 \( -name .agenty-session -o -name "${LEGACY_MARKER_PREFIX}session" \) 2>/dev/null
   done
   while IFS=$'\t' read -r name path; do
-    if [[ "$name" == lc-* && -n "$path" && -f "$path/.local-claude-session" ]]; then
-      printf '%s\n' "$path/.local-claude-session"
+    mp=$(marker_path "$path" session)
+    if [[ "$name" == lc-* && -n "$path" && -n "$mp" ]]; then
+      printf '%s\n' "$mp"
     fi
   done < <(tmux list-sessions -F $'#{session_name}\t#{session_path}' 2>/dev/null)
   return 0
@@ -724,7 +748,7 @@ adopt_orphan_sessions() {
     p="${cwd% (deleted)}"
     [[ -d "$p" ]] || { log "*" "orphan session $sess: pane cwd '$cwd' no longer exists — nothing to re-attach; the session is unmanaged until a human handles it"; continue; }
     [[ -n "${seenp["$p"]:-}" ]] && continue
-    [[ -f "$p/.local-claude-session" ]] && continue
+    [[ -f "$p/.agenty-session" ]] && continue
     base=$(basename "$p" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base="root"
     h=$(printf '%s' "$p" | md5sum | cut -c1-8)
     derived="lc-${base}-${h}"
@@ -736,9 +760,9 @@ adopt_orphan_sessions() {
       printf 'project=%s\n' "$p"
       printf 'started=%s\n' "$(date -d "@$created" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date '+%Y-%m-%d %H:%M:%S')"
       printf 'restored=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
-    } > "$p/.local-claude-session"
+    } > "$p/.agenty-session"
     seenp["$p"]=1
-    log "*" "restored lost session marker for $p (session $sess alive, .local-claude-session was gone — the repo dir was probably deleted/recreated)"
+    log "*" "restored lost session marker for $p (session $sess alive, .agenty-session was gone — the repo dir was probably deleted/recreated)"
   done < <(tmux list-sessions -F '#{session_name}' 2>/dev/null)
   return 0
 }
@@ -1205,7 +1229,7 @@ write_recovery_handoff() { # $1=proj $2=sess $3=last-activity-epoch
     echo "# HANDOFF — recovery after interrupted session (written by the watcher)"
     echo
     echo "> This handoff was NOT written by the previous session — it died mid-turn"
-    echo "> without leaving one. It was reconstructed by the local-claude watcher on"
+    echo "> without leaving one. It was reconstructed by the agenty watcher on"
     echo "> $(date '+%F %T') from the conversation log, the task list and git state."
     echo "> Verify everything below against ground truth before acting; ground truth wins."
     echo
@@ -1266,7 +1290,7 @@ write_recovery_handoff() { # $1=proj $2=sess $3=last-activity-epoch
   return 0
 }
 
-# ------------------------------------------------------- spawn (always through local-claude)
+# ------------------------------------------------------- spawn (always through agenty)
 GLOBAL_SPAWNED=0
 do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
   local proj="$1" pf="$2" label="$3" sf="$4" now out rc=0 new_sess baseline
@@ -1293,7 +1317,7 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
   # num_requests_waiting == 0 for N samples) is the real "nobody is
   # computing" signal and is enforced per-priority BEFORE this call.
   [[ -n "$WATCH_NEW_SESSION_MODE" ]] && args+=("$WATCH_NEW_SESSION_MODE")
-  log "$(basename "$proj")" "spawn[$label] via $LOCAL_CLAUDE_BIN ${WATCH_NEW_SESSION_MODE:-interactive} prompt=$(basename "$pf")"
+  log "$(basename "$proj")" "spawn[$label] via $AGENTY_BIN ${WATCH_NEW_SESSION_MODE:-interactive} prompt=$(basename "$pf")"
   if (( DRY )); then
     log "$(basename "$proj")" "spawn[$label] (dry) — not started"
   else
@@ -1308,15 +1332,15 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
     # forever after the daemon dies, and every restart would then fail with
     # "another watcher is already running" (crash-loop root cause, VODO-130 review).
     # LC_WORKER=1: marks the session as watcher-spawned (diagnostics; the lean
-    # tool trim now applies to ALL lean sessions — see local-claude's trim block).
-    # LOCAL_CLAUDE_PENPOT=1: on-demand penpot mount when the task/handoff calls
+    # tool trim now applies to ALL lean sessions — see agenty's trim block).
+    # AGENTY_PENPOT=1: on-demand penpot mount when the task/handoff calls
     # for design work (needs_penpot; MCP cannot be added mid-session).
     local penpot_env=()
     if needs_penpot "$proj"; then
-      penpot_env=(LOCAL_CLAUDE_PENPOT=1)
+      penpot_env=(AGENTY_PENPOT=1)
       log "$(basename "$proj")" "spawn[$label] penpot: design keywords in task/handoff — mounting penpot server"
     fi
-    out=$( (cd "$proj" && 9>&- env LC_WORKER=1 ${penpot_env[@]+"${penpot_env[@]}"} "$LOCAL_CLAUDE_BIN" "${args[@]}" "${prompt_args[@]}" 2>&1) ) || rc=$?
+    out=$( (cd "$proj" && 9>&- env LC_WORKER=1 ${penpot_env[@]+"${penpot_env[@]}"} "$AGENTY_BIN" "${args[@]}" "${prompt_args[@]}" 2>&1) ) || rc=$?
     if (( rc != 0 )); then
       # Failed spawn: no session was created — do NOT set spawned_at (that
       # would trip the no-op backoff); only the spawn cooldown paces retries.
@@ -1328,7 +1352,7 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
     new_sess=$(marker_field "$(marker_for_project "$proj")" session)
     # Record WHICH session this spawn produced (its marker start epoch). A
     # later RUNNING session whose marker start differs is EXTERNAL (a human
-    # started it via local-claude) and is never rotated/preempted by the
+    # started it via agenty) and is never rotated/preempted by the
     # watcher (see pre_scan_project).
     st_set "$sf" spawned_marker_started "$(marker_started_epoch "$(marker_for_project "$proj")")"
     log "$(basename "$proj")" "spawn[$label] rc=$rc session=${new_sess:-?} :: $(head -c 200 <<<"$out" | tr '\n' ' ')"
@@ -1469,7 +1493,8 @@ pass_project() {
   local mcp_stable mcp_fresh mcp_trigger
 
   base=$(basename "$proj")
-  if [[ -f "$proj/.local-claude-watch-pause" ]]; then
+  local pause_f; pause_f=$(marker_path "$proj" watch-pause)
+  if [[ -n "$pause_f" ]]; then
     NEXT_ACTION["$proj"]="paused (pause file present)"
     D_STATE["$proj"]="PAUSED"; D_SESS["$proj"]="-"
     session_state "$proj"; D_SESS["$proj"]="$PROJ_SESS"
@@ -1562,7 +1587,7 @@ pass_project() {
 
   # ------------------------------------------------ Monitor A — RUNNING
   # A2 (done rotation) reuses the same stop machinery (C-c → grace → kill)
-  # for a fresh/stable/unconsumed .local-claude-done marker, but restarts
+  # for a fresh/stable/unconsumed .agenty-done marker, but restarts
   # with the PULL prompt (nothing to continue — the board must be re-checked)
   # and is rate-limited by WATCH_DONE_COOLDOWN (churn guard). A pending
   # handoff C-c (gentle_at) takes priority; the done machine never starts
@@ -1723,7 +1748,7 @@ pass_project() {
       fi
     elif (( done_trigger == 1 && gentle_at == 0 )); then
       # --- fast-done guard (2026-10-23) -----------------------------------
-      # A .local-claude-done appearing within WATCH_FAST_DONE_MIN of the spawn is
+      # A .agenty-done appearing within WATCH_FAST_DONE_MIN of the spawn is
       # almost never a genuine "queue exhausted" verdict — a real board read
       # (list_sprints + per-sprint In Progress/Todo lane queries + the Epic drop)
       # cannot finish that fast. It is the signature of a session that never read
@@ -1789,7 +1814,7 @@ pass_project() {
         st_set "$sf" done_gentle_at "0"
         # delete the consumed marker (mirrored with state writes; --status
         # runs with SIM_STATE=0 and never touches the real file)
-        (( SIM_STATE )) && rm -f "$proj/.local-claude-done"
+        (( SIM_STATE )) && rm -f "$DONE_PATH"
         if (( gate_ok )); then
           # REST board pre-check: the just-killed session declared the queue
           # exhausted — cheaply CONFIRM that via the API before spending a
@@ -1840,7 +1865,7 @@ pass_project() {
         st_set "$sf" consumed_mcp_hash "$MCP_HASH"
         st_set "$sf" mcp_rotated_at "$now"
         st_set "$sf" mcp_gentle_at "0"
-        (( SIM_STATE )) && rm -f "$proj/.local-claude-mcp-stale"
+        (( SIM_STATE )) && rm -f "$MCP_PATH"
         if (( gate_ok )); then
           do_spawn "$proj" "$PROMPT_CONTINUE_FILE" "mcp-reconnect" "$sf"
           NEXT_ACTION["$proj"]="mcp marker consumed → CONTINUE (reconnect)"
@@ -2010,7 +2035,7 @@ one_pass() {
   local marker proj line
   local -a ordered=()
   # Recover lost markers BEFORE discovery, so an orphaned live session (repo
-  # dir deleted/recreated, .local-claude-session gone) is visible to this pass
+  # dir deleted/recreated, .agenty-session gone) is visible to this pass
   # and to --status alike.
   adopt_orphan_sessions
   while IFS= read -r marker; do
@@ -2043,7 +2068,7 @@ one_pass() {
 print_status() {
   local maxp=0 q
   for q in "${!SCAN_PRIO[@]}"; do (( ${SCAN_PRIO["$q"]} > maxp )) && maxp=${SCAN_PRIO["$q"]}; done
-  printf 'local-claude watch — %s (live=%s idle_run=%s/%s top_idle=%s vllm=%s mode=%s cap=%s [vllm kv_cache_max_concurrency=%s])\n' \
+  printf 'agenty watch — %s (live=%s idle_run=%s/%s top_idle=%s vllm=%s mode=%s cap=%s [vllm kv_cache_max_concurrency=%s])\n' \
     "$(date '+%F %T')" "$(( ${DRY_EFFECTIVE:-$DRY} == 1 ? 0 : 1 ))" "$IDLE_RUN" "$WATCH_IDLE_SAMPLES" "$WATCH_TOP_IDLE_SAMPLES" "$VLLM_URL" "${WATCH_NEW_SESSION_MODE:-interactive}" "${SESS_CAP:-?}" "${VLLM_MAX_CONCURRENCY:-?}"
   printf '%-14s %-5s %-9s %-24s %-36s %s\n' "PROJECT" "PRIO" "STATE" "SESSION" "HANDOFF" "NEXT ACTION"
   local p pr
@@ -2075,13 +2100,16 @@ main() {
 
   if [[ -n "$PAUSE_TARGET" ]]; then
     [[ -d "$PAUSE_TARGET" ]] || die "not a directory: $PAUSE_TARGET"
-    touch "$PAUSE_TARGET/.local-claude-watch-pause"
-    echo "watcher will skip $PAUSE_TARGET — resume with: local-claude watch --resume $PAUSE_TARGET"
+    touch "$PAUSE_TARGET/.agenty-watch-pause"
+    echo "watcher will skip $PAUSE_TARGET — resume with: agenty watch --resume $PAUSE_TARGET"
     exit 0
   fi
   if [[ -n "$RESUME_TARGET" ]]; then
     [[ -d "$RESUME_TARGET" ]] || die "not a directory: $RESUME_TARGET"
-    rm -f "$RESUME_TARGET/.local-claude-watch-pause"
+    # LOCA-14 transitional: clear whichever pause marker exists (a pre-rename
+    # session may still have written the old-name one).
+    pause_f=$(marker_path "$RESUME_TARGET" watch-pause)
+    [[ -n "$pause_f" ]] && rm -f "$pause_f"
     echo "watcher will manage $RESUME_TARGET again"
     exit 0
   fi

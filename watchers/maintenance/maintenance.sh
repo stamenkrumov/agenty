@@ -1,0 +1,663 @@
+#!/usr/bin/env bash
+#
+# maintenance.sh — the dependency-maintenance watcher (LOCA-4).
+#
+# Purpose (design: watchers/maintenance/README.md, operator redirect 2026-12-07):
+# keep the DEVELOPED projects' technology stacks current — gradle / npm / pip
+# dependency currency + vulnerability patches — without ever competing with
+# product work. It scans only while the box is idle (the rotation watcher's
+# sustained-idle signal + a live engine probe + no spawn-pending backoff),
+# reports every finding as ONE Paca task inside a dedicated "Maintenance"
+# sprint per board (product sprints stay clean), dedupes by fingerprint
+# (repeat finding = comment on the open task), flags semver-major jumps as
+# BREAKING (elevated importance + a mandatory planning step), mails only
+# critical security findings, and mirrors a human-readable report at
+# $AGENTY_MAINT_STATE/last-report.md.
+#
+# HARD LIMITS (the design's cardinal rules — do not relax):
+#   * report-and-schedule ONLY: never edits code or build files, never commits,
+#     never runs an upgrade, never restarts a service, never spawns or kills
+#     sessions, never touches tasks or statuses outside its own Maintenance
+#     sprint, and never changes the status of a task it did not create
+#     (activation targets only fingerprint-marked tasks in the sprint).
+#   * the Gradle scan injects the versions-plugin through a WATCHER-OWNED
+#     init script (--init-script); no project build file is ever touched.
+#   * unknown is never treated as empty: a failed board read skips the
+#     corresponding writes (fail-safe), a failed engine probe reads as busy.
+#
+# Modes:  --once (the timer/CI pass) | --dry-run (scan + report, zero board
+#         writes, no mail) | --status (read-only rendering) | --project DIR
+#         (restrict --once/--dry-run to one target dir).
+#
+# Config: ~/.config/agenty/maintenance.conf (seeded by install.sh; NEVER
+# overwritten). Env overrides follow the same precedence as watch.conf:
+# built-in defaults < environment < config file.
+#
+# State:  ~/.local/state/agenty/maintenance/{maintenance.log,last-report.md,
+#         state.json,gradle-init.gradle}. The idle gate reads the ROTATION
+#         watcher's state (~/.local/state/agenty/watch/global.json +
+#         per-project backoff) — read-only, never written from here.
+
+set -euo pipefail
+
+# ------------------------------------------------------------- defaults
+CONF="${AGENTY_MAINT_CONF:-$HOME/.config/agenty/maintenance.conf}"
+STATE="${AGENTY_MAINT_STATE:-$HOME/.local/state/agenty/maintenance}"
+WATCH_STATE="${AGENTY_WATCH_STATE:-$HOME/.local/state/agenty/watch}"
+BOARD_API="${MAINT_BOARD_API:-http://127.0.0.1:8002}"
+BOARD_MCP_CFG="${MAINT_BOARD_MCP_CFG:-$HOME/.config/agenty/mcp-keep.json}"
+BOARD_MAP="${MAINT_BOARD_MAP:-$HOME/.config/agenty/paca-projects.json}"
+VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
+NOTIFY_BIN="${MAINT_NOTIFY_BIN:-$HOME/.config/spark-mail/notify.sh}"
+MAINT_IDLE_SAMPLES="${MAINT_IDLE_SAMPLES:-10}"
+MAINT_RETRY_MIN="${MAINT_RETRY_MIN:-30}"
+MAINT_RETRY_WINDOW_MIN="${MAINT_RETRY_WINDOW_MIN:-480}"
+MAINT_SCAN_BUDGET_MIN="${MAINT_SCAN_BUDGET_MIN:-15}"
+MAINT_IMPORTANCE="${MAINT_IMPORTANCE:-40}"
+MAINT_BREAKING_IMPORTANCE="${MAINT_BREAKING_IMPORTANCE:-70}"
+SPRINT_NAME="Maintenance"
+MAINT_TARGETS=()
+
+# Config file sourced LAST — it wins over env and built-ins, the same rule
+# watch.conf uses (watchers/task-rotation/watch.sh). The live copy is never
+# overwritten by install.sh; edit it in place.
+if [[ -f "$CONF" ]]; then
+  # shellcheck disable=SC1090
+  source "$CONF"
+fi
+
+# ------------------------------------------------------------------ modes
+MODE="once"
+PROJECT_FILTER=""
+usage() {
+  cat <<'EOF'
+maintenance.sh — the agenty dependency-maintenance watcher (LOCA-4).
+
+Modes:
+  --once            one scan+schedule pass (what the weekly timer runs)
+  --dry-run         scan + report only: ZERO board writes, no mail
+  --status           read-only rendering of the plan + idle signal
+  --project DIR     restrict the pass to one target dir (repeatable)
+  -h, --help         this text
+
+Config: ~/.config/agenty/maintenance.conf (seeded, never overwritten).
+Design + hard limits: watchers/maintenance/README.md.
+EOF
+}
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --once)    MODE="once" ;;
+    --dry-run) MODE="dry-run" ;;
+    --status)  MODE="status" ;;
+    --project) PROJECT_FILTER="${2:-}"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "maintenance.sh: unknown option '$1' (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+LOGF="$STATE/maintenance.log"
+REPORT="$STATE/last-report.md"
+INIT="$STATE/gradle-init.gradle"
+TODAY="$(date '+%F')"
+
+log() { # stdout always; file only in scanning modes (--status stays read-only)
+  printf 'maintenance: %s\n' "$*"
+  if [[ "$MODE" != "status" ]]; then
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOGF" 2>/dev/null || true
+  fi
+}
+
+# ------------------------------------------------------- paca REST helpers
+# Same auth as the rotation watcher's paca_api() (X-API-Key + optional
+# X-Agent-ID from mcp-keep.json), extended with POST/PATCH for the bounded
+# maintenance-sprint writes the design allows. Verified against the live
+# paca stack (LOCA-4 spike): task description/content are BlockNote documents
+# — JSON arrays of blocks, never bare strings.
+_PACA_KEY=""
+_PACA_AGENT=""
+board_api() { # $1=method $2=path [$3=json-body] → body on 2xx, rc≠0 otherwise
+  local m="$1" p="$2" b="${3:-}"
+  if [[ -z "$_PACA_KEY" ]]; then
+    _PACA_KEY=$(jq -r '.mcpServers.paca.env.PACA_API_KEY // empty' "$BOARD_MCP_CFG" 2>/dev/null || true)
+    _PACA_AGENT=$(jq -r '.mcpServers.paca.env.PACA_AGENT_ID // empty' "$BOARD_MCP_CFG" 2>/dev/null || true)
+  fi
+  [[ -n "$_PACA_KEY" ]] || return 1
+  local args=(-fsS --max-time 15 -X "$m" -H "X-API-Key: $_PACA_KEY")
+  [[ -n "$_PACA_AGENT" ]] && args+=(-H "X-Agent-ID: $_PACA_AGENT")
+  if [[ -n "$b" ]]; then
+    args+=(-H "Content-Type: application/json" --data-binary "$b")
+  fi
+  curl "${args[@]}" "${BOARD_API}${p}" 2>/dev/null || return 1
+}
+board_get() { board_api GET "$1"; }
+
+# ------------------------------------------------------------- idle gate
+# The operator's "no other product work" condition, CHECKED at run time:
+#   1. the rotation watcher's sustained-idle signal (global.json idle_run =
+#      K consecutive zero-load engine samples) reached the threshold;
+#   2. no project state shows a future backoff_until (a spawn is pending);
+#   3. a LIVE /metrics probe shows zero running + waiting requests (guards a
+#      stale idle_run: the rotation daemon may be down while the box is busy).
+# An unreachable engine reads as BUSY (fail-safe): the gate exists to protect
+# product work, and "unknown" must never mean "idle".
+engine_idle() { # rc 0 = zero load, 1 = busy, 2 = probe failed
+  local m r w
+  m=$(curl -fsS --max-time 5 "$VLLM_URL/metrics" 2>/dev/null) || return 2
+  r=$(grep -E '^vllm:num_requests_running' <<<"$m" | awk '{s+=$NF} END{print s+0}')
+  w=$(grep -E '^vllm:num_requests_waiting' <<<"$m" | awk '{s+=$NF} END{print s+0}')
+  [[ -z "$r" ]] && r=0; [[ -z "$w" ]] && w=0
+  if (( r + w == 0 )); then return 0; else return 1; fi
+}
+
+box_idle() { # rc 0 = idle; else rc 1 with a reason on stdout
+  local idle_run f bo now rc2 reason
+  now=$(date +%s)
+  idle_run=$(jq -r '.idle_run // 0' "$WATCH_STATE/global.json" 2>/dev/null || echo 0)
+  [[ "$idle_run" =~ ^[0-9]+$ ]] || idle_run=0
+  if (( idle_run < MAINT_IDLE_SAMPLES )); then
+    echo "idle_run=$idle_run below the $MAINT_IDLE_SAMPLES-sample threshold"
+    return 1
+  fi
+  for f in "$WATCH_STATE"/*.json; do
+    [[ -e "$f" ]] || continue
+    [[ "$(basename "$f")" == "global.json" ]] && continue
+    bo=$(jq -r '.backoff_until // 0' "$f" 2>/dev/null || echo 0)
+    [[ "$bo" =~ ^[0-9]+$ ]] || bo=0
+    if (( bo > now )); then
+      echo "project state $(basename "$f") has a future backoff_until (spawn pending)"
+      return 1
+    fi
+  done
+  rc2=0; engine_idle || rc2=$?
+  case $rc2 in
+    0) return 0 ;;
+    1) echo "live engine probe shows running/waiting requests"; return 1 ;;
+    *) echo "engine probe unreachable (fail-safe: treated as busy)"; return 1 ;;
+  esac
+}
+
+# ------------------------------------------------------------- findings
+# One finding = one line, pipe-separated (no field may contain a pipe):
+#   base|eco|component|current|target|kind|severity|fixinfo|url|fp|breaking
+FINDINGS=()
+declare -A SEEN_FP=()
+declare -A BASE_DIR=()
+
+major_of() { # leading integer of a version ("3.0-rc5" → 3; garbage → 0)
+  if [[ "$1" =~ ^([0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '0'; fi
+}
+
+add_finding() { # base eco component current target kind severity fixinfo url
+  local base="$1" eco="$2" comp="$3" cur="$4" tgt="$5" kind="$6" sev="$7" fix="$8" url="$9"
+  local fp breaking
+  # semver-major jump (target's leading integer above current's) = breaking.
+  # Unparseable versions never flag breaking (conservative: a missed flag is
+  # caught by review; a false flag burdens every minor bump with planning).
+  breaking=0
+  if (( $(major_of "$tgt") > $(major_of "$cur") )); then breaking=1; fi
+  # Fingerprint = project + ecosystem + component (+ severity for security
+  # findings): the dedupe key the design mandates. Embedded in the task
+  # description as "MAINT-FP: <fp>" — the marker future passes match on.
+  if [[ "$kind" == "security" ]]; then fp="maint:$base:$eco:$comp:$sev"; else fp="maint:$base:$eco:$comp"; fi
+  [[ -n "${SEEN_FP[$fp]:-}" ]] && return 0   # same finding twice in one pass
+  SEEN_FP[$fp]=1
+  FINDINGS+=("$base|$eco|$comp|$cur|$tgt|$kind|$sev|$fix|$url|$fp|$breaking")
+}
+
+# ---------------------------------------------------------- ecosystem scans
+# Every scanner is read-only: it runs the ecosystem's OWN reporting command
+# (npm outdated/audit, gradlew dependencyUpdates via an injected init script,
+# pip list --outdated) and parses the output. A missing tool or an unreadable
+# report is logged and skipped — it never aborts the pass, and a failed
+# vulnerability check never masks the currency findings (partial results are
+# always reported, per the design).
+
+scan_npm() { # $1=scan-root $2=base
+  local root="$1" base="$2" out name cur tgt sev rng fix
+  if ! command -v npm >/dev/null 2>&1; then
+    log "  $base (npm): npm not on PATH — scan unavailable"; return 0
+  fi
+  out=$(cd "$root" && npm outdated --json 2>/dev/null || true)
+  if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
+    while IFS=$'\t' read -r name cur tgt; do
+      [[ -n "$name" ]] && add_finding "$base" npm "$name" "$cur" "$tgt" currency "" "" ""
+    done < <(jq -r 'to_entries[]? | [.key, (.value.current // "?"), (.value.latest // .value.wanted // "?")] | @tsv' <<<"$out" 2>/dev/null || true)
+  else
+    log "  $base (npm): outdated report unreadable — currency check skipped"
+  fi
+  out=$(cd "$root" && npm audit --json 2>/dev/null || true)
+  if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
+    while IFS=$'\t' read -r name sev rng fix; do
+      [[ -n "$name" ]] && add_finding "$base" npm "$name" "" "" security "$sev" "range $rng; fix: $fix" ""
+    done < <(jq -r '.vulnerabilities // {} | to_entries[]? | [.key, (.value.severity // "unknown"), (.value.range // "?"), (.value.fixAvailable | if type == "object" then (.version // "automated") elif . == true then "automated" else "none" end)] | @tsv' <<<"$out" 2>/dev/null || true)
+  else
+    log "  $base (npm): audit returned no data — vulnerability check skipped"
+  fi
+}
+
+scan_gradle() { # $1=scan-root $2=base
+  local root="$1" base="$2" rep comp cur tgt url rc3=0
+  if [[ ! -x "$root/gradlew" ]]; then
+    log "  $base (gradle): no executable gradlew in $root — scan unavailable"; return 0
+  fi
+  # The versions-plugin is injected through a WATCHER-OWNED init script — the
+  # pattern LOCA-4 verified against Gradle 9.1 (spike, 2026-12-07). No
+  # project build file is touched, ever. (Pattern A — buildscript{} in
+  # allprojects{} — fails on "Plugin with id ... not found"; the initscript{}
+  # classpath + apply-by-class route is the verified one.)
+  mkdir -p "$STATE"
+  cat > "$INIT" <<'GROOVY'
+// Generated by the agenty maintenance watcher (LOCA-4) — do not edit.
+initscript {
+    repositories { gradlePluginPortal() }
+    dependencies { classpath 'com.github.ben-manes:gradle-versions-plugin:0.54.0' }
+}
+import com.github.benmanes.gradle.versions.VersionsPlugin
+gradle.beforeProject { p -> p.plugins.apply(VersionsPlugin) }
+gradle.afterProject { p ->
+    def t = p.tasks.findByName('dependencyUpdates')
+    if (t != null) {
+        t.outputFormatter = 'json'
+        t.revision = 'release'
+        t.reportfileName = 'maint-updates'
+    }
+}
+GROOVY
+  if ! (cd "$root" && timeout $(( MAINT_SCAN_BUDGET_MIN * 60 )) ./gradlew --no-daemon --init-script "$INIT" dependencyUpdates >/dev/null 2>&1); then
+    rc3=$?
+    log "  $base (gradle): dependencyUpdates failed (rc $rc3) — reported as unavailable"
+    return 0
+  fi
+  # reportfileName='maint-updates' (the plugin appends the extension itself —
+  # naming it with .json produced maint-updates.json.json in the spike).
+  rep=$(find "$root" -path '*/build/dependencyUpdates/maint-updates.json' -print -quit 2>/dev/null || true)
+  if [[ -z "$rep" ]]; then
+    log "  $base (gradle): no report produced — scan unavailable"; return 0
+  fi
+  while IFS=$'\t' read -r comp cur tgt url; do
+    [[ -n "$comp" ]] && add_finding "$base" gradle "$comp" "$cur" "$tgt" currency "" "" "$url"
+  done < <(jq -r '.outdated.dependencies[]? | [((.group // "") + ":" + (.name // "?")), (.version // "?"), (.available.release // .available.milestone // .available.integration // "?"), (.projectUrl // "")] | @tsv' "$rep" 2>/dev/null || true)
+}
+
+scan_pip() { # $1=scan-root $2=base
+  local root="$1" base="$2" bin out name cur tgt
+  bin=""; command -v pip >/dev/null 2>&1 && bin=pip
+  [[ -z "$bin" ]] && command -v pip3 >/dev/null 2>&1 && bin=pip3
+  if [[ -z "$bin" ]]; then
+    log "  $base (pip): no pip on PATH — scan unavailable"; return 0
+  fi
+  out=$(cd "$root" && "$bin" list --outdated --format=json 2>/dev/null || true)
+  if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
+    while IFS=$'\t' read -r name cur tgt; do
+      [[ -n "$name" ]] && add_finding "$base" pip "$name" "$cur" "$tgt" currency "" "" ""
+    done < <(jq -r '.[]? | [(.name // .package // "?"), (.version // "?"), (.latest_version // .latest // "?")] | @tsv' <<<"$out" 2>/dev/null || true)
+  else
+    log "  $base (pip): outdated report unreadable — scan unavailable"
+  fi
+}
+
+# ------------------------------------------------------- report + state
+write_report() { # $1=body-file (the composed report); mirrors + logs
+  local body="$1"
+  mkdir -p "$STATE"
+  cp -f "$body" "$REPORT"
+  log "report mirrored to $REPORT"
+}
+
+write_state() { # $1=created $2=commented $3=activated $4=result
+  mkdir -p "$STATE"
+  jq -n --arg t "$(date -Iseconds)" --arg m "$MODE" --argjson c "$1" --argjson cm "$2" \
+       --argjson a "$3" --arg r "$4" \
+    '{last_run:$t, mode:$m, created:$c, commented:$cm, activated:$a, result:$r}' \
+    > "$STATE/state.json.tmp" 2>/dev/null && mv -f "$STATE/state.json.tmp" "$STATE/state.json" || true
+}
+
+# --------------------------------------------------------------- status
+status_mode() {
+  local t dir eco sub base idle_run probe rc4
+  printf 'maintenance status — read-only view (%s)\n' "$(date '+%F %T')"
+  printf 'conf: %s%s\n' "$CONF" "$([[ -f "$CONF" ]] || echo '  (MISSING)')"
+  printf 'state: %s\n' "$STATE"
+  printf 'targets:\n'
+  if (( ${#MAINT_TARGETS[@]} == 0 )); then
+    printf '  (none configured)\n'
+  fi
+  for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
+    IFS='|' read -r dir eco sub <<<"$t"
+    base=$(basename "${dir:-?}")
+    if [[ ! -d "$dir" ]]; then
+      printf '  %s (%s) — target dir missing (skipped in scans)\n' "$base" "${eco:-?}"
+    elif [[ "$eco" == "none" ]]; then
+      printf '  %s (%s) — inert ecosystem: nothing to check\n' "$base" "$eco"
+    else
+      printf '  %s (%s, %s) — ok\n' "$base" "$eco" "${sub:-.}"
+    fi
+  done
+  idle_run=$(jq -r '.idle_run // 0' "$WATCH_STATE/global.json" 2>/dev/null || echo "?")
+  printf 'idle signal: idle_run=%s (threshold %s) from %s/global.json\n' "$idle_run" "$MAINT_IDLE_SAMPLES" "$WATCH_STATE"
+  rc4=0; engine_idle || rc4=$?
+  case $rc4 in
+    0) probe="idle (zero running/waiting)" ;;
+    1) probe="busy (requests in flight)" ;;
+    *) probe="unreachable (fail-safe: busy)" ;;
+  esac
+  printf 'engine probe: %s\n' "$probe"
+  if [[ -f "$STATE/state.json" ]]; then
+    printf 'last pass: %s\n' "$(jq -r '"\(.last_run) [\(.mode)] \(.result)"' "$STATE/state.json" 2>/dev/null || echo 'unreadable')"
+  else
+    printf 'last pass: none yet\n'
+  fi
+}
+
+# ---------------------------------------------------------- board writes
+# BlockNote documents: description/comment content are JSON ARRAYS of blocks
+# (verified against the live paca stack, LOCA-4 spike — a bare string is
+# rejected). One paragraph per line of input.
+blocks_from_lines() {
+  jq -R -s 'split("\n") | map(select(length>0)) | map({type:"paragraph",content:[{type:"text",text:.}],children:[]})'
+}
+
+desc_text() { # $1=description JSON (BlockNote array or plain string) → flat text
+  jq -r 'if type=="array" then ([.[]? | (.content[]?.text // empty)] | join(" "))
+         elif type=="string" then . else "" end' <<<"$1" 2>/dev/null || printf ''
+}
+
+mail_critical() { # base comp fp — spark-mail for critical security ONLY
+  local base="$1" comp="$2" fp="$3"
+  if [[ -f "$NOTIFY_BIN" || -x "$NOTIFY_BIN" ]]; then
+    # || true: mail failure must never kill the pass (global spark-mail rule).
+    "$NOTIFY_BIN" "[agenty maintenance] critical security finding: $comp in $base" \
+      "fingerprint $fp — see the task in the Maintenance sprint for the fix path." || true
+  else
+    log "  notifier $NOTIFY_BIN not present — critical finding not mailed (task only)"
+  fi
+}
+
+board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
+  local created=0 commented=0 activated=0
+  local base dir pid statuses task_type epic_ids sprints_json maint_id existing resp
+  local fp comp cur tgt kind sev fixinfo url breaking fp_line matched tid dtext
+  local imp title desc_json
+
+  for base in $(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | cut -d'|' -f1 | sort -u); do
+    dir="${BASE_DIR[$base]}"
+    pid=$(jq -r --arg d "$dir" '.[$d] // empty' "$BOARD_MAP" 2>/dev/null || true)
+    if [[ -z "$pid" ]]; then
+      log "  $base: not in paca-projects.json — board writes skipped (unmapped)"
+      continue
+    fi
+    statuses=$(board_get "/api/v1/projects/$pid/task-statuses") || statuses=""
+    sprints_json=$(board_get "/api/v1/projects/$pid/sprints") || sprints_json=""
+    if [[ -z "$statuses" || -z "$sprints_json" ]]; then
+      log "  $base: board read failed — writes skipped (unknown ≠ empty)"
+      continue
+    fi
+    local st_backlog st_todo st_done
+    st_backlog=$(jq -r '.data.items[]? | select(.category=="backlog") | .id' <<<"$statuses" | head -1)
+    st_todo=$(jq -r '.data.items[]? | select(.category=="todo") | .id' <<<"$statuses" | head -1)
+    st_done=$(jq -r '.data.items[]? | select(.category=="done") | .id' <<<"$statuses" | head -1)
+    # INCIDENT 2026-12-07 (LOCA-4 first suite run): jq was handed the types
+    # JSON as a POSITIONAL argument — jq reads those as FILENAMES, died with
+    # rc 2, and pipefail+set -e killed the whole pass. Feed JSON via
+    # here-strings only; never as a jq argument.
+    types_json=$(board_get "/api/v1/projects/$pid/task-types") || types_json=""
+    task_type=""; epic_ids=""
+    if [[ -n "$types_json" ]]; then
+      task_type=$(jq -r '.data.items[]? | select(.name=="Task") | .id' <<<"$types_json" 2>/dev/null | head -1 || true)
+      epic_ids=$(jq -r '.data.items[]? | select(.name=="Epic") | .id' <<<"$types_json" 2>/dev/null || true)
+    fi
+    if [[ -z "$st_backlog" || -z "$st_todo" || -z "$task_type" ]]; then
+      log "  $base: statuses/task types unreadable — writes skipped (unknown ≠ empty)"
+      continue
+    fi
+
+    # Ensure the dedicated Maintenance sprint (never mixed with product sprints).
+    maint_id=$(jq -r --arg n "$SPRINT_NAME" '.data.items[]? | select(.name==$n) | .id' <<<"$sprints_json" | head -1)
+    if [[ -z "$maint_id" ]]; then
+      resp=$(board_api POST "/api/v1/projects/$pid/sprints" \
+        "$(jq -n --arg p "$pid" --arg n "$SPRINT_NAME" '{project_id:$p, name:$n}')") || resp=""
+      maint_id=$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)
+      [[ -n "$maint_id" ]] && log "  maintenance sprint '$SPRINT_NAME' created ($maint_id)"
+    else
+      log "  maintenance sprint '$SPRINT_NAME' found ($maint_id)"
+    fi
+    if [[ -z "$maint_id" ]]; then
+      log "  $base: Maintenance sprint unavailable — board writes skipped"
+      continue
+    fi
+
+    # Existing tasks in the sprint (dedupe set): fingerprint-marked + open.
+    existing=$(board_get "/api/v1/projects/$pid/tasks?page_size=200&sprint_id=$maint_id") || existing=""
+    [[ -n "$existing" ]] || existing='{"data":{"items":[]}}'
+
+    while IFS='|' read -r b eco comp cur tgt kind sev fixinfo url fp breaking; do
+      [[ "$b" == "$base" ]] || continue
+      # Dedupe: an OPEN task already carrying this fingerprint → comment, never
+      # a duplicate (design: "a repeat finding comments on the existing open
+      # task"). Done tasks are closed history — a re-emerged finding gets a
+      # fresh task.
+      matched=""
+      while read -r tid tstatus tdesc; do
+        [[ "$tstatus" == "$st_done" ]] && continue
+        dtext=$(desc_text "$tdesc")
+        if [[ "$dtext" == *"MAINT-FP: $fp"* ]]; then matched="$tid"; break; fi
+      done < <(jq -r '.data.items[]? | [.id, (.status_id // ""), (.description | tojson)] | @tsv' <<<"$existing" 2>/dev/null || true)
+      if [[ -n "$matched" ]]; then
+        resp=$(board_api POST "/api/v1/projects/$pid/tasks/$matched/activities/comments" \
+          "$(printf 'MAINT-FP re-scan %s: finding still open (%s). Component state unchanged since the last scan; the existing task stands — no duplicate created. (agenty maintenance watcher)' "$TODAY" "$fp" | blocks_from_lines \
+             | jq -c --arg tid "$matched" '{content: .}')") || resp=""
+        if [[ -n "$resp" ]]; then
+          commented=$((commented+1))
+          log "  repeat finding — commented on task $matched [$fp]"
+        else
+          log "  comment failed for task $matched [$fp]"
+        fi
+        continue
+      fi
+      # New finding → one task (design: one finding = one task).
+      fp_line="MAINT-FP: $fp"
+      imp="$MAINT_IMPORTANCE"
+      title=""
+      desc_json=""
+      if [[ "$kind" == "security" ]]; then
+        title="sec($eco): $comp — $sev vulnerability"
+        imp="$MAINT_IMPORTANCE"
+      else
+        title="deps($eco): $comp $cur → $tgt"
+      fi
+      if (( breaking == 1 )); then imp="$MAINT_BREAKING_IMPORTANCE"; fi
+      {
+        printf '%s\n' "$fp_line"
+        printf 'Project: %s · ecosystem: %s · detected: %s by the agenty maintenance watcher.\n' "$base" "$eco" "$TODAY"
+        if [[ "$kind" == "security" ]]; then
+          printf '%s: %s severity vulnerability. %s\n' "$comp" "$sev" "$fixinfo"
+        else
+          printf '%s: %s → %s (outdated release).' "$comp" "$cur" "$tgt"
+          [[ -n "$url" ]] && printf ' Upstream: %s' "$url"
+          printf '\n'
+        fi
+        if (( breaking == 1 )); then
+          printf 'BREAKING CHANGE: major version jump (%s → %s). Planning step required BEFORE implementation: record impact analysis + migration plan in this task before touching code; framework-level majors additionally await operator review.\n' "$cur" "$tgt"
+        fi
+        printf 'Acceptance: the project%s full gate suite green (see its CLAUDE.md), landed through its normal per-task flow (branch → implement → gate → merge → deploy). Minor/patch updates need no planning step; the rule above applies to majors only.\n' "'"
+      } > "$STATE/.desc-lines.$$"
+      desc_json=$(blocks_from_lines < "$STATE/.desc-lines.$$")
+      rm -f "$STATE/.desc-lines.$$"
+      resp=$(board_api POST "/api/v1/projects/$pid/tasks" \
+        "$(jq -n --arg p "$pid" --arg t "$title" --argjson d "$desc_json" --arg s "$st_backlog" \
+                --arg ty "$task_type" --arg sp "$maint_id" --argjson imp "$imp" \
+           '{project_id:$p, title:$t, description:$d, status_id:$s, task_type_id:$ty,
+             sprint_id:$sp, importance:$imp, tags:["maintenance"]}')" ) || resp=""
+      new_tid=$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)
+      if [[ -n "$new_tid" ]]; then
+        created=$((created+1))
+        log "  created task '$title' [fp $fp]"
+        # Critical security patches → spark-mail (design: criticals only).
+        # Dry-run never mails (guarded by the caller).
+        if [[ "$kind" == "security" && "$sev" == "critical" && "${MAINT_MAIL:-1}" == "1" ]]; then
+          mail_critical "$base" "$comp" "$fp"
+        fi
+      else
+        log "  task creation failed for '$title' [$fp]"
+      fi
+    done < <(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}")
+
+    # Activation gate: the tasks stay in the sprint's Backlog until the product
+    # lanes are empty (no workable non-Epic task in any non-completed sprint
+    # outside the Maintenance sprint) — then watcher-created tasks move to Todo.
+    # Unknown ≠ empty: a failed read means NO activation.
+    local all_tasks product_work=0 stcat stname sprint_state ttype is_epic refreshed
+    # Re-read the sprint: tasks created in THIS pass are in it now, and they
+    # are exactly the ones activation may move to Todo.
+    if refreshed=$(board_get "/api/v1/projects/$pid/tasks?page_size=200&sprint_id=$maint_id"); then
+      existing="$refreshed"
+    fi
+    all_tasks=$(board_get "/api/v1/projects/$pid/tasks?page_size=200") || all_tasks=""
+    if [[ -z "$all_tasks" ]]; then
+      log "  $base: product-lane check failed — activation skipped (unknown ≠ empty)"
+      continue
+    fi
+    while IFS=$'\t' read -r tid tsprint ttype tstid; do
+      [[ -n "$tid" ]] || continue
+      [[ "$tsprint" == "$maint_id" ]] && continue
+      sprint_state=$(jq -r --arg s "$tsprint" '.data.items[]? | select(.id==$s) | .status' <<<"$sprints_json" 2>/dev/null | head -1)
+      if [[ -z "$sprint_state" ]]; then product_work=1; break; fi   # unknown sprint → conservative
+      [[ "$sprint_state" == "completed" ]] && continue
+      is_epic=0
+      # Unknown task type → conservative: count it as product work (never
+      # activate into a lane we cannot classify).
+      if [[ -z "$ttype" ]]; then product_work=1; break; fi
+      if [[ -n "$epic_ids" ]] && grep -qx -- "$ttype" <<<"$epic_ids"; then is_epic=1; fi
+      (( is_epic == 1 )) && continue
+      stcat=$(jq -r --arg s "$tstid" '.data.items[]? | select(.id==$s) | .category' <<<"$statuses" 2>/dev/null | head -1)
+      stname=$(jq -r --arg s "$tstid" '.data.items[]? | select(.id==$s) | .name' <<<"$statuses" 2>/dev/null | head -1)
+      if [[ "$stcat" == "todo" ]]; then product_work=1; break; fi
+      if [[ "$stcat" == "inprogress" ]] && ! grep -qi blocked <<<"$stname"; then product_work=1; break; fi
+    done < <(jq -r '.data.items[]? | [.id, (.sprint_id // ""), (.task_type_id // ""), (.status_id // "")] | @tsv' <<<"$all_tasks" 2>/dev/null || true)
+
+    if (( product_work == 1 )); then
+      log "  $base: product lanes hold work — maintenance tasks stay in Backlog"
+    else
+      while IFS=$'\t' read -r tid tstatus tdesc; do
+        [[ "$tstatus" == "$st_backlog" ]] || continue
+        dtext=$(desc_text "$tdesc")
+        [[ "$dtext" == *"MAINT-FP:"* ]] || continue   # ONLY watcher-created tasks
+        resp=$(board_api PATCH "/api/v1/projects/$pid/tasks/$tid" \
+          "$(jq -n --arg s "$st_todo" '{status_id:$s}')") || resp=""
+        if [[ -n "$resp" ]]; then
+          activated=$((activated+1))
+          log "  activated $tid → Todo (product lanes empty)"
+        else
+          log "  activation PATCH failed for $tid"
+        fi
+      done < <(jq -r '.data.items[]? | [.id, (.status_id // ""), (.description | tojson)] | @tsv' <<<"$existing" 2>/dev/null || true)
+    fi
+  done
+  CREATED=$created; COMMENTED=$commented; ACTIVATED=$activated
+}
+
+# --------------------------------------------------------------- scanning
+scan_all_targets() {
+  local t dir eco sub base root before after n
+  for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
+    IFS='|' read -r dir eco sub <<<"$t"
+    [[ -n "${dir:-}" && -n "${eco:-}" ]] || { log "malformed target entry: '$t' — skipped"; continue; }
+    [[ -n "$PROJECT_FILTER" && "$dir" != "$PROJECT_FILTER" ]] && continue
+    base=$(basename "$dir")
+    sub="${sub:-.}"
+    if [[ ! -d "$dir" ]]; then
+      log "  $dir — target dir missing (skipped)"; continue
+    fi
+    if [[ "$eco" == "none" ]]; then
+      log "  $base: inert ecosystem — nothing to check"; continue
+    fi
+    BASE_DIR["$base"]="$dir"
+    log "  scanning $base ($eco, $sub)"
+    before=${#FINDINGS[@]}
+    # Normalize: a "." subdir IS the repo root (keeping "$dir/." would make
+    # the scan's cwd report as "<dir>/." to anything that records it).
+    if [[ -z "$sub" || "$sub" == "." ]]; then root="$dir"; else root="$dir/$sub"; fi
+    case "$eco" in
+      npm)    scan_npm "$root" "$base" ;;
+      gradle) scan_gradle "$root" "$base" ;;
+      pip)    scan_pip "$root" "$base" ;;
+      *)      log "  $base: unknown ecosystem '$eco' — skipped" ;;
+    esac
+    after=${#FINDINGS[@]}
+    n=$(( after - before ))
+    log "  $base ($eco): $n finding(s)"
+  done
+}
+
+# ------------------------------------------------------------------- main
+case "$MODE" in
+  status) status_mode; exit 0 ;;
+esac
+
+mkdir -p "$STATE"
+if (( ${#MAINT_TARGETS[@]} == 0 )); then
+  log "no targets configured in $CONF — nothing to do"
+  exit 0
+fi
+
+# Idle gate: retry inside the bounded window, then SKIP the cycle (logged and
+# mirrored — the next weekly fire retries). Never scan while product work
+# could be live.
+gate_open=0
+deadline=$(( $(date +%s) + MAINT_RETRY_WINDOW_MIN * 60 ))
+reason=""
+while :; do
+  if reason=$(box_idle); then gate_open=1; break; fi
+  now=$(date +%s)
+  if (( MAINT_RETRY_WINDOW_MIN <= 0 || now >= deadline )); then
+    log "box NOT idle — cycle skipped ($reason; retry window exhausted)"
+    mkdir -p "$STATE"
+    {
+      printf '# agenty maintenance report — %s (%s mode)\n\n' "$(date '+%F %T')" "$MODE"
+      printf 'cycle: SKIPPED — box not idle (%s)\n' "$reason"
+      printf 'No scans ran and no board writes were made; the next weekly fire retries.\n'
+    } > "$REPORT"
+    log "report mirrored to $REPORT"
+    write_state 0 0 0 "skipped — box not idle"
+    exit 0
+  fi
+  log "box busy ($reason) — retrying in ${MAINT_RETRY_MIN}m"
+  sleep $(( MAINT_RETRY_MIN * 60 ))
+done
+log "box idle — scanning ${#MAINT_TARGETS[@]} target(s)"
+
+scan_all_targets
+
+CREATED=0; COMMENTED=0; ACTIVATED=0
+report_body="$STATE/.report-body.$$"
+{
+  printf '# agenty maintenance report — %s (%s mode)\n\n' "$(date '+%F %T')" "$MODE"
+  if [[ "$MODE" == "dry-run" ]]; then
+    printf 'DRY RUN — no board writes, no mail. Findings below are what a real pass would schedule.\n\n'
+  fi
+  printf 'cycle: box idle, %d target(s) scanned\n\n' "${#MAINT_TARGETS[@]}"
+} > "$report_body"
+for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
+  IFS='|' read -r dir eco sub <<<"$t"
+  base=$(basename "${dir:-?}")
+  printf '## %s (%s)\n' "$base" "${eco:-?}" >> "$report_body"
+  hits=$(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$base" -v e="$eco" '$1==b && $2==e' | wc -l)
+  printf -- '- findings: %s\n' "$hits"
+  printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$base" -v e="$eco" '$1==b && $2==e {printf "  - [%s] %s: %s → %s%s\n", $6, $3, $4, $5, ($7!="" ? " ("$7")" : "")}' >> "$report_body"
+  printf '\n' >> "$report_body"
+done >> "$report_body"
+
+if [[ "$MODE" == "dry-run" ]]; then
+  MAINT_MAIL=0
+  log "DRY RUN — no board writes"
+  printf 'board: DRY RUN — %d finding(s) would be scheduled (sprint ensure + tasks + dedupe + activation skipped)\n\n' "${#FINDINGS[@]}" >> "$report_body"
+else
+  board_phase
+  printf 'board: created %d, commented %d, activated %d\n' "$CREATED" "$COMMENTED" "$ACTIVATED" >> "$report_body"
+fi
+
+write_report "$report_body"
+rm -f "$report_body"
+write_state "$CREATED" "$COMMENTED" "$ACTIVATED" "pass complete"
+log "pass complete — created: $CREATED, commented: $COMMENTED, activated: $ACTIVATED"

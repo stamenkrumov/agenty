@@ -5,7 +5,8 @@
 # Conservative by design:
 #   * Removes only symlinks that point into this repo (link mode), or asks
 #     before touching plain-file copies.
-#   * Disables the systemd user service (and stops it unless --keep-running).
+#   * Disables the systemd user services (rotation watcher, maintenance
+#     timer + service) and stops them unless --keep-running.
 #   * NEVER touches ~/.config/agenty (machine config) or
 #     ~/.local/state/agenty (watcher state, logs, locks).
 #
@@ -20,6 +21,8 @@ BIN="$HOME/.local/bin/agenty"
 SHARE="$HOME/.local/share/agenty"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 SERVICE="agenty-watch.service"
+MAINT_SERVICE="agenty-maintenance.service"
+MAINT_TIMER="agenty-maintenance.timer"
 TS="$(date +%Y%m%d-%H%M%S)"
 
 DRY=0; KEEP_RUNNING=0
@@ -53,25 +56,28 @@ remove_if_repo_link() {
 
 step() { printf '\n== %s\n' "$*"; }
 
-step "systemd user service"
-if systemctl --user list-unit-files "$SERVICE" >/dev/null 2>&1; then
-  if [[ $DRY -eq 1 ]]; then
-    note "would disable $SERVICE$([[ $KEEP_RUNNING -eq 0 ]] && echo ' and stop it')"
+step "systemd user services"
+for unit in "$SERVICE" "$MAINT_TIMER" "$MAINT_SERVICE"; do
+  if systemctl --user list-unit-files "$unit" >/dev/null 2>&1; then
+    if [[ $DRY -eq 1 ]]; then
+      note "would disable $unit$([[ $KEEP_RUNNING -eq 0 ]] && echo ' and stop it')"
+    else
+      systemctl --user disable "$unit" >/dev/null 2>&1 || true
+      [[ $KEEP_RUNNING -eq 0 ]] && systemctl --user stop "$unit" 2>/dev/null || true
+      local_unit="$SYSTEMD_DIR/$unit"
+      [[ -e "$local_unit" ]] && { cp -a "$local_unit" "$local_unit.bak-uninstall-$TS"; rm -f "$local_unit"; }
+      systemctl --user daemon-reload
+      note "disabled $unit (backed up as $(basename "$unit").bak-uninstall-$TS)"
+    fi
   else
-    systemctl --user disable "$SERVICE" >/dev/null 2>&1 || true
-    [[ $KEEP_RUNNING -eq 0 ]] && systemctl --user stop "$SERVICE" 2>/dev/null || true
-    local_unit="$SYSTEMD_DIR/$SERVICE"
-    [[ -e "$local_unit" ]] && { cp -a "$local_unit" "$local_unit.bak-uninstall-$TS"; rm -f "$local_unit"; }
-    systemctl --user daemon-reload
-    note "disabled (unit backed up as $(basename "$SERVICE").bak-uninstall-$TS)"
+    note "service not installed: $unit"
   fi
-else
-  note "service not installed"
-fi
+done
 
 step "Code paths"
 remove_if_repo_link "$BIN"
 remove_if_repo_link "$SHARE/watch.sh"
+remove_if_repo_link "$SHARE/maintenance.sh"
 remove_if_repo_link "$SHARE/DESIGN.md"
 
 step "Kept"

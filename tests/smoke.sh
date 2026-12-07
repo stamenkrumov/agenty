@@ -29,8 +29,8 @@ ok()   { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
-SCRIPTS=(bin/agenty watchers/task-rotation/watch.sh install.sh uninstall.sh
-         tests/smoke.sh tests/watcher.sh .githooks/pre-commit)
+SCRIPTS=(bin/agenty watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
+         install.sh uninstall.sh tests/smoke.sh tests/watcher.sh .githooks/pre-commit)
 
 echo "== syntax =="
 for f in "${SCRIPTS[@]}"; do
@@ -39,7 +39,8 @@ for f in "${SCRIPTS[@]}"; do
 done
 
 echo "== executable bits =="
-for f in bin/agenty watchers/task-rotation/watch.sh install.sh uninstall.sh .githooks/pre-commit; do
+for f in bin/agenty watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh \
+         install.sh uninstall.sh .githooks/pre-commit; do
   if [[ -x "$f" ]]; then ok "executable: $f"; else bad "executable: $f"; fi
 done
 
@@ -86,7 +87,8 @@ if [[ ! -f "$skel" ]]; then
   bad "skeleton template missing: $skel"
 else
   for marker in '<PROJECT>' '{{BOARD_WORKFLOW}}' '## Workflow' \
-                '## Paca Board Workflow' '## Code Review' '## MCP Artifacts' \
+                '## Paca Board Workflow' '## Dependency maintenance' '## Code Review' \
+                '## MCP Artifacts' \
                 '## Context Window Monitoring' '### Session handoff protocol' \
                 '## Commands' '## Code Conventions' '## Verification pipeline & Test Quality' \
                 '## Git Flow' '## Deploy' '## Ground rules & safety' \
@@ -142,6 +144,10 @@ sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy mode: watcher installed"   || bad "copy mode: watcher missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "copy mode: watch.conf seeded"  || bad "copy mode: watch.conf not seeded"
+[[ -x "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
+  && ok "copy mode: maintenance watcher installed" || bad "copy mode: maintenance.sh missing/not executable"
+[[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
+  && ok "copy mode: maintenance.conf seeded" || bad "copy mode: maintenance.conf not seeded"
 [[ -f "$TMPHOME/.config/agenty/prompt-pull.md" ]] \
   && ok "copy mode: prompts seeded"      || bad "copy mode: prompts not seeded"
 [[ ! -e "$TMPHOME/.config/agenty/mcp-keep.json" ]] \
@@ -169,13 +175,23 @@ if [[ -L "$TMPHOME/.local/share/agenty/watch.sh" ]] \
 else
   bad "link mode: watcher not symlinked at the repo"
 fi
+if [[ -L "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
+   && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/maintenance.sh")" == "$ROOT/watchers/maintenance/maintenance.sh" ]]; then
+  ok "link mode: maintenance watcher symlinked at the repo"
+else
+  bad "link mode: maintenance.sh not symlinked at the repo"
+fi
 
 sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
   && ok "uninstall exits 0" || bad "uninstall exited non-zero"
 [[ ! -e "$TMPHOME/.local/bin/agenty" ]] \
   && ok "uninstall: repo link removed"  || bad "uninstall: wrapper still present"
+[[ ! -e "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
+  && ok "uninstall: maintenance link removed" || bad "uninstall: maintenance.sh still present"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "uninstall: config kept"         || bad "uninstall: config was removed"
+[[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
+  && ok "uninstall: maintenance config kept" || bad "uninstall: maintenance.conf was removed"
 
 echo "== link→copy transition (sandboxed HOME #2) =="
 # The machine's default mode is copy (repo = source only). A copy-mode run
@@ -198,12 +214,13 @@ sandbox2 "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
 sandbox2 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy-mode re-install over link exits 0" || bad "copy-mode re-install over link exited non-zero"
 link_left=0
-for f in ".local/bin/agenty" ".local/share/agenty/watch.sh"; do
+for f in ".local/bin/agenty" ".local/share/agenty/watch.sh" ".local/share/agenty/maintenance.sh"; do
   [[ -L "$TMPHOME2/$f" ]] && { bad "copy-mode run left a symlink: $f"; link_left=1; }
 done
 if (( link_left == 0 )) \
    && cmp -s "$ROOT/bin/agenty" "$TMPHOME2/.local/bin/agenty" \
-   && cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/agenty/watch.sh"; then
+   && cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/agenty/watch.sh" \
+   && cmp -s "$ROOT/watchers/maintenance/maintenance.sh" "$TMPHOME2/.local/share/agenty/maintenance.sh"; then
   ok "link→copy transition deployed identical real files (no symlinks)"
 else
   bad "link→copy transition: deployed files missing or differ from the repo"

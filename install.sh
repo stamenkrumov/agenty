@@ -7,15 +7,20 @@
 #
 #   bin/agenty                     -> ~/.local/bin/agenty
 #   watchers/task-rotation/watch.sh      -> ~/.local/share/agenty/watch.sh
+#   watchers/maintenance/maintenance.sh  -> ~/.local/share/agenty/maintenance.sh
 #   docs/DESIGN.md                       -> ~/.local/share/agenty/DESIGN.md
 #   templates/prompt-continue.md          -> ~/.config/agenty/ (seed if missing)
 #   templates/prompt-pull.md              -> ~/.config/agenty/ (seed if missing)
 #   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
+#   watchers/maintenance/maintenance.conf -> ~/.config/agenty/maintenance.conf (seed)
 #   config/paca-projects.json              -> ~/.config/agenty/ (seed if missing)
 #   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
 #   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
 #   systemd/agenty-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
 #                                           (skipped gracefully when no user bus)
+#   systemd/agenty-maintenance.{service,timer}
+#                            -> ~/.config/systemd/user/ + daemon-reload; only the
+#                                           TIMER is enabled (weekly, Sun 04:00)
 #
 # Modes:
 #   ./install.sh             copy (default; anything replaced is backed up)
@@ -53,7 +58,8 @@ Options:
   (default)     copy files into the live locations, backing up anything replaced
   --link        symlink the live code paths at this repo (development mode)
   --dry-run,-n  print what would happen, change nothing
-  --no-enable   skip `systemctl --user enable agenty-watch`
+  --no-enable   skip `systemctl --user enable agenty-watch` (and the
+                maintenance timer)
   -h, --help    this text
 
 Config under ~/.config/agenty is seeded only when missing and never
@@ -133,7 +139,7 @@ seed_config() {
 # ------------------------------------------------------------------ preflight
 step "Preflight: dependencies"
 missing=0
-for c in bash jq tmux flock git curl; do
+for c in bash jq tmux flock git curl timeout; do
   if command -v "$c" >/dev/null 2>&1; then note "ok: $c"; else note "MISSING (required): $c"; missing=1; fi
 done
 for c in claude node python3; do
@@ -296,6 +302,7 @@ migrate_old_layout
 step "Code"
 deploy_code "$REPO/bin/agenty"                 "$BIN_DIR/agenty"
 deploy_code "$REPO/watchers/task-rotation/watch.sh"  "$SHARE_DIR/watch.sh"
+deploy_code "$REPO/watchers/maintenance/maintenance.sh" "$SHARE_DIR/maintenance.sh"
 deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
 
 # ---------------------------------------------------------------------- config
@@ -303,6 +310,7 @@ step "Config (seeded only when missing — live config is never overwritten)"
 seed_config "$REPO/templates/prompt-continue.md"  "$CONF_DIR/prompt-continue.md"
 seed_config "$REPO/templates/prompt-pull.md"      "$CONF_DIR/prompt-pull.md"
 seed_config "$REPO/templates/watch.conf.example"  "$CONF_DIR/watch.conf"
+seed_config "$REPO/watchers/maintenance/maintenance.conf" "$CONF_DIR/maintenance.conf"
 seed_config "$REPO/config/paca-projects.json"     "$CONF_DIR/paca-projects.json"
 seed_config "$REPO/config/MUTATION-SUSPENDED.md"  "$CONF_DIR/MUTATION-SUSPENDED.md"
 if [[ ! -e "$CONF_DIR/mcp-keep.json" ]]; then
@@ -367,6 +375,43 @@ if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
   fi
 fi
 
+# Dependency-maintenance watcher units (LOCA-4). Same graceful-skip pattern as
+# the rotation watcher above. The SERVICE has no [Install] section on purpose —
+# it is run by the TIMER (weekly, Sun 04:00) or by hand, never at boot — so
+# only the timer is enabled here.
+for u in agenty-maintenance.service agenty-maintenance.timer; do
+  unit_dst="$SYSTEMD_DIR/$u"
+  if [[ $HAVE_BUS -eq 0 ]]; then
+    note "warning: no user bus — $u NOT installed (code+config above are fine)"
+  elif [[ -e "$unit_dst" ]] && cmp -s "$REPO/systemd/$u" "$unit_dst"; then
+    note "ok (identical): $unit_dst"
+  elif [[ $DRY -eq 1 ]]; then
+    note "would install $u and daemon-reload"
+  else
+    mkdir -p "$SYSTEMD_DIR"
+    if [[ -e "$unit_dst" ]]; then
+      cp -a "$unit_dst" "$unit_dst.bak-pre-repo-$TS"
+      note "backed up old $u as $(basename "$unit_dst").bak-pre-repo-$TS"
+    fi
+    install -m 644 "$REPO/systemd/$u" "$unit_dst"
+    note "installed $u"
+  fi
+  # one daemon-reload after both units landed (loop tail below re-runs it once)
+done
+if [[ $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
+  systemctl --user daemon-reload
+  note "daemon-reloaded"
+fi
+if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
+  if systemctl --user enable agenty-maintenance.timer >/dev/null 2>&1; then
+    note "enabled agenty-maintenance.timer — first pass: next Sunday 04:00"
+  else
+    note "warning: timer enable failed — run: systemctl --user enable agenty-maintenance.timer"
+  fi
+elif [[ $ENABLE -eq 1 && $DRY -eq 1 ]]; then
+  note "would run: systemctl --user enable agenty-maintenance.timer"
+fi
+
 # ---------------------------------------------------------------------- summary
 step "Done"
 version_note=""
@@ -387,4 +432,5 @@ Next steps:
   * inspect its state:   agenty watch --status
   * use the wrapper:     cd <project> && agenty
   * list sessions:        agenty --list
+  * maintenance status:  ~/.local/share/agenty/maintenance.sh --status
 EOF

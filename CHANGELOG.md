@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.4.0 — 2026-12-07
+
+- **Dependency-maintenance watcher shipped** (LOCA-4, design signed off in
+  LOCA-3): `agenty-maintenance.timer` fires weekly (Sun 04:00) and runs
+  `maintenance.sh --once` behind the rotation watcher's idle signals
+  (sustained zero-load engine samples + per-project backoff + a live
+  `/metrics` probe as fail-safe backstop; bounded retry window, then the
+  cycle is skipped). A pass scans the configured targets — Gradle via the
+  versions-plugin injected through an init-script (no project-file edits),
+  npm `outdated`/`audit`, pip — and files **one Paca task per finding** in
+  the dedicated **Maintenance** sprint: fingerprint-deduped (a re-scan
+  comments on the still-open task instead of duplicating), semver-major
+  jumps flagged `BREAKING CHANGE` for a planning step before code, landed
+  in Backlog and activated to Todo only when the product lanes are empty
+  (human tasks never touched). Critical security findings also go out by
+  mail; every pass mirrors a report to the state dir. The watcher is
+  report-and-schedule only — it never edits code, commits, upgrades,
+  restarts services or spawns sessions. New tunables and the target list
+  live in `~/.config/agenty/maintenance.conf` (seeded by `install.sh`,
+  never overwritten); `maintenance.sh --status` renders the plan and idle
+  signal read-only, `--dry-run` proves a pass with zero board writes.
+  Proven by 8 hermetic scenarios (m01–m08) in the watcher suite. Minor
+  bump: a shipped capability, not a fix.
+
 ## 0.3.0 — 2026-12-07
 
 - **Framework renamed local-claude → agenty** (LOCA-14, operator directive):

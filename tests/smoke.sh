@@ -59,17 +59,37 @@ fi
 echo "== installer & uninstaller (sandboxed HOME) =="
 TMPHOME="$(mktemp -d)"
 trap 'rm -rf "$TMPHOME"' EXIT
-# Every sandboxed run gets a throwaway HOME and an empty XDG_RUNTIME_DIR so
-# systemctl --user cannot reach the real user manager — the installer must
-# then skip the systemd step gracefully (that skip path is tested too).
+# Every sandboxed run gets a throwaway HOME and an empty XDG_RUNTIME_DIR.
+# DBUS_SESSION_BUS_ADDRESS must ALSO be scrubbed: systemctl --user prefers it
+# over XDG_RUNTIME_DIR, and it is inherited by every shell inside a tmux pane —
+# while it is set, the sandboxed runs below can drive the REAL user manager.
+# The installer must then skip the systemd step gracefully (that skip path is
+# tested too).
 sandbox() {
   ( export HOME="$TMPHOME" XDG_RUNTIME_DIR="$TMPHOME/xdg"
     mkdir -p "$XDG_RUNTIME_DIR"
+    # INCIDENT 2026-12-07 (LOCA-12): without this unset, a pre-commit gate run
+    # issued "systemctl --user stop" from the sandboxed uninstall test against
+    # the real manager and killed the live watcher — the user journal shows the
+    # gate's daemon-reload at 11:54:46 and "Stopping local-claude-watch" at
+    # 11:54:47, one second after the commit landed.
+    unset DBUS_SESSION_BUS_ADDRESS
     unset LOCAL_CLAUDE_CONFIG_HOME
     # connection-refused instantly: keeps the preflight probe hermetic+fast
     export LOCAL_CLAUDE_VLLM_URL="http://127.0.0.1:9"
     "$@" )
 }
+
+# Regression check (LOCA-12): assert the sandbox cannot reach the real user
+# manager at all, through the REAL sandbox() mechanism. Red while the DBUS
+# leak exists — demonstrated 2026-12-07 by a read-only repro in which
+# show-environment answered from the real manager inside a sandbox-shaped
+# environment — green once the variable is scrubbed.
+if sandbox systemctl --user show-environment >/dev/null 2>&1; then
+  bad "sandbox reaches the real systemd user bus (DBUS_SESSION_BUS_ADDRESS leak)"
+else
+  ok "sandbox cannot reach the systemd user bus (hermetic)"
+fi
 
 sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy-mode install exits 0" || bad "copy-mode install exited non-zero"
@@ -124,6 +144,8 @@ trap 'rm -rf "$TMPHOME" "$TMPHOME2"' EXIT
 sandbox2() {
   ( export HOME="$TMPHOME2" XDG_RUNTIME_DIR="$TMPHOME2/xdg"
     mkdir -p "$XDG_RUNTIME_DIR"
+    # LOCA-12 (incident 2026-12-07): same DBUS leak vector as sandbox().
+    unset DBUS_SESSION_BUS_ADDRESS
     unset LOCAL_CLAUDE_CONFIG_HOME
     export LOCAL_CLAUDE_VLLM_URL="http://127.0.0.1:9"
     "$@" )

@@ -233,7 +233,10 @@ sandbox3() {
 mkdir -p "$TMPHOME3/.config/$OLDFW" "$TMPHOME3/.local/state/$OLDFW" \
          "$TMPHOME3/.local/share/$OLDFW" "$TMPHOME3/.config/systemd/user" \
          "$TMPHOME3/.local/bin" "$TMPHOME3/proj"
-printf 'WATCH_SCAN_DIRS="%s/proj"\n' "$TMPHOME3" > "$TMPHOME3/.config/$OLDFW/watch.conf"
+# stored UNEXPANDED, exactly like the real watch.conf template — the
+# migration must expand $HOME itself (LOCA-14 cut-over incident: a verbatim
+# parse matched no directory and renamed no marker).
+printf 'WATCH_SCAN_DIRS="$HOME/proj"\n' > "$TMPHOME3/.config/$OLDFW/watch.conf"
 printf 'old prompt body\n'  > "$TMPHOME3/.config/$OLDFW/prompt-pull.md"
 printf '{"server":1}\n'     > "$TMPHOME3/.config/$OLDFW/mcp-keep.json"
 printf 'session=lc-x\n'     > "$TMPHOME3/proj/.$OLDFW-session"
@@ -274,6 +277,17 @@ sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
 after="$(find "$TMPHOME3" -name '*.bak-pre-rename-*' | wc -l)"
 [[ "$before" == "$after" ]] \
   && ok "migration: second run idempotent (no new backups)" || bad "migration: second run not idempotent"
+# self-healing: a straggler pre-rename marker (a half-migrated machine, or one
+# a pre-rename session still writes after the cut-over) is renamed by the next
+# install — the marker pass runs on every install, not just the guarded pass.
+# The straggler sits in a dir the CURRENT (re-seeded, $HOME-form) watch.conf
+# lists, so the heal also proves the $HOME expansion end to end.
+mkdir -p "$TMPHOME3/work/value-screener"
+printf 'session=late\n' > "$TMPHOME3/work/value-screener/.$OLDFW-session"
+sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+  && ok "migration: heal run exits 0" || bad "migration: heal run failed"
+[[ -f "$TMPHOME3/work/value-screener/.agenty-session" && ! -e "$TMPHOME3/work/value-screener/.$OLDFW-session" ]] \
+  && ok "migration: straggler marker healed on re-run" || bad "migration: straggler marker not healed"
 
 echo "== live probes (optional) =="
 if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then

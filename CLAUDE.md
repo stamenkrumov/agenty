@@ -22,18 +22,20 @@ task per the Deploy section. Symlinks into this repo → link mode (dev): every
 save is live immediately — `bash -n` everything you touch, keep `main` green,
 and switch the machine back with `./install.sh` when done.
 
-## Nomenclature — the framework is **agenty**; the board keeps **local-claude** (LOCA-14)
+## Nomenclature — everything is **agenty** (LOCA-14, LOCA-5)
 
 The framework was renamed **local-claude → agenty** on 2026-12-07 (LOCA-14,
 operator directive) so its name is not tied to Claude and can admit pluggable
 agents: the command is `agenty`, the systemd unit `agenty-watch`, the XDG
 locations `~/.local/{bin,share,state}/agenty` and `~/.config/agenty`, env vars
-`AGENTY_*`, session markers `.agenty-*` (LOCA-14). The **Paca project keeps
-its pre-rename name** (id `7090e5c4-5ade-4dfd-8436-965212c249b0`, pinned —
-never call `list_projects` to find it) and tasks stay numbered
-`LOCA-<n>` — board identity predates the rename; commits/branches keep the
-LOCA prefix. The checkout directory is still `~/work/local-claude` (renaming
-it, and the future forge repo name, is a separate operator decision).
+`AGENTY_*`, session markers `.agenty-*` (LOCA-14). The operator completed
+the rename end to end the same day (LOCA-5): the **Paca project is renamed
+`agenty`** (id `7090e5c4-5ade-4dfd-8436-965212c249b0`, pinned — never call
+`list_projects` to find it); tasks stay numbered `LOCA-<n>` and commits /
+branches keep the LOCA prefix (board identity predates the rename); and the
+checkout directory is now **`~/work/agenty`** (moved 2026-12-07,
+LOCA-5; it was `~/work/local-claude` before the move), with the repo backed
+up to its Bitbucket remote `stamenkrumov/agenty`.
 
 ## Workflow
 

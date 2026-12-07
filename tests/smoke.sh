@@ -59,20 +59,22 @@ else
   ok "mcp-keep*.json not tracked"
 fi
 
-echo "== nomenclature hygiene (LOCA-14 rename) =="
+echo "== nomenclature hygiene (LOCA-14 rename, LOCA-5 checkout move) =="
 # Regression guard for the 2026-12-07 framework rename: no tracked file may
-# carry the pre-rename name except CHANGELOG.md (historical entries), lines
-# tagged LOCA-14 (transitional shims, historical quotes), and the checkout
-# path — the repo directory itself is deliberately NOT renamed (a separate
-# operator decision), so its references stay valid. A stray old-name string
-# creeping back into code or docs fails here.
+# carry the pre-rename name except CHANGELOG.md (historical entries) and
+# lines tagged LOCA-14 (transitional shims, historical quotes) or LOCA-5
+# (historical notes about the checkout move). LOCA-14 left the checkout path
+# exempt while the repo directory stayed unrenamed (an operator decision
+# then pending); LOCA-5 made that decision — the repo lives at
+# ~/work/agenty with a Bitbucket remote — so the exemption is gone and an
+# untagged reference to the old checkout path fails here like any other
+# stray old-name string.
 OLD_PAT='local-claude|LOCAL_CLAUDE'        # LOCA-14: the pre-rename framework name
-CHECKOUT_PAT='work/local-claude'           # LOCA-14: the unrenamed repo checkout path
-legacy="$(git ls-files -z | xargs -0 -r grep -nIE "$OLD_PAT" 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -v 'LOCA-14' | grep -v "$CHECKOUT_PAT" || true)"
+legacy="$(git ls-files -z | xargs -0 -r grep -nIE "$OLD_PAT" 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -vE 'LOCA-(14|5)' || true)"
 if [[ -z "$legacy" ]]; then
   ok "no stray pre-rename framework-name strings in tracked files"
 else
-  bad "stray pre-rename strings (tag transitional lines LOCA-14): $(echo "$legacy" | head -3 | tr '\n' ' ')"
+  bad "stray pre-rename strings (tag transitional/historical lines LOCA-14 or LOCA-5): $(echo "$legacy" | head -3 | tr '\n' ' ')"
 fi
 
 echo "== engineering-ruleset skeleton (LOCA-7) =="

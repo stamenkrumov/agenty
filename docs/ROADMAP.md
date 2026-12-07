@@ -59,7 +59,7 @@ for an `adapters/` directory; nothing is implemented yet.
 ## 4. Self-watch policy — DECIDED (2026-12-06): yes, watcher-managed
 
 The operator decided the task-rotation watcher also works on **this** repo's
-board: `~/work/local-claude` is in `WATCH_SCAN_DIRS` + `paca-projects.json`
+board: `~/work/agenty` is in `WATCH_SCAN_DIRS` + `paca-projects.json`
 (priority pinned), and Sprint 1 activates the prepared backlog tasks
 (LOCA-6 resolved; implemented by LOCA-9). The original risk — the watcher
 editing and rotating the very code it runs from — is mitigated by the

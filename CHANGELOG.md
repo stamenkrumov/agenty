@@ -8,6 +8,17 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.1.2 — 2026-12-07
+
+- **Smoke-suite hermeticity fix** (LOCA-12): the sandboxed
+  installer/uninstaller tests could reach the real systemd user bus —
+  `systemctl --user` prefers the inherited `DBUS_SESSION_BUS_ADDRESS` over
+  the sandbox's empty `XDG_RUNTIME_DIR`, and a pre-commit gate run thereby
+  stopped the live watcher (2026-12-07 11:54, rotation dead for every
+  project until restarted by hand). Both sandboxes now scrub the variable;
+  a new regression check asserts the bus is unreachable from inside the
+  sandbox (red first via a read-only repro, green after).
+
 ## 0.1.1 — 2026-12-06
 
 - **Copy-mode deploy restored** (operator request, LOCA-9): the repo is

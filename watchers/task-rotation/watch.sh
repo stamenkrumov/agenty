@@ -492,33 +492,9 @@ board_work() { # $1=proj
   echo "empty:sprints=$(echo $sps | tr ' ' ',')"; return 1
 }
 
-# needs_penpot $proj → rc 0 when the spawn should MOUNT THE PENPOT MCP SERVER.
-# Penpot is trimmed out of every lean session by default (agenty's lean
-# tool trim); this is the on-demand mount. MCP servers load at process start,
-# so the decision must happen BEFORE the session — the signals are read there:
-#   - HANDOFF.md text (CONTINUE spawns: the previous session records what the
-#     task needs), and
-#   - the non-completed sprints' task titles + descriptions (PULL spawns; same
-#     multi-sprint scope as board_work/the worker prompt — a task can be
-#     adopted from an OLDER active sprint, so scanning only the newest sprint
-#     would miss its penpot signal).
-# Generous keyword set on purpose: a false positive only mounts ~10 extra tool
-# defs + a python MCP process for one session; a miss blocks design work until
-# the next rotation — the worse error. REST failures are non-fatal (HANDOFF-only).
-needs_penpot() {
-  local proj="$1" hay="" pid sp body
-  [[ -f "$proj/HANDOFF.md" ]] && hay+=$(cat "$proj/HANDOFF.md" 2>/dev/null)
-  pid=$(jq -r --arg p "$proj" '.[$p] // empty' "$WATCH_BOARD_MAP" 2>/dev/null)
-  if [[ -n "$pid" ]]; then
-    [[ -n "$WATCH_BOARD_API" ]] || WATCH_BOARD_API=$(jq -r '.mcpServers.paca.env.PACA_API_URL // empty' "$WATCH_BOARD_MCP_CFG" 2>/dev/null)
-    body=$(paca_api "/api/v1/projects/$pid/sprints" 2>/dev/null) || body=""
-    for sp in $(jq -r '[.data.items[]? | select(.status != "completed")] | sort_by(.created_at) | reverse | .[].id' <<<"$body" 2>/dev/null); do
-      body=$(paca_api "/api/v1/projects/$pid/tasks?sprint_id=$sp&page_size=100" 2>/dev/null) || body=""
-      hay+=$(jq -r '.data.items[]? | [(.name // ""), (.description | tostring)] | join(" ")' <<<"$body" 2>/dev/null)
-    done
-  fi
-  grep -qiE 'penpot|mockup|mock-up|wireframe|figma|ui design|design (mock|file|board|link)' <<<"$hay"
-}
+# (needs_penpot removed 2026-12-07: the penpot MCP server left every config —
+# Doop replaced it for design work — so the on-demand mount has nothing to
+# mount. Watchers no longer scan tasks/handoffs for design keywords.)
 
 # vllm_max_num_seqs → the engine's hard sequence cap (`--max-num-seqs`, the
 # exact value it was started with). A genuine limit (never schedule more
@@ -782,7 +758,7 @@ adopt_orphan_sessions() {
 # toolset.
 #
 # Only paca is a gating requirement: it is the board API every prompt depends
-# on; playwright/penpot settle in the same pass and are reported for
+# on; playwright settles in the same pass and is reported for
 # information. Bounded wait (~20 s): on timeout we proceed anyway (degraded;
 # the mcp-doctor --missing rotation defense then catches a missing tool pool).
 # The -mmin -3 window can, in a narrow rotation race, match a previous
@@ -824,7 +800,7 @@ mcp_wait_settled() { # $1=project $2=session $3=label
     done
   fi
   local others=""
-  for s in playwright penpot; do
+  for s in playwright; do
     if [[ -d "$cache/mcp-logs-$s" ]]; then
       on=$(ls -1 "$cache/mcp-logs-$s" 2>/dev/null | grep -E '\.jsonl$' | sort | tail -n 1)
       if [[ -n "$on" ]] && (( $(paca_log_epoch "$on") >= start_epoch - 3 )) \
@@ -1333,14 +1309,7 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
     # "another watcher is already running" (crash-loop root cause, VODO-130 review).
     # LC_WORKER=1: marks the session as watcher-spawned (diagnostics; the lean
     # tool trim now applies to ALL lean sessions — see agenty's trim block).
-    # AGENTY_PENPOT=1: on-demand penpot mount when the task/handoff calls
-    # for design work (needs_penpot; MCP cannot be added mid-session).
-    local penpot_env=()
-    if needs_penpot "$proj"; then
-      penpot_env=(AGENTY_PENPOT=1)
-      log "$(basename "$proj")" "spawn[$label] penpot: design keywords in task/handoff — mounting penpot server"
-    fi
-    out=$( (cd "$proj" && 9>&- env LC_WORKER=1 ${penpot_env[@]+"${penpot_env[@]}"} "$AGENTY_BIN" "${args[@]}" "${prompt_args[@]}" 2>&1) ) || rc=$?
+    out=$( (cd "$proj" && 9>&- env LC_WORKER=1 "$AGENTY_BIN" "${args[@]}" "${prompt_args[@]}" 2>&1) ) || rc=$?
     if (( rc != 0 )); then
       # Failed spawn: no session was created — do NOT set spawned_at (that
       # would trip the no-op backoff); only the spawn cooldown paces retries.
@@ -1378,7 +1347,7 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
       fi
       # Wait for THIS session's MCP servers to settle (see mcp_wait_settled):
       # the typed turn 1 deterministically carries the full toolset (paca/
-      # playwright/penpot included).
+      # playwright included).
       mcp_wait_settled "$proj" "$new_sess" "$label"
       # Wait for the REPL to actually be ready to accept a typed message (the
       # idle input footer is on screen). A fixed sleep is racy under CPU

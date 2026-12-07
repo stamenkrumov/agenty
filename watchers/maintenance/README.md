@@ -1,76 +1,176 @@
-# Maintenance watcher — planned (design sketch, no code yet)
+# Dependency-maintenance watcher — design (revised per operator redirect, 2026-12-07)
 
-**Origin:** operator idea, 2026-12-06 — *"a separate watcher which, in the
-idle state when no watcher is doing tasks, scans for vulnerabilities and
-updates to the latest LTS versions of the stack, for better security and
-up-to-date technologies."*
+**Status:** design revised 2026-12-07 (LOCA-3) per the operator's redirect
+(LOCA-3 comment `aba1d878`, 13:54 UTC). This **supersedes the same-day
+morning design**, which was infrastructure-focused (OS security updates,
+Node/CLI LTS currency, trivy image scans) and was parked awaiting sign-off;
+the operator re-scoped it instead of answering its questions. Nothing here
+is implemented yet — implementation is LOCA-4, which awaits operator
+activation. The task-rotation watcher is unaffected by this document.
 
-**Status:** design sketch only. Nothing here is implemented; the task-rotation
-watcher is unaffected by this document.
+## Goal (the operator redirect)
 
-## When it runs (the "idle state")
+> "The intention of this functionality is to update the technology stack of
+> the developed projects, not the infrastructure — gradle dependencies, npm
+> dependencies, etc. … scheduled and implemented on a regular basis — e.g.
+> once a week … In a special sprint for this kind of activities to not
+> polute the product sprints. … For major breaking changes please also make
+> sure the rules state these changes should be planned more carefuly."
 
-The trigger is the same signal the task-rotation watcher already computes:
-no project has a live worker session **and** the engine has free KV slots
-**and** no spawn is pending — i.e. the box is waiting for work. Two
-implementation options:
+Concretely, the system must guarantee:
 
-- **Hook** into the task-rotation daemon's idle branch (no second process,
-  but couples the two lifecycles and risks a long scan blocking a spawn —
-  would need to fork and never block the pass).
-- **Own systemd user timer** (e.g. nightly, or "on idle" via a small probe) —
-  preferred: isolated, restartable, easy to disable, and a scan can run long
-  without touching rotation. Leaning this way; operator to confirm.
+1. **Scope** — dependency updates of the developed projects (gradle, npm,
+   pip): version currency + vulnerability patches. **Out of scope**
+   (superseded): OS packages, Node/CLI LTS currency, container-image scans.
+2. **Timing** — the work happens only in time slots with no other product
+   work (idle windows), never while product development is live.
+3. **Cadence** — regular, e.g. weekly.
+4. **Output** — the watcher uses Paca to create tasks for such activities
+   (updates, vulnerability patches, etc.) in a **dedicated maintenance
+   sprint** per project board, so product sprints stay clean.
+5. **Goal state** — the developed software always runs up-to-date
+   dependencies: low security risk, current apps.
+6. **Breaking changes** — major/breaking updates are planned more carefully;
+   the rules must say so (§Implementation of updates).
 
-## What it checks
+## What it watches
 
-**Vulnerability scans (read-only):**
+Every repo listed in `~/.config/local-claude/paca-projects.json` (today:
+`zasmeni`, `vodoravno`, `value-screener`, `local-claude`). Each project's
+**own board** carries its own maintenance tasks — a project's dependency
+updates are implemented by that project's worker sessions, under that
+project's conventions and gate suite. Per-project ecosystems are detected
+at enablement and listed in `watchers/maintenance/maintenance.conf`
+(repo → gradle / npm / pip), so adding a project or ecosystem is a one-line
+edit. `local-claude` is pure bash → an inert entry (nothing to check).
 
-- OS packages: pending security updates (`apt list --upgradable`, security
-  pocket), unattended-upgrades status.
-- Project dependencies of the repos the box serves: `npm audit`,
-  `pip-audit` — reported per project, never auto-fixed.
-- Container images in the stack (vLLM image, app images): `trivy`/`grype`
-  filesystem scan of the local image store.
+## When it runs
 
-**LTS currency checks:**
+A dedicated systemd **user timer** (`local-claude-maintenance.timer`),
+**weekly** — proposal: Sunday 04:00 — with `Nice=19` / low CPU weight so a
+long pass never competes with agent sessions or the GPU. A timer keeps the
+lifecycles decoupled; hooking the rotation daemon's idle branch instead
+would couple them and risk a long scan blocking a spawn (the morning
+design's own objection — still valid).
 
-- Node (the nvm-managed version the MCP servers run on) vs current Node LTS.
-- `claude` CLI version vs latest installed/available.
-- Base images and serving-stack recipes vs current LTS equivalents.
-- The tracked-component list lives in its own conf (e.g.
-  `maintenance.conf`), so adding a component is a one-line edit.
+**Idle gate at run time.** The operator's "no other product work" condition
+is checked, not assumed from the clock: before scanning, the watcher reads
+the rotation watcher's per-project state
+(`~/.local/state/local-claude/watch/*.json` — live sessions, spawn-pending)
+and uses the same sustained-idle engine signal Monitor B relies on (K
+consecutive zero samples of vLLM `/metrics`) as a backstop. If the box is
+busy at fire time, the pass retries every 30 minutes inside a bounded
+window (proposal: 8 h) and then skips the cycle, logging it — the next
+weekly fire retries. Scans run per project sequentially with a ~15-minute
+wall-clock budget each; partial results are always reported.
 
-## What it does with findings
+## What it checks (read-only)
 
-**Report, don't repair** (default safety posture):
+Per project, per enabled ecosystem:
 
-- Findings are written up and posted to the Paca **local-claude** project as
-  tasks (or comments on an existing tracking task), one finding = one task,
-  with severity and the exact upgrade path.
-- New *critical* findings also trigger a spark-mail notification (respecting
-  the fixed single-recipient rule).
-- An "update" is proposed as a task/branch a human (or an explicitly enabled
-  later phase) applies — the watcher itself never upgrades a running stack,
-  never restarts services, and never commits to a project repo.
+- **Gradle** — an outdated-dependency report via the
+  `com.github.ben-manes.versions` plugin, applied through a
+  **watcher-owned init script** (`--init-script`), so no project's build
+  file is ever touched; output parsed into current → latest per coordinate.
+  (Init-script plugin injection is a known Gradle pattern; LOCA-4 verifies
+  it against each project's Gradle version.)
+- **npm** — `npm outdated` (built-in) for the major/minor/patch buckets and
+  `npm audit --json` (built-in) for advisories with severity + fix path.
+- **pip** (where present) — `pip list --outdated`; `pip-audit` optional
+  (not installed today; its install needs operator approval — deferred to
+  v0.1 together with an install-free OSV.dev API cross-check for gradle
+  coordinates).
 
-## Open questions for the operator
+v0 needs **no new tooling installs**: everything above is either built into
+the ecosystems or injected externally.
 
-1. Scope: which components/projects to track first (OS + Node + claude CLI +
-   vLLM image seems the natural v0).
-2. Cadence: nightly timer vs idle-triggered; and a scan budget (time/IO cap so
-   a slow scan can't outrun its welcome).
-3. Severity thresholds for mail notifications.
-4. Whether a later phase may auto-prepare update branches/PRs (still no
-   auto-merge, no auto-apply to running services).
-5. Where findings live: Paca tasks in the local-claude project (proposed) vs
-   a local report file.
+## What it does with findings — Paca tasks in a maintenance sprint
 
-## Relationship to DESIGN.md rules
+**One long-running "Maintenance" sprint per project board** — created once
+at enablement, never completed, never mixed with product sprints. (The
+Paca MCP exposes no sprint-creation tool; LOCA-4 must verify whether the
+REST API can create one. If not, the operator creates it once per project
+as a two-minute enablement step — the watcher only creates and activates
+tasks inside it.)
+
+**One finding = one task**, carrying: component, current → target version,
+advisory IDs + severity for vulnerability patches, a **breaking-change
+flag** (semver-major or plugin/API break), a suggested upgrade path, and
+acceptance criteria = that project's own gate suite green.
+
+**Scheduling — why maintenance only runs when product work is quiet:**
+tasks are created in the maintenance sprint's **Backlog** (prepared, not
+activated). The watcher activates them (Backlog → Todo of the maintenance
+sprint) **only when that project's product lanes are empty** — no In
+Progress/Todo in any active product sprint — i.e. only in an idle window.
+Worker pull rules then order the work correctly on their own: a
+newest-sprint-first scan reaches the (older) maintenance sprint only after
+newer product sprints are exhausted, and the "current active sprint" prompt
+variant sees it only once product sprints are completed. If product work
+resumes before a maintenance task is picked up, the task stays in Backlog
+until the next idle window. The activation gate is the guarantee; sprint
+ordering is the second line of defense.
+
+**Dedupe** by fingerprint (project + ecosystem + component +
+advisory/target): a repeat finding comments on the existing open task
+instead of creating a duplicate.
+
+**Severity → notice:** critical security patches → spark-mail (fixed
+single recipient, per the global rule); everything else → task only. Plus
+a local audit mirror at
+`~/.local/state/local-claude/maintenance/last-report.md` (human-readable;
+not the source of truth).
+
+## Implementation of updates — normal worker flow, never watcher auto-repair
+
+The watcher itself stays strictly **report-and-schedule**: it never edits
+code or build files, never commits, never runs an upgrade, never restarts a
+service, never spawns or kills sessions, and never touches tasks or
+statuses outside its own maintenance sprint. Updates are implemented by
+ordinary worker sessions that pull maintenance tasks, through each project's
+normal per-task flow (per-task branch → implement → full gate suite →
+merge → deploy).
+
+**Major breaking changes** get a mandatory **planning step before
+implementation**: the task carries the `breaking` flag and elevated
+importance, and a worker must record impact analysis + a migration plan in
+the task before starting code; framework-level majors additionally await
+operator review. **Where the rule lives:** a "Dependency maintenance"
+subsection of `templates/CLAUDE.skeleton.md` (the shared ruleset on `main`
+since LOCA-7), inherited by every project's CLAUDE.md, and embedded in the
+maintenance task template the watcher posts. Minor/patch updates proceed
+through the normal flow with no planning step.
+
+## Relationship to the rotation watcher's rules
 
 The task-rotation watcher's cardinal rule is "the watcher never does board
-work itself." A maintenance watcher that *creates reporting tasks* deviates
-from that by design — the deviation is deliberate and limited to read-only
-scans plus board reporting; it never changes task statuses of other projects
-and never spawns or kills sessions. If this watcher grows any corrective
-action, that rule must be revisited explicitly.
+work itself." The deviation here is deliberate and bounded: the maintenance
+watcher creates and activates tasks **only inside its own maintenance
+sprint**, via the same Paca REST auth the rotation watcher already uses
+(the `paca_api()` pattern — X-API-Key from `mcp-keep.json`), and it never
+changes the status of a task it did not create. Implementation work is the
+rotation watcher's ordinary PULL spawn — the maintenance watcher adds no
+new session logic.
+
+## Enablement checklist (for LOCA-4)
+
+1. Verify per-project ecosystem detection; write the `maintenance.conf`
+   entries.
+2. Create the Maintenance sprint per board (watcher-created if the REST API
+   allows, else a one-time operator step).
+3. Install missing tooling **only with operator approval** — v0 needs none
+   (§What it checks).
+4. Land the "Dependency maintenance" rules subsection in the shared
+   skeleton and the sibling CLAUDE.mds.
+5. Ship the timer unit, the idle gate and the report mirror; dry-run the
+   first pass before any real task creation.
+
+## Open proposals (not answered by the redirect)
+
+- Timer day/time: **Sunday 04:00** proposed (weekly, per the operator's
+  example).
+- Idle retry window: **8 h / 30-min polls**, then skip the cycle.
+- Importance mapping: maintenance tasks default **40**; `breaking` tasks
+  **70** + the planning rule. (Ordering within a lane only — maintenance
+  can never preempt a newer product sprint.)
+- Spark-mail for **critical security patches only** — enough?

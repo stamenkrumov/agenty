@@ -178,6 +178,9 @@ cat VERSION                              # framework version (single source of t
 
 The pipeline is `tests/smoke.sh` — one suite, three roles: per-commit safety
 net (pre-commit hook), iteration tool, and the authoritative task-end gate.
+The hook runs the fast checks only — it sets
+`LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1` to skip the watcher behavior suite; the
+task-end gate runs everything in one command.
 It is **hermetic by construction**: it runs against the repo files and
 throwaway `$HOME` sandboxes only — never the live install, the running
 watcher daemon, real config or real credentials — so it is safe on every
@@ -194,6 +197,12 @@ commit. Current checks:
   repo links and keeps config.
 - **Live probe (optional)** — wrapper `--list-models` against the engine,
   SKIPs cleanly when no engine is reachable.
+- **Watcher behavior suite** — `tests/watcher.sh` (LOCA-10): hermetic
+  integration scenarios for the task-rotation watcher (spawn gating, board
+  reads, handoff/done-marker rotation, zombie/stuck/stall reclaim, pause,
+  `--status`), run as part of this suite so the task-end gate covers watcher
+  behavior. It is the only minutes-long section — the pre-commit hook skips
+  it (see above), keeping commits on the fast checks.
 
 Test quality rules (sibling-project standard):
 

@@ -3,8 +3,10 @@
 # tests/smoke.sh — the verification gate for the local-claude framework.
 #
 # This suite IS the pipeline: it is what the pre-commit hook runs on every
-# commit, and what the task Done gate requires green exactly once at the end
-# of a task (CLAUDE.md → Workflow / Verification pipeline).
+# commit (minus the watcher behavior suite — the hook sets
+# LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1 so commits stay on the fast checks), and
+# what the task Done gate requires green exactly once at the end of a task
+# (CLAUDE.md → Workflow / Verification pipeline).
 #
 # Hermetic by construction: every check runs against the repo files and
 # throwaway $HOME sandboxes. It never touches the live install, the running
@@ -28,7 +30,7 @@ bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
 SCRIPTS=(bin/local-claude watchers/task-rotation/watch.sh install.sh uninstall.sh
-         tests/smoke.sh .githooks/pre-commit)
+         tests/smoke.sh tests/watcher.sh .githooks/pre-commit)
 
 echo "== syntax =="
 for f in "${SCRIPTS[@]}"; do
@@ -175,6 +177,23 @@ if curl -fsS --max-time 3 "${LOCAL_CLAUDE_VLLM_URL:-http://localhost:8000}/v1/mo
   fi
 else
   skip "wrapper live probe" "no model engine reachable"
+fi
+
+echo "== watcher behavior suite (tests/watcher.sh) =="
+# LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own
+# sandboxes, stub board/metrics server, private tmux server — never the live
+# install). It runs here so the task-end GATE — this whole file, once, clean —
+# covers watcher behavior with a single command. The pre-commit hook sets
+# LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1: commits keep the fast suite only (LOCA-10
+# task description); the authoritative gate run still exercises everything.
+if [[ "${LOCAL_CLAUDE_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "watcher behavior suite" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/watcher.sh; then
+    ok "watcher behavior suite green"
+  else
+    bad "watcher behavior suite failed (its output is above)"
+  fi
 fi
 
 echo

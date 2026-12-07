@@ -1,21 +1,25 @@
 # Roadmap
 
 Where the framework is going. Status legend: **planned** (agreed, not started),
-**idea** (operator's note, needs design + sign-off), **future** (on the horizon).
+**designed** (design complete, awaiting implementation), **idea** (operator's
+note, needs design + sign-off), **future** (on the horizon).
 
-## 1. Idle maintenance watcher — idea (operator, 2026-12-06)
+## 1. Dependency-maintenance watcher — designed (LOCA-3; operator redirect 2026-12-07)
 
-A **separate watcher** that uses the machine's idle time: when the
-task-rotation watcher has no project with live work, a maintenance pass runs
-that (a) scans the stack for vulnerabilities and (b) checks whether the
-components are on current LTS versions, so the box stays secure and
-up-to-date without stealing GPU/CPU from agent sessions.
+A **separate watcher** that keeps the **developed projects'** technology
+stacks up to date — gradle/npm/pip dependency updates and vulnerability
+patches — **not** the box's infrastructure. It runs on a regular cadence
+(weekly) in time slots with no other product work, and turns its findings
+into Paca tasks in a **dedicated maintenance sprint** per project board, so
+product sprints stay clean; updates are then implemented by that project's
+ordinary worker sessions, with major breaking changes required to be
+planned more carefully per the rules.
 
-Full design sketch, open questions and proposed safety rails:
-**`watchers/maintenance/README.md`**. Status: **design finalized
-2026-12-07 (LOCA-3)** — proposed v0 decisions recorded in the sketch;
-awaiting operator sign-off on scope, cadence and severity thresholds
-before code.
+Full design: **`watchers/maintenance/README.md`**. Status: **design revised
+2026-12-07 (LOCA-3)** per the operator's redirect (LOCA-3 comment
+`aba1d878`) — supersedes the earlier infrastructure-focused sketch (OS
+security updates, LTS currency and image scans are out of scope).
+Implementation (LOCA-4) awaits operator activation.
 
 ## 2. Housekeeping — planned
 

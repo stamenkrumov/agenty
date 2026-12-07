@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.2.1 — 2026-12-07
+
+- **Dependency-maintenance watcher design revised** (LOCA-3): the design in
+  `watchers/maintenance/README.md` is rewritten per the operator's redirect
+  (LOCA-3 comment `aba1d878`, 2026-12-07) — the watcher now targets
+  **dependency updates of the developed projects** (gradle/npm/pip: version
+  currency + vulnerability patches) instead of box infrastructure. It runs
+  on a weekly cadence in idle slots (idle state checked at run time against
+  the rotation watcher's state), files its findings as Paca tasks in a
+  **dedicated long-running Maintenance sprint** per project board —
+  activated only when that project's product lanes are empty, so product
+  work always wins and sprints stay clean — updates are implemented by
+  ordinary worker sessions through each project's normal flow, and major
+  breaking changes get a mandatory planning step written into the shared
+  ruleset skeleton. `docs/ROADMAP.md` §1 updated to match. Docs-only: no
+  code ships; implementation is LOCA-4, awaiting operator activation.
+  Patch bump: a design-document revision, not a shipped capability.
+
 ## 0.2.0 — 2026-12-07
 
 - **Shared engineering-ruleset skeleton** (LOCA-7): the workflow, board

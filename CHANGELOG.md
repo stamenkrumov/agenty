@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.5.0 — 2026-12-07
+
+- **Repo moved to `~/work/agenty`, off-machine backup added** (LOCA-5,
+  operator directive): the checkout left its deliberately-unrenamed
+  pre-rename directory (`~/work/local-claude`) for `~/work/agenty` — the
+  decision the 2026-12-07 rename had left open — and `origin` now points at
+  the Bitbucket remote `stamenkrumov/agenty` (credentialed URL, the
+  sibling-project pattern), so the source of truth is backed up off-machine
+  for the first time. Full history moved with it. The rename is now
+  end-to-end: the Paca project is renamed `agenty` (project id and
+  `LOCA-<n>` numbering unchanged), the live watcher config (scan dirs,
+  project map, maintenance targets) and every tracked reference follow. The
+  nomenclature-hygiene check lost its checkout-path exemption — an untagged
+  old-path reference now fails like any other stray old-name string. Minor
+  bump: a meaningful operational change (new home, new remote), not a fix.
+
 ## 0.4.1 — 2026-12-07
 
 - **Dead penpot MCP plumbing removed** (LOCA-13): with penpot gone from

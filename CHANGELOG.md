@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.1.3 — 2026-12-07
+
+- **Hermetic watcher behavior test suite** (LOCA-10): `tests/watcher.sh` —
+  71 checks over 17 scenarios exercising the task-rotation watcher's full
+  behavioral surface without touching the live machine: discovery + PULL
+  spawn, board-empty / Blocked-only / Epic-only / no-active-sprint decisions,
+  fail-open spawns (API down, project unmapped), busy-engine gate,
+  external-session exemption, handoff rotation (C-c → grace → kill →
+  CONTINUE), done-marker rotation (board with work AND empty → PULL/backoff),
+  zombie/stuck/stall reclaim, pause file, read-only `--status`. Everything
+  is stubbed: per-scenario throwaway `$HOME`, a private tmux server (with
+  the `$TMUX` scrub that keeps a suite run from killing the real server —
+  the 2026-12-07 overnight incident), a stubbed `claude`/wrapper, and a
+  stubbed board-REST + vLLM-metrics server. Wired into `tests/smoke.sh`, so
+  the task-end gate runs it with the single gate command; the pre-commit
+  hook skips it (`LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1`) to keep commits on
+  the fast checks. Patch bump: no runtime behavior changed — the deploy
+  surface (wrapper, watcher, DESIGN.md) is untouched by this task.
+
 ## 0.1.2 — 2026-12-07
 
 - **Smoke-suite hermeticity fix** (LOCA-12): the sandboxed

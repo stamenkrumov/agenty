@@ -22,6 +22,12 @@ if [ -n "$STAGED" ] && [ -z "$(printf '%s\n' "$STAGED" | grep -vE '\.(md|markdow
     exit 0
 fi
 
+# The hook is the per-commit SAFETY NET and must stay fast: skip the watcher
+# behavior suite (tests/watcher.sh, an integration suite — minutes, not
+# seconds). The task-end gate runs the full smoke.sh WITHOUT this flag, so
+# the authoritative run still covers watcher behavior (LOCA-10 wiring).
+export LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1
+
 echo "pre-commit: running tests/smoke.sh (verification gate)..."
 if tests/smoke.sh; then
     echo "pre-commit: gate green — commit allowed."

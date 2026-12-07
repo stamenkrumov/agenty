@@ -1074,11 +1074,37 @@ conv_dir_fingerprint() { # $1=proj-esc
 # carries a timestamp no older than WATCH_VERIFY_FRESH_WINDOW (default 120 s)
 # — a second line of defense: even if the fingerprint cannot be taken, the
 # previous session's message (hours old) cannot pass.
+# Since claude 2.1.337 the recorded message is the typed prompt WRAPPED in
+# <pasted_content> tags, so the prefix match strips the wrapper header and
+# compares whitespace-normalised (LOCA-11, 2026-12-07).
 conv_prompt_fresh() { # $1=proj-esc $2=prompt $3=baseline
   local esc="$1" prompt="$2" base="$3"
   python3 - "$esc" "${prompt:0:60}" "$base" "${WATCH_VERIFY_FRESH_WINDOW:-120}" <<'PY' 2>/dev/null
 import json, glob, os, sys
 esc, prefix, base, win = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4] or 120)
+
+def prompt_matches(c, prefix):
+    # claude >= 2.1.337 records pasted input wrapped (LOCA-11, 2026-12-07 —
+    # every watcher spawn reported "not confirmed submitted" because the raw
+    # prefix never sat at position 0 anymore, and attempts 2/3 then re-typed
+    # the whole prompt into the already-working REPL):
+    #   "\n\n<pasted_content id=\"…\">\n<typed text>\n</pasted_content …>"
+    # Strip a leading wrapper tag, compare whitespace-normalised on both
+    # sides (the typed prompt is newline-folded by the watcher while the
+    # recorded copy may re-wrap), and accept the prefix leading the message
+    # or appearing within its first 200 normalised chars (slack for wrapper
+    # headers longer than the observed ~30).
+    if not prefix:
+        return True
+    s = c.lstrip()
+    if s.startswith("<pasted_content"):
+        end = s.find(">")
+        if end >= 0:
+            s = s[end + 1:]
+    p = " ".join(prefix.split())
+    s = " ".join(s.split())
+    return s.startswith(p) or p in s[:200]
+
 d = os.path.expanduser("~/.claude/projects/" + esc)
 files = sorted(glob.glob(d + "/*.jsonl"), key=os.path.getmtime)
 if not files:
@@ -1104,7 +1130,7 @@ for f in files:
         if o.get("type") != "user":
             continue
         c = o.get("message", {}).get("content")
-        if isinstance(c, str) and c.strip() and (not prefix or c.startswith(prefix)):
+        if isinstance(c, str) and c.strip() and prompt_matches(c, prefix):
             import datetime
             ts = o.get("timestamp")
             if not ts:
@@ -1362,7 +1388,7 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
       # model probe), and a back-to-back bulk paste + Enter gets the Enter
       # dropped. Re-confirm the footer before sending Enter; if the REPL got
       # busy (footer gone) wait for it to come back first.
-      local sub_ok=0 attempt j k last_send_ok=1
+      local sub_ok=0 sub_busy=0 attempt j k last_send_ok=1
       for attempt in 1 2 3; do
         if [[ $attempt -eq 1 ]]; then
           if send_text_chunked "$new_sess" "$prompt_one"; then
@@ -1400,11 +1426,24 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
           sleep 0.5
         done
         (( sub_ok )) && break
+        # LOCA-11 busy-REPL guard: the verify window expired but the REPL is
+        # NOT at its idle footer — a turn is RUNNING, so the Enter was
+        # received and the prompt submitted; C-u + re-type would queue a
+        # duplicate copy into the already-working session (2026-12-07: the
+        # wrapper regression made this fire on every spawn, queueing up to
+        # two duplicate prompts per worker). Stop here instead — the
+        # stuck-session guard watches real progress from now on. An idle
+        # REPL (footer on screen) means Enter was dropped: retry as before.
+        if ! repl_ready "$new_sess" && tmux has-session -t "$new_sess" 2>/dev/null; then
+          sub_busy=1
+          log "$(basename "$proj")" "spawn[$label] submission check inconclusive but the REPL is BUSY (turn running) — treating the prompt as submitted, not re-typing into a working session (duplicate-prompt guard, LOCA-11)"
+          break
+        fi
         log "$(basename "$proj")" "spawn[$label] prompt not yet submitted (attempt $attempt/3) — retrying"
       done
       if (( sub_ok )); then
         log "$(basename "$proj")" "spawn[$label] typed + VERIFIED $(wc -c < "$pf")B prompt into $new_sess (submitted, session-scoped check)"
-      else
+      elif (( ! sub_busy )); then
         log "$(basename "$proj")" "spawn[$label] ERROR: prompt not confirmed submitted after 3 attempts — session may be idling at the input box; the stuck-session guard (Monitor A) will reclaim it"
       fi
     fi

@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.1.4 — 2026-12-07
+
+- **Prompt-submission verify fix for claude 2.1.337's `<pasted_content>`
+  wrapper** (LOCA-11): since the 2026-12-06 CLI update, every prompt the
+  watcher typed into a spawned session is recorded wrapped in
+  `<pasted_content id="…">` tags, so the session-scoped prefix check never
+  matched — every spawn logged "prompt not confirmed submitted after 3
+  attempts" (51 such errors on Dec 6–7, every single one a false alarm)
+  and the retry loop re-typed the full prompt into the already-working
+  REPL, queueing up to two duplicate copies per worker. The check now
+  strips the wrapper header and compares whitespace-normalised on both
+  sides; a second guard ends the retry loop when the verify is
+  inconclusive but the REPL is busy — a running turn means the Enter
+  landed, so re-typing into it is always the harmful branch. New hermetic
+  scenarios S18/S19 drive the interactive type/verify path end to end
+  against a fake REPL that records the claude-2.1.337 wrapped shape
+  (red first: 8 of the 9 new checks failed against the unfixed
+  watcher), plus
+  an `LC_WATCHER_ONLY` scenario filter for targeted iteration. Patch
+  bump: a fix to the deployed watcher's spawn verification; the deploy
+  surface (wrapper, watcher) is the point of the task.
+
 ## 0.1.3 — 2026-12-07
 
 - **Hermetic watcher behavior test suite** (LOCA-10): `tests/watcher.sh` —

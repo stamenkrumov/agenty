@@ -1,15 +1,15 @@
-# local-claude
+# agenty
 
 A small framework for running Claude Code sessions against the local vLLM
 model on this machine, and for keeping the work moving without a human at
 the keyboard. Two pieces:
 
-- **The wrapper (`local-claude`)** — run it from any project directory and it
+- **The wrapper (`agenty`)** — run it from any project directory and it
   picks the model the local engine serves, opens (or re-attaches to) one tmux
   session per project, and keeps every session lean enough for a single-GPU
   box: trimmed tool list, MCP allowlist, context-window caps derived from the
   model's real limits.
-- **The watcher (`local-claude watch`)** — a small daemon that rotates those
+- **The watcher (`agenty watch`)** — a small daemon that rotates those
   sessions around the Paca boards. When a worker session finishes a task it
   leaves a handoff note and the watcher starts a fresh session for the next
   one; when a project has no live session and the engine has a free slot, the
@@ -36,24 +36,24 @@ Then:
 
 ```bash
 cd ~/work/any-project
-local-claude                # attach to (or start) this project's session
-local-claude --list         # list open sessions and pick one to resume
-local-claude watch --status # read-only view of what the watcher is doing
+agenty                # attach to (or start) this project's session
+agenty --list         # list open sessions and pick one to resume
+agenty watch --status # read-only view of what the watcher is doing
 ```
 
 The watcher daemon runs as a systemd user service:
 
 ```bash
-systemctl --user status local-claude-watch
+systemctl --user status agenty-watch
 ```
 
 ## Repository layout
 
 ```
-bin/local-claude                  the wrapper (session entry point)
+bin/agenty                  the wrapper (session entry point)
 watchers/
   task-rotation/watch.sh          the rotation daemon (installed as
-                                  ~/.local/share/local-claude/watch.sh)
+                                  ~/.local/share/agenty/watch.sh)
   maintenance/                    planned: idle-time security/update watcher
                                   (design sketch only — no code yet)
 templates/
@@ -65,7 +65,7 @@ config/
   MUTATION-SUSPENDED.md          operator policy note referenced by prompts
   mcp-keep.template.json          MCP allowlist template — placeholders only;
                                   the real file with API keys stays out of git
-systemd/local-claude-watch.service
+systemd/agenty-watch.service
 tests/smoke.sh                    the verification gate — hermetic suite that
                                   the pre-commit hook runs on every commit
 .githooks/pre-commit              commit hook: runs the gate (docs-only skip)
@@ -83,11 +83,11 @@ install.sh / uninstall.sh
 
 | Thing | Location |
 |---|---|
-| Wrapper command | `~/.local/bin/local-claude` |
-| Watcher daemon | `~/.local/share/local-claude/watch.sh` |
-| Machine config (knobs, prompts, board map, MCP allowlist) | `~/.config/local-claude/` |
-| Watcher state + log | `~/.local/state/local-claude/` |
-| Per-project markers (`HANDOFF.md`, `.local-claude-done`, session marker) | inside each project repo, git-ignored there |
+| Wrapper command | `~/.local/bin/agenty` |
+| Watcher daemon | `~/.local/share/agenty/watch.sh` |
+| Machine config (knobs, prompts, board map, MCP allowlist) | `~/.config/agenty/` |
+| Watcher state + log | `~/.local/state/agenty/` |
+| Per-project markers (`HANDOFF.md`, `.agenty-done`, session marker) | inside each project repo, git-ignored there |
 
 `install.sh` **seeds config only when the file is missing** — a live config is
 never overwritten. Secret-bearing files (`mcp-keep*.json`) are never installed
@@ -103,8 +103,8 @@ per template:
    timer. See `watchers/README.md` for the runtime conventions every watcher
    inherits (state under `~/.local/state/`, never kill attached sessions, …).
 2. **New worker behavior** → templates in `templates/`; the watcher seeds them
-   into `~/.config/local-claude/`.
-3. **Wrapper knobs** → `bin/local-claude` reads `LOCAL_CLAUDE_*` env vars;
+   into `~/.config/agenty/`.
+3. **Wrapper knobs** → `bin/agenty` reads `AGENTY_*` env vars;
    document new ones in its header comment.
 
 Whatever you add, the rules in `CLAUDE.md` apply: TDD (new behavior lands
@@ -118,14 +118,14 @@ stack updates whenever the task-rotation watcher has nothing to do.
 
 ## Ground rules
 
-- Never commit secrets. Credentials live in `~/.config/local-claude/` only —
+- Never commit secrets. Credentials live in `~/.config/agenty/` only —
   the smoke suite scans every tracked file for credential-shaped strings on
   each commit.
 - Every commit runs the verification gate (`.githooks/pre-commit` →
   `tests/smoke.sh`); never bypass with `--no-verify`.
 - The machine runs deployed copies: after merging to `main`, deploy with
-  `./install.sh` + `systemctl --user restart local-claude-watch` (see
-  CLAUDE.md → Deploy), then verify with `local-claude watch --status`.
+  `./install.sh` + `systemctl --user restart agenty-watch` (see
+  CLAUDE.md → Deploy), then verify with `agenty watch --status`.
   In `--link` mode (development), saving an edit here edits the running
   system — check `git status` and `bash -n` before committing.
 - This repo's Paca board (LOCA tasks) is watcher-managed like the sibling

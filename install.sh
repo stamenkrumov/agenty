@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 #
-# install.sh — deploy the local-claude framework into the XDG layout.
+# install.sh — deploy the agenty framework into the XDG layout.
 #
 # The repo is the source of truth; this script puts the runnable pieces where
 # the live system expects them:
 #
-#   bin/local-claude                     -> ~/.local/bin/local-claude
-#   watchers/task-rotation/watch.sh      -> ~/.local/share/local-claude/watch.sh
-#   docs/DESIGN.md                       -> ~/.local/share/local-claude/DESIGN.md
-#   templates/prompt-continue.md          -> ~/.config/local-claude/ (seed if missing)
-#   templates/prompt-pull.md              -> ~/.config/local-claude/ (seed if missing)
-#   templates/watch.conf.example           -> ~/.config/local-claude/watch.conf (seed)
-#   config/paca-projects.json              -> ~/.config/local-claude/ (seed if missing)
-#   config/MUTATION-SUSPENDED.md           -> ~/.config/local-claude/ (seed if missing)
+#   bin/agenty                     -> ~/.local/bin/agenty
+#   watchers/task-rotation/watch.sh      -> ~/.local/share/agenty/watch.sh
+#   docs/DESIGN.md                       -> ~/.local/share/agenty/DESIGN.md
+#   templates/prompt-continue.md          -> ~/.config/agenty/ (seed if missing)
+#   templates/prompt-pull.md              -> ~/.config/agenty/ (seed if missing)
+#   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
+#   config/paca-projects.json              -> ~/.config/agenty/ (seed if missing)
+#   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
 #   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
-#   systemd/local-claude-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
+#   systemd/agenty-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
 #                                           (skipped gracefully when no user bus)
 #
 # Modes:
@@ -25,7 +25,7 @@
 #   ./install.sh --no-enable  skip `systemctl --user enable`
 #
 # Safety:
-#   * Live config under ~/.config/local-claude is NEVER overwritten — files are
+#   * Live config under ~/.config/agenty is NEVER overwritten — files are
 #     seeded only when missing.
 #   * Secret files (mcp-keep*.json with API keys) are never installed from the
 #     repo; on a fresh box, fill in config/mcp-keep.template.json by hand.
@@ -35,28 +35,28 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
-SHARE_DIR="$HOME/.local/share/local-claude"
-CONF_DIR="${LOCAL_CLAUDE_CONFIG_HOME:-$HOME/.config/local-claude}"
+SHARE_DIR="$HOME/.local/share/agenty"
+CONF_DIR="${AGENTY_CONFIG_HOME:-$HOME/.config/agenty}"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
-SERVICE="local-claude-watch.service"
+SERVICE="agenty-watch.service"
 TS="$(date +%Y%m%d-%H%M%S)"
-VLLM_URL="${LOCAL_CLAUDE_VLLM_URL:-http://localhost:8000}"
+VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
 
 LINK=0; DRY=0; ENABLE=1
 
 usage() {
   cat <<'EOF'
-install.sh — deploy the local-claude framework (see the header comment for the
+install.sh — deploy the agenty framework (see the header comment for the
 full file mapping).
 
 Options:
   (default)     copy files into the live locations, backing up anything replaced
   --link        symlink the live code paths at this repo (development mode)
   --dry-run,-n  print what would happen, change nothing
-  --no-enable   skip `systemctl --user enable local-claude-watch`
+  --no-enable   skip `systemctl --user enable agenty-watch`
   -h, --help    this text
 
-Config under ~/.config/local-claude is seeded only when missing and never
+Config under ~/.config/agenty is seeded only when missing and never
 overwritten. Secret-bearing MCP files are never installed from the repo.
 EOF
 }
@@ -150,9 +150,122 @@ else
   note "warning: no model engine at $VLLM_URL — the wrapper needs it at runtime"
 fi
 
+# ------------------------------------------------- rename migration (LOCA-14)
+# The framework was renamed local-claude -> agenty on 2026-12-07 (LOCA-14,
+# operator directive: not tied to Claude, pluggable agents later). A machine
+# still carrying the old layout is migrated here, once: the old watcher
+# service is stopped and retired, the config/state/share dirs move to the
+# agenty names, protocol markers (old-name prefix -> .agenty-*) are renamed
+# in the state dir and in every scanned project, and the old wrapper command
+# is retired. The template-derived config files still carry the old name, so
+# they are backed up and removed here — the Config step below re-seeds them
+# from the renamed templates. Secrets (mcp-keep*.json) are never touched.
+# Idempotent: with no old artifacts left this is a silent no-op. OLD_NAME is
+# the ONLY literal pre-rename string in this script; everything derives from it.
+OLD_NAME="local-claude"   # LOCA-14: the framework's name before the 2026-12-07 rename
+OLD_CONF="$HOME/.config/$OLD_NAME"
+OLD_STATE="$HOME/.local/state/$OLD_NAME"
+OLD_SHARE="$HOME/.local/share/$OLD_NAME"
+OLD_BIN="$BIN_DIR/$OLD_NAME"
+OLD_UNIT="$SYSTEMD_DIR/$OLD_NAME-watch.service"
+NEW_STATE="$HOME/.local/state/agenty"
+
+migrate_old_layout() {
+  [[ -e "$OLD_CONF" || -e "$OLD_STATE" || -e "$OLD_SHARE" || -e "$OLD_BIN" || -e "$OLD_UNIT" ]] || return 0
+  step "Migration: $OLD_NAME -> agenty (LOCA-14 rename)"
+  local from to d f o p scan conf m
+
+  # 1. Retire the old watcher FIRST — it must not write state while we move it.
+  if [[ -e "$OLD_UNIT" ]]; then
+    if [[ $DRY -eq 1 ]]; then
+      note "would stop+disable $OLD_NAME-watch.service and retire its unit (backup kept)"
+    else
+      if systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user stop "$OLD_NAME-watch.service" 2>/dev/null || true
+        systemctl --user disable "$OLD_NAME-watch.service" >/dev/null 2>&1 || true
+        note "stopped + disabled $OLD_NAME-watch.service"
+      else
+        note "no user bus — could not stop $OLD_NAME-watch.service (retire it manually if it is running)"
+      fi
+      cp -a "$OLD_UNIT" "$OLD_UNIT.bak-pre-rename-$TS"
+      rm -f "$OLD_UNIT"
+      note "retired $OLD_UNIT (backup: $(basename "$OLD_UNIT").bak-pre-rename-$TS)"
+    fi
+  fi
+
+  # 2. Move config / state / share dirs to the agenty names. If the new name
+  #    already exists (a half-finished migration), the old dir is backed aside
+  #    and the new one wins.
+  for from in "$OLD_CONF" "$OLD_STATE" "$OLD_SHARE"; do
+    [[ -e "$from" ]] || continue
+    if   [[ "$from" == "$OLD_CONF"  ]]; then to="$CONF_DIR"
+    elif [[ "$from" == "$OLD_STATE" ]]; then to="$NEW_STATE"
+    else to="$SHARE_DIR"; fi
+    if [[ $DRY -eq 1 ]]; then note "would move $from -> $to"; continue; fi
+    if [[ -e "$to" ]]; then
+      cp -a "$from" "$from.bak-pre-rename-$TS"; rm -rf "$from"
+      note "backed aside $from (new $to already existed)"
+    else
+      mkdir -p "$(dirname "$to")"; mv "$from" "$to"
+      note "moved $from -> $to"
+    fi
+  done
+
+  # 3. Rename protocol markers: in the state dir and in every scanned project
+  #    (WATCH_SCAN_DIRS from the just-moved watch.conf). The cut-over renames
+  #    every marker that existed at that moment, so an OLD-name marker seen
+  #    afterwards is necessarily fresh (written by a pre-rename session) — the
+  #    watcher's transitional fallback reads those (watch.sh legacy_marker).
+  for d in "$NEW_STATE"; do
+    [[ -d "$d" ]] || continue
+    for m in session done mcp-stale watch-pause; do
+      o="$d/.$OLD_NAME-$m"; f="$d/.agenty-$m"
+      [[ -f "$o" ]] || continue
+      if [[ $DRY -eq 1 ]]; then note "would rename state marker .$OLD_NAME-$m -> .agenty-$m"
+      else mv "$o" "$f"; note "renamed state marker .$OLD_NAME-$m -> .agenty-$m"; fi
+    done
+  done
+  conf="$CONF_DIR/watch.conf"; scan=""
+  [[ -f "$conf" ]] && scan=$(sed -nE 's/^[[:space:]]*WATCH_SCAN_DIRS=[[:space:]]*"([^"]*)".*/\1/p' "$conf" | head -n1)
+  for p in $scan; do
+    [[ -d "$p" ]] || continue
+    for m in session done mcp-stale watch-pause; do
+      o="$p/.$OLD_NAME-$m"; f="$p/.agenty-$m"
+      [[ -e "$f" ]] && continue
+      [[ -f "$o" ]] || continue
+      if [[ $DRY -eq 1 ]]; then note "would rename $(basename "$p")/.$OLD_NAME-$m -> .agenty-$m"
+      else mv "$o" "$f"; note "renamed $(basename "$p")/.$OLD_NAME-$m -> .agenty-$m"; fi
+    done
+  done
+
+  # 4. Refresh the template-derived config files (they still carry the old
+  #    name): back them up and remove them so the Config step re-seeds them
+  #    from the renamed templates. The operator's previous copies survive as
+  #    *.bak-pre-rename-<ts> next to them.
+  if [[ $DRY -eq 1 ]]; then
+    note "would refresh template-derived config files from the renamed templates"
+  else
+    for f in prompt-continue.md prompt-pull.md watch.conf paca-projects.json MUTATION-SUSPENDED.md; do
+      [[ -e "$CONF_DIR/$f" ]] || continue
+      mv "$CONF_DIR/$f" "$CONF_DIR/$f.bak-pre-rename-$TS"
+      note "will re-seed $f (previous copy backed up as $f.bak-pre-rename-$TS)"
+    done
+  fi
+
+  # 5. Retire the old wrapper command (the Code step below installs agenty).
+  if [[ -e "$OLD_BIN" || -L "$OLD_BIN" ]]; then
+    if [[ $DRY -eq 1 ]]; then note "would retire $OLD_BIN (backup kept)"
+    else
+      mv "$OLD_BIN" "$OLD_BIN.bak-pre-rename-$TS"
+      note "retired $OLD_BIN (backup: $(basename "$OLD_BIN").bak-pre-rename-$TS)"
+    fi
+  fi
+}
+migrate_old_layout
+
 # ----------------------------------------------------------------------- code
 step "Code"
-deploy_code "$REPO/bin/local-claude"                 "$BIN_DIR/local-claude"
+deploy_code "$REPO/bin/agenty"                 "$BIN_DIR/agenty"
 deploy_code "$REPO/watchers/task-rotation/watch.sh"  "$SHARE_DIR/watch.sh"
 deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
 
@@ -232,7 +345,7 @@ if [[ -f "$REPO/VERSION" ]]; then
   version_note="framework version: $(cat "$REPO/VERSION")"
 fi
 if [[ $LINK -eq 1 ]]; then
-  mode_note="link mode — repo edits go live immediately; verify with 'local-claude watch --status' after changes"
+  mode_note="link mode — repo edits go live immediately; verify with 'agenty watch --status' after changes"
 else
   mode_note="copy mode — re-run ./install.sh after editing the repo"
 fi
@@ -242,7 +355,7 @@ Deployed from $REPO ($mode_note).
 
 Next steps:
   * start the watcher:   systemctl --user start $SERVICE
-  * inspect its state:   local-claude watch --status
-  * use the wrapper:     cd <project> && local-claude
-  * list sessions:        local-claude --list
+  * inspect its state:   agenty watch --status
+  * use the wrapper:     cd <project> && agenty
+  * list sessions:        agenty --list
 EOF

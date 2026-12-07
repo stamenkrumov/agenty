@@ -1,5 +1,5 @@
 [Unit]
-Description=local-claude watcher (per-project handoff rotation + idle spawner)
+Description=agenty watcher (per-project handoff rotation + idle spawner)
 
 [Service]
 # only signal the daemon main PID on restart; do NOT tear down the whole cgroup
@@ -14,7 +14,7 @@ MemoryMax=60G
 # node dir at runtime. Bump the version here after an nvm upgrade.
 Environment=PATH=%h/.nvm/versions/node/v24.15.0/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Type=simple
-ExecStart=%h/.local/bin/local-claude watch
+ExecStart=%h/.local/bin/agenty watch
 Restart=on-failure
 RestartSec=15
 

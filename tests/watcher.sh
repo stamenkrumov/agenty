@@ -10,7 +10,7 @@
 #   - $HOME is a throwaway sandbox per scenario (state, logs, config),
 #   - tmux runs against a private server (TMUX_TMPDIR inside the sandbox,
 #     with $TMUX unset so the inherited pane pointer cannot override it),
-#   - the wrapper (LOCAL_CLAUDE_BIN) is a stub that only records invocations,
+#   - the wrapper (AGENTY_BIN) is a stub that only records invocations,
 #   - the Paca board REST API and vLLM /metrics are served by a local stub
 #     server on 127.0.0.1 (ephemeral port) with per-scenario fixtures,
 #   - WATCH_SCAN_DIRS points at fake project dirs the suite creates.
@@ -32,7 +32,9 @@
 # external-session exemption, handoff rotation (C-c → kill → CONTINUE),
 # done-marker rotation (board with work AND board empty), zombie (EXITED)
 # reclaim, stuck-session reclaim, stall reclaim, pause file, --status
-# read-only rendering, and the interactive typed-prompt verification
+# read-only rendering, the LOCA-14 legacy-marker fallback (S20: a
+# pre-rename done marker is honoured and consumed from its actual path),
+# and the interactive typed-prompt verification
 # (S18: a <pasted_content>-wrapped submission — the claude 2.1.337 shape —
 # verifies on attempt 1; S19: an inconclusive verify with a BUSY REPL must
 # not re-type a duplicate prompt — both LOCA-11 guards).
@@ -174,13 +176,13 @@ cp /bin/sleep "$SUITE/bin-claude"
 FAKE_CLAUDE="$SUITE/bin-claude"
 
 # Stub wrapper: records every invocation (cwd + args) instead of starting a
-# session. The watcher calls it as:  local-claude-stub [-p <prompt>]
-cat > "$SUITE/bin-local-claude-stub" <<EOF
+# session. The watcher calls it as:  agenty-stub [-p <prompt>]
+cat > "$SUITE/bin-agenty-stub" <<EOF
 #!/usr/bin/env bash
 printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
 exit 0
 EOF
-chmod +x "$SUITE/bin-local-claude-stub"
+chmod +x "$SUITE/bin-agenty-stub"
 
 # ------------------------------------------------------------ fixtures
 tmux_iso() { TMUX_TMPDIR="$SUITE/tmux" tmux "$@"; }
@@ -268,13 +270,13 @@ new_sandbox() { # $1=scenario name
   tmux_iso kill-server 2>/dev/null || true
   SB="$SUITE/scen-$1"
   rm -rf "$SB"
-  mkdir -p "$SB/home/.config/local-claude" "$SB/projects"
+  mkdir -p "$SB/home/.config/agenty" "$SB/projects"
   rm -f "$SUITE"/live/* 2>/dev/null || true
   : > "$KEEP_LOG"
   # Fake MCP config: paca_api needs an API key to even try; this one is a
   # fixture value, never a real credential.
   printf '{"mcpServers":{"paca":{"env":{"PACA_API_KEY":"stub-key-for-tests"}}}}\n' \
-    > "$SB/home/.config/local-claude/mcp-keep.json"
+    > "$SB/home/.config/agenty/mcp-keep.json"
   printf '{}\n' > "$SB/boardmap.json"
 }
 
@@ -284,7 +286,7 @@ new_project() { # $1=name → echoes the project dir
   printf '%s' "$d"
 }
 
-# Marker file (.local-claude-session) — discovery + session identity.
+# Marker file (.agenty-session) — discovery + session identity.
 # started= is the session start epoch as "YYYY-MM-DD HH:MM:SS" (the format
 # marker_started_epoch parses back with date -d).
 write_marker() { # $1=proj $2=started_epoch → echoes the session name
@@ -296,7 +298,7 @@ write_marker() { # $1=proj $2=started_epoch → echoes the session name
     printf 'session=%s\n' "$sess"
     printf 'project=%s\n' "$proj"
     printf 'started=%s\n' "$(date -d "@$started" '+%F %T')"
-  } > "$proj/.local-claude-session"
+  } > "$proj/.agenty-session"
   printf '%s' "$sess"
 }
 
@@ -421,7 +423,7 @@ sess="lc-\${base}-\${h}"
   printf 'session=%s\n' "\$sess"
   printf 'project=%s\n' "\$proj"
   printf 'started=%s\n' "\$(date '+%F %T')"
-} > "\$proj/.local-claude-session"
+} > "\$proj/.agenty-session"
 tmux new-session -d -s "\$sess" -c "\$proj" "trap '' INT; stty -echo 2>/dev/null; exec python3 $SUITE/fake-repl.py $mode $busy $rec"
 exit 0
 EOF
@@ -430,7 +432,7 @@ EOF
 
 # ---------------------------------------------------------- state helpers
 state_file() {
-  printf '%s/%s.json' "$SB/home/.local/state/local-claude/watch" \
+  printf '%s/%s.json' "$SB/home/.local/state/agenty/watch" \
     "$(printf '%s' "$1" | sha256sum | cut -c1-8)"
 }
 state_init() {
@@ -461,10 +463,10 @@ run_watch() { # $1=out-file, rest = env overrides
   local out="$1" rc=0
   shift
   env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
-    LOCAL_CLAUDE_BIN="$SUITE/bin-local-claude-stub" \
-    LOCAL_CLAUDE_VLLM_URL="$BASE_URL" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
-    WATCH_BOARD_MCP_CFG="$SB/home/.config/local-claude/mcp-keep.json" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
     WATCH_BOARD_MAP="$SB/boardmap.json" \
     WATCH_SCAN_DIRS="$SB/projects" \
     WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
@@ -483,10 +485,10 @@ run_status() { # $1=out-file — same env, --status (read-only) mode
   local out="$1" rc=0
   shift
   env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
-    LOCAL_CLAUDE_BIN="$SUITE/bin-local-claude-stub" \
-    LOCAL_CLAUDE_VLLM_URL="$BASE_URL" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
-    WATCH_BOARD_MCP_CFG="$SB/home/.config/local-claude/mcp-keep.json" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
     WATCH_BOARD_MAP="$SB/boardmap.json" \
     WATCH_SCAN_DIRS="$SB/projects" \
     WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
@@ -507,7 +509,7 @@ assert_no_out() { # out-file fixed-string label
   if grep -qF "$2" "$1"; then bad "$3 — output unexpectedly contains: '$2'"; else ok "$3"; fi
 }
 assert_log() { # fixed-string label  (watcher's own log file)
-  local lf="$SB/home/.local/state/local-claude/watch.log"
+  local lf="$SB/home/.local/state/agenty/watch.log"
   if grep -qF "$1" "$lf" 2>/dev/null; then ok "$2"; else bad "$2 — watcher log missing: '$1'"; fi
 }
 assert_spawn_count() { # n label
@@ -547,7 +549,7 @@ assert_sess_gone() { # sess label
   if tmux_iso has-session -t "$1" 2>/dev/null; then bad "$2 — session $1 still alive"; else ok "$2"; fi
 }
 assert_nolog() { # fixed-string label  (watcher's own log file)
-  local lf="$SB/home/.local/state/local-claude/watch.log"
+  local lf="$SB/home/.local/state/agenty/watch.log"
   if grep -qF "$1" "$lf" 2>/dev/null; then
     bad "$2 — watcher log unexpectedly contains: '$1'"
   else ok "$2"; fi
@@ -648,7 +650,7 @@ s06_api_down_fail_open() {
   board_fixtures empty   # would read "empty" IF the API were reachable
   write_boardmap "$proj"
   # Board API on a dead port; the vLLM metrics stub stays up (the two are
-  # separate knobs — WATCH_BOARD_API vs LOCAL_CLAUDE_VLLM_URL).
+  # separate knobs — WATCH_BOARD_API vs AGENTY_VLLM_URL).
   run_watch "$SB/out.txt" WATCH_BOARD_API="http://127.0.0.1:9"
   assert_out "$SB/out.txt" "spawned PULL unverified" "API failure never reads as an empty board"
   assert_spawn_count 1 "fail-open spawn happened"
@@ -741,8 +743,8 @@ s11_done_marker_with_work() {
   local proj now sess dsha
   proj=$(new_project alpha); now=$(date +%s)
   sess=$(make_running_session "$proj" $((now - 3600)))
-  printf 'done=%s\nlast_task=LOCA-X\nreason=queue exhausted\n' "$(date '+%F %T')" > "$proj/.local-claude-done"
-  dsha=$(sha256sum "$proj/.local-claude-done" | cut -d' ' -f1)
+  printf 'done=%s\nlast_task=LOCA-X\nreason=queue exhausted\n' "$(date '+%F %T')" > "$proj/.agenty-done"
+  dsha=$(sha256sum "$proj/.agenty-done" | cut -d' ' -f1)
   state_init "$proj"
   state_set "$proj" spawned_marker_started "$(date -d "@$((now - 3600))" +%s)"
   state_set "$proj" prev_done_hash "$dsha"
@@ -754,7 +756,7 @@ s11_done_marker_with_work() {
   run_watch "$SB/out2.txt"
   assert_out "$SB/out2.txt" "done marker consumed → PULL" "pass 2: killed + PULL spawn (board has work)"
   assert_sess_gone "$sess" "session killed"
-  [[ ! -e "$proj/.local-claude-done" ]] && ok "consumed done-marker deleted" \
+  [[ ! -e "$proj/.agenty-done" ]] && ok "consumed done-marker deleted" \
     || bad "consumed done-marker still present"
   assert_state_eq "$proj" consumed_done_hash "$dsha" "done hash marked consumed"
   assert_spawn_count 1 "exactly one spawn"
@@ -767,10 +769,10 @@ s12_done_marker_with_empty_board() {
   local proj now sess t0
   proj=$(new_project alpha); now=$(date +%s); t0=$now
   sess=$(make_running_session "$proj" $((now - 3600)))
-  printf 'done=%s\nlast_task=none\nreason=queue exhausted\n' "$(date '+%F %T')" > "$proj/.local-claude-done"
+  printf 'done=%s\nlast_task=none\nreason=queue exhausted\n' "$(date '+%F %T')" > "$proj/.agenty-done"
   state_init "$proj"
   state_set "$proj" spawned_marker_started "$(date -d "@$((now - 3600))" +%s)"
-  state_set "$proj" prev_done_hash "$(sha256sum "$proj/.local-claude-done" | cut -d' ' -f1)"
+  state_set "$proj" prev_done_hash "$(sha256sum "$proj/.agenty-done" | cut -d' ' -f1)"
   write_metrics 0 0
   board_fixtures empty
   write_boardmap "$proj"
@@ -779,7 +781,7 @@ s12_done_marker_with_empty_board() {
   run_watch "$SB/out2.txt"
   assert_out "$SB/out2.txt" "done marker consumed — board empty" "pass 2: killed, PULL deferred (REST confirmed empty)"
   assert_sess_gone "$sess" "session killed"
-  [[ ! -e "$proj/.local-claude-done" ]] && ok "consumed done-marker deleted" \
+  [[ ! -e "$proj/.agenty-done" ]] && ok "consumed done-marker deleted" \
     || bad "consumed done-marker still present"
   assert_spawn_count 0 "no PULL spawn while the board is confirmed empty"
   assert_state_num_gt "$proj" backoff_until "$((t0 + 800))" "recheck backoff armed"
@@ -848,7 +850,7 @@ s16_pause_file() {
   local proj now
   proj=$(new_project alpha); now=$(date +%s)
   write_marker "$proj" $((now - 600))
-  touch "$proj/.local-claude-watch-pause"
+  touch "$proj/.agenty-watch-pause"
   write_metrics 0 0
   board_fixtures work
   write_boardmap "$proj"
@@ -868,7 +870,7 @@ s17_status_readonly() {
   board_fixtures work
   write_boardmap "$proj"
   run_status "$SB/out.txt"
-  assert_out "$SB/out.txt" "local-claude watch —" "decision table rendered"
+  assert_out "$SB/out.txt" "agenty watch —" "decision table rendered"
   assert_out "$SB/out.txt" "alpha" "project visible in the table"
   assert_spawn_count 0 "--status never spawns"
   assert_state_empty "$proj" last_spawn_at "--status never writes spawn state"
@@ -895,7 +897,7 @@ s18_typed_prompt_wrap_verifies() {
   # Enter lands, so a correct verify succeeds on attempt 1 within ~1 s.
   make_repl_stub wrap 3 "$rec"
   run_watch "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
-    LOCAL_CLAUDE_BIN="$SUITE/bin-claude-repl"
+    AGENTY_BIN="$SUITE/bin-claude-repl"
   assert_out "$SB/out.txt" "spawned PULL" "decision: PULL spawn (interactive path)"
   assert_log "typed + VERIFIED" "wrapped paste (claude 2.1.337 shape) confirmed submitted"
   assert_nolog "not confirmed submitted" "no false submission failure"
@@ -925,13 +927,43 @@ s19_busy_repl_no_retype() {
   # state that means "Enter was received, the turn is running".
   make_repl_stub silent 25 "$rec"
   run_watch "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
-    LOCAL_CLAUDE_BIN="$SUITE/bin-claude-repl"
+    AGENTY_BIN="$SUITE/bin-claude-repl"
   assert_log "REPL is BUSY" "busy-REPL guard fired on an inconclusive verify"
   assert_nolog "attempt 2/3" "no re-type into a busy REPL"
   assert_nolog "not confirmed submitted" "no false failure ERROR while the turn runs"
   n=$(wc -l < "$rec" 2>/dev/null || echo 0)
   [[ "$n" == 1 ]] && ok "prompt reached the REPL exactly once" \
     || bad "prompt reached the REPL $n times — expected exactly 1"
+}
+
+s20_legacy_done_marker() {
+  echo "== S20 legacy (pre-rename) done marker honoured — LOCA-14 fallback =="
+  new_sandbox s20
+  local proj now sess
+  local OLDDONE="local-claude"   # LOCA-14: pre-rename marker prefix (stages the legacy marker)
+  proj=$(new_project alpha); now=$(date +%s)
+  sess=$(make_running_session "$proj" $((now - 3600)))
+  # A session spawned BEFORE the cut-over wrote the old-name marker. The
+  # migration renames every marker that existed at cut-over, so any old-name
+  # marker seen afterwards is fresh and must be honoured exactly like the
+  # new-name one — and consumption must delete the ACTUAL (old-name) path,
+  # not a hard-coded new-name guess (watch.sh marker_path / DONE_PATH).
+  printf 'done=%s\nlast_task=LOCA-X\nreason=queue exhausted\n' "$(date '+%F %T')" > "$proj/.$OLDDONE-done"
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 3600))" +%s)"
+  state_set "$proj" prev_done_hash "$(sha256sum "$proj/.$OLDDONE-done" | cut -d' ' -f1)"
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  run_watch "$SB/out1.txt"
+  assert_out "$SB/out1.txt" "C-c sent [done]" "pass 1: gentle stop staged for the OLD-name done marker"
+  run_watch "$SB/out2.txt"
+  assert_out "$SB/out2.txt" "done marker consumed → PULL" "pass 2: killed + PULL spawn (board has work)"
+  assert_sess_gone "$sess" "session killed"
+  [[ ! -e "$proj/.$OLDDONE-done" ]] && ok "consumed OLD-name done-marker deleted (actual path)" \
+    || bad "consumed OLD-name done-marker still present"
+  assert_spawn_count 1 "exactly one spawn"
+  assert_spawn_prompt pull "replacement carried the PULL prompt"
 }
 
 ALL_SCENARIOS=(s01_spawn_pull_on_work
@@ -952,7 +984,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s16_pause_file
   s17_status_readonly
   s18_typed_prompt_wrap_verifies
-  s19_busy_repl_no_retype)
+  s19_busy_repl_no_retype
+  s20_legacy_done_marker)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

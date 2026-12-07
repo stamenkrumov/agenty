@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# tests/smoke.sh — the verification gate for the local-claude framework.
+# tests/smoke.sh — the verification gate for the agenty framework.
 #
 # This suite IS the pipeline: it is what the pre-commit hook runs on every
 # commit (minus the watcher behavior suite — the hook sets
-# LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1 so commits stay on the fast checks), and
+# AGENTY_SKIP_WATCHER_SUITE=1 so commits stay on the fast checks), and
 # what the task Done gate requires green exactly once at the end of a task
 # (CLAUDE.md → Workflow / Verification pipeline).
 #
@@ -29,7 +29,7 @@ ok()   { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
-SCRIPTS=(bin/local-claude watchers/task-rotation/watch.sh install.sh uninstall.sh
+SCRIPTS=(bin/agenty watchers/task-rotation/watch.sh install.sh uninstall.sh
          tests/smoke.sh tests/watcher.sh .githooks/pre-commit)
 
 echo "== syntax =="
@@ -39,7 +39,7 @@ for f in "${SCRIPTS[@]}"; do
 done
 
 echo "== executable bits =="
-for f in bin/local-claude watchers/task-rotation/watch.sh install.sh uninstall.sh .githooks/pre-commit; do
+for f in bin/agenty watchers/task-rotation/watch.sh install.sh uninstall.sh .githooks/pre-commit; do
   if [[ -x "$f" ]]; then ok "executable: $f"; else bad "executable: $f"; fi
 done
 
@@ -56,6 +56,22 @@ if git ls-files --error-unmatch config/mcp-keep.json config/mcp-keep.lean.json >
   bad "real MCP allowlists (mcp-keep*.json) are tracked in git"
 else
   ok "mcp-keep*.json not tracked"
+fi
+
+echo "== nomenclature hygiene (LOCA-14 rename) =="
+# Regression guard for the 2026-12-07 framework rename: no tracked file may
+# carry the pre-rename name except CHANGELOG.md (historical entries), lines
+# tagged LOCA-14 (transitional shims, historical quotes), and the checkout
+# path — the repo directory itself is deliberately NOT renamed (a separate
+# operator decision), so its references stay valid. A stray old-name string
+# creeping back into code or docs fails here.
+OLD_PAT='local-claude|LOCAL_CLAUDE'        # LOCA-14: the pre-rename framework name
+CHECKOUT_PAT='work/local-claude'           # LOCA-14: the unrenamed repo checkout path
+legacy="$(git ls-files -z | xargs -0 -r grep -nIE "$OLD_PAT" 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -v 'LOCA-14' | grep -v "$CHECKOUT_PAT" || true)"
+if [[ -z "$legacy" ]]; then
+  ok "no stray pre-rename framework-name strings in tracked files"
+else
+  bad "stray pre-rename strings (tag transitional lines LOCA-14): $(echo "$legacy" | head -3 | tr '\n' ' ')"
 fi
 
 echo "== engineering-ruleset skeleton (LOCA-7) =="
@@ -98,12 +114,12 @@ sandbox() {
     # INCIDENT 2026-12-07 (LOCA-12): without this unset, a pre-commit gate run
     # issued "systemctl --user stop" from the sandboxed uninstall test against
     # the real manager and killed the live watcher — the user journal shows the
-    # gate's daemon-reload at 11:54:46 and "Stopping local-claude-watch" at
+    # gate's daemon-reload at 11:54:46 and "Stopping local-claude-watch" at  # LOCA-14 historical quote
     # 11:54:47, one second after the commit landed.
     unset DBUS_SESSION_BUS_ADDRESS
-    unset LOCAL_CLAUDE_CONFIG_HOME
+    unset AGENTY_CONFIG_HOME
     # connection-refused instantly: keeps the preflight probe hermetic+fast
-    export LOCAL_CLAUDE_VLLM_URL="http://127.0.0.1:9"
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
     "$@" )
 }
 
@@ -120,15 +136,15 @@ fi
 
 sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy-mode install exits 0" || bad "copy-mode install exited non-zero"
-[[ -x "$TMPHOME/.local/bin/local-claude" ]] \
+[[ -x "$TMPHOME/.local/bin/agenty" ]] \
   && ok "copy mode: wrapper installed"   || bad "copy mode: wrapper missing/not executable"
-[[ -x "$TMPHOME/.local/share/local-claude/watch.sh" ]] \
+[[ -x "$TMPHOME/.local/share/agenty/watch.sh" ]] \
   && ok "copy mode: watcher installed"   || bad "copy mode: watcher missing/not executable"
-[[ -f "$TMPHOME/.config/local-claude/watch.conf" ]] \
+[[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "copy mode: watch.conf seeded"  || bad "copy mode: watch.conf not seeded"
-[[ -f "$TMPHOME/.config/local-claude/prompt-pull.md" ]] \
+[[ -f "$TMPHOME/.config/agenty/prompt-pull.md" ]] \
   && ok "copy mode: prompts seeded"      || bad "copy mode: prompts not seeded"
-[[ ! -e "$TMPHOME/.config/local-claude/mcp-keep.json" ]] \
+[[ ! -e "$TMPHOME/.config/agenty/mcp-keep.json" ]] \
   && ok "copy mode: secret file NOT seeded" || bad "copy mode: installer seeded mcp-keep.json"
 
 sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
@@ -141,14 +157,14 @@ fi
 
 sandbox "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
   && ok "link-mode install exits 0" || bad "link-mode install exited non-zero"
-if [[ -L "$TMPHOME/.local/bin/local-claude" ]] \
-   && [[ "$(readlink -f "$TMPHOME/.local/bin/local-claude")" == "$ROOT/bin/local-claude" ]]; then
+if [[ -L "$TMPHOME/.local/bin/agenty" ]] \
+   && [[ "$(readlink -f "$TMPHOME/.local/bin/agenty")" == "$ROOT/bin/agenty" ]]; then
   ok "link mode: wrapper symlinked at the repo"
 else
   bad "link mode: wrapper not symlinked at the repo"
 fi
-if [[ -L "$TMPHOME/.local/share/local-claude/watch.sh" ]] \
-   && [[ "$(readlink -f "$TMPHOME/.local/share/local-claude/watch.sh")" == "$ROOT/watchers/task-rotation/watch.sh" ]]; then
+if [[ -L "$TMPHOME/.local/share/agenty/watch.sh" ]] \
+   && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/watch.sh")" == "$ROOT/watchers/task-rotation/watch.sh" ]]; then
   ok "link mode: watcher symlinked at the repo"
 else
   bad "link mode: watcher not symlinked at the repo"
@@ -156,9 +172,9 @@ fi
 
 sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
   && ok "uninstall exits 0" || bad "uninstall exited non-zero"
-[[ ! -e "$TMPHOME/.local/bin/local-claude" ]] \
+[[ ! -e "$TMPHOME/.local/bin/agenty" ]] \
   && ok "uninstall: repo link removed"  || bad "uninstall: wrapper still present"
-[[ -f "$TMPHOME/.config/local-claude/watch.conf" ]] \
+[[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "uninstall: config kept"         || bad "uninstall: config was removed"
 
 echo "== link→copy transition (sandboxed HOME #2) =="
@@ -173,8 +189,8 @@ sandbox2() {
     mkdir -p "$XDG_RUNTIME_DIR"
     # LOCA-12 (incident 2026-12-07): same DBUS leak vector as sandbox().
     unset DBUS_SESSION_BUS_ADDRESS
-    unset LOCAL_CLAUDE_CONFIG_HOME
-    export LOCAL_CLAUDE_VLLM_URL="http://127.0.0.1:9"
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
     "$@" )
 }
 sandbox2 "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
@@ -182,20 +198,86 @@ sandbox2 "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
 sandbox2 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy-mode re-install over link exits 0" || bad "copy-mode re-install over link exited non-zero"
 link_left=0
-for f in ".local/bin/local-claude" ".local/share/local-claude/watch.sh"; do
+for f in ".local/bin/agenty" ".local/share/agenty/watch.sh"; do
   [[ -L "$TMPHOME2/$f" ]] && { bad "copy-mode run left a symlink: $f"; link_left=1; }
 done
 if (( link_left == 0 )) \
-   && cmp -s "$ROOT/bin/local-claude" "$TMPHOME2/.local/bin/local-claude" \
-   && cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/local-claude/watch.sh"; then
+   && cmp -s "$ROOT/bin/agenty" "$TMPHOME2/.local/bin/agenty" \
+   && cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/agenty/watch.sh"; then
   ok "link→copy transition deployed identical real files (no symlinks)"
 else
   bad "link→copy transition: deployed files missing or differ from the repo"
 fi
 
+echo "== rename migration (LOCA-14, sandboxed HOME #3) =="
+# A machine still carrying the pre-rename layout must be migrated by
+# install.sh exactly once: the config/state/share dirs move to the agenty
+# names, protocol markers rename (state dir + every scanned project), the old
+# watcher unit and command retire, template-derived config refreshes from the
+# renamed templates, and secrets survive untouched. The old name is derived
+# from OLDFW below so this check does not defeat the nomenclature-hygiene
+# guard (only its tagged definition line carries the literal).
+TMPHOME3="$(mktemp -d)"
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3"' EXIT
+OLDFW="local-claude"   # LOCA-14: pre-rename framework name (stages the old layout)
+sandbox3() {
+  ( export HOME="$TMPHOME3" XDG_RUNTIME_DIR="$TMPHOME3/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    unset DBUS_SESSION_BUS_ADDRESS
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    "$@" )
+}
+# stage the old layout: config/state/share dirs, old unit, old command, a
+# scanned project with old-name markers, and a stale template-derived prompt
+mkdir -p "$TMPHOME3/.config/$OLDFW" "$TMPHOME3/.local/state/$OLDFW" \
+         "$TMPHOME3/.local/share/$OLDFW" "$TMPHOME3/.config/systemd/user" \
+         "$TMPHOME3/.local/bin" "$TMPHOME3/proj"
+printf 'WATCH_SCAN_DIRS="%s/proj"\n' "$TMPHOME3" > "$TMPHOME3/.config/$OLDFW/watch.conf"
+printf 'old prompt body\n'  > "$TMPHOME3/.config/$OLDFW/prompt-pull.md"
+printf '{"server":1}\n'     > "$TMPHOME3/.config/$OLDFW/mcp-keep.json"
+printf 'session=lc-x\n'     > "$TMPHOME3/proj/.$OLDFW-session"
+printf 'done=1\n'           > "$TMPHOME3/proj/.$OLDFW-done"
+printf 'x\n'                > "$TMPHOME3/.local/state/$OLDFW/.$OLDFW-session"
+: > "$TMPHOME3/.local/bin/$OLDFW"
+: > "$TMPHOME3/.config/systemd/user/$OLDFW-watch.service"
+sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+  && ok "migration: install exits 0" || bad "migration: install exited non-zero"
+[[ -x "$TMPHOME3/.local/bin/agenty" ]] \
+  && ok "migration: agenty wrapper installed" || bad "migration: agenty wrapper missing"
+[[ ! -e "$TMPHOME3/.local/bin/$OLDFW" ]] \
+  && ok "migration: old command retired" || bad "migration: old command still present"
+[[ -d "$TMPHOME3/.config/agenty" && ! -e "$TMPHOME3/.config/$OLDFW" ]] \
+  && ok "migration: config dir moved" || bad "migration: config dir not moved"
+[[ -d "$TMPHOME3/.local/state/agenty" && ! -e "$TMPHOME3/.local/state/$OLDFW" ]] \
+  && ok "migration: state dir moved" || bad "migration: state dir not moved"
+[[ -d "$TMPHOME3/.local/share/agenty" && ! -e "$TMPHOME3/.local/share/$OLDFW" ]] \
+  && ok "migration: share dir moved" || bad "migration: share dir not moved"
+[[ -f "$TMPHOME3/proj/.agenty-session" && ! -e "$TMPHOME3/proj/.$OLDFW-session" ]] \
+  && ok "migration: project session marker renamed" || bad "migration: project session marker not renamed"
+[[ -f "$TMPHOME3/proj/.agenty-done" && ! -e "$TMPHOME3/proj/.$OLDFW-done" ]] \
+  && ok "migration: project done marker renamed" || bad "migration: project done marker not renamed"
+[[ -f "$TMPHOME3/.local/state/agenty/.agenty-session" ]] \
+  && ok "migration: state-dir marker renamed" || bad "migration: state-dir marker not renamed"
+cmp -s <(printf '{"server":1}\n') "$TMPHOME3/.config/agenty/mcp-keep.json" \
+  && ok "migration: secret file preserved byte-for-byte" || bad "migration: secret file was touched"
+cmp -s "$ROOT/templates/prompt-pull.md" "$TMPHOME3/.config/agenty/prompt-pull.md" \
+  && ok "migration: stale prompt refreshed from the renamed template" || bad "migration: prompt not refreshed"
+[[ ! -e "$TMPHOME3/.config/systemd/user/$OLDFW-watch.service" ]] \
+  && ok "migration: old unit retired" || bad "migration: old unit still present"
+find "$TMPHOME3" -name '*.bak-pre-rename-*' | grep -q . \
+  && ok "migration: replaced artifacts backed up" || bad "migration: no backups kept"
+# idempotent: the second run is a silent no-op and creates no new backups
+before="$(find "$TMPHOME3" -name '*.bak-pre-rename-*' | wc -l)"
+sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+  && ok "migration: second run exits 0" || bad "migration: second run failed"
+after="$(find "$TMPHOME3" -name '*.bak-pre-rename-*' | wc -l)"
+[[ "$before" == "$after" ]] \
+  && ok "migration: second run idempotent (no new backups)" || bad "migration: second run not idempotent"
+
 echo "== live probes (optional) =="
-if curl -fsS --max-time 3 "${LOCAL_CLAUDE_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then
-  if bash bin/local-claude --list-models >/dev/null 2>&1; then
+if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then
+  if bash bin/agenty --list-models >/dev/null 2>&1; then
     ok "wrapper lists models from the live engine"
   else
     bad "wrapper --list-models failed against the live engine"
@@ -209,9 +291,9 @@ echo "== watcher behavior suite (tests/watcher.sh) =="
 # sandboxes, stub board/metrics server, private tmux server — never the live
 # install). It runs here so the task-end GATE — this whole file, once, clean —
 # covers watcher behavior with a single command. The pre-commit hook sets
-# LOCAL_CLAUDE_SKIP_WATCHER_SUITE=1: commits keep the fast suite only (LOCA-10
+# AGENTY_SKIP_WATCHER_SUITE=1: commits keep the fast suite only (LOCA-10
 # task description); the authoritative gate run still exercises everything.
-if [[ "${LOCAL_CLAUDE_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
   skip "watcher behavior suite" "caller keeps the fast suite only (pre-commit)"
 else
   if bash tests/watcher.sh; then

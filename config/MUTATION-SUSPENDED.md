@@ -31,7 +31,7 @@ operator**, never as "passed" and never as a failure to fix.
    `ln -sf ../@stryker-mutator/core/bin/stryker.js node_modules/.bin/stryker`
    (or just `npm install`, which recreates the symlink).
 3. Delete this file and remove the OPERATOR OVERRIDE block from the prompts
-   (backups: `~/.config/local-claude/prompt-*.{bak-nomutation-*}`).
+   (backups: `~/.config/agenty/prompt-*.{bak-nomutation-*}`).
 4. Consider mitigating first, or it will swap-flood again: cap PIT `--threads`
    (`build.gradle` `threads:`), Stryker `concurrency`, lower
    `--gpu-memory-utilization`, raise `vm.min_free_kbytes`.

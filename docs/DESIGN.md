@@ -1,4 +1,4 @@
-# local-claude Watcher — Design (framework extension)
+# agenty Watcher — Design (framework extension)
 
 Date: 2026-09-01 (updated; original 2026-08-27)
 Status: **LIVE** — the watcher daemon runs on this machine with the §9 defaults;
@@ -14,7 +14,7 @@ single-project, context-threshold-driven agent chains via `report.jsonl` +
 
 ## 1. What was requested
 
-The `local-claude` wrapper (`~/.local/bin/local-claude`) manages one tmux session
+The `agenty` wrapper (`~/.local/bin/agenty`) manages one tmux session
 per project, each running Claude Code against a local vLLM model. Per-task
 context-window hygiene is handled by a handoff protocol already defined in each
 project's CLAUDE.md (vodoravno's is the reference):
@@ -29,7 +29,7 @@ project's CLAUDE.md (vodoravno's is the reference):
   §7.5). In Progress holds the in-flight (possibly abandoned) task.
 
 Requested: make the per-task session rotation automatic, as part of the
-`local-claude` wrapper framework (not a separate tool):
+`agenty` wrapper framework (not a separate tool):
 
 - **R1** — a monitoring job per project (daemon), for every tmux claude session
   managed by the wrapper;
@@ -38,7 +38,7 @@ Requested: make the per-task session rotation automatic, as part of the
 - **R3** — on detection the watcher **stops the current session** that left the
   handoff and **starts a new one** with a **generic static prompt** telling the
   agent to continue with the handoff;
-- **R4** — the restart must go through `local-claude` (same session naming,
+- **R4** — the restart must go through `agenty` (same session naming,
   marker, model selection);
 - **R5** — a second monitor: when a project has **no ongoing session** and the
   **agent is idle**, start a new session with a **generic static prompt** that
@@ -57,10 +57,10 @@ tmux/process state, vLLM load.
 | Fact | Evidence / consequence |
 |---|---|
 | One tmux session per project, name `lc-<base>-<md5(path)[0:8]>` | wrapper derives it; `--session` override exists |
-| Marker file `.local-claude-session` at project root (fallback `~/.local/state/local-claude/<hash>.marker`) | lines: `session=`, `project=`, `model=`, `started=` (YYYY-MM-DD HH:MM:SS). Survives after the session dies — useful for project **discovery** |
+| Marker file `.agenty-session` at project root (fallback `~/.local/state/agenty/<hash>.marker`) | lines: `session=`, `project=`, `model=`, `started=` (YYYY-MM-DD HH:MM:SS). Survives after the session dies — useful for project **discovery** |
 | Marker is gitignored in both known projects | `.gitignore`: vodoravno:65, zasmeni:29 |
-| Inner pane command: `local-claude --in-session … ; read -rp '[local-claude] press Enter to close the pane…' _` | after `claude` exits the pane parks at that banner — a reliable **exit signal** in captured pane output; the zombie pane (bash + read) keeps the tmux session alive |
-| `local-claude` **re-attaches** when the marker's session (or derived name) is alive and ignores extra args | the watcher must `tmux kill-session` **before** re-invoking `local-claude`, or the "restart" silently becomes a no-op attach |
+| Inner pane command: `agenty --in-session … ; read -rp '[agenty] press Enter to close the pane…' _` | after `claude` exits the pane parks at that banner — a reliable **exit signal** in captured pane output; the zombie pane (bash + read) keeps the tmux session alive |
+| `agenty` **re-attaches** when the marker's session (or derived name) is alive and ignores extra args | the watcher must `tmux kill-session` **before** re-invoking `agenty`, or the "restart" silently becomes a no-op attach |
 | `claude` is a native ELF (aarch64) | process comm is exactly `claude` → process-tree detection is exact |
 | `#{pane_current_command}` is **unreliable** as "claude alive" | it shows the foreground *tool* process: the live vodoravno session (claude running a shell tool) reports `cmd=bash`. **Use the pane's process tree instead**: `pstree -p <#{pane_pid}>` contains `claude` |
 | vLLM serves `/metrics` | `vllm:num_requests_running` + `vllm:num_requests_waiting` → global "is any agent thinking right now" signal; gaps of seconds between tool calls are normal → idle must be **sustained zero** (K consecutive samples), not a single zero |
@@ -78,24 +78,24 @@ process (instead of N daemons) gives one log, one `flock`, and a global
 contending for the single local model.
 
 ```
-                    ~/.local/bin/local-claude          (existing, unchanged except dispatch)
-                        │  new first-arg dispatch:  local-claude watch …
+                    ~/.local/bin/agenty          (existing, unchanged except dispatch)
+                        │  new first-arg dispatch:  agenty watch …
                         ▼
-        ~/.local/share/local-claude/watch.sh          (NEW — the watcher daemon)
+        ~/.local/share/agenty/watch.sh          (NEW — the watcher daemon)
         │   loop every WATCH_POLL (default 20s)
         │
         │   discovery:  find $WATCH_SCAN_DIRS (default $HOME/work, depth <= 3)
-        │               for .local-claude-session markers  +  live tmux sessions
+        │               for .agenty-session markers  +  live tmux sessions
         │               named lc-*   (each unique project root → one state machine)
         │   (per project, independent state machine, state in
-        │    ~/.local/state/local-claude/watch/<sha8(project)>.json )
+        │    ~/.local/state/agenty/watch/<sha8(project)>.json )
         │
         ├── Monitor A (handoff rotation)
         │     session RUNNING + handoff new/stable/written-during-this-session
         │     → graceful C-c → (grace) → kill-session → spawn CONTINUE prompt
         │
         ├── Monitor A2 (done rotation)
-        │     session RUNNING + .local-claude-done new/stable/written-during-
+        │     session RUNNING + .agenty-done new/stable/written-during-
         │     this-session (queue exhausted, unconsumed)
         │     → graceful C-c → (grace) → kill-session → spawn PULL prompt
         │     (rate-limited by WATCH_DONE_COOLDOWN; marker deleted when consumed)
@@ -104,12 +104,12 @@ contending for the single local model.
               no live claude for project + vLLM idle K samples + cooldown ok
               → spawn PULL prompt (board check; resume abandoned / next queue task)
 
-        spawn =  cd <project> && local-claude -p "$(cat <prompt file>)"
+        spawn =  cd <project> && agenty -p "$(cat <prompt file>)"
                  (model detection, tmux mgmt, marker rewrite — all inherited)
 
-        config:  ~/.config/local-claude/watch.conf, prompt-continue.md, prompt-pull.md
-        state:   ~/.local/state/local-claude/watch/<sha8>.json (+ watch.log)
-        unit:    ~/.config/systemd/user/local-claude-watch.service
+        config:  ~/.config/agenty/watch.conf, prompt-continue.md, prompt-pull.md
+        state:   ~/.local/state/agenty/watch/<sha8>.json (+ watch.log)
+        unit:    ~/.config/systemd/user/agenty-watch.service
 ```
 
 Why one daemon instead of per-project daemons (systemd template units):
@@ -128,7 +128,7 @@ tmux has-session -t "$Sname" 2>/dev/null || S=NONE
 # if session alive:
 pane_pid=$(tmux list-panes -t "$Sname" -F '#{pane_pid}' | head -1)
 if pstree -p "$pane_pid" 2>/dev/null | grep -qw claude; then S=RUNNING
-else S=EXITED; fi     # zombie: pane parked at "[local-claude] press Enter to close"
+else S=EXITED; fi     # zombie: pane parked at "[agenty] press Enter to close"
 ```
 
 (No `claude` in the tree = EXITED even without the banner — covers manually
@@ -142,7 +142,7 @@ H.stable  = (hash identical on the previous pass)          # not mid-write
 H.fresh   = (H.mtime > marker started= epoch)              # written DURING this session's life
 ```
 
-**Done marker** `D` at `P/.local-claude-done` — the session's declaration that
+**Done marker** `D` at `P/.agenty-done` — the session's declaration that
 the queue is exhausted (no work left): written (or refreshed) when it exits
 with an empty queue, deleted when a session picks up work. Same
 present/hash/stable/fresh machinery as the handoff (a marker older than the
@@ -168,8 +168,8 @@ unknown.
 **Attached**: `tmux list-attached-clients -t $Sname` non-empty ⇔ a human is
 at the session (default: watcher does not rotate attached sessions).
 
-**Pause valve**: file `<P>/.local-claude-watch-pause` ⇒ watcher skips the
-project entirely (emergency stop; `local-claude watch --pause/--resume <P>`).
+**Pause valve**: file `<P>/.agenty-watch-pause` ⇒ watcher skips the
+project entirely (emergency stop; `agenty watch --pause/--resume <P>`).
 
 ## 5. Per-project decision table (one pass)
 
@@ -198,7 +198,7 @@ S = RUNNING:
         tmux kill-session -t S
         spawn PULL (re-check the board)
         st.consumed_done_hash = D.hash ; st.done_rotated_at = now ; st.done_gentle_at = 0
-        rm P/.local-claude-done   (the consumed marker is deleted)
+        rm P/.agenty-done   (the consumed marker is deleted)
 
 S = EXITED:  tmux kill-session (reclaim zombie) → treat as NONE
 S = NONE:
@@ -237,12 +237,12 @@ Notes:
   via the CONTINUE prompt — the reader protocol (verify vs ground truth)
   handles a stale or truncated file.
 
-## 6. Spawning — always through `local-claude` (R4)
+## 6. Spawning — always through `agenty` (R4)
 
 ```bash
 spawn() {  # $1=project  $2=prompt_file
   local p="$1" prompt; prompt="$(cat "$2")"
-  ( cd "$p" && eval "local-claude ${WATCH_NEW_SESSION_MODE} \"\$prompt\"" ) 2>&1 | log
+  ( cd "$p" && eval "agenty ${WATCH_NEW_SESSION_MODE} \"\$prompt\"" ) 2>&1 | log
   # wrapper validates model against vLLM, creates the tmux session, rewrites
   # the marker (session=/project=/model=/started=) — watcher re-reads it next pass
 }
@@ -252,7 +252,7 @@ spawn() {  # $1=project  $2=prompt_file
 message):
 - `` (default, since 2026-08-27): a regular interactive claude REPL started
   detached in the background — the user can open it later via
-  `local-claude --list` → select → attach (or `tmux attach -t …`) exactly like
+  `agenty --list` → select → attach (or `tmux attach -t …`) exactly like
   a manual session, and take over the typing. The prompt is passed as the CLI
   positional arg (verified: `claude [options] [prompt]` = interactive with the
   prompt as first message). For project dirs claude has never seen, the REPL
@@ -286,10 +286,10 @@ Both prompts carry, beyond the texts below:
   documented task-attachment upload flow (initiate-upload → PUT →
   complete-upload) as the sanctioned exception — there is no MCP upload tool.
 - a PATHS rule: if the session's starting directory no longer exists (repo
-  renamed mid-session), re-derive the live repo root from the .local-claude-
+  renamed mid-session), re-derive the live repo root from the .agenty-
   session marker's project= field or from git, and use the live path.
 
-`~/.config/local-claude/prompt-continue.md` (R3 — "continue with the handoff"):
+`~/.config/agenty/prompt-continue.md` (R3 — "continue with the handoff"):
 
 ```
 A previous session left a HANDOFF.md at the repository root. Follow the "session
@@ -316,15 +316,15 @@ handoff protocol (reader)" in this project's CLAUDE.md exactly:
    CLAUDE.md and then stop this session.
    If the queue is exhausted (the active sprint has no In Progress / Todo task;
    the product backlog is never pulled), delete HANDOFF.md per CLAUDE.md, write
-   the .local-claude-done marker (done=/
+   the .agenty-done marker (done=/
    last_task=/reason=, untracked) and EXIT the session (/exit) — do not
    linger at the prompt; the watcher reclaims the pane and schedules the
-   next board check. If .local-claude-done exists at start, delete it —
+   next board check. If .agenty-done exists at start, delete it —
    a handoff means work continues; whenever you pick up work, delete it.
 Never start several tasks at once. Never mark a task Done before its Done gate.
 ```
 
-`~/.config/local-claude/prompt-pull.md` (R5 — "check the board, pick up work"):
+`~/.config/agenty/prompt-pull.md` (R5 — "check the board, pick up work"):
 
 ```
 Check this project's Paca board (per the "Paca Board Workflow" in this project's
@@ -345,13 +345,13 @@ CLAUDE.md) and pick up work if there is any:
    start the per-task loop per CLAUDE.md.
 4. If there is no active sprint, or it has no open tasks (no In Progress, no
    Todo), do nothing more: confirm in one line that the queue is empty,
-   write/refresh the .local-claude-done marker and EXIT the session (/exit) —
+   write/refresh the .agenty-done marker and EXIT the session (/exit) —
    do not linger at the prompt.
 Work strictly one task at a time through the full per-task loop and Done gate in
 CLAUDE.md. After completing a queue task, rewrite HANDOFF.md per the writer rules
 in CLAUDE.md and stop; if the queue is exhausted, delete HANDOFF.md, write the
-.local-claude-done marker (untracked) and EXIT the session (/exit). Whenever you
-pick up or resume a task, delete .local-claude-done.
+.agenty-done marker (untracked) and EXIT the session (/exit). Whenever you
+pick up or resume a task, delete .agenty-done.
 ```
 
 Missing prompt files ⇒ built-in defaults (the two texts above) — the daemon
@@ -400,7 +400,7 @@ and moves tasks `Todo → In Progress → Done`. If there is **no** active sprin
 Progress` and no `Todo` task**. Prepared-but-unactivated tasks left in the
 product backlog do **not** count as queue, and an exhausted queue does **not**
 wait for the backlog to drain. When exhausted (or with no active sprint) the
-worker deletes `HANDOFF.md`, writes `.local-claude-done` and `/exit`s; the
+worker deletes `HANDOFF.md`, writes `.agenty-done` and `/exit`s; the
 watcher's idle spawner (Monitor B) re-checks later and will pick up whatever
 the human has since activated into the sprint.
 
@@ -461,22 +461,22 @@ project's `CLAUDE.md` "Paca Board Workflow" (vodoravno is the reference).
 ## 8. Framework layout & CLI
 
 ```
-~/.local/bin/local-claude                     existing; +4-line dispatch at the top:
-                                              [[ "${1:-}" == watch* ]] && exec "$HOME/.local/share/local-claude/watch.sh" "$@"
+~/.local/bin/agenty                     existing; +4-line dispatch at the top:
+                                              [[ "${1:-}" == watch* ]] && exec "$HOME/.local/share/agenty/watch.sh" "$@"
                                               (existing session-management path: zero changes)
-~/.local/share/local-claude/
+~/.local/share/agenty/
   DESIGN.md                                   this document
   watch.sh                                    the watcher (NEW, ~300 lines bash+jq,
                                               same style/flags conventions as the wrapper)
-~/.config/local-claude/
+~/.config/agenty/
   watch.conf                                  sourced if present (all WATCH_* knobs)
   prompt-continue.md / prompt-pull.md         the static prompts (optional; built-ins as fallback)
-~/.local/state/local-claude/                  (wrapper's existing state dir)
+~/.local/state/agenty/                  (wrapper's existing state dir)
   watch/<sha8(project)>.json                  per-project state machine
   watch.log                                   single append-only log
   watch.lock                                  flock guard (single instance)
-~/.config/systemd/user/local-claude-watch.service
-  ExecStart=/home/i/.local/bin/local-claude watch
+~/.config/systemd/user/agenty-watch.service
+  ExecStart=/home/i/.local/bin/agenty watch
   Restart=on-failure, RestartSec=15, WantedBy=default.target
 ```
 
@@ -493,14 +493,14 @@ Per-project state JSON:
 CLI (all part of the wrapper):
 
 ```
-local-claude watch                  run the daemon (foreground; unit runs it)
-local-claude watch --once           single pass (cron/debug)
-local-claude watch --dry-run        decide & log, act on nothing   (WATCH_DRY_RUN=1)
-local-claude watch --status         table: per project — session state (RUNNING/EXITED/
+agenty watch                  run the daemon (foreground; unit runs it)
+agenty watch --once           single pass (cron/debug)
+agenty watch --dry-run        decide & log, act on nothing   (WATCH_DRY_RUN=1)
+agenty watch --status         table: per project — session state (RUNNING/EXITED/
                                     NONE), attached?, handoff (age, hash, stable?),
                                     idle_run, last rotate/spawn, next action pending
-local-claude watch --project <P>    restrict one pass to one project
-local-claude watch --pause <P> | --resume <P>   manage the pause file
+agenty watch --project <P>    restrict one pass to one project
+agenty watch --pause <P> | --resume <P>   manage the pause file
 ```
 
 `--status` is also the human-facing dashboard: one line per project, e.g.
@@ -531,7 +531,7 @@ zasmeni    NONE     —                     attached:-  handoff:-  idle:12/10 �
 | `WATCH_TOP_IDLE_SAMPLES` | 3 | quiet samples before the TOP-priority project may spawn |
 | `WATCH_PREEMPT` | 1 | 1 = top project reclaims a lower-priority watcher session |
 
-Reuses wrapper env where sensible: `LOCAL_CLAUDE_VLLM_URL` for the metrics URL.
+Reuses wrapper env where sensible: `AGENTY_VLLM_URL` for the metrics URL.
 
 ## 10. Failure modes & edge cases
 
@@ -540,12 +540,12 @@ Reuses wrapper env where sensible: `LOCAL_CLAUDE_VLLM_URL` for the metrics URL.
 | `HANDOFF.md` mid-write / truncated | stability gate (unchanged for 2 passes) + reader-side ground-truth verification in the new session |
 | Old handoff, new session just adopted it | `H.fresh` gate (mtime > session start) → no rotation |
 | Rotation loop (handoff rewritten in a tight cycle) | each rewrite = one completed task; `ROTATE_COOLDOWN` + spawn cooldown bound the rate; `consumed_hash` guarantees each handoff is consumed exactly once |
-| `local-claude` re-attach no-op on live zombie | watcher kills the zombie session **before** invoking `local-claude` |
+| `agenty` re-attach no-op on live zombie | watcher kills the zombie session **before** invoking `agenty` |
 | Human attached, agent left a handoff | skip rotation (default), log; the user's manual flow wins; after the session ends, Monitor B picks up per cooldown |
 | vLLM down / metrics unreachable | `idle_run` pinned to 0 (no B spawns); A unaffected; spawns that fail model validation are logged and retried next pass under cooldown |
 | Two idle projects at once | at most one spawn per pass; the spawned session makes vLLM busy → the other waits naturally |
 | Queue exhausted, empty-check sessions churn | no-op backoff ×2 (cap 30 min): one short check session per 5→10→…→30 min |
-| No-work session lingers at the REPL (a live session blocks the idle spawner forever) | protocol: sessions **exit** (`/exit`) when no work remains → pane parks at the exit banner (EXITED) → Monitor B reclaims → PULL spawn; A2 backstop: a lingering RUNNING session with a fresh/stable/unconsumed `.local-claude-done` marker is C-c/killed and restarted with PULL, rate-limited by `WATCH_DONE_COOLDOWN` (30 min) so an empty queue cannot churn a rotate loop |
+| No-work session lingers at the REPL (a live session blocks the idle spawner forever) | protocol: sessions **exit** (`/exit`) when no work remains → pane parks at the exit banner (EXITED) → Monitor B reclaims → PULL spawn; A2 backstop: a lingering RUNNING session with a fresh/stable/unconsumed `.agenty-done` marker is C-c/killed and restarted with PULL, rate-limited by `WATCH_DONE_COOLDOWN` (30 min) so an empty queue cannot churn a rotate loop |
 | Done marker stale (written by an older session) | `D.fresh` gate (mtime > session start) → no trigger; sessions delete the marker when they pick up work; a new session rewrites it on its own no-work exit |
 | Handoff and done marker both fresh | handoff C-c takes priority (`done` machine waits while `gentle_at` is set); the CONTINUE prompt deletes the stale marker on start |
 | `--status` must stay read-only | the done-marker `rm` is gated on `SIM_STATE` (0 under `--status`); all staging state writes too |
@@ -560,7 +560,7 @@ Reuses wrapper env where sensible: `LOCAL_CLAUDE_VLLM_URL` for the metrics URL.
 
 1. **Implement** `watch.sh` + dispatch + prompts + unit (dry-run flag wired).
 2. **Dry-run validation** (unit with `WATCH_DRY_RUN=1`, enabled):
-   - `local-claude watch --status` must show `vodoravno RUNNING` (proves the
+   - `agenty watch --status` must show `vodoravno RUNNING` (proves the
      process-tree detector works where `pane_current_command` says `bash`) and
      `zasmeni NONE`;
    - simulated zombie: throwaway dir with marker + `tmux new-session -d`
@@ -584,7 +584,7 @@ the task to the Done gate, rewrites the handoff → … → queue exhausted →
 
 1. **New-session mode**: **interactive REPL** (live default,
    `WATCH_NEW_SESSION_MODE=""`). A spawned pane is a normal interactive claude
-   session the user can open via `local-claude --list` and take over; the
+   session the user can open via `agenty --list` and take over; the
    rotation's C-c → grace → kill path stops these at handoff boundaries, and a
    session that ends mid-thought parks at the exit banner (reclaimed as EXITED).
    (`-p` headless remains available for unattended-only operation if ever
@@ -631,9 +631,9 @@ projects were processed in `find` order with no notion of priority.
    external/attached session is RUNNING — that may be what is computing, so
    the watcher waits for the manual session to finish instead.
 4. **External (manual) session detection.** `do_spawn` now records
-   `spawned_marker_started` (the `.local-claude-session` start epoch of the
+   `spawned_marker_started` (the `.agenty-session` start epoch of the
    session the watcher actually spawned). A RUNNING session whose marker start
-   differs is **external** (a human started it via `local-claude`) and is
+   differs is **external** (a human started it via `agenty`) and is
    exempt from ALL watcher actions: handoff/done/mcp rotations, stuck/stall
    reclaims and preemption. This also fixes a latent hazard: the old
    attached-only guard could not see a *detached* manual session and would
@@ -672,7 +672,7 @@ So the session sat idle **forever**, holding the box's single KV slot, until
 someone manually attached and closed it. Two sub-issues: (a) the watcher had
 no "interrupted" detection at all, and (b) in the live case the project was
 invisible entirely — the repo dir had been deleted and recreated, so the
-untracked `.local-claude-session` marker was lost, the session became an
+untracked `.agenty-session` marker was lost, the session became an
 **orphan** (`lc-*` session with no marker anywhere), and no monitor ran for
 it at all.
 
@@ -740,7 +740,7 @@ No human step.
    before marker discovery, each live `lc-*` tmux session whose name does not
    match any marker's session is checked: the pane process's cwd
    (`readlink /proc/<pid>/cwd`, trailing " (deleted)" stripped) must exist as
-   a directory, contain **no** `.local-claude-session`, and the session name
+   a directory, contain **no** `.agenty-session`, and the session name
    must match `lc-<basename>-<md5(project path)[0:8]>` — the name proves the
    framework created it for that exact path (the path hash, not just the
    basename, is the ownership proof: a repo recreated at the same path

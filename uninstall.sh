@@ -6,8 +6,8 @@
 #   * Removes only symlinks that point into this repo (link mode), or asks
 #     before touching plain-file copies.
 #   * Disables the systemd user service (and stops it unless --keep-running).
-#   * NEVER touches ~/.config/local-claude (machine config) or
-#     ~/.local/state/local-claude (watcher state, logs, locks).
+#   * NEVER touches ~/.config/agenty (machine config) or
+#     ~/.local/state/agenty (watcher state, logs, locks).
 #
 # Options:
 #   --dry-run,-n   print what would happen, change nothing
@@ -16,10 +16,10 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN="$HOME/.local/bin/local-claude"
-SHARE="$HOME/.local/share/local-claude"
+BIN="$HOME/.local/bin/agenty"
+SHARE="$HOME/.local/share/agenty"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
-SERVICE="local-claude-watch.service"
+SERVICE="agenty-watch.service"
 TS="$(date +%Y%m%d-%H%M%S)"
 
 DRY=0; KEEP_RUNNING=0
@@ -76,7 +76,7 @@ remove_if_repo_link "$SHARE/DESIGN.md"
 
 step "Kept"
 cat <<'EOF'
-   ~/.config/local-claude/   (machine config — prompts, watch.conf, MCP allowlist)
-   ~/.local/state/local-claude/  (watcher state, logs, locks)
+   ~/.config/agenty/   (machine config — prompts, watch.conf, MCP allowlist)
+   ~/.local/state/agenty/  (watcher state, logs, locks)
 Remove those by hand if you really want a full purge.
 EOF

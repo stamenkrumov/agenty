@@ -86,7 +86,7 @@ to `--link` mode (repo tree live) without an explicit operator decision.
 - Engineering rules written down: dedicated `CLAUDE.md` (workflow, TDD,
   board protocol, handoff, git flow, end-of-task deploy) + `VERSION` /
   `CHANGELOG.md` discipline.
-- Paca project **local-claude** created (project id `7090e5c4…`), tasks
+- Paca project **agenty** created (project id `7090e5c4…`), tasks
   LOCA-1…LOCA-7 for visibility; `Blocked` lane added to match the sibling
   boards.
 
@@ -97,7 +97,7 @@ to `--link` mode (repo tree live) without an explicit operator decision.
   pinned; Sprint 1 created and the prepared backlog (LOCA-3/4/5/7)
   activated into Todo so watcher sessions can implement it.
 - **Copy-mode deploy restored** (LOCA-9): the repo is source-only again —
-  `~/.local/bin/local-claude` and friends are deployed copies. `install.sh`
+  `~/.local/bin/agenty` and friends are deployed copies. `install.sh`
   is mode-aware: a copy-mode run replaces leftover `--link` symlinks with
   real copies (backed up first); the old "already in place" check silently
   kept the repo tree live. New smoke check covers the link→copy transition

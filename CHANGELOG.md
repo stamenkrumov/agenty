@@ -1,12 +1,34 @@
 # Changelog
 
-All notable changes to the local-claude framework.
+All notable changes to the agenty framework.
 
 The version lives in `VERSION` (single source of truth); the deploy step at
 the end of every task makes the machine run exactly this version (see
 CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
+
+## 0.3.0 — 2026-12-07
+
+- **Framework renamed local-claude → agenty** (LOCA-14, operator directive):
+  the name is no longer tied to Claude and can admit pluggable agents later.
+  The command is `agenty`, the watcher unit `agenty-watch`, the XDG locations
+  `~/.local/{bin,share,state}/agenty` and `~/.config/agenty`, env vars
+  `AGENTY_*`, protocol markers `.agenty-*`. The contract is preserved: same
+  flags, prompts and board protocol; the Paca project keeps its historical
+  name and `LOCA-<n>` numbering; the checkout directory is deliberately not
+  renamed (a separate operator decision). `install.sh` gains a one-shot
+  cut-over migration: stop + retire the old watcher unit, move the
+  config/state/share dirs, rename protocol markers (state dir + every
+  scanned project), refresh template-derived config from the renamed
+  templates (secrets untouched; replaced artifacts kept as
+  `*.bak-pre-rename-*`), retire the old command — idempotent, silent no-op
+  once migrated. The watcher honours pre-rename markers through a
+  transitional read-only fallback (after cut-over any old-name marker is a
+  fresh pre-rename session's) and consumes markers from their actual path.
+  New checks: nomenclature-hygiene guard, sandboxed migration test, watcher
+  scenario S20 (legacy done marker). Minor bump: a shipped capability
+  (rename + migration), not a fix.
 
 ## 0.2.1 — 2026-12-07
 

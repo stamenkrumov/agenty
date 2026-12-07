@@ -1,8 +1,8 @@
-# local-claude — Standalone Distribution & Tool-Agnostic Design (plan)
+# agenty — Standalone Distribution & Tool-Agnostic Design (plan)
 
 Date: 2026-09-01
 Status: plan — not yet implemented. Companion to `DESIGN.md` (runtime design).
-Scope: turn the current host-installed `local-claude` framework into a **standalone
+Scope: turn the current host-installed `agenty` framework into a **standalone
 git repo installable from a single script**, with the **three core MCP tools
 (browser / project-board / design) as swappable, placeholder-based adapters**.
 
@@ -45,14 +45,14 @@ Why:
 
 | Component | Path | Role |
 |---|---|---|
-| Wrapper | `~/.local/bin/local-claude` | Model select (vLLM) + one tmux session per project + marker; `watch` subcommand dispatch |
-| Watcher daemon | `~/.local/share/local-claude/watch.sh` | Per-project state machine: handoff rotation (A), done rotation (A2), idle spawner (B). `bash` + `jq` + `flock` |
-| Config | `~/.config/local-claude/watch.conf` | `WATCH_*` knobs |
-| Worker prompts | `~/.config/local-claude/prompt-{continue,pull}.md` | The static system prompts seeded into each worker session (built-in fallbacks also live in `watch.sh`) |
-| Scheduler | `~/.config/systemd/user/local-claude-watch.service` | Runs `local-claude watch` (user unit, `Restart=on-failure`) |
-| State | `~/.local/state/local-claude/watch/<sha8(proj)>.json` + `global.json`, `watch.log`, `watch.lock` | Per-project decision state + log + flock |
-| Design doc | `~/.local/share/local-claude/DESIGN.md` | Runtime design |
-| Per-project | `<repo>/.local-claude-session`, `<repo>/.local-claude-done`, `<repo>/HANDOFF.md`, `<repo>/CLAUDE.md` | Markers + handoff + project guide |
+| Wrapper | `~/.local/bin/agenty` | Model select (vLLM) + one tmux session per project + marker; `watch` subcommand dispatch |
+| Watcher daemon | `~/.local/share/agenty/watch.sh` | Per-project state machine: handoff rotation (A), done rotation (A2), idle spawner (B). `bash` + `jq` + `flock` |
+| Config | `~/.config/agenty/watch.conf` | `WATCH_*` knobs |
+| Worker prompts | `~/.config/agenty/prompt-{continue,pull}.md` | The static system prompts seeded into each worker session (built-in fallbacks also live in `watch.sh`) |
+| Scheduler | `~/.config/systemd/user/agenty-watch.service` | Runs `agenty watch` (user unit, `Restart=on-failure`) |
+| State | `~/.local/state/agenty/watch/<sha8(proj)>.json` + `global.json`, `watch.log`, `watch.lock` | Per-project decision state + log + flock |
+| Design doc | `~/.local/share/agenty/DESIGN.md` | Runtime design |
+| Per-project | `<repo>/.agenty-session`, `<repo>/.agenty-done`, `<repo>/HANDOFF.md`, `<repo>/CLAUDE.md` | Markers + handoff + project guide |
 
 **Runtime dependencies (installed/managed by the new installer):**
 
@@ -115,17 +115,17 @@ abstraction the placeholders encode):
 
 ## 4. Target architecture: a standalone repo + single installer
 
-`git clone <local-claude-framework> && cd local-claude-framework && ./install.sh`
+`git clone <agenty-framework> && cd agenty-framework && ./install.sh`
 
 The repo **is** the framework (templates + adapters + installer), installed
 into the standard XDG locations (matching today's layout so nothing about the
 running system changes):
 
 ```
-local-claude-framework/
+agenty-framework/
 ├─ install.sh                     # single entry point (also works: curl -fsSL …/install.sh | bash)
 ├─ uninstall.sh
-├─ bin/local-claude               # the wrapper (verbatim; already $HOME-relative)
+├─ bin/agenty               # the wrapper (verbatim; already $HOME-relative)
 ├─ share/watch.sh                 # the watcher daemon (verbatim)
 ├─ templates/
 │  ├─ prompt-continue.md          # {{PLACEHOLDER}}-ized worker prompt
@@ -142,7 +142,7 @@ local-claude-framework/
 ├─ config/
 │  ├─ tools.toml                  # THE general config: slot -> tool + credentials
 │  └─ tools.toml.example
-├─ system/local-claude-watch.service   # systemd user unit template
+├─ system/agenty-watch.service   # systemd user unit template
 ├─ docs/{DESIGN.md, PLAN-standalone-distribution.md}
 └─ vendor/claude/                 # optional: pinned claude installer/version
 ```
@@ -151,11 +151,11 @@ Install target mapping (XDG, matches the live layout):
 
 | Repo path | Installed to |
 |---|---|
-| `bin/local-claude` | `~/.local/bin/local-claude` |
-| `share/watch.sh` | `~/.local/share/local-claude/watch.sh` |
-| `templates/prompt-*.md` (rendered) | `~/.config/local-claude/prompt-*.md` |
-| `system/*.service` (rendered) | `~/.config/systemd/user/local-claude-watch.service` (+ `systemctl --user enable`) |
-| `config/watch.conf.example` | `~/.config/local-claude/watch.conf` |
+| `bin/agenty` | `~/.local/bin/agenty` |
+| `share/watch.sh` | `~/.local/share/agenty/watch.sh` |
+| `templates/prompt-*.md` (rendered) | `~/.config/agenty/prompt-*.md` |
+| `system/*.service` (rendered) | `~/.config/systemd/user/agenty-watch.service` (+ `systemctl --user enable`) |
+| `config/watch.conf.example` | `~/.config/agenty/watch.conf` |
 | selected `adapters/*/mcp.json` | merged into `~/.claude.json` `mcpServers` (idempotent) |
 | (deps) `claude`, node MCPs, pip MCP | installed by `vendor/claude/` + each `adapters/*/install.sh` |
 
@@ -311,16 +311,16 @@ Phases (each idempotent; `--dry-run` prints actions):
    install, actual tools after" step.
 6. **Render prompts** — substitute placeholders in `templates/prompt-*.md`
    (names from `[slot].display`, capability blocks from the active adapter's
-   `prompt-fragments.md`) → `~/.config/local-claude/prompt-*.md`.
-7. **Install framework files** — wrapper → `~/.local/bin/local-claude`; watcher
-   → `~/.local/share/local-claude/`; `watch.conf`; systemd unit →
+   `prompt-fragments.md`) → `~/.config/agenty/prompt-*.md`.
+7. **Install framework files** — wrapper → `~/.local/bin/agenty`; watcher
+   → `~/.local/share/agenty/`; `watch.conf`; systemd unit →
    `~/.config/systemd/user/` + `systemctl --user daemon-reload && enable --now
-   local-claude-watch.service` (honoring the existing `WATCH_DRY_RUN` rollout).
+   agenty-watch.service` (honoring the existing `WATCH_DRY_RUN` rollout).
 8. **(optional) `--init-project <path>`** — render `<path>/CLAUDE.md` from
    `templates/CLAUDE.skeleton.md`, inlining the active board adapter's
    `{{BOARD_WORKFLOW}}`, so a new project gets the tool-specific board rules.
 9. **Report** — what was installed, which slots/tools are active, how to attach
-   (`local-claude --list`), how to re-check a project board, and next steps.
+   (`agenty --list`), how to re-check a project board, and next steps.
 
 Flags: `--dry-run`, `--tool <slot>=<tool>` (override one slot),
 `--claude-version <v>`, `--init-project <path>`, `--no-service` (skip systemd),
@@ -345,7 +345,7 @@ Flags: `--dry-run`, `--tool <slot>=<tool>` (override one slot),
 
 The "replace paca with another project tool" flow the user wants:
 
-1. `git clone local-claude-framework && cd local-claude-framework`
+1. `git clone agenty-framework && cd agenty-framework`
 2. `cp config/tools.toml.example config/tools.toml`
 3. Edit `config/tools.toml`: `[board] tool = "linear"` (point `[board]` at the
    adapter you added under `adapters/linear/`; fill its creds in `secrets.env`).
@@ -358,7 +358,7 @@ The "replace paca with another project tool" flow the user wants:
 Same architecture, different board — no framework edits. The watcher, rotation,
 handoff, done-marker and idle-spawner logic are untouched (they are tool-agnostic
 by construction: they only look at tmux state, `HANDOFF.md`,
-`.local-claude-done`, and vLLM load).
+`.agenty-done`, and vLLM load).
 
 ---
 
@@ -376,7 +376,7 @@ by construction: they only look at tmux state, `HANDOFF.md`,
 
 ## 10. Migration from the current live setup
 
-1. Freeze the current `local-claude`, `watch.sh`, `watch.conf`, `prompt-*.md`,
+1. Freeze the current `agenty`, `watch.sh`, `watch.conf`, `prompt-*.md`,
    `*.service`, `DESIGN.md` as the seed of the repo (they already use `$HOME` /
    XDG paths — mostly copy-in-place).
 2. Generalize the two prompts + extract the tool-specific board content out of
@@ -399,8 +399,8 @@ by construction: they only look at tmux state, `HANDOFF.md`,
 - **M0** repo scaffold + `install.sh --dry-run` green on this box (no changes
   made).
 - **M1** `install.sh` reproduces the *current* live system exactly (paca +
-  playwright + penpot) from a clean XDG home: `local-claude --list` shows the
-  session, `local-claude watch --status` runs, MCP tools connect in a fresh
+  playwright + penpot) from a clean XDG home: `agenty --list` shows the
+  session, `agenty watch --status` runs, MCP tools connect in a fresh
   `claude` session.
 - **M2** placeholder system proven: flip `[board]` to a second adapter (even a
   minimal `linear` stub) and confirm prompts + one CLAUDE.md re-render with that

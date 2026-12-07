@@ -71,7 +71,7 @@ worker session — one name everywhere.
    until it reaches its **Done gate** or a legitimate **Blocked** parking
    (see the Paca Board Workflow). Ending the turn is allowed ONLY at a task
    boundary (task Done + `HANDOFF.md` rewritten, or queue exhausted +
-   `.local-claude-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
+   `.agenty-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
    with the exact in-flight state. Waiting on a background build/deploy is NOT
    a task boundary — block on its completion in one call and continue the
    task in the same session; never park the watcher mid-task on a bare
@@ -91,8 +91,8 @@ board operations (statuses, comments, task reads/writes) go through the paca
 MCP tools — never replace them with bash/curl. The only sanctioned exception
 is the task-attachment upload flow (initiate-upload → PUT bytes →
 complete-upload; there is no MCP upload tool). If the paca MCP tools are
-missing in a session, the connection dropped — follow the local-claude worker
-protocol (`mcp-doctor`, the `.local-claude-mcp-stale` rotation marker), never
+missing in a session, the connection dropped — follow the agenty worker
+protocol (`mcp-doctor`, the `.agenty-mcp-stale` rotation marker), never
 fall back to bash.
 
 Lanes (from `list_task_statuses`): `Backlog → Todo → In Progress → Blocked →
@@ -154,7 +154,7 @@ first non-empty lane** (**drop any `Epic` from each result**). Do **not**
 query `sprintId=null` (the product backlog) for work, and never dump the
 whole project (oversized, gets truncated). Only when **every** active sprint's
 **ID-verified** lane query comes back empty is that the definitive "nothing to
-do" check: before writing `.local-claude-done`, confirm each lane query that
+do" check: before writing `.agenty-done`, confirm each lane query that
 returned 0 used a `statusId` seen in this session's `list_task_statuses`
 output, and re-run any that did not.
 
@@ -255,7 +255,7 @@ Per-task loop, all MCP tools take `projectId`:
 11. **Handoff on completion** — once the task is Done, write/replace
     `HANDOFF.md` per the session handoff protocol below (task completion is
     the trigger — not token usage); if this was the last task in the queue,
-    delete `HANDOFF.md`, write the `.local-claude-done` marker and **exit the
+    delete `HANDOFF.md`, write the `.agenty-done` marker and **exit the
     session with `/exit`** (see "Closing a session with no work left" below).
 
 ## Code Review → Paca Board Workflow
@@ -369,7 +369,7 @@ state). It is also written whenever a session is about to end mid-task.
 **When ALL queue tasks are done (queue exhausted — no active sprint has an In
 Progress or Todo task; prepared-but-unactivated tasks left in the product
 backlog do not count), the handoff MUST be deleted (`rm HANDOFF.md`), the
-`.local-claude-done` marker MUST be written, and the session MUST exit with
+`.agenty-done` marker MUST be written, and the session MUST exit with
 `/exit`** before the end of the session that finishes the last task. The
 handoff lives at repo root as **`HANDOFF.md`, UNTRACKED — never commit it**:
 all work must already be committed, so the file is a pointer and summary, not
@@ -401,7 +401,7 @@ session ending):**
    task (both `statusId`s copied verbatim from this session's
    `list_task_statuses` — an unverified `statusId` returns an empty list and
    proves nothing), delete `HANDOFF.md` **before the end of this session**,
-   write the `.local-claude-done` marker at repo root (untracked, never
+   write the `.agenty-done` marker at repo root (untracked, never
    commit; fields: `done=<UTC timestamp>`, `last_task=<PREFIX-n or 'none'>`,
    `reason=<one line>`), then **exit the session with `/exit`** — do not
    linger at the prompt (a live idle session blocks the watcher's idle
@@ -437,16 +437,16 @@ task (and at the first milestone check):
    board-is-the-marker rule. Announce the adopted task in one line (number,
    status, basis) before starting it.
 
-### Closing a session with no work left (local-claude watcher)
+### Closing a session with no work left (agenty watcher)
 
-Sessions in this project are run by the **local-claude watcher**
-(`~/.local/share/local-claude/DESIGN.md` — per-project handoff rotation + idle
+Sessions in this project are run by the **agenty watcher**
+(`~/.local/share/agenty/DESIGN.md` — per-project handoff rotation + idle
 spawner). The watcher only spawns a new session when **no live session
 exists** for the project, so a finished session that lingers at the REPL prompt
 blocks the idle spawner forever. Protocol:
 
 - **No work left** (queue exhausted, or a board check finds no open tasks):
-  after deleting `HANDOFF.md`, write the **`.local-claude-done`** marker at
+  after deleting `HANDOFF.md`, write the **`.agenty-done`** marker at
   repo root (untracked — git-ignored; fields: `done=<UTC timestamp>`,
   `last_task=<PREFIX-n or 'none'>`, `reason=<one line>`; write/refresh it,
   never commit it) and **exit the session with `/exit`** — do not linger at
@@ -454,12 +454,12 @@ blocks the idle spawner forever. Protocol:
   (PULL) session.
 - **Watcher backstop:** a lingering RUNNING session with a **fresh**
   (written during this session's life) **stable** (unchanged across a poll)
-  **unconsumed** `.local-claude-done` marker is stopped (C-c → 180s grace →
+  **unconsumed** `.agenty-done` marker is stopped (C-c → 180s grace →
   kill) and restarted with the PULL prompt; done-rotations are rate-limited to
   one per `WATCH_DONE_COOLDOWN` so an empty queue cannot churn a rotate loop.
   The marker is deleted when consumed.
 - **Work picked up:** whenever a session picks up or resumes a task, it
-  **deletes** `.local-claude-done` first (work has resumed); a session that
+  **deletes** `.agenty-done` first (work has resumed); a session that
   starts with a `HANDOFF.md` deletes any stale marker before working.
 - **"End your turn" (rather than exit) remains correct only** when a fresh
   `HANDOFF.md` is left behind (the watcher's handoff rotation continues the
@@ -556,7 +556,7 @@ task on `<INTEGRATION-BRANCH>`/`<PRODUCTION-BRANCH>`, never start a task on a
 previous task's branch.
 
 1. **Gate** — working tree clean (only gitignored/untracked session files:
-   `HANDOFF.md`, `.local-claude-*`, `.mcp/`).
+   `HANDOFF.md`, `.agenty-*`, `.mcp/`).
 2. **Sync the integration branch** — `git fetch origin && git checkout
    <INTEGRATION-BRANCH> && git pull --ff-only origin <INTEGRATION-BRANCH>`
    (skip while `origin` is absent; sync = local `<INTEGRATION-BRANCH>` is

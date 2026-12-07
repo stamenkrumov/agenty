@@ -30,6 +30,16 @@ implemented** — needs operator sign-off on scope before code.
   project — vodoravno, value-screener, zasmeni and future ones — keeping each
   project's stack-specific details. Every project's commit hook should run its
   test suite, the way `.githooks/pre-commit` runs `tests/smoke.sh` here.
+  **Done (0.2.0):** skeleton landed with a smoke check guarding its
+  universal sections; applied to vodoravno (merged `develop`), zasmeni
+  (merged `develop`, plus a new `.githooks/pre-commit` running its Gradle
+  build — the hook-wiring standard, docs-only commits skip) and
+  value-screener (merged `master`: the canonical MCP-first board workflow
+  replaced the raw-API/`paca.sh` section, keeping the Screeto project
+  facts; Deploy + Ground-rules sections added; the obsolete "no Blocked
+  status" workaround retired — the board's Blocked status exists since
+  2026-10-03). Future projects get the standard from day one via the
+  skeleton.
 
 ## 3. Tool-agnostic adapters — future
 

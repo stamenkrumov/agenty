@@ -8,6 +8,44 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.2.0 — 2026-12-07
+
+- **Shared engineering-ruleset skeleton** (LOCA-7): the workflow, board
+  protocol, code-review, context-monitoring, handoff, TDD/test-quality,
+  git-flow and deploy rules that were written per-project are extracted
+  into `templates/CLAUDE.skeleton.md` — universal sections with
+  `<PROJECT>` / `{{BOARD_WORKFLOW}}` placeholders plus explicit
+  project-specific slots, so every watcher-managed project is built from
+  the same standard and new projects inherit it from day one. A new
+  hermetic smoke section guards the skeleton (red first, then the
+  template): every universal section marker and the board-query and
+  handoff anchors must survive, because a skeleton that silently loses a
+  section under-specifies every project derived from it. Minor bump: a
+  new shared capability (the skeleton + its check), not a fix.
+- **Applied to vodoravno**: provenance note, canonical verification
+  pipeline section (mutation guard noted as VODO-438), and new Deploy +
+  Ground rules & safety sections, merged into `develop` (45a54427 →
+  13379adc).
+- **Applied to zasmeni**: full alignment of the shared sections
+  (cross-check-only status IDs, canonical board-queries paragraph,
+  never-stop-mid-task rule, code-review workflow, canonical context
+  bands and handoff reader protocol, verification pipeline, Deploy +
+  Ground rules & safety) — merged into `develop` (f11312f) — **and
+  wired the commit-hook standard**: a new `.githooks/pre-commit` runs
+  the incremental Gradle build on every commit (docs-only commits
+  skip; one-time `git config core.hooksPath .githooks` per clone),
+  proven by its own docs-only skip firing on the alignment commit.
+- **Applied to value-screener**: deferred at first (a live worker
+  session owned its `master` mid-SCRE-524), then applied once the
+  project went quiet — the worker finished SCRE-524's verification and
+  exited cleanly: the canonical MCP-first board workflow replaced the
+  raw-API/`paca.sh` section (Screeto project facts kept; the obsolete
+  "no Blocked status" workaround retired — the board's Blocked status
+  exists since 2026-10-03), workflow steps 6–7 and the box-wide
+  mutation-suspension note added, Deploy + Ground rules & safety
+  sections appended — merged into `master` locally (8ea739d), not
+  pushed (operator reviews sibling remotes).
+
 ## 0.1.4 — 2026-12-07
 
 - **Prompt-submission verify fix for claude 2.1.337's `<pasted_content>`

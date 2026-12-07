@@ -8,6 +8,16 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.4.1 — 2026-12-07
+
+- **Dead penpot MCP plumbing removed** (LOCA-13): with penpot gone from
+  every MCP config (Doop, self-hosted, replaced it for design work), the
+  watcher's on-demand `needs_penpot` mount, the `AGENTY_PENPOT` env
+  pass-through and the penpot entry in the informational MCP-settle loop
+  were dead code; removed with dated comments. The lean-config pop is kept
+  as a documented no-op because `mcp-keep.lean.json` is still generated
+  from there. No behavior change.
+
 ## 0.4.0 — 2026-12-07
 
 - **Dependency-maintenance watcher shipped** (LOCA-4, design signed off in

@@ -98,8 +98,8 @@ trap cleanup EXIT
 
 # ------------------------------------------------------- stub HTTP server
 # Serves, from control files under $SUITE/live that the harness rewrites per
-# scenario: vLLM /metrics, and the Paca REST shapes board_work/needs_penpot
-# consume (sprints, task-statuses, task-types, tasks with server-side
+# scenario: vLLM /metrics, and the Paca REST shapes board_work consumes
+# (sprints, task-statuses, task-types, tasks with server-side
 # sprint_id/status_id filtering). Anything else → 404 (curl -f fails → the
 # watcher's "unknown" fail-open path).
 #

@@ -404,14 +404,15 @@ fi
 # probe/evict_B.out: identical body = 100% hits resident, 0% after churn).
 # 14 days / 1143 worker transcripts showed these tools NEVER used or used once
 # (incidental). Applies to BOTH watcher workers and interactive lean sessions
-# (operator decision 2026-10-30: one trimmed set everywhere). Escapes:
-#   AGENTY_NO_TRIM=1   -> full original surface (also restores penpot)
-#   AGENTY_PENPOT=1    -> trimmed set PLUS the penpot server, on demand.
-#     MCP servers load at process start, so "on demand" = the WATCHER mounts it
-#     when the work calls for it: needs_penpot() in watch.sh scans HANDOFF.md
-#     and the active sprint's task titles+descriptions for design keywords
-#     (penpot/mockup/wireframe/figma/ui design/...) at spawn time; interactively
-#     just prefix the command. MCP cannot be added mid-session.
+# (operator decision 2026-10-30: one trimmed set everywhere). Escape:
+#   AGENTY_NO_TRIM=1   -> full original surface.
+# 2026-12-07: the penpot MCP server was removed from every config (user-level
+# ~/.claude.json, ~/.config/agenty/mcp-keep.json, project .mcp.json
+# files) — Doop (self-hosted on this machine, port 8004) replaced it for design
+# work, and dropping penpot saves its tool defs on every start. The
+# AGENTY_PENPOT=1 on-demand mount is gone with it; the lean pop below is
+# now a no-op, kept only because mcp-keep.lean.json is still generated from
+# here for anything that references it.
 # Kept: every paca tool the board flow calls (list_*/create/update/comment,
 # get_task_by_number, attachment flow incl. read_task_attachment +
 # get_attachment_download_url kept despite 1 use as functional pairs), the
@@ -420,9 +421,10 @@ fi
 # DISALLOW_CSV or remove it from the drop list here.
 DISALLOW_CSV=""
 if [[ $BARE -eq 0 && $NORMAL -eq 0 && "${AGENTY_NO_TRIM:-0}" != 1 ]]; then
-  if [[ -n "$MCP_CONFIG" && "${AGENTY_PENPOT:-0}" != 1 ]]; then
-    # penpot: 10 tools, zero uses in 14 days -> the server itself is dropped
-    # (also skips its python startup per pane) unless mounted on demand.
+  if [[ -n "$MCP_CONFIG" ]]; then
+    # No-op since 2026-12-07: penpot left the source config (Doop replaced
+    # it), so the pop finds nothing to remove. The lean file is still written
+    # so mcp-keep.lean.json keeps existing for whatever references it.
     _wc="${AGENTY_CONFIG_HOME:-$HOME/.config/agenty}/mcp-keep.lean.json"
     if [[ ! -f "$_wc" || "$MCP_CONFIG" -nt "$_wc" ]]; then
       python3 - "$MCP_CONFIG" "$_wc.tmp" <<'PYEOF'
@@ -569,7 +571,6 @@ tmux new-session -d -s "$session" \
   -e "MCP_TIMEOUT=$MCP_TIMEOUT" \
   -e "API_TIMEOUT_MS=$API_TIMEOUT_MS" \
   -e "LC_WORKER=${LC_WORKER:-0}" \
-  -e "AGENTY_PENPOT=${AGENTY_PENPOT:-0}" \
   -e "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CLAUDE_CODE_MAX_CONTEXT_TOKENS" \
   -e "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$CLAUDE_CODE_AUTO_COMPACT_WINDOW" \
   -e "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" \

@@ -58,6 +58,31 @@ else
   ok "mcp-keep*.json not tracked"
 fi
 
+echo "== engineering-ruleset skeleton (LOCA-7) =="
+# templates/CLAUDE.skeleton.md is the shared engineering ruleset every
+# watcher-managed project is built from (LOCA-7; docs/ROADMAP.md §2). This
+# check guards that it exists and still carries the universal sections and
+# placeholders a project application needs — a skeleton missing any of them
+# silently under-specifies every project derived from it. Red until the
+# skeleton lands (TDD, written before templates/CLAUDE.skeleton.md).
+skel="templates/CLAUDE.skeleton.md"
+if [[ ! -f "$skel" ]]; then
+  bad "skeleton template missing: $skel"
+else
+  for marker in '<PROJECT>' '{{BOARD_WORKFLOW}}' '## Workflow' \
+                '## Paca Board Workflow' '## Code Review' '## MCP Artifacts' \
+                '## Context Window Monitoring' '### Session handoff protocol' \
+                '## Commands' '## Code Conventions' '## Verification pipeline & Test Quality' \
+                '## Git Flow' '## Deploy' '## Ground rules & safety' \
+                'list_task_statuses' 'HANDOFF.md'; do
+    if grep -qF -- "$marker" "$skel"; then
+      ok "skeleton carries: $marker"
+    else
+      bad "skeleton missing required marker: $marker"
+    fi
+  done
+fi
+
 echo "== installer & uninstaller (sandboxed HOME) =="
 TMPHOME="$(mktemp -d)"
 trap 'rm -rf "$TMPHOME"' EXIT

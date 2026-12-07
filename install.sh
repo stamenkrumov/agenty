@@ -160,8 +160,11 @@ fi
 # is retired. The template-derived config files still carry the old name, so
 # they are backed up and removed here — the Config step below re-seeds them
 # from the renamed templates. Secrets (mcp-keep*.json) are never touched.
-# Idempotent: with no old artifacts left this is a silent no-op. OLD_NAME is
-# the ONLY literal pre-rename string in this script; everything derives from it.
+# Idempotent: the layout migration is a silent no-op once the old artifacts
+# are gone; the marker rename (rename_stray_markers) re-runs on every
+# install, so a straggler pre-rename marker heals on the next deploy.
+# OLD_NAME is the ONLY literal pre-rename string in this script; everything
+# derives from it.
 OLD_NAME="local-claude"   # LOCA-14: the framework's name before the 2026-12-07 rename
 OLD_CONF="$HOME/.config/$OLD_NAME"
 OLD_STATE="$HOME/.local/state/$OLD_NAME"
@@ -170,63 +173,34 @@ OLD_BIN="$BIN_DIR/$OLD_NAME"
 OLD_UNIT="$SYSTEMD_DIR/$OLD_NAME-watch.service"
 NEW_STATE="$HOME/.local/state/agenty"
 
-migrate_old_layout() {
-  [[ -e "$OLD_CONF" || -e "$OLD_STATE" || -e "$OLD_SHARE" || -e "$OLD_BIN" || -e "$OLD_UNIT" ]] || return 0
-  step "Migration: $OLD_NAME -> agenty (LOCA-14 rename)"
-  local from to d f o p scan conf m
-
-  # 1. Retire the old watcher FIRST — it must not write state while we move it.
-  if [[ -e "$OLD_UNIT" ]]; then
-    if [[ $DRY -eq 1 ]]; then
-      note "would stop+disable $OLD_NAME-watch.service and retire its unit (backup kept)"
-    else
-      if systemctl --user show-environment >/dev/null 2>&1; then
-        systemctl --user stop "$OLD_NAME-watch.service" 2>/dev/null || true
-        systemctl --user disable "$OLD_NAME-watch.service" >/dev/null 2>&1 || true
-        note "stopped + disabled $OLD_NAME-watch.service"
-      else
-        note "no user bus — could not stop $OLD_NAME-watch.service (retire it manually if it is running)"
-      fi
-      cp -a "$OLD_UNIT" "$OLD_UNIT.bak-pre-rename-$TS"
-      rm -f "$OLD_UNIT"
-      note "retired $OLD_UNIT (backup: $(basename "$OLD_UNIT").bak-pre-rename-$TS)"
-    fi
-  fi
-
-  # 2. Move config / state / share dirs to the agenty names. If the new name
-  #    already exists (a half-finished migration), the old dir is backed aside
-  #    and the new one wins.
-  for from in "$OLD_CONF" "$OLD_STATE" "$OLD_SHARE"; do
-    [[ -e "$from" ]] || continue
-    if   [[ "$from" == "$OLD_CONF"  ]]; then to="$CONF_DIR"
-    elif [[ "$from" == "$OLD_STATE" ]]; then to="$NEW_STATE"
-    else to="$SHARE_DIR"; fi
-    if [[ $DRY -eq 1 ]]; then note "would move $from -> $to"; continue; fi
-    if [[ -e "$to" ]]; then
-      cp -a "$from" "$from.bak-pre-rename-$TS"; rm -rf "$from"
-      note "backed aside $from (new $to already existed)"
-    else
-      mkdir -p "$(dirname "$to")"; mv "$from" "$to"
-      note "moved $from -> $to"
-    fi
-  done
-
-  # 3. Rename protocol markers: in the state dir and in every scanned project
-  #    (WATCH_SCAN_DIRS from the just-moved watch.conf). The cut-over renames
-  #    every marker that existed at that moment, so an OLD-name marker seen
-  #    afterwards is necessarily fresh (written by a pre-rename session) — the
-  #    watcher's transitional fallback reads those (watch.sh legacy_marker).
+# rename_stray_markers — rename any pre-rename protocol markers still lying
+# around: in the state dir and in every scanned project (WATCH_SCAN_DIRS from
+# the current watch.conf). Runs on EVERY install, idempotent and quiet when
+# there is nothing to do — a straggler marker (a half-migrated machine, or a
+# marker a pre-rename session still writes after the cut-over) heals on the
+# next deploy instead of needing manual surgery. watch.sh's transitional
+# fallback also reads old-name markers, so this is the cleanup path, not the
+# only safety net.
+# INCIDENT 2026-12-07 (LOCA-14 cut-over): the first migration run parsed
+# WATCH_SCAN_DIRS verbatim and matched literal "$HOME/work/..." paths against
+# the filesystem — no directory matched, no project marker was renamed.
+# watch.conf stores the dirs UNEXPANDED (the watcher expands them when it
+# sources the file), so the migration must expand $HOME too.
+rename_stray_markers() {
+  local d m o f scan conf p
   for d in "$NEW_STATE"; do
     [[ -d "$d" ]] || continue
     for m in session done mcp-stale watch-pause; do
       o="$d/.$OLD_NAME-$m"; f="$d/.agenty-$m"
       [[ -f "$o" ]] || continue
+      [[ -e "$f" ]] && continue
       if [[ $DRY -eq 1 ]]; then note "would rename state marker .$OLD_NAME-$m -> .agenty-$m"
       else mv "$o" "$f"; note "renamed state marker .$OLD_NAME-$m -> .agenty-$m"; fi
     done
   done
   conf="$CONF_DIR/watch.conf"; scan=""
   [[ -f "$conf" ]] && scan=$(sed -nE 's/^[[:space:]]*WATCH_SCAN_DIRS=[[:space:]]*"([^"]*)".*/\1/p' "$conf" | head -n1)
+  scan="${scan//\$HOME/$HOME}"; scan="${scan//\$\{HOME\}/$HOME}"
   for p in $scan; do
     [[ -d "$p" ]] || continue
     for m in session done mcp-stale watch-pause; do
@@ -237,28 +211,83 @@ migrate_old_layout() {
       else mv "$o" "$f"; note "renamed $(basename "$p")/.$OLD_NAME-$m -> .agenty-$m"; fi
     done
   done
+}
 
-  # 4. Refresh the template-derived config files (they still carry the old
-  #    name): back them up and remove them so the Config step re-seeds them
-  #    from the renamed templates. The operator's previous copies survive as
-  #    *.bak-pre-rename-<ts> next to them.
-  if [[ $DRY -eq 1 ]]; then
-    note "would refresh template-derived config files from the renamed templates"
-  else
-    for f in prompt-continue.md prompt-pull.md watch.conf paca-projects.json MUTATION-SUSPENDED.md; do
-      [[ -e "$CONF_DIR/$f" ]] || continue
-      mv "$CONF_DIR/$f" "$CONF_DIR/$f.bak-pre-rename-$TS"
-      note "will re-seed $f (previous copy backed up as $f.bak-pre-rename-$TS)"
-    done
-  fi
+migrate_old_layout() {
+  # Part A — the one-shot layout migration, guarded: with no old artifacts
+  # left this is a silent no-op (idempotence).
+  if [[ -e "$OLD_CONF" || -e "$OLD_STATE" || -e "$OLD_SHARE" || -e "$OLD_BIN" || -e "$OLD_UNIT" ]]; then
+    step "Migration: $OLD_NAME -> agenty (LOCA-14 rename)"
+    local from to f
 
-  # 5. Retire the old wrapper command (the Code step below installs agenty).
-  if [[ -e "$OLD_BIN" || -L "$OLD_BIN" ]]; then
-    if [[ $DRY -eq 1 ]]; then note "would retire $OLD_BIN (backup kept)"
-    else
-      mv "$OLD_BIN" "$OLD_BIN.bak-pre-rename-$TS"
-      note "retired $OLD_BIN (backup: $(basename "$OLD_BIN").bak-pre-rename-$TS)"
+    # 1. Retire the old watcher FIRST — it must not write state while we move it.
+    if [[ -e "$OLD_UNIT" ]]; then
+      if [[ $DRY -eq 1 ]]; then
+        note "would stop+disable $OLD_NAME-watch.service and retire its unit (backup kept)"
+      else
+        if systemctl --user show-environment >/dev/null 2>&1; then
+          systemctl --user stop "$OLD_NAME-watch.service" 2>/dev/null || true
+          systemctl --user disable "$OLD_NAME-watch.service" >/dev/null 2>&1 || true
+          note "stopped + disabled $OLD_NAME-watch.service"
+        else
+          note "no user bus — could not stop $OLD_NAME-watch.service (retire it manually if it is running)"
+        fi
+        cp -a "$OLD_UNIT" "$OLD_UNIT.bak-pre-rename-$TS"
+        rm -f "$OLD_UNIT"
+        note "retired $OLD_UNIT (backup: $(basename "$OLD_UNIT").bak-pre-rename-$TS)"
+      fi
     fi
+
+    # 2. Move config / state / share dirs to the agenty names. If the new name
+    #    already exists (a half-finished migration), the old dir is backed aside
+    #    and the new one wins.
+    for from in "$OLD_CONF" "$OLD_STATE" "$OLD_SHARE"; do
+      [[ -e "$from" ]] || continue
+      if   [[ "$from" == "$OLD_CONF"  ]]; then to="$CONF_DIR"
+      elif [[ "$from" == "$OLD_STATE" ]]; then to="$NEW_STATE"
+      else to="$SHARE_DIR"; fi
+      if [[ $DRY -eq 1 ]]; then note "would move $from -> $to"; continue; fi
+      if [[ -e "$to" ]]; then
+        cp -a "$from" "$from.bak-pre-rename-$TS"; rm -rf "$from"
+        note "backed aside $from (new $to already existed)"
+      else
+        mkdir -p "$(dirname "$to")"; mv "$from" "$to"
+        note "moved $from -> $to"
+      fi
+    done
+
+    # 3. Rename protocol markers — BEFORE the config refresh below moves
+    #    watch.conf away (the scan dirs come from it). rename_stray_markers
+    #    is quiet when there is nothing to rename.
+    rename_stray_markers
+
+    # 4. Refresh the template-derived config files (they still carry the old
+    #    name): back them up and remove them so the Config step re-seeds them
+    #    from the renamed templates. The operator's previous copies survive as
+    #    *.bak-pre-rename-<ts> next to them.
+    if [[ $DRY -eq 1 ]]; then
+      note "would refresh template-derived config files from the renamed templates"
+    else
+      for f in prompt-continue.md prompt-pull.md watch.conf paca-projects.json MUTATION-SUSPENDED.md; do
+        [[ -e "$CONF_DIR/$f" ]] || continue
+        mv "$CONF_DIR/$f" "$CONF_DIR/$f.bak-pre-rename-$TS"
+        note "will re-seed $f (previous copy backed up as $f.bak-pre-rename-$TS)"
+      done
+    fi
+
+    # 5. Retire the old wrapper command (the Code step below installs agenty).
+    if [[ -e "$OLD_BIN" || -L "$OLD_BIN" ]]; then
+      if [[ $DRY -eq 1 ]]; then note "would retire $OLD_BIN (backup kept)"
+      else
+        mv "$OLD_BIN" "$OLD_BIN.bak-pre-rename-$TS"
+        note "retired $OLD_BIN (backup: $(basename "$OLD_BIN").bak-pre-rename-$TS)"
+      fi
+    fi
+  else
+    # No old layout on this machine (already migrated, or never present):
+    # still heal straggler markers — the marker pass runs on every install
+    # and is a silent no-op when there is nothing to rename.
+    rename_stray_markers
   fi
 }
 migrate_old_layout

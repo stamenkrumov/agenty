@@ -23,7 +23,8 @@ task explicitly states it.
   scanned project), refresh template-derived config from the renamed
   templates (secrets untouched; replaced artifacts kept as
   `*.bak-pre-rename-*`), retire the old command — idempotent, silent no-op
-  once migrated. The watcher honours pre-rename markers through a
+  once migrated; the marker rename re-runs on every install, so a straggler
+  pre-rename marker heals on the next deploy. The watcher honours pre-rename markers through a
   transitional read-only fallback (after cut-over any old-name marker is a
   fresh pre-rename session's) and consumes markers from their actual path.
   New checks: nomenclature-hygiene guard, sandboxed migration test, watcher

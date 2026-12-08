@@ -8,6 +8,34 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.6.0 — 2026-12-08
+
+- **Autopark churn guard: repeated deferrals now park the task instead of
+  looping forever** (LOCA-28): when a worker is gated on an external
+  condition (a quiet window in a sibling repo, an upstream merge), it defers
+  by rewriting HANDOFF.md — and each rewrite reads as a fresh handoff, so the
+  watcher killed and respawned the session every few minutes with zero
+  progress on the task. The 2026-12-08 incident burned 35 deferral sessions
+  in 5.5 hours while the In Progress lane stayed frozen and Todo tasks waited
+  behind it. The rotation watcher now counts consecutive handoff rotations
+  that produced no repo progress (git HEAD + working-tree fingerprint, with
+  session artifacts filtered out) and, at `WATCH_AUTOPARK_STREAK` (default 3)
+  of them, parks the project's single In Progress task to the Blocked lane
+  with one audit comment. The rotation itself still proceeds, so the
+  replacement session adopts the next workable task. A parked task is never
+  orphaned: after `WATCH_AUTOPARK_RETRY` (default 2 h; the interval doubles
+  per park of the same task, capped at 24 h) a valve returns it to Todo, so a
+  false positive — design work that leaves no repo trace, say — self-heals.
+  The guard fails open everywhere: no git repo, unmapped project, API failure
+  or an ambiguous lane (zero or several In Progress tasks) means no park.
+  This is the operator-approved deviation from "the watcher never does board
+  work itself" (documented in watchers/README.md), limited to
+  park/unparking the task the rotating session holds; selection, comments and
+  completion remain worker work. New behavior scenarios S21/S22 in
+  tests/watcher.sh; new knobs WATCH_AUTOPARK_STREAK / WATCH_AUTOPARK_RETRY /
+  WATCH_AUTOPARK_RETRY_MAX (the built-in defaults are the recommended values,
+  so no live config change is needed).
+
 ## 0.5.5 — 2026-12-08
 
 - **mcp-doctor is repo-managed** (LOCA-16): the rotation-defense MCP

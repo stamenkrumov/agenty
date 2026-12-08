@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.5.2 — 2026-12-08
+
+- **Stale penpot references purged from the docs** (LOCA-21): penpot left
+  every MCP config on 2026-12-07 (LOCA-13) and Doop — self-hosted HTTP MCP
+  on port 8004 — replaced it for design work, but two docs still presented
+  penpot as live: CLAUDE.md's credentials example ("Penpot password") and
+  `docs/PLAN-standalone-distribution.md`'s design-slot passages (adapter
+  dir, `PENPOT_*` env vars, `{{DESIGN_TOOL}}` → Penpot, tools.toml,
+  milestones). The design-slot examples now reflect Doop's real shape;
+  historical mentions stay as dated LOCA-13-tagged notes. A new
+  "penpot hygiene" smoke check follows the nomenclature-check convention —
+  no tracked doc presents penpot as live — red before the purge, green
+  after. Patch bump: docs-only fix, no behavior change.
+
 ## 0.5.1 — 2026-12-08
 
 - **`.mcp/` session artifacts are now git-ignored** (LOCA-20): the session

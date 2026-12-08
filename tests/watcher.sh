@@ -37,8 +37,12 @@
 # and the interactive typed-prompt verification
 # (S18: a <pasted_content>-wrapped submission — the claude 2.1.337 shape —
 # verifies on attempt 1; S19: an inconclusive verify with a BUSY REPL must
-# not re-type a duplicate prompt — both LOCA-11 guards). The LOCA-4
-# dependency-maintenance watcher gets the M family (M01–M08, see the scenario
+# not re-type a duplicate prompt — both LOCA-11 guards), the autopark churn
+# guard (S21: consecutive no-progress deferral rotations park the In Progress
+# task to Blocked + audit comment; S22: the retry valve returns a parked task
+# to Todo after the window, and WATCH_AUTOPARK_RETRY=0 disables the valve),
+# and the LOCA-4 dependency-maintenance watcher gets the M family (M01–M08,
+# see the scenario
 # block): idle gate, one task per finding in the Maintenance sprint, dedupe
 # comments, breaking-change flagging, the activation gate, gradle report
 # parsing, and the --dry-run / --status read-only modes.
@@ -73,7 +77,7 @@ ok()  { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad() { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 
 # ------------------------------------------------------------- preflight
-for t in tmux jq python3 pstree curl find sha256sum md5sum date stat sed awk; do
+for t in tmux jq python3 pstree curl find sha256sum md5sum date stat sed awk git; do
   command -v "$t" >/dev/null 2>&1 || bad "required tool missing: $t"
 done
 if (( FAIL > 0 )); then
@@ -455,6 +459,17 @@ new_sandbox() { # $1=scenario name
 new_project() { # $1=name → echoes the project dir
   local d="$SB/projects/$1"
   mkdir -p "$d"
+  printf '%s' "$d"
+}
+
+# A project dir that IS a git repo with one seed commit — the autopark churn
+# guard's progress signal (git HEAD + working-tree fingerprint) needs a HEAD.
+new_git_project() { # $1=name → echoes the project dir
+  local d; d=$(new_project "$1")
+  git -C "$d" init -q 2>/dev/null || git -C "$d" init 2>/dev/null
+  printf 'seed\n' > "$d/README.md"
+  git -C "$d" add README.md 2>/dev/null
+  git -C "$d" -c user.email=stub@test -c user.name=stub commit -qm seed >/dev/null 2>&1
   printf '%s' "$d"
 }
 
@@ -1162,6 +1177,117 @@ s20_legacy_done_marker() {
   assert_spawn_prompt pull "replacement carried the PULL prompt"
 }
 
+# ------------------------------------------------- autopark churn guard (S21/S22)
+# The deferral-churn incident (agenty LOCA-17, 2026-12-08): a worker gated on
+# an external condition rewrote HANDOFF.md every deferral, the watcher read each
+# rewrite as a fresh handoff and rotated every ~6 min — 35 sessions, zero
+# progress, the In Progress lane frozen. The churn guard counts consecutive
+# handoff rotations that produced NO repo progress (git HEAD + working-tree
+# fingerprint, session files filtered out) and, at WATCH_AUTOPARK_STREAK, parks
+# the project's single In Progress task to the Blocked lane with an audit
+# comment; the retry valve returns it to Todo after WATCH_AUTOPARK_RETRY so a
+# false positive self-heals. Both scenarios below are red until the guard
+# exists (TDD, written before it).
+
+s21_autopark_churn_guard() {
+  echo "== S21 autopark: N consecutive no-progress deferral rotations park the In Progress task =="
+  new_sandbox s21
+  local proj now sess
+  proj=$(new_git_project alpha); now=$(date +%s)
+  write_metrics 0 0
+  board_fixtures work   # t2 = In Progress lane (sp-new); t1 = Todo (sp-old)
+  write_boardmap "$proj"
+  state_init "$proj"
+
+  # One deferral cycle: a fresh RUNNING session + a rewritten HANDOFF.md (new
+  # hash → handoff trigger) + seeded marker-start/prev-hash so the watcher
+  # owns it; then the two passes of the rotation machine (C-c stage, kill
+  # stage). The kill stage re-baselines the git fingerprint (do_spawn's
+  # snapshot) — and the rewritten HANDOFF.md must NOT count as progress
+  # (session-file filter): if it did, the no-progress streak would never
+  # accumulate and the guard would never fire.
+  rot_cycle() { # $1=version $2=started-seconds-ago
+    local st=$(( now - $2 ))
+    printf '# HANDOFF — alpha\n\nDeferral %s: gate still closed, re-check next rotation.\n' "$1" > "$proj/HANDOFF.md"
+    sess=$(make_running_session "$proj" "$st")
+    state_set "$proj" spawned_marker_started "$st"
+    state_set "$proj" prev_handoff_hash "$(sha256sum "$proj/HANDOFF.md" | cut -d' ' -f1)"
+    run_watch "$SB/out-c$1a.txt"
+    assert_out "$SB/out-c$1a.txt" "C-c sent" "cycle $1: gentle stop staged"
+    run_watch "$SB/out-c$1b.txt"
+    assert_out "$SB/out-c$1b.txt" "rotated → CONTINUE" "cycle $1: killed + CONTINUE spawn"
+  }
+
+  # Cycle 0 seeds git_base (its streak stays 0 — no baseline before it).
+  # Cycles 1..3 add one no-progress rotation each: streak 1, 2, 3 — and at
+  # WATCH_AUTOPARK_STREAK (default 3) the guard must park the board's single
+  # In Progress task (t2) to Blocked and post the audit comment.
+  rot_cycle 0 3600
+  rot_cycle 1 3500
+  rot_cycle 2 3400
+  rot_cycle 3 3300
+
+  assert_spawn_count 4 "one CONTINUE spawn per rotation cycle"
+  jq -s '[.[] | select(.task_id=="t2" and .body.status_id=="st-blocked")] | length > 0' \
+    "$SUITE/live/patched.jsonl" >/dev/null 2>&1 \
+    && ok "S21: the In Progress task was PATCHed to the Blocked lane" \
+    || bad "S21: no Blocked PATCH recorded for the In Progress task (guard did not fire)"
+  jq -s '[.[] | select(.task_id=="t2")] | length > 0' \
+    "$SUITE/live/created-comments.jsonl" >/dev/null 2>&1 \
+    && ok "S21: audit comment posted on the parked task" \
+    || bad "S21: no audit comment recorded for the parked task"
+  assert_state_eq "$proj" autopark_task "t2" "state records the parked task"
+  assert_state_eq "$proj" autopark_streak "0" "no-progress streak resets after the park"
+  assert_state_num_gt "$proj" autopark_count "0" "park count recorded"
+  assert_log "autopark" "S21: the park is logged to watch.log"
+  # The stub reflects the PATCH into its fixtures, exactly like the real API.
+  jq -e '[.[] | select(.id=="t2")] | .[0].status_id=="st-blocked"' \
+    "$SUITE/live/board-tasks.json" >/dev/null 2>&1 \
+    && ok "S21: board fixture shows the task in the Blocked lane" \
+    || bad "S21: board fixture not updated by the PATCH"
+  # The rotation itself still completes: every replacement carried CONTINUE.
+  assert_spawn_prompt continue "replacement sessions carried the CONTINUE prompt"
+}
+
+s22_autopark_retry_valve() {
+  echo "== S22 autopark valve: a parked task returns to Todo after the retry window =="
+  new_sandbox s22
+  local proj now
+  proj=$(new_project alpha); now=$(date +%s)
+  write_metrics 0 0
+  board_fixtures work   # t2 currently In Progress; the valve moves it to Todo
+  write_boardmap "$proj"
+  state_init "$proj"
+  # Simulate the post-park state: the guard parked t2 ~1 h ago and the retry
+  # window (default 7200 s) elapsed 10 s ago. The marker exists but no tmux
+  # session → Monitor B (idle spawner) runs — that is where the valve lives.
+  write_marker "$proj" $(( now - 60 ))
+  state_set "$proj" autopark_task "t2"
+  state_set "$proj" autopark_at "$(( now - 3700 ))"
+  state_set "$proj" autopark_next "$(( now - 10 ))"
+  run_watch "$SB/out.txt"
+  jq -s '[.[] | select(.task_id=="t2" and .body.status_id=="st-todo")] | length > 0' \
+    "$SUITE/live/patched.jsonl" >/dev/null 2>&1 \
+    && ok "S22: the parked task was PATCHed back to the Todo lane" \
+    || bad "S22: no Todo PATCH recorded (valve did not fire)"
+  [[ -z "$(state_get "$proj" autopark_task)" ]] \
+    && ok "S22: park state cleared after the valve" \
+    || bad "S22: autopark_task still set after the valve"
+  assert_log "autopark valve" "S22: the valve return is logged"
+  # The returned task makes the board workable again → the PULL spawn proceeds
+  # in the same pass (no orphaned task, no dead project).
+  assert_out "$SB/out.txt" "spawned PULL" "S22: PULL spawn proceeds after the valve"
+  # WATCH_AUTOPARK_RETRY=0 disables the valve entirely (operator opt-out: a
+  # parked task stays parked until a human acts).
+  state_set "$proj" autopark_task "t2"
+  state_set "$proj" autopark_next "$(( now - 10 ))"
+  run_watch "$SB/out2.txt" WATCH_AUTOPARK_RETRY=0
+  jq -s '[.[] | select(.task_id=="t2" and .body.status_id=="st-todo")] | length' \
+    "$SUITE/live/patched.jsonl" 2>/dev/null | grep -qx 1 \
+    && ok "S22: WATCH_AUTOPARK_RETRY=0 leaves the task parked (still exactly one Todo PATCH)" \
+    || bad "S22: valve fired despite WATCH_AUTOPARK_RETRY=0"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -1464,6 +1590,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s18_typed_prompt_wrap_verifies
   s19_busy_repl_no_retype
   s20_legacy_done_marker
+  s21_autopark_churn_guard
+  s22_autopark_retry_valve
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

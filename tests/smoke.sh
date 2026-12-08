@@ -461,6 +461,24 @@ else
   fi
 fi
 
+echo "== go --status parity (tests/go-status-parity.sh) =="
+# LOCA-24 Phase 0: the Go port of the read-only `agenty watch --status`
+# decision table must render the same rows as the bash oracle on identical
+# fixtures (byte-identical after timestamp normalization), create the
+# per-project state file in the same format, and write nothing else. Same
+# gate block as the watcher suite (a behavior check with a toolchain build
+# step — the pre-commit hook keeps the fast suite only); the check SKIPs
+# cleanly on hosts without the Go toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "go --status parity" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/go-status-parity.sh; then
+    ok "go --status parity green"
+  else
+    bad "go --status parity failed (its output is above)"
+  fi
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

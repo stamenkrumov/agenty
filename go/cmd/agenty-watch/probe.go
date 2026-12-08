@@ -1,0 +1,443 @@
+package main
+
+// Detection primitives — the read-only probes the decision machine runs
+// against tmux, the process table, /proc, the conversation dirs and the
+// vLLM metrics endpoint (watch.sh lines 309–470, 737–815, 1145–1221,
+// 1281–1411). Every probe mirrors its bash counterpart's output contract
+// exactly; external tools are invoked the same way (tmux, pstree, find,
+// pgrep, git) so results cannot drift on tool semantics.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---------------------------------------------------------------------------
+// tmux / process-tree probes
+// ---------------------------------------------------------------------------
+
+func (w *watcher) tmux(args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tmux", args...).Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimRight(string(out), "\n"), true
+}
+
+// tmuxHasSession mirrors `tmux has-session -t "$sess" 2>/dev/null`.
+func (w *watcher) tmuxHasSession(sess string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "tmux", "has-session", "-t", sess).Run() == nil
+}
+
+// tmuxListPanesFirst mirrors `tmux list-panes -t "$s" -F '#{pane_pid}' | head -n1`.
+func (w *watcher) tmuxListPanesFirst(sess string) string {
+	out, ok := w.tmux("list-panes", "-t", sess, "-F", "#{pane_pid}")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexByte(out, '\n'); i >= 0 {
+		out = out[:i]
+	}
+	return strings.TrimSpace(out)
+}
+
+// tmuxDisplay mirrors `tmux display -p -t "$sess" '<format>'` (command
+// substitution semantics: trailing newlines stripped, errors → "").
+func (w *watcher) tmuxDisplay(sess, format string) string {
+	out, ok := w.tmux("display", "-p", "-t", sess, format)
+	if !ok {
+		return ""
+	}
+	return out
+}
+
+var claudeProcRe = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_])claude\(`)
+
+// pstreeHasClaude mirrors `pstree -p "$pid" | grep -qE '(^|[^A-Za-z0-9_])claude\('`
+// — RUNNING ⇔ a `claude` process exists in the pane's process tree.
+func (w *watcher) pstreeHasClaude(pid string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "pstree", "-p", pid).Output()
+	if err != nil {
+		return false
+	}
+	return claudeProcRe.MatchString(string(out))
+}
+
+// sessionState mirrors session_state(): sets the session state and name.
+// Returns (state, sess) with state ∈ NONE|EXITED|RUNNING.
+func (w *watcher) sessionState(proj string) (string, string) {
+	sess := ""
+	if marker := w.markerForProject(proj); marker != "" {
+		sess = markerField(marker, "session")
+	}
+	if sess == "" {
+		sess = sessionName(proj)
+	}
+	if !w.tmuxHasSession(sess) {
+		return "NONE", sess
+	}
+	pid := w.tmuxListPanesFirst(sess)
+	if pid != "" && w.pstreeHasClaude(pid) {
+		return "RUNNING", sess
+	}
+	return "EXITED", sess
+}
+
+// paneIdle mirrors pane_idle(): rc 0 ⇔ the REPL sits at an EMPTY input box
+// with no live activity (byte-exact: ❯ = U+276F, NBSP = U+00A0).
+func (w *watcher) paneIdle(sess string) bool {
+	out, ok := w.tmux("capture-pane", "-p", "-t", sess)
+	if !ok {
+		return false
+	}
+	lines := strings.Split(out, "\n")
+	// tail -n 16
+	if len(lines) > 16 {
+		lines = lines[len(lines)-16:]
+	}
+	// `c=$(... | tail -n 16)`; `[[ -n "$c" ]] || return 1` — command
+	// substitution strips the trailing newline, so an all-empty capture is "".
+	c := strings.Join(lines, "\n")
+	if strings.TrimRight(c, "\n") == "" {
+		return false
+	}
+	// input = 14th line of the window (3 lines from the bottom)
+	input := ""
+	if len(lines) >= 14 {
+		input = strings.TrimRight(lines[13], "\r")
+	}
+	rest := strings.TrimPrefix(input, "❯")
+	switch rest {
+	case "", "\xc2\xa0", " ", "\xc2\xa0 ":
+	default:
+		return false
+	}
+	// live-activity markers in the captured window
+	for _, marker := range []string{"✻", "Compacting", "Retrying", "Running…"} {
+		if strings.Contains(c, marker) {
+			return false
+		}
+	}
+	return true
+}
+
+// paneWorkInFlight mirrors pane_work_in_flight(): a DESCENDANT of the pane
+// process is R (on-CPU) or D (uninterruptible I/O). One /proc sweep builds
+// the parent→children map, then BFS.
+func (w *watcher) paneWorkInFlight(sess string) bool {
+	panePID := w.tmuxListPanesFirst(sess)
+	if panePID == "" {
+		return false
+	}
+	kidsOf := map[string][]string{}
+	stateOf := map[string]string{}
+	dirEnts, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, e := range dirEnts {
+		if !e.IsDir() {
+			continue
+		}
+		p := e.Name()
+		b, err := os.ReadFile(filepath.Join("/proc", p, "stat"))
+		if err != nil {
+			continue
+		}
+		line := strings.SplitN(string(b), "\n", 2)[0]
+		open, closeIdx := strings.Index(line, "("), strings.LastIndex(line, ")")
+		if open < 0 || closeIdx < open {
+			continue
+		}
+		rest := strings.TrimSpace(line[closeIdx+1:]) // strip "pid (comm) " — comm may hold spaces
+		f := strings.Fields(rest)
+		if len(f) < 2 {
+			continue
+		}
+		st, ppid := f[0], f[1]
+		if !isAllDigits(ppid) {
+			continue
+		}
+		kidsOf[ppid] = append(kidsOf[ppid], p)
+		stateOf[p] = st
+	}
+	queue := []string{panePID}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		q := queue[0]
+		queue = queue[1:]
+		if seen[q] {
+			continue
+		}
+		seen[q] = true
+		st := stateOf[q]
+		if st == "" {
+			st = "S" // bash: ${state_of[$q]:-S}
+		}
+		if st == "R" || st == "D" {
+			return true
+		}
+		queue = append(queue, kidsOf[q]...)
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// conversation-dir probes (session-scoped verification, watch.sh 1281–1411)
+// ---------------------------------------------------------------------------
+
+func (w *watcher) convDir(projEsc string) string {
+	return filepath.Join(os.Getenv("HOME"), ".claude", "projects", projEsc)
+}
+
+// convDirFingerprint mirrors conv_dir_fingerprint(): "<size> <name>" lines of
+// the project's .jsonl files, sorted (byte order, as find|sort in C locale).
+func (w *watcher) convDirFingerprint(projEsc string) string {
+	d := w.convDir(projEsc)
+	if st, err := os.Stat(d); err != nil || !st.IsDir() {
+		return ""
+	}
+	ents, err := os.ReadDir(d)
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%d %s", fi.Size(), e.Name()))
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+// convDirFresh mirrors conv_dir_fresh(): no baseline → fail open (true);
+// otherwise the fingerprint must differ from the stored baseline.
+func (w *watcher) convDirFresh(projEsc, base string) bool {
+	if base == "" {
+		return true
+	}
+	return w.convDirFingerprint(projEsc) != base
+}
+
+// convQuiet mirrors conv_quiet(): rc 0 ⇔ the NEWEST .jsonl was last touched
+// >= minutes ago (no conversation files at all also counts as quiet).
+func (w *watcher) convQuiet(projEsc string, minutes int) bool {
+	d := w.convDir(projEsc)
+	ents, err := os.ReadDir(d)
+	if err != nil {
+		return true
+	}
+	var newest int64
+	found := false
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		f := fi.ModTime().Unix() // find %T@ truncated the fraction; integer division does the same
+		if !found || f > newest {
+			newest = f
+			found = true
+		}
+	}
+	if !found {
+		return true
+	}
+	now := time.Now().Unix()
+	return now-newest >= int64(minutes)*60
+}
+
+// ---------------------------------------------------------------------------
+// system / engine probes
+// ---------------------------------------------------------------------------
+
+// memAvailableKB mirrors mem_available_kb(): /proc/meminfo MemAvailable in KB
+// (ok=false when unreadable — the spawn guard then skips, as in bash).
+func memAvailableKB() (int, bool) {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "MemAvailable:") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				if n, err := strconv.Atoi(f[1]); err == nil {
+					return n, true
+				}
+			}
+			return 0, true
+		}
+	}
+	return 0, false
+}
+
+// metricSum mirrors metric_sum(): sum of the last field of lines matching
+// ^vllm:<suffix>[ {], printed as an integer (awk's %d truncation).
+func metricSum(suffix, text string) int {
+	re := regexp.MustCompile(`^vllm:` + regexp.QuoteMeta(suffix) + `[ {]`)
+	sum := 0.0
+	for _, line := range strings.Split(text, "\n") {
+		if !re.MatchString(line) {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if v, err := strconv.ParseFloat(f[len(f)-1], 64); err == nil {
+			sum += v
+		}
+	}
+	return int(sum) // awk printf "%d": truncate toward zero
+}
+
+var kvCacheRe = regexp.MustCompile(`kv_cache_max_concurrency="([0-9]+(\.[0-9]+)?)"`)
+
+// vllmKVCacheMaxConcurrency mirrors vllm_kv_cache_max_concurrency(): the
+// float string from the kv_cache_max_concurrency label of the first
+// vllm:cache_config_info line, "" on failure.
+func (w *watcher) vllmKVCacheMaxConcurrency() string {
+	m, err := w.httpGet(w.cfg.VLLMURL+"/metrics", 5*time.Second)
+	if err != nil || m == "" {
+		return ""
+	}
+	for _, line := range strings.Split(m, "\n") {
+		if strings.HasPrefix(line, "vllm:cache_config_info{") {
+			if mv := kvCacheRe.FindStringSubmatch(line); mv != nil {
+				return mv[1]
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+var maxNumSeqsRe = regexp.MustCompile(`.*--max-num-seqs[ =]([0-9]+).*`)
+
+// vllmMaxNumSeqs mirrors vllm_max_num_seqs(): the engine's hard --max-num-seqs
+// from the running `vllm serve` process's command line (pgrep -f, first
+// candidate carrying the flag wins), falling back to WATCH_MAX_SESSIONS_FALLBACK.
+func (w *watcher) vllmMaxNumSeqs() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "pgrep", "-f", "vllm( |/)serve").Output()
+	if err == nil {
+		for _, p := range strings.Fields(string(out)) {
+			cmd, err := os.ReadFile(filepath.Join("/proc", p, "cmdline"))
+			if err != nil {
+				continue
+			}
+			s := strings.ReplaceAll(string(cmd), "\x00", " ")
+			if mv := maxNumSeqsRe.FindStringSubmatch(s); mv != nil && isAllDigits(mv[1]) {
+				if n, _ := strconv.Atoi(mv[1]); n > 0 {
+					return mv[1]
+				}
+			}
+		}
+	}
+	return w.cfg.MaxSessionsFallback
+}
+
+// gitFingerprint mirrors git_fingerprint(): "HEAD12|porcelain16" — the
+// autopark churn guard's repo-progress signal. Session artifacts (HANDOFF.md,
+// .agenty-*/.local-claude-* (LOCA-14) markers, .mcp/) are filtered out of the working
+// tree digest: counting them as change would make every deferral rotation
+// look like progress — exactly the churn being measured.
+func (w *watcher) gitFingerprint(proj string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	head, err := exec.CommandContext(ctx, "git", "-C", proj, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	h := strings.TrimSpace(string(head))
+	if h == "" {
+		return ""
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
+	por, _ := exec.CommandContext(ctx2, "git", "-C", proj, "status", "--porcelain").Output()
+	fpRe := regexp.MustCompile(`(^|/)HANDOFF\.md$|\.(agenty|local-claude)-|(^|/)\.mcp/`) // LOCA-14 transitional names filtered too
+	var kept strings.Builder
+	for _, line := range strings.Split(string(por), "\n") {
+		if line == "" {
+			continue
+		}
+		if !fpRe.MatchString(line) {
+			kept.WriteString(line)
+			kept.WriteString("\n")
+		}
+	}
+	sum := sha256.Sum256([]byte(kept.String()))
+	digest := hex.EncodeToString(sum[:])[:16]
+	if len(h) > 12 {
+		h = h[:12]
+	}
+	return h + "|" + digest
+}
+
+// ---------------------------------------------------------------------------
+// HTTP (curl -fsS --max-time N equivalents: fail on >= 400 and on timeout)
+// ---------------------------------------------------------------------------
+
+func (w *watcher) httpGet(url string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("http %d", resp.StatusCode)
+	}
+	return string(body), nil
+}

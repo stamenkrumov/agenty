@@ -59,6 +59,19 @@ else
   ok "mcp-keep*.json not tracked"
 fi
 
+echo "== session-artifacts hygiene (LOCA-20) =="
+# .mcp/ holds per-session MCP artifacts (screenshots, captures, reference
+# diffs — e.g. .mcp/loca13-penpot/ from LOCA-13). The session workflow's
+# clean-tree gate expects it to be ignorable; with no rule in place a
+# careless `git add -A` could commit them (found during LOCA-13, fixed in
+# LOCA-20). Guard the actual ignore behavior, not the literal line: red
+# until the .gitignore rule lands (TDD, written before it).
+if git check-ignore -q .mcp/probe/artifact.png 2>/dev/null; then
+  ok ".mcp/ session artifacts are git-ignored"
+else
+  bad ".mcp/ is not git-ignored — session artifacts could be committed"
+fi
+
 echo "== nomenclature hygiene (LOCA-14 rename, LOCA-5 checkout move) =="
 # Regression guard for the 2026-12-07 framework rename: no tracked file may
 # carry the pre-rename name except CHANGELOG.md (historical entries) and

@@ -5,6 +5,9 @@
 .agenty-watch-pause
 HANDOFF.md
 
+# Session artifacts: screenshots, MCP captures, reference diffs — never commit
+.mcp/
+
 # Local backups and caches
 *.bak-*
 __pycache__/

@@ -108,6 +108,32 @@ else
   bad "stale penpot references in docs (tag historical lines LOCA-13 or LOCA-21): $(echo "$penpot_docs" | head -2 | cut -c1-120 | tr '\n' ' ')"
 fi
 
+echo "== mcp-keep template capability slots (LOCA-22) =="
+# The template a fresh box's mcp-keep.json is created from (install.sh never
+# seeds it — the secret file stays out of the repo) must cover one server per
+# core capability slot: board (paca), browser (playwright), design (doop).
+# The 2026-12-07 penpot->doop swap (LOCA-13) updated the live mcp-keep.json
+# but not the template (found during LOCA-21), so a fresh machine silently
+# lost the design slot and the operator had to hand-add the entry. Guard the
+# slot coverage so a future tool swap cannot leave the template behind again,
+# and pin the doop auth value to a placeholder — a doop token need not match
+# the credential-shaped patterns the secrets check above greps for. Red until
+# the doop entry lands (TDD, written before the fix).
+tpl="config/mcp-keep.template.json"
+for pair in "board:paca" "browser:playwright" "design:doop"; do
+  slot="${pair%%:*}"; srv="${pair##*:}"
+  if grep -qE "\"$srv\"[[:space:]]*:" "$tpl"; then
+    ok "template registers $srv ($slot slot)"
+  else
+    bad "template registers no $srv — the $slot slot is absent on a fresh box"
+  fi
+done
+if grep -qE '"Authorization"[[:space:]]*:[[:space:]]*"<REPLACE_ME:[A-Z_0-9]+>"' "$tpl"; then
+  ok "template's Authorization value is a <REPLACE_ME> placeholder"
+else
+  bad "template's Authorization value is missing or not a <REPLACE_ME> placeholder"
+fi
+
 echo "== engineering-ruleset skeleton (LOCA-7) =="
 # templates/CLAUDE.skeleton.md is the shared engineering ruleset every
 # watcher-managed project is built from (LOCA-7; docs/ROADMAP.md §2). This

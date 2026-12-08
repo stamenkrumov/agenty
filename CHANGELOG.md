@@ -8,6 +8,16 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.5.1 — 2026-12-08
+
+- **`.mcp/` session artifacts are now git-ignored** (LOCA-20): the session
+  workflow treats `.mcp/` as a gitignored session-artifacts directory
+  (screenshots, MCP captures, reference diffs), but no ignore rule existed —
+  `git status` showed it as untracked and a careless `git add -A` could
+  commit them. The rule landed together with a smoke check guarding the
+  actual ignore behavior (`git check-ignore`), red before the rule, green
+  after. Patch bump: hygiene fix, no behavior change.
+
 ## 0.5.0 — 2026-12-07
 
 - **Repo moved to `~/work/agenty`, off-machine backup added** (LOCA-5,

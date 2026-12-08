@@ -76,6 +76,9 @@ done
 
 step "Code paths"
 remove_if_repo_link "$BIN"
+# LOCA-16: mcp-doctor is deployed from the repo like the other entry points,
+# so uninstall handles it the same conservative way.
+remove_if_repo_link "$HOME/.local/bin/mcp-doctor"
 remove_if_repo_link "$SHARE/watch.sh"
 remove_if_repo_link "$SHARE/maintenance.sh"
 remove_if_repo_link "$SHARE/DESIGN.md"

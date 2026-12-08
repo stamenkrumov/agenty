@@ -6,6 +6,7 @@
 # the live system expects them:
 #
 #   bin/agenty                     -> ~/.local/bin/agenty
+#   bin/mcp-doctor                -> ~/.local/bin/mcp-doctor
 #   watchers/task-rotation/watch.sh      -> ~/.local/share/agenty/watch.sh
 #   watchers/maintenance/maintenance.sh  -> ~/.local/share/agenty/maintenance.sh
 #   docs/DESIGN.md                       -> ~/.local/share/agenty/DESIGN.md
@@ -301,6 +302,9 @@ migrate_old_layout
 # ----------------------------------------------------------------------- code
 step "Code"
 deploy_code "$REPO/bin/agenty"                 "$BIN_DIR/agenty"
+# LOCA-16: mcp-doctor joins the deployed entry points — it used to be a
+# hand-maintained live file the rename had to edit by hand (LOCA-14).
+deploy_code "$REPO/bin/mcp-doctor"              "$BIN_DIR/mcp-doctor"
 deploy_code "$REPO/watchers/task-rotation/watch.sh"  "$SHARE_DIR/watch.sh"
 deploy_code "$REPO/watchers/maintenance/maintenance.sh" "$SHARE_DIR/maintenance.sh"
 deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644

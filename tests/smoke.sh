@@ -29,7 +29,7 @@ ok()   { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
-SCRIPTS=(bin/agenty watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
+SCRIPTS=(bin/agenty bin/mcp-doctor watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
          install.sh uninstall.sh tests/smoke.sh tests/watcher.sh .githooks/pre-commit)
 
 echo "== syntax =="
@@ -39,7 +39,7 @@ for f in "${SCRIPTS[@]}"; do
 done
 
 echo "== executable bits =="
-for f in bin/agenty watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh \
+for f in bin/agenty bin/mcp-doctor watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh \
          install.sh uninstall.sh .githooks/pre-commit; do
   if [[ -x "$f" ]]; then ok "executable: $f"; else bad "executable: $f"; fi
 done
@@ -199,6 +199,10 @@ sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy-mode install exits 0" || bad "copy-mode install exited non-zero"
 [[ -x "$TMPHOME/.local/bin/agenty" ]] \
   && ok "copy mode: wrapper installed"   || bad "copy mode: wrapper missing/not executable"
+# LOCA-16: mcp-doctor (the rotation-defense MCP diagnostic) is deployed like
+# the other entry points — assert it lands executable in the sandbox.
+[[ -x "$TMPHOME/.local/bin/mcp-doctor" ]] \
+  && ok "copy mode: mcp-doctor installed" || bad "copy mode: mcp-doctor missing/not executable"
 [[ -x "$TMPHOME/.local/share/agenty/watch.sh" ]] \
   && ok "copy mode: watcher installed"   || bad "copy mode: watcher missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
@@ -228,6 +232,12 @@ if [[ -L "$TMPHOME/.local/bin/agenty" ]] \
 else
   bad "link mode: wrapper not symlinked at the repo"
 fi
+if [[ -L "$TMPHOME/.local/bin/mcp-doctor" ]] \
+   && [[ "$(readlink -f "$TMPHOME/.local/bin/mcp-doctor")" == "$ROOT/bin/mcp-doctor" ]]; then
+  ok "link mode: mcp-doctor symlinked at the repo"
+else
+  bad "link mode: mcp-doctor not symlinked at the repo"
+fi
 if [[ -L "$TMPHOME/.local/share/agenty/watch.sh" ]] \
    && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/watch.sh")" == "$ROOT/watchers/task-rotation/watch.sh" ]]; then
   ok "link mode: watcher symlinked at the repo"
@@ -245,6 +255,8 @@ sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
   && ok "uninstall exits 0" || bad "uninstall exited non-zero"
 [[ ! -e "$TMPHOME/.local/bin/agenty" ]] \
   && ok "uninstall: repo link removed"  || bad "uninstall: wrapper still present"
+[[ ! -e "$TMPHOME/.local/bin/mcp-doctor" ]] \
+  && ok "uninstall: mcp-doctor link removed" || bad "uninstall: mcp-doctor still present"
 [[ ! -e "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
   && ok "uninstall: maintenance link removed" || bad "uninstall: maintenance.sh still present"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
@@ -273,11 +285,12 @@ sandbox2 "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
 sandbox2 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy-mode re-install over link exits 0" || bad "copy-mode re-install over link exited non-zero"
 link_left=0
-for f in ".local/bin/agenty" ".local/share/agenty/watch.sh" ".local/share/agenty/maintenance.sh"; do
+for f in ".local/bin/agenty" ".local/bin/mcp-doctor" ".local/share/agenty/watch.sh" ".local/share/agenty/maintenance.sh"; do
   [[ -L "$TMPHOME2/$f" ]] && { bad "copy-mode run left a symlink: $f"; link_left=1; }
 done
 if (( link_left == 0 )) \
    && cmp -s "$ROOT/bin/agenty" "$TMPHOME2/.local/bin/agenty" \
+   && cmp -s "$ROOT/bin/mcp-doctor" "$TMPHOME2/.local/bin/mcp-doctor" \
    && cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/agenty/watch.sh" \
    && cmp -s "$ROOT/watchers/maintenance/maintenance.sh" "$TMPHOME2/.local/share/agenty/maintenance.sh"; then
   ok "link→copy transition deployed identical real files (no symlinks)"
@@ -375,6 +388,61 @@ if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" 
 else
   skip "wrapper live probe" "no model engine reachable"
 fi
+
+echo "== mcp-doctor dry-run probe (LOCA-16) =="
+# mcp-doctor is the rotation-defense tool a watcher session runs when its
+# paca/playwright MCP tools go missing or error: it diagnoses the stdio MCP
+# stack and, on a dead child / missing tool pool, raises .agenty-mcp-stale
+# for the watcher to rotate the session. Before LOCA-16 it existed only as a
+# hand-maintained live file (the 2026-12-07 rename had to edit it by hand —
+# that is how the gap was found); the repo copy is now the source of truth.
+# Probe: run the tool in DEFAULT mode against a throwaway project dir, so a
+# marker-raising path can never land a marker in the repo (asserted below).
+# With no live-session context the tool's own diagnostics decide: backend
+# down, no claude ancestor, or a minimal PATH are SKIPs, not failures. A real
+# outcome must carry the tool's diagnostic output with a documented exit
+# code (0 healthy | 1 marker raised | 2 backend down | 3 environment);
+# anything else (crash, 126/127, exit without diagnostics) is a FAIL.
+probe_proj="$(mktemp -d)"
+repo_marker_before=0; [[ -e "$ROOT/.agenty-mcp-stale" ]] && repo_marker_before=1
+probe_out="$( "$ROOT/bin/mcp-doctor" "$probe_proj" 2>&1 )"
+probe_rc=$?
+repo_marker_after=0; [[ -e "$ROOT/.agenty-mcp-stale" ]] && repo_marker_after=1
+case "$probe_rc" in
+  0)
+    if [[ "$probe_out" == *"HEALTHY"* ]]; then
+      ok "mcp-doctor: stdio stack healthy (exit 0)"
+    else
+      bad "mcp-doctor: exit 0 without a HEALTHY report — $probe_out"
+    fi ;;
+  1)
+    if [[ "$probe_out" == *"rotation marker raised"* ]]; then
+      ok "mcp-doctor: rotation path ran (marker raised in the throwaway dir only, exit 1)"
+    else
+      bad "mcp-doctor: exit 1 without the rotation confirmation — $probe_out"
+    fi ;;
+  2)
+    if [[ "$probe_out" == *"is DOWN"* ]]; then
+      skip "mcp-doctor probe" "paca backend unreachable from the suite environment"
+    else
+      bad "mcp-doctor: exit 2 without the backend-down report — $probe_out"
+    fi ;;
+  3)
+    case "$probe_out" in
+      *"could not find a 'claude' ancestor"*|*"node not on PATH"*|*"not on PATH in this session"*)
+        skip "mcp-doctor probe" "no live-session context ($(printf '%s' "$probe_out" | head -1))" ;;
+      *)
+        bad "mcp-doctor: undocumented exit 3 — $probe_out" ;;
+    esac ;;
+  *)
+    bad "mcp-doctor: undocumented exit $probe_rc — $probe_out" ;;
+esac
+if (( repo_marker_before != repo_marker_after )); then
+  bad "mcp-doctor probe touched the repo: .agenty-mcp-stale appeared or changed"
+else
+  ok "mcp-doctor probe left the repo untouched (no .agenty-mcp-stale change)"
+fi
+rm -rf "$probe_proj"
 
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own

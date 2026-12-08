@@ -2,6 +2,11 @@
 
 Date: 2026-09-01
 Status: plan — not yet implemented. Companion to `DESIGN.md` (runtime design).
+
+> **Update 2026-12-08 (LOCA-21):** penpot — this plan's original design-slot
+> tool — left every MCP config on 2026-12-07 (LOCA-13); **Doop** (self-hosted
+> HTTP MCP, port 8004) now fills the design slot. Design-slot passages below
+> were updated to doop; historical mentions are tagged LOCA-13.
 Scope: turn the current host-installed `agenty` framework into a **standalone
 git repo installable from a single script**, with the **three core MCP tools
 (browser / project-board / design) as swappable, placeholder-based adapters**.
@@ -39,7 +44,7 @@ Why:
 
 ---
 
-## 2. Current-state component inventory (verified 2026-09-01)
+## 2. Current-state component inventory (verified 2026-09-01; design slot re-verified 2026-12-08, LOCA-21)
 
 **Framework (the "product" to package):**
 
@@ -61,11 +66,11 @@ Why:
 | `claude` CLI | **versioned native binary**: `~/.local/share/claude/versions/<ver>` (currently `2.1.247`), symlink `~/.local/bin/claude`; `~/.claude.json` `installMethod:"native"`, `autoUpdates:false` | The "bundled claude CLI for latest" — installer fetches latest (or pinned) |
 | Model backend | **vLLM at `http://localhost:8000`** serving `qwen/qwen3.8-27b`; `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY=vllm` (from `~/.bashrc`) | External; framework only needs the OpenAI-compatible endpoint + `/metrics` |
 | Node (nvm) | `v24.15.0` | Needed by node-based MCP servers |
-| Python 3 / pip | system | Needed by penpot-mcp |
+| Python 3 / pip | system | Was needed by penpot-mcp, the old design-slot server (removed 2026-12-07, LOCA-13); kept for the installer preflight (§6) and optional extras |
 | **playwright** (browser slot) | `@playwright/mcp@0.0.79` (npm-global bin `playwright-mcp`), run `playwright-mcp --headless --isolated`; browsers via `playwright install` | `~/.claude.json` mcpServers `playwright` |
 | **paca** (board slot) | `@paca-ai/paca-mcp@0.13.3` (npm-global bin `paca`), run `paca`; env `PACA_API_URL=http://127.0.0.1:8002`, `PACA_API_KEY`, `PACA_PROJECT_ID` | The tool you want swappable |
-| **penpot** (design slot) | `penpot-mcp@0.1.2` (pip; `python3 -m penpot_mcp`); env `PENPOT_API_URL`, `PENPOT_USERNAME`/`PENPOT_PASSWORD` (or `PENPOT_ACCESS_TOKEN`) | `~/.claude.json` mcpServers `penpot` |
-| MCP registration | `~/.claude.json` → `mcpServers.{playwright,paca,penpot}` (also extras in `~/.claude/settings.json`) | Installer merges selected adapters' `mcp.json` here (idempotent) |
+| **doop** (design slot) | self-hosted HTTP MCP: `~/.claude.json` mcpServers `doop` — type `http`, url `http://10.10.0.2:8004/mcp`, auth via `headers.Authorization` (token kept in `~/.config/agenty/mcp-keep*.json`, never in the repo) | Replaced penpot — the design slot's pip server (`penpot-mcp`) — which left every config on 2026-12-07 (LOCA-13) |
+| MCP registration | `~/.claude.json` → `mcpServers.{playwright,paca,doop}` (also extras in `~/.claude/settings.json`) | Installer merges selected adapters' `mcp.json` here (idempotent) |
 
 **Three *capability slots*** the framework actually depends on (this is the
 abstraction the placeholders encode):
@@ -74,7 +79,7 @@ abstraction the placeholders encode):
 |---|---|---|---|
 | `board` | project/task management: queue, statuses, sprint/prep model, comments, attachment upload | `paca` | any PM board with an MCP server (Linear, Plane, OpenProject, Jira-bridge, …) |
 | `browser` | E2E / live UI verification + screenshots | `playwright` | `chrome-devtools-mcp`, browser-use, … |
-| `design` | read design source / tokens / components | `penpot` | `figma` (MCP/Code Connect), … |
+| `design` | read design source / tokens / components | `doop` | `figma` (MCP/Code Connect), … |
 
 ---
 
@@ -109,7 +114,7 @@ abstraction the placeholders encode):
   fine home for it. (Out of scope for packaging the *agent* framework.)
 - An MCP server whose toolchain is **impossible to install natively** — could
   run as its own container exposing a stdio/SSE bridge. Not needed for the three
-  current tools (all install via npm/pip).
+  current tools (playwright/paca install via npm; doop is a self-hosted HTTP service).
 
 ---
 
@@ -137,7 +142,7 @@ agenty-framework/
 │  ├─ linear/       (stub)     # example alternative board tool
 │  ├─ playwright/   mcp.json  install.sh  README.md
 │  ├─ chrome-devtools/ (stub)  # example alternative browser tool
-│  ├─ penpot/       mcp.json  install.sh  README.md
+│  ├─ doop/         mcp.json  install.sh  README.md
 │  └─ figma/        (stub)     # example alternative design tool
 ├─ config/
 │  ├─ tools.toml                  # THE general config: slot -> tool + credentials
@@ -181,8 +186,8 @@ Two levels of coupling must both be broken:
 Short name placeholders (substituted everywhere, including CLAUDE.md):
 - `{{PM_TOOL}}` → `paca`  (or `Linear`, …)
 - `{{BROWSER_TOOL}}` → `Playwright`
-- `{{DESIGN_TOOL}}` → `Penpot`
-- `{{MCP_SERVERS}}` → the comma list of registered MCP server names, e.g. `paca, playwright, penpot`
+- `{{DESIGN_TOOL}}` → `Doop`
+- `{{MCP_SERVERS}}` → the comma list of registered MCP server names, e.g. `paca, playwright, doop`
 
 Capability-block placeholders (whole-sentence/section substitution, sourced from
 the active adapter):
@@ -243,9 +248,9 @@ display = "the browser tool"
 mcp_name = "playwright"
 
 [design]
-tool    = "penpot"
+tool    = "doop"
 display = "the design tool"
-mcp_name = "penpot"
+mcp_name = "doop"
 
 # Model backend (framework talks OpenAI-compatible API + /metrics)
 [model]
@@ -332,7 +337,7 @@ Flags: `--dry-run`, `--tool <slot>=<tool>` (override one slot),
 
 - `config/secrets.env` (git-ignored; `install.sh` copies it from
   `config/secrets.env.example` if absent): `PACA_API_URL/PACA_API_KEY/PACA_PROJECT_ID`,
-  `PENPOT_API_URL/PENPOT_ACCESS_TOKEN`, model creds, etc.
+  `DOOP_URL/DOOP_TOKEN` (design-slot HTTP MCP auth), model creds, etc.
 - The installer expands `${…}` in `mcp.json` from `secrets.env`/env; **raw
   secrets never enter the repo or the rendered prompts** (prompts carry tool
   *names*, not keys).
@@ -368,7 +373,7 @@ by construction: they only look at tmux state, `HANDOFF.md`,
 |---|---|
 | Wrapper / watcher / prompts / unit / state | **Native** (XDG) — the packaged product |
 | `claude` CLI | **Native** binary (versioned), installed by installer |
-| MCP servers (playwright/paca/penpot) | **Native** via npm/pip; Docker only if a tool can't be installed natively |
+| MCP servers (playwright/paca/doop) | **Native** — npm/pip for playwright/paca; doop runs as a self-hosted HTTP service; Docker only if a tool can't be installed natively |
 | Model (vLLM/LM Studio, GPU) | **Docker compose is fine** as its own service; the framework just needs the endpoint URL |
 | The app under test (vodoravno) | stays on the host (`docker compose`) as today; Playwright hits `localhost:3001` |
 
@@ -382,7 +387,7 @@ by construction: they only look at tmux state, `HANDOFF.md`,
 2. Generalize the two prompts + extract the tool-specific board content out of
    the vodoravno `CLAUDE.md` into `adapters/paca/{board-workflow.md,prompt-fragments.md}`;
    the remaining CLAUDE.md becomes `templates/CLAUDE.skeleton.md`.
-3. Author `adapters/{playwright,penpot}/mcp.json` from the verified `mcpServers`
+3. Author `adapters/{playwright,doop}/mcp.json` from the verified `mcpServers`
    entries; add `install.sh` + healthchecks.
 4. Write `tools.toml(.example)`, `install.sh`, `uninstall.sh`, unit template.
 5. Roll out: `./install.sh --dry-run` on this machine, compare the rendered
@@ -399,7 +404,7 @@ by construction: they only look at tmux state, `HANDOFF.md`,
 - **M0** repo scaffold + `install.sh --dry-run` green on this box (no changes
   made).
 - **M1** `install.sh` reproduces the *current* live system exactly (paca +
-  playwright + penpot) from a clean XDG home: `agenty --list` shows the
+  playwright + doop) from a clean XDG home: `agenty --list` shows the
   session, `agenty watch --status` runs, MCP tools connect in a fresh
   `claude` session.
 - **M2** placeholder system proven: flip `[board]` to a second adapter (even a

@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.5.5 — 2026-12-08
+
+- **mcp-doctor is repo-managed** (LOCA-16): the rotation-defense MCP
+  diagnostic (`mcp-doctor <project-root> [--missing]`) moves from a
+  hand-maintained live file into the repo as `bin/mcp-doctor`, and
+  `install.sh` deploys it to `~/.local/bin/mcp-doctor` like the other
+  entry points (copy mode, backed up on replace); `uninstall.sh` removes
+  its repo link the same conservative way. New smoke checks cover syntax
+  and the executable bit, its place in the installer matrix (copy mode,
+  link mode, uninstall, link→copy transition), and a dry-run probe that
+  runs the tool against a throwaway project dir — a marker-raising path
+  can never land `.agenty-mcp-stale` in the repo (asserted) — and SKIPs
+  cleanly when there is no live-session context. Why: the 2026-12-07
+  rename (LOCA-14) had to edit the tool by hand to follow the new marker
+  names; everything the repo deploys is versioned, tested and
+  reproducible, and this tool was the exception.
+
 ## 0.5.4 — 2026-12-08
 
 - **Language-migration research: Go recommended** (LOCA-23): new

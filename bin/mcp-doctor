@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+#
+# Repo-managed source of truth since LOCA-16 (2026-12-08): install.sh deploys
+# this file to ~/.local/bin/mcp-doctor (copy mode; a replaced live file is
+# backed up as *.bak-pre-repo-*). Before LOCA-16 the tool existed only as a
+# hand-maintained live file — the 2026-12-07 rename (LOCA-14) had to edit it
+# by hand to follow the new marker names, which is how the gap was found.
+#
+# mcp-doctor — invoked FROM INSIDE an agenty worker session (via the Bash
+# tool) when a paca/playwright MCP tool is missing or errors.
+#
+# Usage: mcp-doctor [PROJECT_ROOT] [--missing]
+#   default   : the tool EXISTS in your toolset but a call errored (transient
+#               round-trip fault). HEALTHY (exit 0) => "retry the tool once".
+#   --missing : the paca/playwright tools are ABSENT from your toolset ENTIRELY
+#               (you cannot see any mcp__paca__* tool). Claude Code connects
+#               stdio MCP servers asynchronously at startup and can fail to
+#               register the tool list in-process (first-turn snapshot /
+#               refresh race — root-caused 2026-09-08: the MCP connect itself
+#               is healthy, the child is alive, the backend is up, yet zero
+#               MCP tools ride the requests; the in-process refresh is
+#               unreliable and event-timed, not controllable from here). A
+#               tool that is not in the request CANNOT be retried — the old
+#               "HEALTHY => retry once" advice dead-ends the session. There is
+#               no in-process reset, so with backend+node fine this ALWAYS
+#               raises the rotation marker (exit 1): a fresh process is the
+#               only fix, and the watcher's post-settle spawn (watch.sh
+#               mcp_wait_settled) guarantees the fresh session's turn 1 has
+#               the full toolset.
+#
+# WHAT IT CAN DO:
+#   * Diagnose the stdio MCP stack (paca backend up? node present? is THIS
+#     session's paca stdio child still a live child of this claude process?)
+#   * Raise the rotation marker .agenty-mcp-stale that the watcher turns
+#     into a clean session rotation (C-c -> kill -> fresh `claude`), which is
+#     the ONLY real "reconnect" for stdio MCP servers: a fresh claude process
+#     respawns all its stdio MCP children.
+#
+# WHAT IT CANNOT DO:
+#   * Reconnect the MCP client inside the LIVE claude process. That connection
+#     state lives only in that process's memory; there is no CLI/IPC to reset
+#     it (claude mcp has no 'reconnect'). Only a human at the TUI (/mcp) or a
+#     fresh process can. Hence: this script diagnoses + asks the watcher to
+#     rotate, rather than pretending to reconnect in place.
+#   * Observe this process's tool surface (no IPC). --missing is called by the
+#     MODEL, which can see the tool list; the script trusts the flag and
+#     verifies everything it CAN verify (backend, node, child) before
+#     rotating.
+#
+# Exit codes: 0 = healthy (retry the tool) | 1 = stale marker raised (rotate)
+#             2 = backend down (rotation won't help) | 3 = node missing
+set -u
+
+PROJ="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+MISSING=0
+[[ "${2:-}" == "--missing" ]] && MISSING=1
+PACA_URL="${PACA_API_URL:-http://127.0.0.1:8002}"
+MARKER="$PROJ/.agenty-mcp-stale"
+
+# --- 1) paca backend reachable? If it is down, rotation will NOT help. ----------
+if ! curl -fsS --max-time 4 -o /dev/null "$PACA_URL/" 2>/dev/null; then
+  echo "mcp-doctor: paca backend $PACA_URL is DOWN — this is a backend fault, NOT a dead stdio child."
+  echo "           Rotation will not help. Fix the backend (is the paca service up?), then retry."
+  exit 2
+fi
+
+# --- 2) node on PATH? ----------------------------------------------------------
+if ! command -v node >/dev/null 2>&1; then
+  echo "mcp-doctor: node not on PATH — stdio MCP servers cannot start. (export the nvm node dir)"; exit 3
+fi
+
+# --- 3) Is THIS session's paca stdio child still alive? ------------------------
+# Walk up from our shell to the nearest 'claude' ancestor, then check for a live
+# 'node .../paca' child under it. Absent => it was OOM-killed / crashed and claude
+# will NOT respawn it => a fresh session is the fix.
+claude_pid=""
+p=$$
+while :; do
+  p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  [[ -n "$p" && "$p" != "1" ]] || break
+  [[ "$(ps -o comm= -p "$p" 2>/dev/null | tr -d ' ')" == "claude" ]] && { claude_pid="$p"; break; }
+done
+
+if [[ -z "$claude_pid" ]]; then
+  echo "mcp-doctor: could not find a 'claude' ancestor of this shell — not running inside a claude session?"
+  echo "           If paca/playwright tools are genuinely missing, run:  $0 $PROJ   (to raise the rotation marker)"
+  exit 3
+fi
+
+# Match the paca MCP node child by its EXACT binary path (not the word 'paca'):
+# the worker prompt / a 'bash -c "...paca..."' tool-shell also contains 'paca' and
+# would otherwise spoof a healthy child. The real MCP child's argv is
+# 'node <paca-bin>'; a literal-substring match on <paca-bin> (dots escaped) is precise.
+paca_bin="$(command -v paca 2>/dev/null || true)"
+if [[ -z "$paca_bin" ]]; then
+  echo "mcp-doctor: 'paca' not on PATH in this session — the stdio MCP could not have started (env/PATH issue, not a dead child)."
+  printf 'mcp=stale\nreason=paca not on PATH (PATH/nvm env issue in this session)\n' > "$MARKER" 2>/dev/null \
+    && echo "           rotation marker raised: $MARKER"
+  exit 3
+fi
+if pgrep -P "$claude_pid" -f -- "${paca_bin//./\\.}" >/dev/null 2>&1; then
+  if (( MISSING )); then
+    # Live child + up backend + tools still absent from the toolset => the
+    # in-process tool pool was never (re)registered. A retry is impossible
+    # (the tool is not in the request) and there is no in-process reset:
+    # rotate. This is the fix for the async-settle race that left sessions
+    # (e.g. 2026-09-08) healthy on the wire yet tool-less and idling for the
+    # rest of their life.
+    reason="paca stdio child of claude $claude_pid is ALIVE and the backend is up, yet the paca tools are absent from this session's tool surface (async MCP tool-pool settle race); no in-process reset exists — rotating to a fresh process is the only fix"
+    printf 'mcp=stale\nreason=%s\n' "$reason" > "$MARKER" 2>/dev/null \
+      || { echo "mcp-doctor: ERROR: cannot write marker $MARKER"; exit 1; }
+    echo "mcp-doctor: $reason"
+    echo "mcp-doctor: rotation marker raised: $MARKER"
+    echo "  -> STOP working; do NOT fall back to bash. End the turn; the watcher"
+    echo "     rotates this session and the fresh spawn (typed after MCP settle)"
+    echo "     has the full toolset from turn 1 (the in-flight task resumes via"
+    echo "     the CONTINUE prompt)."
+    exit 1
+  fi
+  echo "mcp-doctor: stdio stack HEALTHY (claude=$claude_pid, live 'paca' child present, backend up)."
+  echo "           This was likely a transient MCP round-trip error, NOT a dead child."
+  echo "           Retry the tool once before escalating."
+  echo "           If the tools are ABSENT from your toolset entirely (not a call"
+  echo "           error), do NOT retry — a tool not in the request cannot be"
+  echo "           retried. Run:  $0 $PROJ --missing   (raises the rotation marker)"
+  exit 0
+fi
+
+# --- dead child => raise the rotation marker (idempotent: no volatile timestamp) ---
+reason="paca stdio child of claude $claude_pid not alive (OOM-killed/crashed); claude does not auto-respawn a dead stdio MCP"
+printf 'mcp=stale\nreason=%s\n' "$reason" > "$MARKER" 2>/dev/null \
+  || { echo "mcp-doctor: ERROR: cannot write marker $MARKER"; exit 1; }
+echo "mcp-doctor: $reason"
+echo "mcp-doctor: rotation marker raised: $MARKER"
+echo "  -> STOP using paca/playwright this turn. Do NOT fall back to bash."
+echo "  -> End the turn; the watcher detects the marker, rotates this session,"
+echo "     and MCP reconnects on the fresh process (the in-flight task resumes via the CONTINUE prompt)."
+exit 1

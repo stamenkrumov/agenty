@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.5.4 — 2026-12-08
+
+- **Language-migration research: Go recommended** (LOCA-23): new
+  `docs/RESEARCH-language-migration.md` evaluates Go, Rust, Zig, Nim,
+  Crystal and JVM/.NET-native AOT options against the framework's real
+  workload (tmux process control, JSON state, vLLM metrics polling,
+  CLI + daemon) and the task's requirements — typesafe, compiled,
+  cross-platform, long-term support, easier maintenance. Recommendation:
+  **Go** — stdlib covers the entire external footprint (os/exec,
+  net/http, encoding/json replace tmux/curl/jq call sites), trivial
+  cross-compilation to dependency-free static binaries serves the
+  standalone-distribution goal, and the support/maintenance story is the
+  strongest of the lightweight options; Rust is the runner-up where
+  maximum typesafety outweighs iteration speed. The doc also records the
+  honest limit — cross-platform reach is bounded by the tmux/systemd
+  coupling, not the language — and sketches a phased, wire-compatible,
+  reversible migration with open questions for the operator. ROADMAP
+  gained a pointer section. Docs-only; no behavior change, no smoke
+  check added. Patch bump.
+
 ## 0.5.3 — 2026-12-08
 
 - **The mcp-keep template seeds the doop design slot** (LOCA-22): the

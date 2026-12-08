@@ -317,7 +317,7 @@ reverted properly with a new commit).
 
 ## Ground rules & safety
 
-- **No secrets in git.** Credentials (Paca API key, Penpot password) live only
+- **No secrets in git.** Credentials (Paca API key, Doop auth token) live only
   in `~/.config/agenty/mcp-keep*.json`; the repo carries
   `config/mcp-keep.template.json` with `<REPLACE_ME>` placeholders. The smoke
   suite enforces this on every commit. Never copy the real file into the repo.

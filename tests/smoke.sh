@@ -90,6 +90,24 @@ else
   bad "stray pre-rename strings (tag transitional/historical lines LOCA-14 or LOCA-5): $(echo "$legacy" | head -3 | tr '\n' ' ')"
 fi
 
+echo "== penpot hygiene (LOCA-21) =="
+# penpot left every MCP config on 2026-12-07 (LOCA-13); Doop (self-hosted
+# HTTP MCP on port 8004) replaced it for design work. No tracked doc may
+# present penpot as a live tool or credential — except CHANGELOG.md
+# (historical entries) and lines tagged LOCA-13 (the removal) or LOCA-21
+# (this purge), the same historical-exemption convention the nomenclature
+# check above uses. Code files are out of scope on purpose: bin/agenty
+# carries the functional cleanup pop (removes penpot if a stale config
+# still has it) and dated benchmark notes, watch.sh and this file carry
+# dated historical comments — accurate history, not claims of a live
+# penpot. Red until the docs are purged (TDD, written before the fix).
+penpot_docs="$(git ls-files | grep '\.md$' | tr '\n' '\0' | xargs -0 -r grep -niIE 'penpot' 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -vE 'LOCA-(13|21)' || true)"
+if [[ -z "$penpot_docs" ]]; then
+  ok "no doc presents penpot as live (historical lines tagged LOCA-13/21)"
+else
+  bad "stale penpot references in docs (tag historical lines LOCA-13 or LOCA-21): $(echo "$penpot_docs" | head -2 | cut -c1-120 | tr '\n' ' ')"
+fi
+
 echo "== engineering-ruleset skeleton (LOCA-7) =="
 # templates/CLAUDE.skeleton.md is the shared engineering ruleset every
 # watcher-managed project is built from (LOCA-7; docs/ROADMAP.md §2). This

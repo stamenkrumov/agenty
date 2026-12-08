@@ -18,6 +18,13 @@
         "PACA_AGENT_ID": "<REPLACE_ME:PACA_AGENT_ID>"
       }
     },
+    "doop": {
+      "type": "http",
+      "url": "http://10.10.0.2:8004/mcp",
+      "headers": {
+        "Authorization": "<REPLACE_ME:DOOP_TOKEN>"
+      }
+    },
     "taiga": {
       "type": "stdio",
       "command": "/home/i/work/taiga/biome-s1/.venv/bin/python",

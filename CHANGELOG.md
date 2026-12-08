@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.5.3 — 2026-12-08
+
+- **The mcp-keep template seeds the doop design slot** (LOCA-22): the
+  2026-12-07 penpot→doop swap (LOCA-13) updated the live mcp-keep.json
+  but not `config/mcp-keep.template.json`, so a fresh box created from
+  the template silently lost the design slot and the operator had to
+  hand-add the entry. The template now carries a doop entry
+  (`type: http`, `headers.Authorization: <REPLACE_ME:DOOP_TOKEN>`) with
+  the fleet's self-hosted URL `http://10.10.0.2:8004/mcp` hardcoded —
+  stable shared infrastructure (the fleet hub's LAN IP, documented as
+  canonical in docs/PLAN-standalone-distribution.md), unlike the
+  per-machine token, which stays a placeholder. A new "mcp-keep template
+  capability slots" smoke check guards one server per core capability
+  slot (board paca / browser playwright / design doop) plus the
+  placeholder pin — red before the entry, green after. Patch bump:
+  config-template fix, no behavior change.
+
 ## 0.5.2 — 2026-12-08
 
 - **Stale penpot references purged from the docs** (LOCA-21): penpot left

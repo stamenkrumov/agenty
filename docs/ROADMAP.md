@@ -68,6 +68,22 @@ so a bad repo edit cannot reach the running machinery until the gate suite is
 green and a deploy actually happens. Remaining rule: never switch the machine
 to `--link` mode (repo tree live) without an explicit operator decision.
 
+## 5. Language migration — researched, awaiting operator sign-off (LOCA-23)
+
+Full research: **`docs/RESEARCH-language-migration.md`** (2026-12-08).
+Evaluated Go, Rust, Zig, Nim, Crystal and JVM/.NET-native AOT options
+against the framework's real workload (tmux process control, JSON
+state, vLLM metrics polling, CLI + daemon) and the task's requirements
+(typesafe / compiled / cross-platform / long-term support / easier
+maintenance). **Recommendation: Go** — stdlib covers the whole external
+footprint, cross-compiles to dependency-free static binaries
+(linux/arm64, linux/amd64, darwin), strongest support story among the
+lightweight options; Rust is the runner-up where maximum typesafety
+outweighs iteration speed. The doc also records the honest limit:
+cross-platform reach is bounded by the tmux/systemd coupling, not by the
+language — and sketches a phased, wire-compatible, reversible migration.
+Implementation awaits operator activation.
+
 ## Done in v0 (2026-12-06)
 
 - Repo initialized: wrapper + task-rotation watcher imported verbatim from

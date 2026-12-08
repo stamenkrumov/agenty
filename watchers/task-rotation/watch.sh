@@ -140,6 +140,30 @@ WATCH_BOARD_EMPTY_COOLDOWN="${WATCH_BOARD_EMPTY_COOLDOWN:-900}"  # recheck inter
 WATCH_BOARD_API="${WATCH_BOARD_API:-}"                 # default: PACA_API_URL from mcp-keep.json
 WATCH_BOARD_MCP_CFG="${WATCH_BOARD_MCP_CFG:-$HOME/.config/agenty/mcp-keep.json}"
 WATCH_BOARD_MAP="${WATCH_BOARD_MAP:-$HOME/.config/agenty/paca-projects.json}"
+# --- autopark churn guard (2026-12-08) ----------------------------------------
+# Repeated deferral rotations on the same task: a worker gated on an external
+# condition (a quiet window, an upstream merge) rewrites HANDOFF.md to defer,
+# and each rewrite reads as a fresh handoff → the watcher kills and respawns
+# every cooldown, burning full model startups with zero repo progress (the
+# agenty 2026-12-08 incident: 35 deferral sessions in 5.5 h while the gate was
+# hours away, with the Todo lane starved behind the frozen In Progress task).
+# The guard counts consecutive handoff rotations that produced NO repo
+# progress — git HEAD + working-tree fingerprint, session artifacts
+# (HANDOFF.md, .agenty-* markers) filtered out — and at WATCH_AUTOPARK_STREAK
+# parks the project's single In Progress task to the Blocked lane with one
+# audit comment (the loop ends, the board tells the truth). A parked task is
+# never orphaned: WATCH_AUTOPARK_RETRY seconds later the valve returns it to
+# Todo (the interval doubles per park of the same task, capped at
+# WATCH_AUTOPARK_RETRY_MAX), so a false positive — design work that leaves no
+# repo trace, say — self-heals. This is a deliberate, operator-approved
+# deviation from "the watcher never does board work itself" (watchers/README):
+# it only parks/unparks the task the rotating session holds; selection,
+# comments and completion stay worker work. The guard fails open everywhere:
+# no git repo, no baseline, unmapped project, API down or an ambiguous board
+# (zero or several In Progress tasks) → count stays at 0 / park skipped.
+WATCH_AUTOPARK_STREAK="${WATCH_AUTOPARK_STREAK:-3}"    # consecutive no-progress handoff rotations before the auto-park; 0 disables the guard
+WATCH_AUTOPARK_RETRY="${WATCH_AUTOPARK_RETRY:-7200}"   # seconds after the park before the task returns to Todo (valve); 0 disables the valve — parked stays parked until a human acts
+WATCH_AUTOPARK_RETRY_MAX="${WATCH_AUTOPARK_RETRY_MAX:-86400}"  # cap of the doubling retry interval
 # --- per-project priority (2026-09-30) --------------------------------------
 # WATCH_PRIORITY: whitespace-separated "name=score" pairs (name = project dir
 # basename). Higher score = higher priority. Unlisted projects get
@@ -425,6 +449,26 @@ vllm_kv_cache_max_concurrency() {
   return 0
 }
 
+# ------------------------------------------------------- repo progress signal
+# git_fingerprint $proj → "HEAD12|porcelain16", or empty when the dir is not a
+# git repo (or has no commits yet). The autopark churn guard's progress
+# signal: HEAD catches commits (merged work, branch moves), the porcelain
+# digest catches uncommitted edits. Session artifacts are filtered out —
+# HANDOFF.md and the .agenty-*/.local-claude-* markers (LOCA-14 transitional:
+# old-name marker files still exist on disk) are what a deferring
+# worker rewrites, and counting them as change would make every rotation look
+# like progress, which is exactly the churn being measured.
+git_fingerprint() { # $1=proj
+  local head por
+  head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || { printf ''; return 0; }
+  [[ -n "$head" ]] || { printf ''; return 0; }
+  # LOCA-14 transitional read-filter: pre-rename sessions left .local-claude-* marker files on disk
+  local fp_pat='(^|/)HANDOFF\.md$|\.(agenty|local-claude)-|(^|/)\.mcp/'  # LOCA-14 transitional read-filter
+  por=$(git -C "$1" status --porcelain 2>/dev/null | grep -vE "$fp_pat" | sha256sum | cut -c1-16)
+  printf '%s|%s' "${head:0:12}" "${por:-0000000000000000}"
+  return 0
+}
+
 # ------------------------------------------------------- paca REST board check
 # paca_api $path → GET with the same auth the paca MCP uses (build/api/client
 # .js: X-API-Key + X-Agent-ID from mcp-keep.json); echoes the body on 2xx.
@@ -434,6 +478,22 @@ paca_api() { # $1=path (relative to WATCH_BOARD_API)
   [[ -n "${_PACA_AGENT:-}" ]] || _PACA_AGENT=$(jq -r '.mcpServers.paca.env.PACA_AGENT_ID // empty' "$WATCH_BOARD_MCP_CFG" 2>/dev/null)
   curl -fsS --max-time 8 -H "X-API-Key: $_PACA_KEY" ${_PACA_AGENT:+-H "X-Agent-ID: $_PACA_AGENT"} \
     "${WATCH_BOARD_API}${1}" 2>/dev/null || return 1
+}
+
+# paca_api_m $method $path [$json-body] — the writing sibling of paca_api
+# (PATCH a task, POST a comment; same auth). The body, when given, is sent
+# verbatim as application/json. Echoes the body on 2xx, rc!=0 otherwise.
+paca_api_m() { # $1=method $2=path [$3=json-body]
+  [[ -n "${_PACA_KEY:-}" ]] || _PACA_KEY=$(jq -r '.mcpServers.paca.env.PACA_API_KEY // empty' "$WATCH_BOARD_MCP_CFG" 2>/dev/null)
+  [[ -n "$_PACA_KEY" ]] || return 1
+  [[ -n "${_PACA_AGENT:-}" ]] || _PACA_AGENT=$(jq -r '.mcpServers.paca.env.PACA_AGENT_ID // empty' "$WATCH_BOARD_MCP_CFG" 2>/dev/null)
+  if [[ -n "${3:-}" ]]; then
+    curl -fsS --max-time 8 -X "$1" -H "X-API-Key: $_PACA_KEY" ${_PACA_AGENT:+-H "X-Agent-ID: $_PACA_AGENT"} \
+      -H "Content-Type: application/json" --data-binary "$3" "${WATCH_BOARD_API}$2" 2>/dev/null || return 1
+  else
+    curl -fsS --max-time 8 -X "$1" -H "X-API-Key: $_PACA_KEY" ${_PACA_AGENT:+-H "X-Agent-ID: $_PACA_AGENT"} \
+      "${WATCH_BOARD_API}$2" 2>/dev/null || return 1
+  fi
 }
 
 # board_work $proj → echoes "work:.." / "empty:.." / "unknown:..", rc 0/1/2.
@@ -490,6 +550,184 @@ board_work() { # $1=proj
   done
   (( tried == 0 )) && { echo "unknown:no-lanes-queried"; return 2; }
   echo "empty:sprints=$(echo $sps | tr ' ' ',')"; return 1
+}
+
+# ------------------------------------------------------- autopark (churn guard)
+# autopark_target $proj → echoes "pid<TAB>taskid<TAB>title<TAB>blocked_lane"
+# when the board holds EXACTLY ONE non-Epic task in an In Progress lane across
+# the project's non-completed sprints (the same newest-first walk as
+# board_work). rc!=0 + empty output whenever the board cannot decide: guard
+# disabled, project unmapped, API down, no Blocked/Todo lane, zero candidates
+# or several (an ambiguous lane is never guessed — parking the wrong task is
+# worse than not parking).
+autopark_target() { # $1=proj
+  local proj="$1" pid body sps inprog blocked epic sp body2 cnt tid title found=""
+  [[ "$WATCH_BOARD_REST" == "1" ]] || return 1
+  [[ -f "$WATCH_BOARD_MAP" ]] || return 1
+  pid=$(jq -r --arg p "$proj" '.[$p] // empty' "$WATCH_BOARD_MAP" 2>/dev/null) || return 1
+  [[ -n "$pid" ]] || return 1
+  [[ -n "$WATCH_BOARD_API" ]] || WATCH_BOARD_API=$(jq -r '.mcpServers.paca.env.PACA_API_URL // empty' "$WATCH_BOARD_MCP_CFG" 2>/dev/null)
+  [[ -n "$WATCH_BOARD_API" ]] || return 1
+  body=$(paca_api "/api/v1/projects/$pid/task-statuses") || return 1
+  jq -e '.success == true' <<<"$body" >/dev/null 2>&1 || return 1
+  inprog=$(jq -r '[.data.items[]? | select(.category == "inprogress" and ((.name | ascii_downcase) | test("blocked") | not)) | .id] | .[0] // empty' <<<"$body" 2>/dev/null)
+  blocked=$(jq -r '[.data.items[]? | select((.name | ascii_downcase) | test("blocked")) | .id] | .[0] // empty' <<<"$body" 2>/dev/null)
+  [[ -n "$inprog" && -n "$blocked" ]] || return 1
+  body=$(paca_api "/api/v1/projects/$pid/sprints") || return 1
+  jq -e '.success == true' <<<"$body" >/dev/null 2>&1 || return 1
+  sps=$(jq -r '[.data.items[]? | select(.status != "completed")] | sort_by(.created_at) | reverse | .[].id' <<<"$body" 2>/dev/null)
+  [[ -n "$sps" ]] || return 1
+  epic=$(paca_api "/api/v1/projects/$pid/task-types" | jq -r '.data.items[]? | select((.name | ascii_downcase) == "epic") | .id' 2>/dev/null | head -n1)
+  for sp in $sps; do
+    body2=$(paca_api "/api/v1/projects/$pid/tasks?sprint_id=$sp&status_id=$inprog&page_size=100") || return 1
+    jq -e '.success == true and (.data.items | type == "array")' <<<"$body2" >/dev/null 2>&1 || return 1
+    if [[ -n "$epic" ]]; then
+      cnt=$(jq --arg e "$epic" '[.data.items[]? | select(.task_type_id != $e)] | length' <<<"$body2" 2>/dev/null)
+      tid=$(jq -r --arg e "$epic" '[.data.items[]? | select(.task_type_id != $e)] | .[0].id // empty' <<<"$body2" 2>/dev/null)
+    else
+      cnt=$(jq '.data.items | length' <<<"$body2" 2>/dev/null)
+      tid=$(jq -r '.data.items[0].id // empty' <<<"$body2" 2>/dev/null)
+    fi
+    [[ "$cnt" =~ ^[0-9]+$ ]] || return 1
+    if (( cnt > 0 )); then
+      (( cnt > 1 )) && return 1        # ambiguous lane — never guess which task to park
+      [[ -n "$tid" ]] || return 1
+      title=$(jq -r --arg t "$tid" '.data.items[]? | select(.id == $t) | .title // .name // ""' <<<"$body2" 2>/dev/null)
+      found="$pid"$'\t'"$tid"$'\t'"$title"$'\t'"$blocked"
+      break
+    fi
+  done
+  [[ -n "$found" ]] || return 1
+  printf '%s' "$found"
+  return 0
+}
+
+# autopark_comment_body $line... → BlockNote content array (one paragraph per
+# line), the shape POST .../tasks/<id>/activities/comments stores (verified
+# against paca 0.15.0: paragraph blocks with id/props/content/children).
+autopark_comment_body() {
+  local line uid arr="[]"
+  for line in "$@"; do
+    uid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) \
+      || uid=$(printf '%s' "$line$RANDOM" | sha256sum | cut -c1-32 | sed -E 's/(.{8})(.{4})(.{4})(.{4})(.{12}).*/\1-\2-\3-\4-\5/')
+    arr=$(jq -c --argjson a "$arr" --arg t "$line" --arg id "$uid" \
+      '$a + [{id:$id, type:"paragraph", props:{textColor:"default",textAlignment:"left",backgroundColor:"default"}, content:[{type:"text",text:$t,styles:{}}], children:[]}]' <<<"$arr") \
+      || return 1
+  done
+  printf '%s' "$arr"
+}
+
+# autopark_try_park $proj $sf $streak — the guard's action: park the project's
+# single In Progress task to Blocked (PATCH + one audit comment) and record the
+# park in state (task, count for the doubling retry interval, valve deadline).
+# rc 0 = parked (or would-park under DRY), rc!=0 = nothing done, caller keeps
+# the streak so the next rotation retries. The comment is best-effort: a failed
+# PATCH means no park at all (state untouched, retry next rotation); a failed
+# comment still leaves the task parked (the log line is the fallback record).
+autopark_try_park() { # $1=proj $2=sf $3=streak
+  local proj="$1" sf="$2" streak="$3" base line pid tid title blocked secs count now next body cbody
+  base=$(basename "$proj")
+  if ! line=$(autopark_target "$proj"); then
+    log "$base" "autopark: streak=$streak reached WATCH_AUTOPARK_STREAK=$WATCH_AUTOPARK_STREAK but the board could not identify exactly one In Progress task — NOT parking (guard retries next rotation)"
+    return 1
+  fi
+  IFS=$'\t' read -r pid tid title blocked <<<"$line"
+  now=$(date +%s)
+  # Retry interval: WATCH_AUTOPARK_RETRY doubling per park OF THE SAME TASK
+  # (autopark_last_task), capped at WATCH_AUTOPARK_RETRY_MAX.
+  count=$(( $(st_get "$sf" autopark_count 0) + 1 ))
+  [[ "$(st_get "$sf" autopark_last_task "")" == "$tid" ]] || count=1
+  secs=$WATCH_AUTOPARK_RETRY
+  if (( secs > 0 )); then
+    local i=1
+    while (( i < count )) && (( secs < WATCH_AUTOPARK_RETRY_MAX )); do
+      secs=$(( secs * 2 )); (( secs > WATCH_AUTOPARK_RETRY_MAX )) && secs=$WATCH_AUTOPARK_RETRY_MAX
+      i=$(( i + 1 ))
+    done
+    next=$(( now + secs ))
+  else
+    next=0   # valve disabled: parked stays parked until a human acts
+  fi
+  if (( DRY )); then
+    log "$base" "autopark: would park task $tid ('$title') to the Blocked lane after $streak no-progress rotations (count=$count, auto-retry after ${secs}s) — dry run, no board writes"
+    st_set "$sf" autopark_task "$tid"
+    st_set "$sf" autopark_title "$title"
+    st_set "$sf" autopark_at "$now"
+    st_set "$sf" autopark_count "$count"
+    st_set "$sf" autopark_last_task "$tid"
+    st_set "$sf" autopark_next "$next"
+    st_set "$sf" autopark_streak "0"
+    return 0
+  fi
+  body=$(jq -cn --arg s "$blocked" '{status_id: $s}')
+  if ! paca_api_m PATCH "/api/v1/projects/$pid/tasks/$tid" "$body"; then
+    log "$base" "autopark: PATCH failed parking task $tid — NOT recording the park (guard retries next rotation)"
+    return 1
+  fi
+  local retry_note
+  if (( next > 0 )); then
+    retry_note="It returns to Todo automatically after $(( next - now ))s when the retry window elapses (the interval doubles per park of the same task, capped at ${WATCH_AUTOPARK_RETRY_MAX}s) unless a worker completes it first."
+  else
+    retry_note="Auto-retry is DISABLED (WATCH_AUTOPARK_RETRY=0): it stays parked until a human returns it to a workable lane."
+  fi
+  cbody=$(autopark_comment_body \
+    "Watcher autopark (churn guard): parked after $streak consecutive deferral rotations with no repo progress (git fingerprint unchanged since the last spawn)." \
+    "The task leaves the In Progress lane, so the rotation loop ends and the rest of the board becomes adoptable again. $retry_note Knobs: WATCH_AUTOPARK_STREAK / WATCH_AUTOPARK_RETRY / WATCH_AUTOPARK_RETRY_MAX in watch.conf." \
+    "Audit trail: this comment is the record of the automatic park. Incident pattern: agenty 2026-12-08 (LOCA-17 — 35 deferral rotations, zero progress).") \
+    || cbody=""
+  if [[ -n "$cbody" ]] && ! paca_api_m POST "/api/v1/projects/$pid/tasks/$tid/activities/comments" "$(jq -cn --argjson c "$cbody" '{content: $c}')"; then
+    log "$base" "autopark: parked task $tid but the audit comment failed to post (non-fatal)"
+  fi
+  st_set "$sf" autopark_task "$tid"
+  st_set "$sf" autopark_title "$title"
+  st_set "$sf" autopark_at "$now"
+  st_set "$sf" autopark_count "$count"
+  st_set "$sf" autopark_last_task "$tid"
+  st_set "$sf" autopark_next "$next"
+  st_set "$sf" autopark_streak "0"
+  log "$base" "autopark: parked task $tid ('$title') to the Blocked lane after $streak no-progress rotations (count=$count${next:+, auto-retry in $(( next - now ))s})"
+  return 0
+}
+
+# autopark_valve $proj $sf now — the un-park half of the guard (Monitor B):
+# when the retry window elapsed, PATCH the parked task back to the Todo lane so
+# it is adoptable again (a false positive self-heals; a gated task gets another
+# try). Clears the park state on success; on failure keeps it and retries next
+# pass. No-op unless the state says a task is parked and WATCH_AUTOPARK_RETRY > 0.
+autopark_valve() { # $1=proj $2=sf $3=now
+  local proj="$1" sf="$2" now="$3" base ap_task ap_next ap_pid ap_body ap_statuses ap_lane rc=0
+  base=$(basename "$proj")
+  ap_task=$(st_get "$sf" autopark_task "")
+  ap_next=$(st_get "$sf" autopark_next 0)
+  [[ "$ap_next" =~ ^[0-9]+$ ]] || ap_next=0
+  (( WATCH_AUTOPARK_RETRY > 0 )) || return 0   # valve disabled by the operator
+  [[ -n "$ap_task" && "$ap_next" -gt 0 && "$ap_next" -le "$now" ]] || return 0
+  ap_pid=$(jq -r --arg p "$proj" '.[$p] // empty' "$WATCH_BOARD_MAP" 2>/dev/null) || ap_pid=""
+  [[ -n "$ap_pid" ]] || { log "$base" "autopark valve: project unmapped — cannot return parked task $ap_task (will retry)"; return 1; }
+  ap_statuses=$(paca_api "/api/v1/projects/$ap_pid/task-statuses") || { log "$base" "autopark valve: task-statuses unreadable — keeping task $ap_task parked (will retry)"; return 1; }
+  ap_lane=$(jq -r '[.data.items[]? | select(.category == "todo") | .id] | .[0] // empty' <<<"$ap_statuses" 2>/dev/null)
+  if [[ -z "$ap_lane" ]]; then
+    log "$base" "autopark valve: no Todo lane found — keeping parked task $ap_task parked (will retry)"
+    return 1
+  fi
+  if (( DRY )); then
+    log "$base" "autopark valve: would return parked task $ap_task to Todo (retry window elapsed)"
+    rc=0
+  else
+    ap_body=$(jq -cn --arg s "$ap_lane" '{status_id: $s}')
+    if paca_api_m PATCH "/api/v1/projects/$ap_pid/tasks/$ap_task" "$ap_body"; then
+      log "$base" "autopark valve: returned parked task $ap_task to Todo — retry window elapsed (interval doubles per park, capped at ${WATCH_AUTOPARK_RETRY_MAX}s)"
+    else
+      log "$base" "autopark valve: PATCH failed returning $ap_task to Todo — keeping the park (will retry next pass)"
+      rc=1
+    fi
+  fi
+  if (( rc == 0 )); then
+    st_set "$sf" autopark_task ""
+    st_set "$sf" autopark_next 0
+    st_set "$sf" autopark_title ""
+  fi
+  return $rc
 }
 
 # (needs_penpot removed 2026-12-07: the penpot MCP server left every config —
@@ -1444,6 +1682,10 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
   st_set "$sf" last_spawn_at "$now"
   st_set "$sf" spawned_at "$now"
   st_set "$sf" hash_at_spawn "$H_HASH"
+  # Autopark churn guard: the repo-progress baseline for THIS session (HEAD +
+  # filtered porcelain at spawn time). The handoff rotation compares against
+  # it: unchanged → the session deferred without doing repo work.
+  st_set "$sf" git_base "$(git_fingerprint "$proj")"
   GLOBAL_SPAWNED=1
   return 0
 }
@@ -1553,6 +1795,10 @@ pass_project() {
   if (( MCP_PRESENT == 1 )); then
     D_HANDOFF["$proj"]+=" mcp=${MCP_HASH:0:8} mstable=$mcp_stable mfresh=$mcp_fresh"
   fi
+  # The autopark valve's pending task, so --status shows a guard-parked board
+  # without anyone opening the Paca UI.
+  local ap_parked; ap_parked=$(st_get "$sf" autopark_task "")
+  [[ -n "$ap_parked" ]] && D_HANDOFF["$proj"]+=" parked=$ap_parked(next=$(st_get "$sf" autopark_next 0))"
 
   # ------------------------------------------------ Monitor A — RUNNING
   # A2 (done rotation) reuses the same stop machinery (C-c → grace → kill)
@@ -1706,6 +1952,32 @@ pass_project() {
         st_set "$sf" consumed_hash "$H_HASH"
         st_set "$sf" rotated_at "$now"
         st_set "$sf" gentle_at "0"
+        # --- autopark churn guard: count this deferral rotation ---------------
+        # A handoff rotation with NO repo progress since the last spawn is one
+        # more deferral of the same gate. WATCH_AUTOPARK_STREAK of those in a
+        # row → park the In Progress task (Blocked) so the loop ends; the
+        # rotation itself still proceeds (the replacement session reads the
+        # board and adopts the next workable task). Any progress clears the
+        # streak; a missing baseline (first rotation after a pre-guard install,
+        # non-git dir) counts as no evidence either way → streak resets.
+        local ap_fp ap_base ap_streak
+        ap_fp=$(git_fingerprint "$proj")
+        ap_base=$(st_get "$sf" git_base "")
+        ap_streak=$(st_get "$sf" autopark_streak 0)
+        [[ "$ap_streak" =~ ^[0-9]+$ ]] || ap_streak=0
+        if [[ -n "$ap_base" && "$ap_fp" == "$ap_base" ]]; then
+          ap_streak=$(( ap_streak + 1 ))
+          st_set "$sf" autopark_streak "$ap_streak"
+          if (( WATCH_AUTOPARK_STREAK > 0 && ap_streak >= WATCH_AUTOPARK_STREAK \
+                 && attached == 0 && external == 0 )); then
+            autopark_try_park "$proj" "$sf" "$ap_streak" || true
+          fi
+        else
+          if (( ap_streak > 0 )); then
+            log "$base" "repo progress since the last spawn — autopark streak cleared (was $ap_streak)"
+          fi
+          st_set "$sf" autopark_streak "0"
+        fi
         if (( gate_ok )); then
           do_spawn "$proj" "$PROMPT_CONTINUE_FILE" "rotate" "$sf"
           NEXT_ACTION["$proj"]="rotated → CONTINUE"
@@ -1781,6 +2053,9 @@ pass_project() {
         st_set "$sf" consumed_done_hash "$DONE_HASH"
         st_set "$sf" done_rotated_at "$now"
         st_set "$sf" done_gentle_at "0"
+        # A done marker means a task COMPLETED — the autopark streak measured
+        # deferrals of whatever the session held; the next task starts clean.
+        st_set "$sf" autopark_streak "0"
         # delete the consumed marker (mirrored with state writes; --status
         # runs with SIM_STATE=0 and never touches the real file)
         (( SIM_STATE )) && rm -f "$DONE_PATH"
@@ -1898,6 +2173,12 @@ pass_project() {
     local pg
     pg=$(st_get "$sf" preempt_gentle_at 0)
     (( pg != 0 )) && st_set "$sf" preempt_gentle_at "0"
+    # Autopark retry valve: a task parked by the churn guard goes back to the
+    # Todo lane once its retry window elapsed (interval doubles per park of the
+    # same task, capped) — so a false positive self-heals and a gated task gets
+    # another try instead of sitting Blocked forever. Runs BEFORE the spawn
+    # logic so the returned task is visible to this pass's board pre-check.
+    autopark_valve "$proj" "$sf" "$now" || true
     if [[ "$st" == "EXITED" ]]; then
       if (( DRY )); then
         NEXT_ACTION["$proj"]="would reclaim zombie $sess"

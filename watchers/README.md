@@ -18,8 +18,19 @@ README:
 
 - **The watcher never does board work itself.** It reads state (tmux, markers,
   vLLM metrics) and acts on sessions; task selection, comments and status
-  changes belong to the worker sessions it spawns. (A maintenance watcher that
-  only *reports* findings is the planned exception — see its README.)
+  changes belong to the worker sessions it spawns. Two deliberate exceptions,
+  each an operator decision documented in its code:
+  - **Autopark churn guard** (rotation watcher, 2026-12-08): after
+    `WATCH_AUTOPARK_STREAK` consecutive deferral rotations with **no repo
+    progress** (git HEAD + working-tree fingerprint, session files filtered),
+    the watcher parks the project's single In Progress task to the Blocked
+    lane with one audit comment — ending the kill/respawn loop a gated worker
+    would otherwise run forever — and a timed valve (`WATCH_AUTOPARK_RETRY`,
+    doubling per park, capped) returns it to Todo so false positives
+    self-heal. It never guesses: an unmapped project, an API failure or an
+    ambiguous lane (zero or several In Progress tasks) means no park.
+  - **Maintenance watcher**: files dependency findings as tasks — see its
+    README.
 - **Never rotate a session a human is attached to** (unless an explicit opt-in
   knob is set). Human presence wins.
 - **State is per-project files**, not a database:

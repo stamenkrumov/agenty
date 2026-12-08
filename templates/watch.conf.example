@@ -28,6 +28,22 @@ WATCH_STALL_MIN=120                  # reclaim a RUNNING session with no markers
 # "SUSPECT fast done-marker", and escalates at 3 in a row ("the board is probably being MIS-READ").
 # Diagnostic only: it never changes rotation or the spawn backoff. 0 disables the check.
 WATCH_FAST_DONE_MIN=3
+# --- autopark churn guard (2026-12-08) ----------------------------------------
+# A worker gated on an external condition (a quiet window, an upstream merge)
+# defers by rewriting HANDOFF.md; each rewrite reads as a fresh handoff, so the
+# watcher rotates every ~cooldown with zero repo progress (agenty 2026-12-08:
+# 35 deferral sessions in 5.5 h, the Todo lane starved behind the frozen In
+# Progress task). The guard counts consecutive handoff rotations whose git
+# fingerprint (HEAD + working tree, session files filtered) did not change and,
+# at the streak limit, parks the project's single In Progress task to Blocked
+# with one audit comment; the rotation itself still proceeds, so the
+# replacement session adopts the next workable task. The parked task returns to
+# Todo after the retry window (interval doubling per park of the same task,
+# capped) — a false positive self-heals, a gated task gets another try.
+# Everything fails open: no git repo / API down / ambiguous lane → no park.
+WATCH_AUTOPARK_STREAK=3               # consecutive no-progress deferral rotations before the auto-park; 0 disables the guard
+WATCH_AUTOPARK_RETRY=7200             # seconds after the park before the valve returns the task to Todo; 0 = parked stays parked until a human acts
+WATCH_AUTOPARK_RETRY_MAX=86400         # cap of the doubling retry interval
 # --- Monitor C — interrupted-session auto-recovery (2026-11-27) ------------
 # A watcher-owned session that died mid-turn (failed tool call, API error,
 # model abort) and sits idle at an EMPTY input box with no handoff/done marker

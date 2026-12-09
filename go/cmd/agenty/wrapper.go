@@ -228,6 +228,42 @@ func defaultModelID(models []vllmModel) string {
 	return best
 }
 
+// pickModelPrompt is bin/agenty's pick_model_prompt (LOCA-29, operator
+// decision 2026-12-09): prints the numbered list of served models, reads a
+// choice from stdin and returns the picked model id. Enter or EOF takes def;
+// an invalid entry warns and re-asks (TrimSpace mirrors bash `read`'s IFS
+// stripping of leading/trailing whitespace). Degrades safely: fewer than two
+// models returns "" and the caller falls back to defaultModelID.
+func pickModelPrompt(models []vllmModel, vllmURL, def string) string {
+	if len(models) < 2 {
+		return ""
+	}
+	fmt.Printf("Multiple models served by vLLM at %s:\n", vllmURL)
+	for i, m := range models {
+		tag := ""
+		if m.ID == def {
+			tag = "   (default)"
+		}
+		fmt.Printf("  [%d]  %s%s\n", i+1, wBold(m.ID), tag)
+	}
+	r := bufio.NewReader(os.Stdin)
+	for {
+		fmt.Printf("Pick a model [1-%d], Enter for default (%s): ", len(models), def)
+		line, rerr := r.ReadString('\n')
+		sel := strings.TrimSpace(line)
+		if sel == "" {
+			return def // bare Enter, or EOF — the default
+		}
+		if n, perr := strconv.Atoi(sel); perr == nil && n >= 1 && n <= len(models) {
+			return models[n-1].ID
+		}
+		wWarn("invalid selection '" + sel + "'")
+		if rerr != nil {
+			return def // EOF after junk — don't spin, take the default
+		}
+	}
+}
+
 // ---------------------------------------------------------------- env plumbing
 
 // setEnv replaces-or-appends one KEY=VALUE in an environ slice.
@@ -377,15 +413,19 @@ func wrapperMain(args []string) {
 	}
 	if model != "" {
 		if body != "" {
-			// MIRRORED QUIRK (bin/agenty:292): the oracle validates with
-			// `jq -e --arg m "$MODEL" '.data[].id == $m'`, and jq -e follows
-			// its LAST output — with several served models, only the LAST one
-			// validates; AGENTY_MODEL=<a valid but not the last id> dies
-			// "not served". Production vLLM here serves a single model, so the
-			// quirk is unobservable in practice; a real fix would diverge
-			// mid-port and is the operator's call (tracked on LOCA-24). The
-			// port's contract is byte parity: mirror it.
-			served := len(models) > 0 && models[len(models)-1].ID == model
+			// LOCA-29 quirk-1 FIX (operator decision 2026-12-09): the old oracle
+			// validated with `jq -e '.data[].id == $m'`, whose exit status follows
+			// its LAST output line — with several served models only the LAST one
+			// validated, and this port mirrored that. Both sides now check the
+			// WHOLE served list; a valid non-last model is accepted and its own
+			// max_model_len drives the caps below.
+			served := false
+			for _, m := range models {
+				if m.ID == model {
+					served = true
+					break
+				}
+			}
 			if !served {
 				wWarn("'" + model + "' is not served by vLLM. Available models:")
 				for _, m := range models {
@@ -400,9 +440,19 @@ func wrapperMain(args []string) {
 		if body == "" {
 			wDie("cannot reach vLLM at " + vllmURL + " - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)")
 		}
-		model = defaultModelID(models)
+		// LOCA-29 (operator decision 2026-12-09): an INTERACTIVE start — TTY on
+		// both ends, not watcher-automated (LC_WORKER!=1) — with more than one
+		// served model lets the USER pick; everything else stays deterministic
+		// (the default large-context model, first wins ties). An explicit
+		// AGENTY_MODEL above is already the user's decision and never prompts.
+		if len(models) >= 2 && wTTY(os.Stdin) && wTTY(os.Stdout) && os.Getenv("LC_WORKER") != "1" {
+			model = pickModelPrompt(models, vllmURL, defaultModelID(models))
+		}
 		if model == "" {
-			wDie("vLLM at " + vllmURL + " reports no models")
+			model = defaultModelID(models)
+			if model == "" {
+				wDie("vLLM at " + vllmURL + " reports no models")
+			}
 		}
 	}
 
@@ -624,10 +674,17 @@ func wrapperMain(args []string) {
 	// A tmux pane inherits the tmux SERVER's environment, not this process's
 	// exports; -e passes what the pane needs explicitly (VODO-99,
 	// bin/agenty:567–578).
+	// LOCA-29: AGENTY_MODEL rides along too — the pane's inner
+	// `agenty --in-session` runs the wrapper again and would otherwise
+	// re-derive the model from scratch, silently dropping the operator's
+	// AGENTY_MODEL or an interactive prompt pick. Passing the resolved model
+	// makes this process's choice authoritative end to end (bin/agenty's
+	// new-session -e list carries the same variable).
 	newArgs := []string{"new-session", "-d", "-s", session,
 		"-e", "MCP_TIMEOUT=" + mcpTimeout,
 		"-e", "API_TIMEOUT_MS=" + apiTimeoutMS,
 		"-e", "LC_WORKER=" + wEnvStrC("LC_WORKER", "0"),
+		"-e", "AGENTY_MODEL=" + model,
 		"-e", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=" + maxCtx,
 		"-e", "CLAUDE_CODE_AUTO_COMPACT_WINDOW=" + autoCompact,
 		"-e", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=" + maxSubagents,
@@ -795,17 +852,20 @@ func listTmuxSessions(vllmURL string) {
 		if modelDisp != "" {
 			modelPart = " | model: " + modelDisp
 		}
-		// MIRRORED QUIRK (bin/agenty:256): the oracle prints
-		// "${path/#$HOME/~}" — but bash tilde-expands the REPLACEMENT of a
-		// parameter expansion, so `~` becomes $HOME and the "substitution"
-		// (replacing $HOME with $HOME) is an identity: --list ALWAYS prints
-		// the raw absolute path, never ~/…. Verified 2026-12-09 on bash
-		// 5.2.21 (${p/#$HOME/~} returns p unchanged for a matching prefix;
-		// ~user in the replacement expands too). Making --list print a real
-		// ~ path would diverge mid-port and is the operator's call (tracked
-		// on LOCA-24); the port's contract is byte parity.
+		// LOCA-29 quirk-2 FIX (operator decision 2026-12-09: "fix this"): the
+		// old oracle printed "${path/#$HOME/~}" — an identity, because bash
+		// tilde-expands the REPLACEMENT of a parameter expansion (~ became
+		// $HOME), so --list always showed the raw absolute path. The oracle's
+		// fix escapes the tilde; this mirrors it exactly: a path under $HOME
+		// renders ~/… (a plain prefix replacement — not path-component aware,
+		// exactly bash's ${path/#$HOME/\~}, an empty HOME prepends ~ like the
+		// oracle does), anything else stays raw.
+		displayPath := path
+		if home := os.Getenv("HOME"); strings.HasPrefix(path, home) {
+			displayPath = "~" + path[len(home):]
+		}
 		fmt.Printf("      %s window(s) | started %s | %s%s\n",
-			wins, epochToHuman(created), path, modelPart)
+			wins, epochToHuman(created), displayPath, modelPart)
 		i++
 	}
 

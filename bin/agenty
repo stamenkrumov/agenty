@@ -2,8 +2,13 @@
 #
 # agenty — run Claude Code against a local vLLM model, from any folder.
 #
-# * Picks a model from vLLM (default http://localhost:8000/v1/models, first
-#   entry) and exports ANTHROPIC_MODEL + ANTHROPIC_DEFAULT_{SONNET,OPUS,HAIKU}_MODEL.
+# * Picks a model from vLLM (default http://localhost:8000/v1/models) and
+#   exports ANTHROPIC_MODEL + ANTHROPIC_DEFAULT_{SONNET,OPUS,HAIKU}_MODEL.
+#   The default is the served model with the largest max_model_len; an
+#   INTERACTIVE start with more than one served model asks which one to use
+#   (LOCA-29, operator decision 2026-12-09) — watcher-automated (LC_WORKER=1)
+#   and non-TTY starts never prompt. AGENTY_MODEL is validated against the
+#   whole served list (the old jq -e check only ever accepted the last one).
 # * Passes ALL remaining arguments through unchanged to the underlying
 #   `claude`, so you keep the native Claude Code CLI experience.
 # * Keeps one tmux session per project: a marker file (.agenty-session)
@@ -253,10 +258,16 @@ list_tmux_sessions() {
       if [[ -t 1 ]]; then model_disp=$'\033[1m'"$model"$'\033[0m'"$dtag"; else model_disp="$model$dtag"; fi
     fi
     printf '  %2d. %s%s\n' "$i" "$name" "$mark"
+    # LOCA-29 quirk-2 FIX (operator decision 2026-12-09: "fix this"): the path
+    # replacement's tilde must be ESCAPED — bash tilde-expands the REPLACEMENT
+    # of a parameter expansion, so the old "${path/#$HOME/~}" replaced $HOME
+    # with $HOME (an identity) and --list printed raw absolute paths. Verified
+    # on bash 5.2.21: \~ renders ~/… for HOME-relative paths; paths outside
+    # $HOME stay raw. The Go port mirrors the same prefix replacement.
     printf '      %s window(s) | started %s | %s%s\n' \
       "$wins" \
       "$(date -d "@${created}" '+%Y-%m-%d %H:%M' 2>/dev/null || printf '?')" \
-      "${path/#$HOME/~}" \
+      "${path/#$HOME/\~}" \
       "${model_disp:+ | model: $model_disp}"
     i=$((i + 1))
   done <<< "$lines"
@@ -287,12 +298,53 @@ if [[ $LIST_SESSIONS -eq 1 ]]; then
   exit 0
 fi
 
+# Interactive model picker (LOCA-29, operator decision 2026-12-09): prints the
+# numbered list of served models and sets PICKED_MODEL. Enter (or EOF) takes
+# the default; an invalid entry warns and re-asks. Degrades safely — fewer
+# than two served models (or a list jq cannot count) leaves PICKED_MODEL
+# empty and the caller falls back to default_model_id. Only ever called on a
+# TTY-to-TTY, non-automated start with 2+ served models.
+pick_model_prompt() {
+  local json="$1" n def i id id_disp sel
+  PICKED_MODEL=""
+  def="$(default_model_id "$json")"
+  n="$(jq '.data | length' <<<"$json" 2>/dev/null || echo 0)"
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  (( n > 1 )) || return 0
+  echo "Multiple models served by vLLM at ${VLLM_URL}:"
+  i=1
+  while (( i <= n )); do
+    id="$(jq -r ".data[$((i - 1))].id" <<<"$json")"
+    if [[ -t 1 ]]; then id_disp=$'\033[1m'"$id"$'\033[0m'; else id_disp="$id"; fi
+    if [[ "$id" == "$def" ]]; then
+      printf '  [%d]  %s   (default)\n' "$i" "$id_disp"
+    else
+      printf '  [%d]  %s\n' "$i" "$id_disp"
+    fi
+    i=$((i + 1))
+  done
+  while :; do
+    printf 'Pick a model [1-%d], Enter for default (%s): ' "$n" "$def"
+    sel=""
+    read -r sel || true # EOF is not fatal: an empty selection takes the default
+    if [[ -z "$sel" ]]; then PICKED_MODEL="$def"; return 0; fi
+    if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= n )); then
+      PICKED_MODEL="$(jq -r ".data[$((sel - 1))].id" <<<"$json")"
+      return 0
+    fi
+    warn "invalid selection '$sel'"
+  done
+}
+
 MODEL="${AGENTY_MODEL:-}"
 json="$(fetch_models_json)"
 
 if [[ -n "$MODEL" ]]; then
   if [[ -n "$json" ]]; then
-    if ! jq -e --arg m "$MODEL" '.data[].id == $m' <<<"$json" >/dev/null; then
+    # LOCA-29 quirk-1 FIX: the old check `jq -e '.data[].id == $m'` emitted one
+    # boolean per served model and jq -e follows its LAST output — only the
+    # last served model ever validated. Now one boolean for the whole list.
+    if ! jq -e --arg m "$MODEL" '[.data[].id] | index($m) != null' <<<"$json" >/dev/null; then
       warn "'$MODEL' is not served by vLLM. Available models:"
       jq -r '.data[].id | "  - " + .' <<<"$json" >&2
       die "set AGENTY_MODEL to one of the above (or drop it to use the default)"
@@ -302,7 +354,18 @@ if [[ -n "$MODEL" ]]; then
   fi
 else
   [[ -n "$json" ]] || die "cannot reach vLLM at ${VLLM_URL} - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)"
-  MODEL="$(default_model_id "$json")"
+  # LOCA-29 (operator decision 2026-12-09): an INTERACTIVE start — TTY on both
+  # ends, not watcher-automated (LC_WORKER!=1) — with more than one served
+  # model lets the USER pick; everything else stays deterministic (the default
+  # large-context model, first wins ties — which is also the first-served model
+  # when no max_model_len is reported). An explicit AGENTY_MODEL above is
+  # already the user's decision and never prompts.
+  if [[ -t 0 && -t 1 && "${LC_WORKER:-0}" != 1 ]]; then
+    PICKED_MODEL=""
+    pick_model_prompt "$json"
+    MODEL="$PICKED_MODEL"
+  fi
+  [[ -n "$MODEL" ]] || MODEL="$(default_model_id "$json")"
   [[ -n "$MODEL" ]] || die "vLLM at ${VLLM_URL} reports no models"
 fi
 
@@ -578,10 +641,16 @@ inner="unset CLAUDE_CODE_SIMPLE CLAUDE_CODE_CHILD_SESSION CLAUDECODE CLAUDE_CODE
 # A tmux pane inherits the tmux SERVER's environment, not this process's exports
 # (a plain export above would be lost to a pre-existing server); -e passes the
 # MCP start-up timeout to the new session explicitly. VODO-99.
+# LOCA-29: AGENTY_MODEL rides along too — the pane's inner `agenty --in-session`
+# runs the wrapper again and would otherwise re-derive the model from scratch,
+# silently dropping the operator's AGENTY_MODEL or an interactive prompt pick.
+# Passing the resolved model makes this process's choice authoritative end to
+# end (the inner run validates it and proceeds — same value, same caps).
 tmux new-session -d -s "$session" \
   -e "MCP_TIMEOUT=$MCP_TIMEOUT" \
   -e "API_TIMEOUT_MS=$API_TIMEOUT_MS" \
   -e "LC_WORKER=${LC_WORKER:-0}" \
+  -e "AGENTY_MODEL=$MODEL" \
   -e "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CLAUDE_CODE_MAX_CONTEXT_TOKENS" \
   -e "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$CLAUDE_CODE_AUTO_COMPACT_WINDOW" \
   -e "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" \

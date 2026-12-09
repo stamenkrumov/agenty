@@ -42,6 +42,14 @@ func main() {
 	if len(args) > 0 && (args[0] == "watch" || args[0] == "--watch") {
 		watchMain(args)
 	}
+	// LOCA-30: the settings-panel backend is a Go-only subcommand. The bash
+	// oracle has no panel (the parity harnesses never invoke `agenty panel`),
+	// so this dispatches here instead of being mirrored into the wrapper —
+	// without this branch `agenty panel` would fall through to wrapperMain
+	// and be treated as a claude argument.
+	if len(args) > 0 && args[0] == "panel" {
+		panelMain(args[1:])
+	}
 	wrapperMain(args)
 }
 

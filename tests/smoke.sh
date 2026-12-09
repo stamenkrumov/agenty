@@ -581,6 +581,22 @@ else
   fi
 fi
 
+echo "== panel behavior suite (tests/panel.sh) =="
+# LOCA-30: hermetic behavior suite for the `agenty panel` settings-panel
+# backend (sandboxed HOME, fake sudo on PATH, throwaway port — never the live
+# install). Same gate block as the parity suites: a behavior check with a
+# toolchain build step, so the pre-commit hook keeps the fast suite only;
+# the check SKIPs cleanly without the toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "panel behavior suite" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/panel.sh; then
+    ok "panel behavior suite green"
+  else
+    bad "panel behavior suite failed (its output is above)"
+  fi
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

@@ -47,8 +47,18 @@ func main() {
 	// so this dispatches here instead of being mirrored into the wrapper —
 	// without this branch `agenty panel` would fall through to wrapperMain
 	// and be treated as a claude argument.
+	//
+	// LOCA-35: the `return` is the fix, not decoration. panelMain only comes
+	// back after a graceful SIGINT/SIGTERM stop, and the fall-through into
+	// wrapperMain then ran the wrapper path on the leftover argv: on a host
+	// without `claude` that logged `agenty: error: claude not found in PATH`
+	// and exited non-zero right after the panel's stop line — which the LOCA-33
+	// unit's Restart=on-failure turned into a restart loop on every clean stop
+	// — and on a host WITH `claude` it spawned a session after the panel had
+	// already stopped. Pinned by tests/panel.sh's SIGTERM/SIGINT stop cases.
 	if len(args) > 0 && args[0] == "panel" {
 		panelMain(args[1:])
+		return
 	}
 	wrapperMain(args)
 }

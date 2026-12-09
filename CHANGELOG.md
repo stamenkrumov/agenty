@@ -8,6 +8,42 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.9.0 — 2026-12-09
+
+- **The two bash quirks the Go port mirrored in 0.7.0 are fixed, on both
+  implementations** (LOCA-29, operator decision 2026-12-09). (1) Model
+  validation: `AGENTY_MODEL=<id>` is now checked against the WHOLE served
+  list — the old `jq -e '.data[].id == $m'` emitted one boolean per served
+  model and its exit status followed the LAST one, so a valid model that was
+  not last in the list died with a spurious "not served" error (the Go port
+  mirrored the semantics until this release). (2) `agenty --list` shortens
+  `$HOME`-relative session paths to `~/…` — the old `"${path/#$HOME/~}"` was
+  an identity, because bash tilde-expands the REPLACEMENT of a parameter
+  expansion, so the list always printed raw absolute paths; the fix escapes
+  the tilde and the Go side mirrors the prefix replacement byte-for-byte.
+- **An interactive start with more than one served model now asks which to
+  use** (LOCA-29, same operator decision): a TTY-to-TTY start that is not
+  watcher-automated (`LC_WORKER!=1`) prints the numbered list of served
+  models and takes a pick — Enter (or EOF) takes the default (largest
+  `max_model_len`, first wins ties), an invalid entry warns and re-asks.
+  Watcher spawns, non-TTY runs and an explicit `AGENTY_MODEL` never prompt
+  and stay deterministic. The resolved model rides into the tmux pane
+  (`-e AGENTY_MODEL`), so the pane's inner `--in-session` run uses this
+  process's choice instead of re-deriving one. The wrapper header comment
+  now documents the real default — largest `max_model_len`, which is what
+  `default_model_id` has always computed; the old "first entry" wording was
+  stale.
+- **Parity harness**: the two quirk pins flipped to pin the FIXED behavior
+  (D11a whole-list validation, L1 `~/…` rendering with raw paths outside
+  `$HOME`), and the picker is pinned end-to-end (D25a–e: pick-by-number with
+  caps following the picked model, Enter→default, invalid re-ask,
+  `LC_WORKER=1` never prompts, explicit model never prompts) with
+  byte-identical pane text between the bash oracle and the Go binary. The
+  picker cases run the runner under `timeout --foreground`: a plain
+  `timeout` setpgid's the command out of the pane's tty-foreground process
+  group, where its terminal read is stopped with SIGTTIN (found and verified
+  during this task; production paths are unaffected).
+
 ## 0.8.0 — 2026-12-09
 
 - **Watcher management is now opt-in per folder** (LOCA-27). A folder becomes

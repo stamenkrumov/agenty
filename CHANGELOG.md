@@ -8,6 +8,42 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.11.0 — 2026-12-09
+
+- **The settings panel gets its designed face** (LOCA-31, the UI half of the
+  LOCA-26 design; the backend shipped as 0.10.0). Six screens — Login,
+  Overview, General, Agent & Prompts, Watcher, MCP Servers — ship embedded in
+  the binary as one shell document plus `app.css`/`app.js`, so the panel
+  renders on a machine with no internet at all (zero network fetches; the
+  font stacks fall back to system faces). The look is the phosphor-console
+  system from the design canvas: warm-neutral dark ground, amber accent,
+  mono for data. Deep links work: an unauthenticated visit to `/ui/watcher`
+  returns there after sign-in.
+- **A live status surface the config API never had** (`GET /api/status`):
+  the exact read-only `agenty watch --status` sequence run in-process and
+  serialized as JSON — per-project decisions and sessions, engine probe,
+  watcher configuration, machine and panel facts, log tail. It leaves no
+  artifact on disk (the panel skips even the CLI's state-dir mkdir), and one
+  pass at a time, so a refresh storm cannot fan out probe bursts.
+- **The watcher is operable from the panel**: pause/resume touch and remove
+  the same `.agenty-watch-pause` marker `agenty watch --pause/--resume`
+  uses — but only for folders already registered for watching, so the marker
+  can never land on an arbitrary path — and register appends to
+  `WATCH_SCAN_DIRS` through the same line-preserving writer the config API
+  uses, backups and quoting included.
+- **Stock prompts are one click away to restore**: the Prompts screen
+  compares before writing and leaves a `*.bak-pre-panel-*` backup, the same
+  idempotence contract the rest of the panel holds.
+- **MCP servers are editable inline**, with the backend's secret contract
+  intact: masked values everywhere, the `********` sentinel meaning "keep
+  the stored value", rotated secrets never echoed. The editor shows the
+  headers where the secrets actually live (an http server's Bearer token),
+  which the masked list view had hidden.
+- **Twenty new smoke checks** pin the UI surface (asset types, the
+  `data-screen` route markers, the login form), the status contract, the
+  registry ops including the unregistered-folder refusal, and prompt
+  restore.
+
 ## 0.10.0 — 2026-12-09
 
 - **The settings-panel backend lands: `agenty panel`** (LOCA-30, the

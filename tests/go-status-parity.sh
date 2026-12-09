@@ -10,7 +10,7 @@
 # ensure_state creates the per-project state file in the same format, nothing
 # else is written, nothing spawns.
 #
-# Two fixtures:
+# Fixtures:
 #   A — plain project dir + session marker, no tmux session (STATE=NONE):
 #       discovery, board REST pre-check, the DRY PULL decision, status table,
 #       ensure_state CREATION (the state file is removed before each run so
@@ -25,6 +25,18 @@
 #       watch.log lines and post-pass print_status are compared against the
 #       oracle after epoch/timestamp normalization; both runs start from the
 #       same restored baseline sandbox.
+#   D — git project + RUNNING session + seeded no-progress state, run with
+#       `--once` LIVE (no WATCH_DRY_RUN): the autopark churn guard reaches
+#       the kill stage and PARKS the board's single In Progress task. The
+#       stub server records every PATCH/POST verbatim; both runners must
+#       produce the same request log (block UUIDs normalized), state files,
+#       watch.log and stdout. The spawn gate is closed (busy=1 >= cap=1) so
+#       nothing spawns and the prompt-typing path stays out of the fixture.
+#   E — plain project + RUNNING session + a conversation baseline, `--once`
+#       LIVE with the spawn gate closed: the stuck guard (E1) and the stall
+#       backstop (E2, WATCH_STUCK_MIN raised so it does not outrank the
+#       stall) reclaim a session that never logged conversation work —
+#       kill + rotated_at + PULL-pending, no board writes on either path.
 #
 # Hermetic: throwaway HOME, private tmux server, stub board+metrics HTTP
 # server, stub agenty wrapper (records spawns). SKIPs cleanly (exit 0) when
@@ -78,6 +90,7 @@ fi
 
 SUITE="$(mktemp -d "${TMPDIR:-/tmp}/agenty-go-parity.XXXXXX")"
 KEEP_LOG="$SUITE/keep.log"
+REQ_LOG="$SUITE/req.log"   # board write log (PATCH/POST) — fixture D's parity target
 cleanup() {
   [[ -n "${SERVER_PID:-}" ]] && kill "$SERVER_PID" 2>/dev/null
   TMUX_TMPDIR="$SUITE/tmux" tmux kill-server 2>/dev/null
@@ -88,14 +101,18 @@ trap cleanup EXIT
 # ------------------------------------------------------- fake board+metrics
 # Minimal stand-in for the paca REST API + vLLM /metrics: serves the fixture
 # JSON under $SUITE/live, filters tasks by sprint_id/status_id query params.
-# Read-only by design — the Phase 0 Go port never writes to the board, and a
-# write attempt during --status parity would itself be a failure (405).
+# GETs are fixture-driven; PATCH/POST (the autopark write paths) are recorded
+# verbatim into $SUITE/req.log and answered 200 so the runners proceed — a
+# write during the read-only fixtures A–C is itself a failure (checked:
+# req.log stays empty until fixture D truncates it for its live run).
 mkdir -p "$SUITE/live" "$SUITE/tmux"
 : > "$KEEP_LOG"
+: > "$REQ_LOG"
 cat > "$SUITE/stub_server.py" <<'PY'
 import json, os, sys, urllib.parse, http.server, socketserver
 LIVE = sys.argv[1]
 PORTFILE = sys.argv[2]
+REQLOG = sys.argv[3] if len(sys.argv) > 3 else None
 
 def serve_file(name):
     try:
@@ -160,11 +177,27 @@ class H(http.server.BaseHTTPRequestHandler):
                 return
         self._raw(404, "{}")
 
+    def _record(self, method):
+        # LOCA-24 Phase 1 step 3: the autopark write paths (PATCH a task to
+        # the Blocked lane, POST the audit comment) must be OBSERVED, not
+        # refused — record every write verbatim (method, path, body) into the
+        # request log for the differential comparison and answer 200 so the
+        # runners proceed. The response body ends with a newline on purpose:
+        # both runners leak it to stdout (curl / Go both inherit stdout — the
+        # oracle's paca_api_m does not redirect), and a clean line keeps the
+        # leaked bytes separate from the print_status header that follows.
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n).decode() if n > 0 else ""
+        if REQLOG:
+            with open(REQLOG, "a") as f:
+                f.write("%s %s %s\n" % (method, self.path, body))
+        self._raw(200, '{"success":true}\n')
+
     def do_PATCH(self):
-        self._raw(405, "{}")
+        self._record("PATCH")
 
     def do_POST(self):
-        self._raw(405, "{}")
+        self._record("POST")
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
@@ -174,7 +207,7 @@ with open(PORTFILE, "w") as f:
     f.write(str(srv.server_address[1]))
 srv.serve_forever()
 PY
-python3 "$SUITE/stub_server.py" "$SUITE/live" "$SUITE/port" </dev/null >/dev/null 2>&1 &
+python3 "$SUITE/stub_server.py" "$SUITE/live" "$SUITE/port" "$REQ_LOG" </dev/null >/dev/null 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do [[ -s "$SUITE/port" ]] && break; sleep 0.1; done
 if [[ ! -s "$SUITE/port" ]]; then
@@ -267,7 +300,7 @@ state_get() { # proj field
 projA="$SB/projects/alpha"
 mkdir -p "$projA"
 now=$(date +%s)
-write_marker "$projA" $((now - 600))
+write_marker "$projA" $((now - 600)) >/dev/null   # the echoed session name is unused here (no session); keep it off the suite's stdout
 write_metrics 0 0
 
 # ---- fixture B: git project, RUNNING session, fresh HANDOFF, seeded state
@@ -453,7 +486,7 @@ v="$(state_get "$projB" last_spawn_at)"
 projC="$SB/projects/gamma"
 mkdir -p "$projC"
 nowC=$(date +%s)
-write_marker "$projC" $((nowC - 600))
+write_marker "$projC" $((nowC - 600)) >/dev/null   # echoed session name unused (no session); keep it off the suite's stdout
 write_metrics 0 0
 
 STATE_DIR="$SB/home/.local/state/agenty/watch"
@@ -541,6 +574,332 @@ keep_after="$(wc -c < "$KEEP_LOG")"
 [[ "$keep_before" == "$keep_after" ]] \
   && ok "fixture C: --once DRY spawned nothing" \
   || bad "fixture C: --once DRY spawned something (KEEP_LOG grew)"
+
+# The read-only fixtures must never have written to the board: --status and
+# the DRY --once only GET (the autopark valve never armed — beta's retry
+# deadline is still in the future). Fixture D truncates req.log below.
+if [[ -s "$REQ_LOG" ]]; then
+  bad "board writes during fixtures A–C: $(head -c 200 "$REQ_LOG" | tr '\n' ';')"
+else
+  ok "no board PATCH/POST during fixtures A–C (read-only contract holds)"
+fi
+
+# ------------------------------------- fixture D: autopark churn guard, LIVE
+# The write half of the watcher, exercised for real: `--once` WITHOUT
+# WATCH_DRY_RUN (DRY=0, SIM_STATE=1) against a seeded state that reaches the
+# KILL stage of the handoff rotation — a RUNNING delta session (detached,
+# watcher-owned), a fresh/stable/unconsumed HANDOFF.md, no repo progress
+# (git_base == current fingerprint) and autopark_streak one short of the
+# guard. The pass kills the session, bumps the streak to WATCH_AUTOPARK_STREAK
+# and PARKS the board's single In Progress task: PATCH status → Blocked +
+# BlockNote audit comment + the seven autopark_* state writes. Oracle and Go
+# must produce the same request log (block UUIDs normalized — they come from
+# the kernel's /proc/sys/kernel/random/uuid), state files, watch.log and
+# stdout.
+#
+# Isolation: delta gets its OWN scan dir and board map (the alpha/beta/gamma
+# fixtures must not leak into this pass — beta's seeded handoff would fire a
+# live C-c), and the spawn gate is CLOSED (metrics busy=1 >= cap=1) so the
+# kill lands on "rotated (killed) — CONTINUE pending (no free slot …)" and
+# the prompt-typing spawn path stays out of the fixture.
+projD="$SB/projects-d/delta"
+mkdir -p "$SB/projects-d" "$projD"
+git -C "$projD" init -q 2>/dev/null || git -C "$projD" init 2>/dev/null
+printf 'seed\n' > "$projD/README.md"
+git -C "$projD" add README.md 2>/dev/null
+git -C "$projD" -c user.email=stub@test -c user.name=stub commit -qm seed >/dev/null 2>&1
+nowD=$(date +%s)
+startedD=$((nowD - 600))
+sessD=$(write_marker "$projD" "$startedD")
+# HANDOFF.md written AFTER the marker → fresh (H_MTIME > started); its hash
+# is seeded as prev_handoff_hash (stable), consumed_hash is absent.
+printf '# HANDOFF — delta\n\nAutopark churn-guard fixture.\n' > "$projD/HANDOFF.md"
+tmux_iso new-session -d -s "$sessD" -c "$projD" "trap '' INT; exec $SUITE/bin-claude 600"
+for _ in $(seq 1 30); do
+  tmux_iso list-panes -t "$sessD" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+  sleep 0.2
+done
+write_metrics 1 0   # gate closed: busy 1 >= cap 1 → no live spawn
+jq -n --arg d "$projD" '{($d):"pid-test"}' > "$SB/boardmap-d.json"
+
+# Seed inputs computed with the oracle's own pipelines: the handoff hash, and
+# the git fingerprint (watch.sh 461–470: HEAD[:12] + sha256(porcelain minus
+# HANDOFF.md/.agenty-*/.mcp)[:16] — HANDOFF.md and the marker are filtered,
+# so the digest is over the empty string; computed, not assumed).
+H_HASH_D=$(sha256sum "$projD/HANDOFF.md" | cut -d' ' -f1)
+fp_pat='(^|/)HANDOFF\.md$|\.(agenty|local-claude)-|(^|/)\.mcp/'   # LOCA-14 transitional read-filter (mirrors watch.sh git_fingerprint)
+GIT_FP_D="$(git -C "$projD" rev-parse HEAD | cut -c1-12)|$(git -C "$projD" status --porcelain | grep -vE "$fp_pat" | sha256sum | cut -c1-16)"
+
+# Baseline = the post-C state (alpha/beta/gamma files, global.json); reset_d
+# restores exactly that, re-seeds delta's state and recreates its tmux session
+# (the previous run's kill stage destroyed it).
+cp -a "$STATE_DIR" "$SUITE/d-base"
+seed_d_state() {
+  jq -n --arg p "$projD" --arg h "$H_HASH_D" --argjson st "$startedD" \
+        --arg gb "$GIT_FP_D" --argjson g "$(( $(date +%s) - 200 ))" \
+    '{project:$p, prev_handoff_hash:$h, spawned_marker_started:$st, git_base:$gb,
+      gentle_at:$g, autopark_streak:2}' > "$(state_file "$projD")"
+}
+reset_d() {
+  rm -f "$STATE_DIR"/*.json "$STATE_DIR"/.tmp.* "$LOG_PATH"
+  cp -a "$SUITE/d-base/." "$STATE_DIR/"
+  seed_d_state
+  : > "$REQ_LOG"
+  tmux_iso kill-session -t "$sessD" 2>/dev/null || true
+  tmux_iso new-session -d -s "$sessD" -c "$projD" "trap '' INT; exec $SUITE/bin-claude 600"
+  for _ in $(seq 1 30); do
+    tmux_iso list-panes -t "$sessD" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+    sleep 0.2
+  done
+}
+run_d() { # $1=command... — fixture D env: own scan dir + board map, LIVE (no WATCH_DRY_RUN)
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap-d.json" \
+    WATCH_SCAN_DIRS="$SB/projects-d" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@"
+}
+# Request-log normalization: every audit-comment block carries a fresh kernel
+# UUID; method, path and body bytes must otherwise be identical.
+norm_req() { sed -E 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g'; }
+
+keep_before_d="$(wc -c < "$KEEP_LOG")"
+
+reset_d
+rc=0; run_d bash "$WATCH_SH" --once > "$SUITE/out-d-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture D: oracle --once exited 0" || bad "fixture D: oracle exited $rc"
+[[ -f "$REQ_LOG" ]] && norm_req < "$REQ_LOG" > "$SUITE/req-d-oracle.txt" || : > "$SUITE/req-d-oracle.txt"
+snapshot_state "$SUITE/state-d-oracle.txt"
+dump_log "$SUITE/log-d-oracle.txt"
+# Non-vacuity — before reset_d wipes the evidence: the park must have reached
+# the board, the session must be dead and the state must say so.
+if grep -qF 'PATCH /api/v1/projects/pid-test/tasks/t2 {"status_id":"st-blocked"}' "$SUITE/req-d-oracle.txt" \
+   && grep -qF 'POST /api/v1/projects/pid-test/tasks/t2/activities/comments ' "$SUITE/req-d-oracle.txt"; then
+  ok "fixture D: oracle parked t2 live (PATCH status + POST audit comment recorded)"
+else
+  bad "fixture D: no park on the board after oracle --once (scenario vacuous): $(head -c 300 "$SUITE/req-d-oracle.txt" | tr '\n' ';')"
+fi
+if grep -qF 'parked after 3 consecutive deferral rotations' "$SUITE/req-d-oracle.txt" \
+   && grep -qF 'after 7200s when the retry window elapses' "$SUITE/req-d-oracle.txt"; then
+  ok "fixture D: audit comment carries the streak + retry math"
+else
+  bad "fixture D: audit comment text missing/wrong (streak or retry note)"
+fi
+tmux_iso has-session -t "$sessD" 2>/dev/null \
+  && bad "fixture D: oracle left the session alive (kill stage not reached)" \
+  || ok "fixture D: oracle killed the session (kill stage live)"
+v="$(state_get "$projD" autopark_task)"
+[[ "$v" == "t2" ]] && ok "fixture D: oracle recorded the park in state" \
+  || bad "fixture D: autopark_task='$v' after oracle run (expected t2)"
+if grep -qF "killed $sessD (handoff left: ${H_HASH_D:0:8})" "$SUITE/log-d-oracle.txt" \
+   && grep -qF "autopark: parked task t2 ('In flight item') to the Blocked lane after 3 no-progress rotations (count=1, auto-retry in 7200s)" "$SUITE/log-d-oracle.txt"; then
+  ok "fixture D: oracle log carries the kill + autopark lines"
+else
+  bad "fixture D: oracle log missing kill/autopark lines: $(sed -n '1,8p' "$SUITE/log-d-oracle.txt" | tr '\n' ';')"
+fi
+
+reset_d
+rc=0; run_d "$GO_BIN" --once > "$SUITE/out-d-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture D: go --once exited 0" || bad "fixture D: go exited $rc"
+[[ -f "$REQ_LOG" ]] && norm_req < "$REQ_LOG" > "$SUITE/req-d-go.txt" || : > "$SUITE/req-d-go.txt"
+snapshot_state "$SUITE/state-d-go.txt"
+dump_log "$SUITE/log-d-go.txt"
+# Go-side non-vacuity: the go run must have parked too (the diffs below prove
+# its writes are the SAME writes).
+if grep -qF 'PATCH /api/v1/projects/pid-test/tasks/t2 {"status_id":"st-blocked"}' "$SUITE/req-d-go.txt"; then
+  ok "fixture D: go parked t2 live (PATCH recorded)"
+else
+  bad "fixture D: go wrote no park: $(head -c 300 "$SUITE/req-d-go.txt" | tr '\n' ';')"
+fi
+tmux_iso has-session -t "$sessD" 2>/dev/null \
+  && bad "fixture D: go left the session alive" \
+  || ok "fixture D: go killed the session"
+v="$(state_get "$projD" autopark_task)"
+[[ "$v" == "t2" ]] && ok "fixture D: go recorded the park in state" \
+  || bad "fixture D: autopark_task='$v' after go run (expected t2)"
+# The parity itself — request log (the writes), state files, watch.log, stdout.
+if diff -u "$SUITE/req-d-oracle.txt" "$SUITE/req-d-go.txt" > "$SUITE/diff-d-req.txt"; then
+  ok "fixture D: go's board writes match the oracle byte-for-byte (UUIDs normalized)"
+else
+  bad "fixture D: board writes differ: $(sed -n '1,20p' "$SUITE/diff-d-req.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-d-oracle.txt" "$SUITE/state-d-go.txt" > "$SUITE/diff-d-state.txt"; then
+  ok "fixture D: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture D state drift: $(sed -n '1,20p' "$SUITE/diff-d-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-d-oracle.txt" "$SUITE/log-d-go.txt" > "$SUITE/diff-d-log.txt"; then
+  ok "fixture D: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture D watch.log differs: $(sed -n '1,20p' "$SUITE/diff-d-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u <(norm < "$SUITE/out-d-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-d-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-d-out.txt"; then
+  ok "fixture D: go --once output matches the oracle (row set)"
+else
+  bad "fixture D stdout differs: $(sed -n '1,20p' "$SUITE/diff-d-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+grep -qF 'rotated (killed) — CONTINUE pending (no free slot (busy 1/1))' "$SUITE/out-d-go.txt" \
+  && ok "fixture D: gate-closed NEXT_ACTION rendered" || bad "fixture D: gate-closed NEXT_ACTION missing"
+keep_after_d="$(wc -c < "$KEEP_LOG")"
+[[ "$keep_before_d" == "$keep_after_d" ]] \
+  && ok "fixture D: closed spawn gate held (nothing spawned)" \
+  || bad "fixture D: something spawned despite the closed gate (KEEP_LOG grew)"
+
+# --------------------------------- fixture E: stuck + stall reclaim, LIVE
+# The two last-resort kill paths, both gate-closed like fixture D (the
+# metrics are still busy=1): a RUNNING session whose conversation dir never
+# changed since the seeded spawn baseline. E1 (stuck): older than
+# WATCH_STUCK_MIN (10 m), no markers — the prompt was never submitted;
+# reclaim = kill + rotated_at + PULL-pending. E2 (stall): same shape, older
+# still (150 m > WATCH_STALL_MIN 120 m) but run with WATCH_STUCK_MIN=200 so
+# the stuck guard does not outrank the stall backstop. Neither path writes
+# to the board (the gate closes before any spawn; the autopark streak block
+# lives only in the handoff branch).
+#
+# The conversation baseline is what makes the guards fire: conv_dir_fresh
+# compares `find … -printf '%s %f\n' | sort` against the seeded baseline and
+# fails OPEN on an empty baseline, so the fixture creates one .jsonl and
+# seeds its exact fingerprint — equal ⇒ "not fresh" ⇒ reclaim.
+projE="$SB/projects-e/epsilon"
+mkdir -p "$SB/projects-e" "$projE"
+escE="${projE//\//-}"
+mkdir -p "$SB/home/.claude/projects/$escE"
+printf '{"type":"user","message":{"role":"user"}}\n' > "$SB/home/.claude/projects/$escE/conv1.jsonl"
+CONV_FP_E=$(find "$SB/home/.claude/projects/$escE" -maxdepth 1 -name '*.jsonl' -printf '%s %f\n' | sort)
+jq -n --arg e "$projE" '{($e):"pid-test"}' > "$SB/boardmap-e.json"   # unused by these paths; kept for env completeness
+nowE=$(date +%s)
+sessE=$(write_marker "$projE" $((nowE - 900)))
+write_metrics 1 0   # gate closed (as fixture D left it; restated for self-documentation)
+
+run_e() { # $1=command... — fixture E env: own scan dir; leading args can override knobs (WATCH_STUCK_MIN)
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap-e.json" \
+    WATCH_SCAN_DIRS="$SB/projects-e" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@"
+}
+seed_e_state() { # $1=started_epoch
+  jq -n --arg p "$projE" --argjson st "$1" --arg cb "$CONV_FP_E" \
+    '{project:$p, spawned_marker_started:$st, conv_baseline:$cb}' > "$(state_file "$projE")"
+}
+reset_e() { # $1=started_epoch — restore the shared baseline, re-marker/re-seed epsilon, recreate its session
+  rm -f "$STATE_DIR"/*.json "$STATE_DIR"/.tmp.* "$LOG_PATH"
+  cp -a "$SUITE/d-base/." "$STATE_DIR/"
+  write_marker "$projE" "$1" >/dev/null
+  seed_e_state "$1"
+  : > "$REQ_LOG"
+  tmux_iso kill-session -t "$sessE" 2>/dev/null || true
+  tmux_iso new-session -d -s "$sessE" -c "$projE" "trap '' INT; exec $SUITE/bin-claude 600"
+  for _ in $(seq 1 30); do
+    tmux_iso list-panes -t "$sessE" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+    sleep 0.2
+  done
+}
+keep_before_e="$(wc -c < "$KEEP_LOG")"
+
+# ---- E1: stuck reclaim (age > WATCH_STUCK_MIN, conversation never fresh)
+startedE1=$(( $(date +%s) - 900 ))
+reset_e "$startedE1"
+rc=0; run_e bash "$WATCH_SH" --once > "$SUITE/out-e1-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture E1: oracle --once exited 0" || bad "fixture E1: oracle exited $rc"
+snapshot_state "$SUITE/state-e1-oracle.txt"
+dump_log "$SUITE/log-e1-oracle.txt"
+tmux_iso has-session -t "$sessE" 2>/dev/null \
+  && bad "fixture E1: oracle left the session alive (stuck guard not reached)" \
+  || ok "fixture E1: oracle killed the stuck session"
+grep -qF "reclaimed stuck session $sessE (RUNNING but no prompt submitted for >10m)" "$SUITE/log-e1-oracle.txt" \
+  && ok "fixture E1: oracle log carries the stuck reclaim line" \
+  || bad "fixture E1: stuck reclaim log line missing: $(sed -n '1,8p' "$SUITE/log-e1-oracle.txt" | tr '\n' ';')"
+v="$(state_get "$projE" rotated_at)"
+[[ -n "$v" ]] && ok "fixture E1: oracle wrote rotated_at" || bad "fixture E1: rotated_at missing after oracle run"
+
+reset_e "$startedE1"
+rc=0; run_e "$GO_BIN" --once > "$SUITE/out-e1-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture E1: go --once exited 0" || bad "fixture E1: go exited $rc"
+snapshot_state "$SUITE/state-e1-go.txt"
+dump_log "$SUITE/log-e1-go.txt"
+tmux_iso has-session -t "$sessE" 2>/dev/null \
+  && bad "fixture E1: go left the session alive" || ok "fixture E1: go killed the stuck session"
+v="$(state_get "$projE" rotated_at)"
+[[ -n "$v" ]] && ok "fixture E1: go wrote rotated_at" || bad "fixture E1: rotated_at missing after go run"
+if diff -u <(norm < "$SUITE/out-e1-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-e1-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-e1-out.txt"; then
+  ok "fixture E1: go --once output matches the oracle (row set)"
+else
+  bad "fixture E1 stdout differs: $(sed -n '1,20p' "$SUITE/diff-e1-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-e1-oracle.txt" "$SUITE/state-e1-go.txt" > "$SUITE/diff-e1-state.txt"; then
+  ok "fixture E1: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture E1 state drift: $(sed -n '1,20p' "$SUITE/diff-e1-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-e1-oracle.txt" "$SUITE/log-e1-go.txt" > "$SUITE/diff-e1-log.txt"; then
+  ok "fixture E1: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture E1 watch.log differs: $(sed -n '1,20p' "$SUITE/diff-e1-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+grep -qF 'reclaimed stuck session — PULL pending (no free slot (busy 1/1))' "$SUITE/out-e1-go.txt" \
+  && ok "fixture E1: gate-closed NEXT_ACTION rendered" || bad "fixture E1: gate-closed NEXT_ACTION missing"
+
+# ---- E2: stall backstop (age > WATCH_STALL_MIN, stuck guard disarmed by
+#      WATCH_STUCK_MIN=200 so the stall branch is the one that fires)
+startedE2=$(( $(date +%s) - 9000 ))
+reset_e "$startedE2"
+rc=0; run_e WATCH_STUCK_MIN=200 bash "$WATCH_SH" --once > "$SUITE/out-e2-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture E2: oracle --once exited 0" || bad "fixture E2: oracle exited $rc"
+snapshot_state "$SUITE/state-e2-oracle.txt"
+dump_log "$SUITE/log-e2-oracle.txt"
+tmux_iso has-session -t "$sessE" 2>/dev/null \
+  && bad "fixture E2: oracle left the session alive (stall guard not reached)" \
+  || ok "fixture E2: oracle killed the stalled session"
+grep -qF "reclaimed stalled session $sessE (RUNNING, no markers, no conversation activity for >120m)" "$SUITE/log-e2-oracle.txt" \
+  && ok "fixture E2: oracle log carries the stall reclaim line" \
+  || bad "fixture E2: stall reclaim log line missing: $(sed -n '1,8p' "$SUITE/log-e2-oracle.txt" | tr '\n' ';')"
+v="$(state_get "$projE" rotated_at)"
+[[ -n "$v" ]] && ok "fixture E2: oracle wrote rotated_at" || bad "fixture E2: rotated_at missing after oracle run"
+
+reset_e "$startedE2"
+rc=0; run_e WATCH_STUCK_MIN=200 "$GO_BIN" --once > "$SUITE/out-e2-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture E2: go --once exited 0" || bad "fixture E2: go exited $rc"
+snapshot_state "$SUITE/state-e2-go.txt"
+dump_log "$SUITE/log-e2-go.txt"
+tmux_iso has-session -t "$sessE" 2>/dev/null \
+  && bad "fixture E2: go left the session alive" || ok "fixture E2: go killed the stalled session"
+v="$(state_get "$projE" rotated_at)"
+[[ -n "$v" ]] && ok "fixture E2: go wrote rotated_at" || bad "fixture E2: rotated_at missing after go run"
+if diff -u <(norm < "$SUITE/out-e2-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-e2-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-e2-out.txt"; then
+  ok "fixture E2: go --once output matches the oracle (row set)"
+else
+  bad "fixture E2 stdout differs: $(sed -n '1,20p' "$SUITE/diff-e2-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-e2-oracle.txt" "$SUITE/state-e2-go.txt" > "$SUITE/diff-e2-state.txt"; then
+  ok "fixture E2: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture E2 state drift: $(sed -n '1,20p' "$SUITE/diff-e2-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-e2-oracle.txt" "$SUITE/log-e2-go.txt" > "$SUITE/diff-e2-log.txt"; then
+  ok "fixture E2: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture E2 watch.log differs: $(sed -n '1,20p' "$SUITE/diff-e2-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+grep -qF 'reclaimed stalled session — PULL pending (no free slot (busy 1/1))' "$SUITE/out-e2-go.txt" \
+  && ok "fixture E2: gate-closed NEXT_ACTION rendered" || bad "fixture E2: gate-closed NEXT_ACTION missing"
+keep_after_e="$(wc -c < "$KEEP_LOG")"
+[[ "$keep_before_e" == "$keep_after_e" ]] \
+  && ok "fixture E: closed spawn gate held (nothing spawned)" \
+  || bad "fixture E: something spawned despite the closed gate (KEEP_LOG grew)"
 
 result
 (( FAIL == 0 )) || exit 1

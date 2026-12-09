@@ -103,6 +103,19 @@ type panel struct {
 	statusMu sync.Mutex // serializes status passes (one probe burst at a time)
 }
 
+// panelDie is the panel's own fatal-error voice. die() in main.go hardcodes
+// the WATCHER's prefix ("agenty watch: error:") for the watcher CLI; panelMain
+// used to route its fatals through it, so a panel refusal read
+// `agenty watch: error: agenty panel: refusing to bind ...` — a panel failure
+// misattributed as a watcher failure (LOCA-36). Messages passed here must NOT
+// carry their own "agenty panel:" prefix: the helper adds it. The watcher's
+// output stays byte-identical — die() is untouched and the parity harnesses
+// (tests/go-status-parity.sh) compare watcher log lines.
+func panelDie(msg string) {
+	fmt.Fprintf(os.Stderr, "agenty panel: error: %s\n", msg)
+	os.Exit(1)
+}
+
 func panelMain(args []string) {
 	for _, a := range args {
 		switch a {
@@ -110,14 +123,14 @@ func panelMain(args []string) {
 			fmt.Print(panelUsage)
 			os.Exit(0)
 		default:
-			die("agenty panel: unknown option '" + a + "' (see --help)")
+			panelDie("unknown option '" + a + "' (see --help)")
 		}
 	}
 
 	confDir := panelConfigDir()
 	sett, err := resolvePanelSettings(confDir)
 	if err != nil {
-		die("agenty panel: " + err.Error())
+		panelDie(err.Error())
 	}
 
 	// LOCA-32 bind guard: the panel is localhost-first. A non-loopback bind
@@ -129,7 +142,7 @@ func panelMain(args []string) {
 	// here. Fail closed: only "1"/"true" count as the opt-in.
 	if !isLoopbackBind(sett.bind) {
 		if !nonLoopbackOptIn(os.Getenv("PANEL_ALLOW_NON_LOOPBACK")) {
-			die("agenty panel: refusing to bind " + sett.bind +
+			panelDie("refusing to bind " + sett.bind +
 				" — the panel is localhost-first. Set PANEL_ALLOW_NON_LOOPBACK=1 to expose it deliberately, and put it behind TLS and a firewall first.")
 		}
 		logf("WARNING: binding %s — the panel is exposed BEYOND this machine: anyone who can reach this address can attempt PAM login and edit the framework's config. (LOCA-32 guard — keep it behind TLS/firewall.)", sett.bind)
@@ -139,7 +152,7 @@ func panelMain(args []string) {
 	if err != nil {
 		// A host with no readable passwd entry cannot run the PAM login;
 		// fail closed rather than serve an unverifiable panel.
-		die("agenty panel: cannot resolve the machine user: " + err.Error())
+		panelDie("cannot resolve the machine user: " + err.Error())
 	}
 
 	// Bind BEFORE announcing anything: a second panel on a taken port must
@@ -148,8 +161,7 @@ func panelMain(args []string) {
 	addr := net.JoinHostPort(sett.bind, strconv.Itoa(sett.port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "agenty panel: bind %s failed: %v\n", addr, err)
-		os.Exit(1)
+		panelDie("bind " + addr + " failed: " + err.Error())
 	}
 
 	p := &panel{
@@ -189,8 +201,7 @@ func panelMain(args []string) {
 		_ = srv.Shutdown(shutCtx)
 	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(os.Stderr, "agenty panel: serve failed: %v\n", err)
-		os.Exit(1)
+		panelDie("serve failed: " + err.Error())
 	}
 	logf("agenty panel stopped")
 }

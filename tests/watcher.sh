@@ -34,6 +34,8 @@
 # reclaim, stuck-session reclaim, stall reclaim, pause file, --status
 # read-only rendering, the LOCA-14 legacy-marker fallback (S20: a
 # pre-rename done marker is honoured and consumed from its actual path),
+# the LOCA-25 session-name migration (S23: ag- derivation + transitional
+# lc- recognition),
 # and the interactive typed-prompt verification
 # (S18: a <pasted_content>-wrapped submission — the claude 2.1.337 shape —
 # verifies on attempt 1; S19: an inconclusive verify with a BUSY REPL must
@@ -480,7 +482,7 @@ write_marker() { # $1=proj $2=started_epoch → echoes the session name
   local proj="$1" started="$2" base h sess
   base=$(basename "$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base=root
   h=$(printf '%s' "$proj" | md5sum | cut -c1-8)
-  sess="lc-${base}-${h}"
+  sess="ag-${base}-${h}"   # LOCA-25: post-rename derivation (transitional lc- recognition: S23)
   {
     printf 'session=%s\n' "$sess"
     printf 'project=%s\n' "$proj"
@@ -605,7 +607,7 @@ printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
 proj="\$PWD"
 base=\$(basename "\$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "\$base" ]] || base=root
 h=\$(printf '%s' "\$proj" | md5sum | cut -c1-8)
-sess="lc-\${base}-\${h}"
+sess="ag-\${base}-\${h}"
 {
   printf 'session=%s\n' "\$sess"
   printf 'project=%s\n' "\$proj"
@@ -1288,6 +1290,65 @@ s22_autopark_retry_valve() {
     || bad "S22: valve fired despite WATCH_AUTOPARK_RETRY=0"
 }
 
+# ------------------------------------------------- session-name migration (S23)
+# LOCA-25: the framework was renamed local-claude → agenty (LOCA-14) but the
+# tmux session names kept the old lc- prefix. The rename moves new sessions to
+# ag-<base>-<md5(proj)[0:8]> while the watcher keeps RECOGNISING live lc-
+# sessions during the transition (the same pattern LOCA-14 used for markers) —
+# a running old-name session must never be orphaned or double-spawned. These
+# scenarios are red until both halves exist: the ag- derivation (S23a — the
+# watcher ignores a markerless session whose name it does not derive) and the
+# transitional lc- match (S23b — a guard against dropping the old prefix in
+# one place but not the other).
+
+s23_session_prefix_migration() {
+  echo "== S23 session-name migration: ag- derivation + lc- transitional recognition — LOCA-25 =="
+  new_sandbox s23
+  local projA projB sessA sessB base h i
+  # (a) NEW derivation: a session named ag-<base>-<md5(proj)[0:8]> with NO
+  # marker must be recognised — orphan recovery derives the name from the
+  # pane's live cwd and restores the marker under it.
+  projA=$(new_project alpha)
+  base=$(basename "$projA" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base=root
+  h=$(printf '%s' "$projA" | md5sum | cut -c1-8)
+  sessA="ag-${base}-${h}"
+  tmux_iso new-session -d -s "$sessA" -c "$projA" "trap '' INT; exec $FAKE_CLAUDE 600"
+  for i in $(seq 1 30); do
+    tmux_iso list-panes -t "$sessA" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+    sleep 0.2
+  done
+  # (b) TRANSITIONAL: a session still carrying the pre-rename lc- name must be
+  # recognised exactly like the new one while it lives.
+  projB=$(new_project beta)
+  base=$(basename "$projB" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base=root
+  h=$(printf '%s' "$projB" | md5sum | cut -c1-8)
+  sessB="lc-${base}-${h}"
+  tmux_iso new-session -d -s "$sessB" -c "$projB" "trap '' INT; exec $FAKE_CLAUDE 600"
+  for i in $(seq 1 30); do
+    tmux_iso list-panes -t "$sessB" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+    sleep 0.2
+  done
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$projA" "$projB"
+  run_watch "$SB/out1.txt"
+  [[ "$(sed -n 's/^session=//p' "$projA/.agenty-session" 2>/dev/null | head -n1)" == "$sessA" ]] \
+    && ok "S23a: ag-<base>-<hash> session recognised — marker restored under the derived name" \
+    || bad "S23a: marker not restored for the ag- session (new derivation not recognised)"
+  [[ "$(sed -n 's/^session=//p' "$projB/.agenty-session" 2>/dev/null | head -n1)" == "$sessB" ]] \
+    && ok "S23b: legacy lc- session recognised during transition — marker restored, pane not orphaned" \
+    || bad "S23b: legacy lc- session orphaned — marker not restored"
+  assert_log "restored lost session marker for $projA" "S23: restoration logged for the ag- session"
+  assert_log "restored lost session marker for $projB" "S23: restoration logged for the legacy lc- session"
+  # No duplicate spawn: both projects have a live session → the spawn gate stays shut.
+  assert_spawn_count 0 "S23: no spawn for projects with a live session"
+  assert_sess_alive "$sessA" "S23: the ag- session survived the pass"
+  assert_sess_alive "$sessB" "S23: the legacy lc- session survived the pass"
+  # The decision table shows the legacy session under its ACTUAL (old) name.
+  run_status "$SB/out2.txt"
+  assert_out "$SB/out2.txt" "$sessB" "S23c: --status shows the legacy session by its real name"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -1592,6 +1653,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s20_legacy_done_marker
   s21_autopark_churn_guard
   s22_autopark_retry_valve
+  s23_session_prefix_migration
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

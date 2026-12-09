@@ -194,7 +194,9 @@ EOF
 
 # Project names the harness itself computes (same formulas as the oracle):
 PROJ_ROOT_REAL="$(cd "$PROJ" && pwd -P)"
-DERIVED="lc-my-projv2-$(printf '%s' "$PROJ_ROOT_REAL" | md5sum | cut -c1-8)"
+DERIVED="ag-my-projv2-$(printf '%s' "$PROJ_ROOT_REAL" | md5sum | cut -c1-8)"
+# LOCA-25: the pre-rename lc- form — recognised during the transition, never spawned.
+LEGACY_DERIVED="lc-my-projv2-$(printf '%s' "$PROJ_ROOT_REAL" | md5sum | cut -c1-8)"
 RO_HASH="$(printf '%s' "$(cd "$PROJ_RO" && pwd -P)" | md5sum | cut -c1-8)"
 
 REC="$SB/home/claude-rec.txt"
@@ -711,10 +713,10 @@ else
   CWD_DIR="$PROJ"
   chmod 755 "$PROJ_RO"
   if [[ -f "$SUITE/gart/st-$RO_HASH.marker" ]] \
-     && grep -q "^session=lc-proj-ro-$RO_HASH\$" "$SUITE/gart/st-$RO_HASH.marker" \
+     && grep -q "^session=ag-proj-ro-$RO_HASH\$" "$SUITE/gart/st-$RO_HASH.marker" \
      && grep -q "^model=$MODEL_DEF\$" "$SUITE/gart/st-$RO_HASH.marker" \
      && grep -q "^project=.*proj-ro\$" "$SUITE/gart/st-$RO_HASH.marker"; then
-    ok "S4: marker landed in ~/.local/state/agenty/$RO_HASH.marker (read-only root, derived name lc-proj-ro-…)"
+    ok "S4: marker landed in ~/.local/state/agenty/$RO_HASH.marker (read-only root, derived name ag-proj-ro-…)"
   else
     bad "S4: state-dir marker pins failed"
   fi
@@ -793,6 +795,23 @@ grep -q "session '$DERIVED' already exists (drop --new, or pass --session <other
   && [[ "$(cat "$SUITE/oracle.rc")" == 1 ]] \
   && ok "R4: --new collision die mirrored" \
   || bad "R4: --new collision differs"
+
+# R5: LOCA-25 transitional — a live PRE-RENAME lc- session with no marker must
+# be attached to (legacy derived-name candidate), never double-spawned beside.
+kill_iso
+new_iso new-session -d -s "$LEGACY_DERIVED" -c "$PROJ" "sleep 600"
+tmux_iso has-session -t "$LEGACY_DERIVED" 2>/dev/null \
+  || bad "R5 setup: server does not list $LEGACY_DERIVED right after creation"
+ENV_EXTRA=()
+both_sides reset_art "R5: live legacy lc- session, no marker → already-running report on the OLD name"
+if grep -q "tmux session '$LEGACY_DERIVED' for $PROJ_ROOT_REAL is already running" "$SUITE/oracle.out" \
+  && grep -q "tmux attach -t $LEGACY_DERIVED" "$SUITE/oracle.out" \
+  && [[ "$(cat "$SUITE/oracle.rc")" == 0 ]]
+then
+  ok "R5: legacy lc- session reattached by derived-name fallback (no double spawn)"
+else
+  bad "R5: legacy reattach pins failed — oracle.out: $(head -c 300 "$SUITE/oracle.out" | tr '\n' '|')"
+fi
 
 result
 (( FAIL == 0 )) || exit 1

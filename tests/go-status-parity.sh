@@ -62,6 +62,12 @@
 #       spawn state tail. Both runners must produce the same KEEP_LOG spawn
 #       line, watch.log, state files, stdout, and the SAME typed bytes in the
 #       REPL's received-prompt record.
+#   H — LOCA-25 session-name migration: two markerless live sessions — one
+#       named by the NEW ag- derivation, one still carrying the pre-rename
+#       lc- name — must be recognised identically: orphan recovery restores
+#       both markers (byte-identical after normalizing the wall-clock
+#       restored= line), with matching state files, watch.log lines and
+#       --status output, and neither session is killed or double-spawned.
 #
 # Hermetic: throwaway HOME, private tmux server, stub board+metrics HTTP
 # server, stub agenty wrapper (records spawns). SKIPs cleanly (exit 0) when
@@ -302,7 +308,7 @@ write_marker() { # $1=proj $2=started_epoch → echoes session name
   local proj="$1" started="$2" base h sess
   base=$(basename "$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base=root
   h=$(printf '%s' "$proj" | md5sum | cut -c1-8)
-  sess="lc-${base}-${h}"
+  sess="ag-${base}-${h}"   # LOCA-25: post-rename derivation (transitional lc-: fixture H)
   {
     printf 'session=%s\n' "$sess"
     printf 'project=%s\n' "$proj"
@@ -1292,14 +1298,15 @@ PYEOF
 # The interactive wrapper stub: records the invocation like the headless
 # stub, then does what the real wrapper does — fresh marker + tmux session —
 # with the pane running the fake REPL. Same session-name formula as
-# write_marker (lc-<base>-<md5(proj)[0:8]>), so the harness knows the name.
+# write_marker (ag-<base>-<md5(proj)[0:8]>, LOCA-25), so the harness knows
+# the name.
 cat > "$SUITE/bin-claude-repl" <<EOF
 #!/usr/bin/env bash
 printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
 proj="\$PWD"
 base=\$(basename "\$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "\$base" ]] || base=root
 h=\$(printf '%s' "\$proj" | md5sum | cut -c1-8)
-sess="lc-\${base}-\${h}"
+sess="ag-\${base}-\${h}"
 {
   printf 'session=%s\n' "\$sess"
   printf 'project=%s\n' "\$proj"
@@ -1465,6 +1472,98 @@ keep_after_g="$(wc -l < "$KEEP_LOG")"
 (( keep_after_g == keep_before_g + 2 )) \
   && ok "fixture G: exactly two spawns total (one per runner)" \
   || bad "fixture G: spawn count drift (KEEP_LOG lines: $keep_after_g, baseline $keep_before_g)"
+
+# ----------------- fixture H: LOCA-25 session-name migration (orphan-recovery parity)
+# Two markerless live sessions: one named by the NEW ag-<base>-<hash>
+# derivation, one still carrying the pre-rename lc- name. Orphan recovery
+# identifies a framework session by matching the name it derives from the
+# pane's live cwd against the session name — both forms must be recognised,
+# and both runners must restore byte-identical markers (the wall-clock
+# restored= line normalized), state files, log lines and --status output.
+projH1="$SB/projects/gamma"; mkdir -p "$projH1"
+projH2="$SB/projects/delta"; mkdir -p "$projH2"
+hb1=$(basename "$projH1" | tr -cd 'A-Za-z0-9_-'); h1=$(printf '%s' "$projH1" | md5sum | cut -c1-8)
+sessH1="ag-${hb1}-${h1}"    # the new derivation
+hb2=$(basename "$projH2" | tr -cd 'A-Za-z0-9_-'); h2=$(printf '%s' "$projH2" | md5sum | cut -c1-8)
+sessH2="lc-${hb2}-${h2}"    # the pre-rename form (transitional)
+tmux_iso new-session -d -s "$sessH1" -c "$projH1" "trap '' INT; exec $SUITE/bin-claude 600"
+tmux_iso new-session -d -s "$sessH2" -c "$projH2" "trap '' INT; exec $SUITE/bin-claude 600"
+for _ in $(seq 1 30); do
+  tmux_iso list-panes -t "$sessH1" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' \
+    && tmux_iso list-panes -t "$sessH2" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+  sleep 0.2
+done
+jq -c --arg a "$projH1" --arg b "$projH2" \
+  '. + {($a):"pid-test", ($b):"pid-test"}' "$SB/boardmap.json" > "$SUITE/boardmap-h.tmp" \
+  && mv "$SUITE/boardmap-h.tmp" "$SB/boardmap.json"
+
+reset_h() {
+  rm -f "$projH1/.agenty-session" "$projH2/.agenty-session" "$LOG_PATH"
+  rm -f "$(state_file "$projH1")" "$(state_file "$projH2")"
+}
+norm_marker() { sed -E 's/^restored=.*/restored=TS/' "$1" 2>/dev/null; }
+
+reset_h
+rc=0; oracle_status > "$SUITE/out-h-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture H: oracle --status exited 0" || bad "fixture H: oracle exited $rc"
+[[ "$(sed -n 's/^session=//p' "$projH1/.agenty-session" 2>/dev/null)" == "$sessH1" ]] \
+  && ok "fixture H: oracle restored the ag- marker (new derivation recognised)" \
+  || bad "fixture H: oracle did not restore the ag- marker"
+[[ "$(sed -n 's/^session=//p' "$projH2/.agenty-session" 2>/dev/null)" == "$sessH2" ]] \
+  && ok "fixture H: oracle restored the legacy lc- marker (transitional recognised)" \
+  || bad "fixture H: oracle did not restore the legacy lc- marker"
+norm_marker "$projH1/.agenty-session" > "$SUITE/marker-h1-oracle.txt"
+norm_marker "$projH2/.agenty-session" > "$SUITE/marker-h2-oracle.txt"
+snapshot_state "$SUITE/state-h-oracle.txt"
+dump_log "$SUITE/log-h-oracle.txt"
+
+reset_h
+rc=0; go_status > "$SUITE/out-h-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture H: go --status exited 0" || bad "fixture H: go exited $rc"
+[[ "$(sed -n 's/^session=//p' "$projH1/.agenty-session" 2>/dev/null)" == "$sessH1" ]] \
+  && ok "fixture H: go restored the ag- marker (Go derivation matches)" \
+  || bad "fixture H: go did not restore the ag- marker — Go derivation/match diverged"
+[[ "$(sed -n 's/^session=//p' "$projH2/.agenty-session" 2>/dev/null)" == "$sessH2" ]] \
+  && ok "fixture H: go restored the legacy lc- marker (Go transitional match)" \
+  || bad "fixture H: go did not restore the legacy lc- marker"
+norm_marker "$projH1/.agenty-session" > "$SUITE/marker-h1-go.txt"
+norm_marker "$projH2/.agenty-session" > "$SUITE/marker-h2-go.txt"
+snapshot_state "$SUITE/state-h-go.txt"
+dump_log "$SUITE/log-h-go.txt"
+# Neither session may be killed or duplicated by a read-only pass.
+tmux_iso has-session -t "$sessH1" 2>/dev/null \
+  && ok "fixture H: the ag- session survived (not orphaned, not killed)" \
+  || bad "fixture H: the ag- session is gone"
+tmux_iso has-session -t "$sessH2" 2>/dev/null \
+  && ok "fixture H: the legacy lc- session survived (not orphaned, not killed)" \
+  || bad "fixture H: the legacy lc- session is gone"
+# The parity itself: markers, state, log, then the status rows.
+if diff -u "$SUITE/marker-h1-oracle.txt" "$SUITE/marker-h1-go.txt" > "$SUITE/diff-h1.txt"; then
+  ok "fixture H: restored ag- marker matches the oracle byte-for-byte"
+else
+  bad "fixture H: ag- marker differs: $(sed -n '1,8p' "$SUITE/diff-h1.txt" | tr '\n' ';')"
+fi
+if diff -u "$SUITE/marker-h2-oracle.txt" "$SUITE/marker-h2-go.txt" > "$SUITE/diff-h2.txt"; then
+  ok "fixture H: restored legacy lc- marker matches the oracle byte-for-byte"
+else
+  bad "fixture H: lc- marker differs: $(sed -n '1,8p' "$SUITE/diff-h2.txt" | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-h-oracle.txt" "$SUITE/state-h-go.txt" > "$SUITE/diff-h-state.txt"; then
+  ok "fixture H: state writes match the oracle (epochs normalized)"
+else
+  bad "fixture H state drift: $(sed -n '1,10p' "$SUITE/diff-h-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-h-oracle.txt" "$SUITE/log-h-go.txt" > "$SUITE/diff-h-log.txt"; then
+  ok "fixture H: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture H watch.log differs: $(sed -n '1,10p' "$SUITE/diff-h-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u <(norm < "$SUITE/out-h-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-h-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-h-out.txt"; then
+  ok "fixture H: go --status output matches the oracle (row set)"
+else
+  bad "fixture H stdout differs: $(sed -n '1,10p' "$SUITE/diff-h-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
 
 result
 (( FAIL == 0 )) || exit 1

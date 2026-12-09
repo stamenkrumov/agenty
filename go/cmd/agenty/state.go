@@ -626,9 +626,20 @@ func markerStartedEpoch(marker string) string {
 	return fmt.Sprintf("%d", t.Unix())
 }
 
-// sessionName mirrors the lc-<basename>-<md5[0:8]> derivation used by the
-// wrapper, session_state and adopt_orphan_sessions.
-func sessionName(proj string) string {
+// sessionName mirrors the ag-<basename>-<md5[0:8]> derivation used by the
+// wrapper, session_state and adopt_orphan_sessions. LOCA-25 (2026-12-09)
+// moved the prefix from lc- to ag- (the LOCA-14 rename follow-up); NEW
+// sessions are always created under the new prefix.
+func sessionName(proj string) string { return derivedSessionName(proj, "ag-") }
+
+// legacySessionName mirrors the PRE-RENAME lc-<basename>-<md5[0:8]> form.
+// LOCA-25 transitional: sessions created before the rename are still live
+// under the old name and their markers record it, so both forms are
+// recognised wherever a name is matched — drop once no pre-rename session
+// can exist (same pattern as LEGACY_MARKER_PREFIX in watch.sh).
+func legacySessionName(proj string) string { return derivedSessionName(proj, "lc-") }
+
+func derivedSessionName(proj, prefix string) string {
 	base := filepath.Base(proj)
 	var b strings.Builder
 	for _, r := range base {
@@ -641,5 +652,5 @@ func sessionName(proj string) string {
 		base = "root"
 	}
 	sum := md5.Sum([]byte(proj))
-	return "lc-" + base + "-" + hex.EncodeToString(sum[:])[:8]
+	return prefix + base + "-" + hex.EncodeToString(sum[:])[:8]
 }

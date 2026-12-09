@@ -382,7 +382,8 @@ func (w *watcher) discoverMarkers() []string {
 			}
 		}
 	}
-	// live tmux sessions named lc-* whose project marker resolves
+	// live tmux sessions named ag-* (or the pre-rename lc-* during the
+	// LOCA-25 transition) whose project marker resolves
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	sessOut, err := exec.CommandContext(ctx, "tmux", "list-sessions", "-F", "#{session_name}\t#{session_path}").Output()
 	cancel()
@@ -396,7 +397,8 @@ func (w *watcher) discoverMarkers() []string {
 				continue
 			}
 			name, p := parts[0], parts[1]
-			if !strings.HasPrefix(name, "lc-") || p == "" {
+			// LOCA-25 transitional: both the new ag- and the pre-rename lc- prefix.
+			if p == "" || (!strings.HasPrefix(name, "ag-") && !strings.HasPrefix(name, "lc-")) {
 				continue
 			}
 			if mp := w.markerPath(p, "session"); mp != "" {
@@ -420,7 +422,8 @@ func (w *watcher) adoptOrphanSessions() {
 		return
 	}
 	for _, sess := range strings.Split(string(sessOut), "\n") {
-		if sess == "" || !strings.HasPrefix(sess, "lc-") {
+		// LOCA-25 transitional: both the new ag- and the pre-rename lc- prefix.
+		if sess == "" || (!strings.HasPrefix(sess, "ag-") && !strings.HasPrefix(sess, "lc-")) {
 			continue
 		}
 		pid := w.tmuxListPanesFirst(sess)
@@ -441,8 +444,11 @@ func (w *watcher) adoptOrphanSessions() {
 		if _, err := os.Stat(filepath.Join(p, ".agenty-session")); err == nil {
 			continue
 		}
-		if sessionName(p) != sess {
-			continue // not a framework session for this path
+		// The name must match a derivation of this path — new ag- form or the
+		// pre-rename lc- form (LOCA-25 transitional), or it is not a framework
+		// session for this path.
+		if sess != sessionName(p) && sess != legacySessionName(p) {
+			continue
 		}
 		created := w.tmuxDisplay(sess, "#{session_created}")
 		if !isNonNegInt(created) {

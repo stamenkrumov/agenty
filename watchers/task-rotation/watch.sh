@@ -282,6 +282,12 @@ st_set() { # $1=file $2=field $3=value   (gated by SIM_STATE: --status never wri
 # old files. Read those as valid; new code writes ONLY the .agenty-* names.
 # Drop this shim once no pre-rename session can exist anymore.
 LEGACY_MARKER_PREFIX=".local-claude-"  # LOCA-14 transitional read-only fallback prefix
+# LOCA-25 transitional (session-name rename 2026-12-09): new framework sessions
+# are named ag-<base>-<md5(proj)[0:8]>, but sessions created before the rename
+# still carry the old lc- prefix and their markers record that name. Recognise
+# BOTH prefixes wherever a session name is matched; only NEW sessions are
+# created under the new prefix. Drop once no pre-rename session can exist.
+LEGACY_SESSION_PREFIX="lc-"  # LOCA-25 transitional read-only fallback prefix
 marker_path() { # $1=project $2=marker-suffix → existing marker path (new name first, then pre-rename), or empty
   local p="$1" f
   f="$p/.agenty-$2"
@@ -320,7 +326,7 @@ session_state() {
   if [[ -z "$sess" ]]; then
     base=$(basename "$p" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base="root"
     h=$(printf '%s' "$p" | md5sum | cut -c1-8)
-    sess="lc-${base}-${h}"
+    sess="ag-${base}-${h}"   # LOCA-25: new sessions carry the ag- prefix
   fi
   PROJ_SESS="$sess"
   if ! tmux has-session -t "$sess" 2>/dev/null; then
@@ -923,7 +929,7 @@ discover_markers() {
   done
   while IFS=$'\t' read -r name path; do
     mp=$(marker_path "$path" session)
-    if [[ "$name" == lc-* && -n "$path" && -n "$mp" ]]; then
+    if [[ ( "$name" == "${LEGACY_SESSION_PREFIX}"* || "$name" == ag-* ) && -n "$path" && -n "$mp" ]]; then
       printf '%s\n' "$mp"
     fi
   done < <(tmux list-sessions -F $'#{session_name}\t#{session_path}' 2>/dev/null)
@@ -940,8 +946,9 @@ discover_markers() {
 #
 # The pane's live cwd (readlink /proc/<pane_pid>/cwd, " (deleted)" stripped)
 # plus the session name are the identification pair: a framework session is
-# always named lc-<basename>-<md5(project)[0:8]> for its project path, so a
-# name match against the live path proves the session belongs to that project.
+# always named ag-<basename>-<md5(project)[0:8]> for its project path (or the
+# pre-rename lc- form during the LOCA-25 transition), so a name match against
+# the live path proves the session belongs to that project.
 # The marker is then RESTORED (started= from tmux's session_created — the true
 # spawn time, within seconds of the wrapper's own stamp — plus a restored=
 # audit line). Restoring is repair of live bookkeeping the wrapper itself
@@ -950,10 +957,11 @@ discover_markers() {
 # table. Idempotent: existing markers are never touched; a path that does not
 # exist again is left alone (logged) — there is no project to re-attach to.
 adopt_orphan_sessions() {
-  local sess p cwd derived base h created
+  local sess p cwd derived legacy base h created
   local -A seenp=()
   while IFS= read -r sess; do
-    [[ "$sess" == lc-* ]] || continue
+    # LOCA-25 transitional: both the new ag- and the pre-rename lc- prefix.
+    [[ "$sess" == "${LEGACY_SESSION_PREFIX}"* || "$sess" == ag-* ]] || continue
     local pid
     pid=$(tmux list-panes -t "$sess" -F '#{pane_pid}' 2>/dev/null | head -n 1)
     [[ -n "$pid" ]] || continue
@@ -965,8 +973,9 @@ adopt_orphan_sessions() {
     [[ -f "$p/.agenty-session" ]] && continue
     base=$(basename "$p" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base="root"
     h=$(printf '%s' "$p" | md5sum | cut -c1-8)
-    derived="lc-${base}-${h}"
-    [[ "$sess" == "$derived" ]] || continue   # not a framework session for this path
+    derived="ag-${base}-${h}"
+    legacy="${LEGACY_SESSION_PREFIX}${base}-${h}"
+    [[ "$sess" == "$derived" || "$sess" == "$legacy" ]] || continue   # not a framework session for this path
     created=$(tmux display -p -t "$sess" '#{session_created}' 2>/dev/null)
     [[ "$created" =~ ^[0-9]+$ ]] || continue
     {

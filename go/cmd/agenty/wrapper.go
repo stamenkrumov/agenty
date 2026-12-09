@@ -4,7 +4,8 @@
 // the .agenty-session marker, and the claude argv construction. The contract
 // is wire compatibility with the bash oracle (bin/agenty): same flags, same
 // env exports and clamps, same claude argv order, same marker format, same
-// session naming (lc-<base>-<md5(path)[0:8]>) — verified by
+// session naming (ag-<base>-<md5(path)[0:8]> since LOCA-25; the pre-rename
+// lc- form is recognised during the transition, never spawned) — verified by
 // tests/go-wrapper-parity.sh.
 //
 // Line references below are to bin/agenty as it stood at the port.
@@ -558,7 +559,10 @@ func wrapperMain(args []string) {
 		base = "root"
 	}
 	pathHash := md5Hex8(projectRoot)
-	derivedName := "lc-" + base + "-" + pathHash
+	derivedName := "ag-" + base + "-" + pathHash // LOCA-25: new sessions carry the ag- prefix
+	// LOCA-25 transitional: a pre-rename lc- session still running for this
+	// project is what plain `agenty` attaches to — never double-spawn beside it.
+	legacyDerivedName := "lc-" + base + "-" + pathHash
 	session := sessionOverride
 	if session == "" {
 		session = derivedName
@@ -576,9 +580,10 @@ func wrapperMain(args []string) {
 
 	markerSession := markerGet(marker, "session")
 
-	// 1) marker points at a live session?  2) derived name live?  3) override name live?
+	// 1) marker points at a live session?  2) derived name live?  3) pre-rename
+	// lc- derived name live (LOCA-25 transitional)?  4) override name live?
 	if !forceNew {
-		for _, cand := range []string{markerSession, derivedName, sessionOverride} {
+		for _, cand := range []string{markerSession, derivedName, legacyDerivedName, sessionOverride} {
 			if cand == "" {
 				continue
 			}
@@ -588,8 +593,14 @@ func wrapperMain(args []string) {
 		}
 	}
 
-	if forceNew && sessionAlive(session) {
-		wDie("session '" + session + "' already exists (drop --new, or pass --session <other>)")
+	// LOCA-25 transitional: --new must not double-spawn beside a live
+	// pre-rename session — one session per project is the framework's model.
+	if forceNew {
+		for _, cand := range []string{session, legacyDerivedName} {
+			if sessionAlive(cand) {
+				wDie("session '" + cand + "' already exists (drop --new, or pass --session <other>)")
+			}
+		}
 	}
 
 	// Inner command for the new pane: re-run the wrapper with --in-session so
@@ -733,7 +744,10 @@ func listTmuxSessions(vllmURL string) {
 	if base == "" {
 		base = "root"
 	}
-	derived := "lc-" + base + "-" + md5Hex8(root)
+	derived := "ag-" + base + "-" + md5Hex8(root)
+	// LOCA-25 transitional: a pre-rename lc- session still running is what
+	// plain `agenty` attaches to, so it gets the same mark.
+	legacyDerived := "lc-" + base + "-" + md5Hex8(root)
 	cur, _ := tmuxOutput("display-message", "-p", "#{session_name}")
 
 	defaultModel := ""
@@ -756,7 +770,7 @@ func listTmuxSessions(vllmURL string) {
 		}
 		name, wins, created, path := f[0], f[1], f[2], f[3]
 		mark := ""
-		if name == derived {
+		if name == derived || name == legacyDerived {
 			mark = " [this project]"
 		}
 		if cur != "" && name == cur {

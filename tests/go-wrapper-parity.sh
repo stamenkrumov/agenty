@@ -22,7 +22,11 @@
 #       (authoritative against max_model_len: clamp+warn, respect, MML=0
 #       edge), the CLAUDE_CODE_SIMPLE scrub, pre-exported ANTHROPIC_*
 #       respect, AGENTY_MAX_SUBAGENTS, --list-models (incl. the index-0
-#       "(default)" quirk pin) and the lean-freshness skip (-nt semantics).
+#       "(default)" quirk pin), the lean-freshness skip (-nt semantics), the
+#       LOCA-29 model fixes — whole-list validation of AGENTY_MODEL (D11a, the
+#       old jq -e last-output quirk retired) and the interactive model picker
+#       (D25: pane-pty fixtures — pick by number, Enter→default, invalid
+#       re-ask, LC_WORKER=1 never prompts, explicit AGENTY_MODEL no prompt).
 #   L — `--list` rendering against a shared private tmux server: session
 #       lines ([this project] mark, %2d numbering, epoch→date, $HOME→~ path
 #       substitution), marker-model display with the (default) tag only when
@@ -430,17 +434,21 @@ grep -q -- '--strict-mcp-config' "$SUITE/oart/rec" \
   || ok "D10: MCP=off closes the gate (no --strict-mcp-config, no lean file)"
 [[ -e "$LEAN" ]] && bad "D10: MCP=off wrote a lean file" || true
 
-# D11a — the jq -e last-output quirk, PINNED: with the default served order
-# [small, big], AGENTY_MODEL=small/131k is valid but NOT last, and the oracle's
-# `jq -e '.data[].id == $m'` follows its LAST output → dies. The port mirrors
-# that (wrapper.go's served check); this case fails if either side "fixes" it.
+# D11a — LOCA-29 (operator decision 2026-12-09, quirk 1): FIXED. The old oracle
+# validated with `jq -e '.data[].id == $m'`, whose exit status follows its LAST
+# output line — only the last served model ever validated. Both sides now check
+# the WHOLE served list, so with the order [small, big] AGENTY_MODEL=small/131k
+# (valid, NOT last) is accepted and its own max_model_len drives the caps. This
+# case fails if either side still mirrors the quirk.
 ENV_EXTRA=(AGENTY_MODEL=small/131k)
-both_sides reset_art "D11a: AGENTY_MODEL=<valid, not last> → dies — jq -e last-output quirk mirrored" --in-session
-grep -q "'small/131k' is not served by vLLM" "$SUITE/oracle.err" \
-  && grep -q "'small/131k' is not served by vLLM" "$SUITE/go.err" \
-  && [[ "$(cat "$SUITE/oracle.rc")" == 1 && "$(cat "$SUITE/go.rc")" == 1 ]] \
-  && ok "D11a: valid non-last model dies on BOTH sides (quirk pinned, not fixed)" \
-  || bad "D11a: jq -e quirk pins failed"
+both_sides reset_art "D11a: AGENTY_MODEL=<valid, not last> → accepted — whole-list validation (LOCA-29 fix)" --in-session
+grep -q '^ENV ANTHROPIC_MODEL=small/131k$' "$SUITE/oart/rec" \
+  && grep -q '^ENV ANTHROPIC_MODEL=small/131k$' "$SUITE/gart/rec" \
+  && grep -q '^ENV CLAUDE_CODE_MAX_CONTEXT_TOKENS=114688$' "$SUITE/oart/rec" \
+  && [[ "$(cat "$SUITE/oracle.rc")" == 0 && "$(cat "$SUITE/go.rc")" == 0 ]] \
+  && ! grep -qs "is not served" "$SUITE/oracle.err" "$SUITE/go.err" \
+  && ok "D11a: valid non-last model accepted on BOTH sides (quirk fixed, LOCA-29)" \
+  || bad "D11a: whole-list validation pins failed"
 
 # D11b — the same model validates when it IS last: reverse the served order
 # so small/131k is the final .data[] element.
@@ -580,6 +588,129 @@ grep -q -- '--session requires a value' "$SUITE/oracle.err" \
   && ok "D24: --session value-missing die mirrored" \
   || bad "D24: --session die differs"
 
+# ================================================================= D25 — interactive model picker (LOCA-29)
+# Operator decision 2026-12-09 (quirk 1): an INTERACTIVE start — a real TTY on
+# stdin AND stdout, not watcher-automated (LC_WORKER!=1) — with more than one
+# served model lets the USER pick; everything else (watcher spawns, non-TTY
+# runs, an explicit AGENTY_MODEL) stays deterministic. The tmux pane gives the
+# runner a pty on both ends; send-keys answers the prompt; the captured pane
+# text is compared byte-for-byte between the two runners, and the stub claude's
+# recorded env pins the model the interaction produced.
+models "$MODELS_TWO"   # [small/131k, big/262k]; default = big/262k (max max_model_len)
+
+pane_pick() {  # $1=oracle|go; $2=pane name; $3=extra env assignment (may be empty); $4=keys ("|"-separated, ENTER = bare Enter)
+  local side="$1" name="$2" extra="$3" keys="$4"
+  local runner cap i k
+  if [[ "$side" == oracle ]]; then runner="bash $ROOT/bin/agenty"; else runner="$GO_BIN"; fi
+  reset_art
+  kill_iso
+  # timeout --foreground: a plain `timeout` setpgid's the command out of the
+  # pane shell's (tty-foreground) process group, and a background-pgrp reader
+  # on the controlling terminal is stopped with SIGTTIN — the picker's `read`
+  # then never returns (verified 2026-12-09: plain timeout stalls D25a/b/c at
+  # `read -r sel`, --foreground passes through). Production paths are
+  # unaffected: an interactive shell runs the wrapper in its own foreground
+  # pgrp, and watcher starts never prompt (LC_WORKER=1).
+  new_iso new-session -d -s "$name" \
+    "cd '$CWD_DIR' && env -i PATH='$SUITE/bin:$PATH' HOME='$SB/home' SHELL='$BASH_BIN' LANG=C.UTF-8 TMUX_TMPDIR='$SUITE/tmux' AGENTY_VLLM_URL='$BASE_URL' $extra timeout --foreground 60 $runner --in-session; printf 'RC=%s\n' \$?; sleep 300"
+  # phase 1: the prompt appears (or RC — the no-prompt cases skip straight there)
+  i=0 cap=""
+  while (( i < 150 )); do
+    cap="$(tmux_iso capture-pane -p -t "$name" 2>/dev/null || true)"
+    [[ "$cap" == *"Pick a model"* || "$cap" == *"RC="* ]] && break
+    sleep 0.1; i=$((i+1))
+  done
+  # phase 2: answer, if a prompt is showing
+  if [[ "$cap" == *"Pick a model"* ]]; then
+    local -a keyseq=()
+    IFS='|' read -r -a keyseq <<< "$keys"
+    for k in "${keyseq[@]}"; do
+      if [[ "$k" == ENTER ]]; then
+        tmux_iso send-keys -t "$name" Enter
+      else
+        tmux_iso send-keys -t "$name" "$k" Enter
+      fi
+      sleep 0.3
+    done
+  fi
+  # phase 3: the run finishes; capture the final screen
+  i=0
+  while (( i < 150 )); do
+    cap="$(tmux_iso capture-pane -p -t "$name" 2>/dev/null || true)"
+    [[ "$cap" == *"RC="* ]] && break
+    sleep 0.1; i=$((i+1))
+  done
+  printf '%s\n' "$cap" > "$SUITE/pane.$side"
+  kill_iso
+}
+
+pane_diff_clean() {  # 0 when both runners rendered the same pane text
+  diff -q "$SUITE/pane.oracle" "$SUITE/pane.go" >/dev/null 2>&1
+}
+
+ENV_EXTRA=()
+# D25a — pick by number: "1" selects the FIRST served model, and the caps
+# follow the picked model's own max_model_len (131072 → 114688).
+pane_pick oracle picka-o "" "1"
+pane_pick go     picka-g "" "1"
+if pane_diff_clean \
+   && grep -qF 'Pick a model [1-2]' "$SUITE/pane.oracle" \
+   && grep -qF '[2]  big/262k   (default)' "$SUITE/pane.oracle" \
+   && grep -q '^ENV ANTHROPIC_MODEL=small/131k$' "$REC" \
+   && grep -q '^ENV CLAUDE_CODE_MAX_CONTEXT_TOKENS=114688$' "$REC"; then
+  ok "D25a: interactive pick '1' → first served model, caps follow it, pane text identical"
+else
+  bad "D25a: picker pins failed — pane: $(tr '\n' '|' < "$SUITE/pane.oracle" | head -c 200)"
+fi
+
+# D25b — bare Enter takes the default (big/262k, the largest max_model_len).
+pane_pick oracle pickb-o "" "ENTER"
+pane_pick go     pickb-g "" "ENTER"
+if pane_diff_clean \
+   && grep -qF 'Pick a model [1-2]' "$SUITE/pane.oracle" \
+   && grep -q '^ENV ANTHROPIC_MODEL=big/262k$' "$REC"; then
+  ok "D25b: interactive Enter → default model (big/262k), pane text identical"
+else
+  bad "D25b: Enter-default pins failed — pane: $(tr '\n' '|' < "$SUITE/pane.oracle" | head -c 200)"
+fi
+
+# D25c — invalid input warns and re-asks; the next valid pick wins.
+pane_pick oracle pickc-o "" "9|1"
+pane_pick go     pickc-g "" "9|1"
+if pane_diff_clean \
+   && grep -qF "invalid selection '9'" "$SUITE/pane.oracle" \
+   && grep -q '^ENV ANTHROPIC_MODEL=small/131k$' "$REC"; then
+  ok "D25c: invalid selection warns + re-asks, then picks '1', pane text identical"
+else
+  bad "D25c: invalid-retry pins failed — pane: $(tr '\n' '|' < "$SUITE/pane.oracle" | head -c 200)"
+fi
+
+# D25d — watcher-automated start (LC_WORKER=1) NEVER prompts, even on a TTY:
+# straight to the deterministic default. This is the unattended-spawn guarantee.
+pane_pick oracle pickd-o "LC_WORKER=1" ""
+pane_pick go     pickd-g "LC_WORKER=1" ""
+if pane_diff_clean \
+   && ! grep -qF 'Pick a model' "$SUITE/pane.oracle" \
+   && ! grep -qF 'Pick a model' "$SUITE/pane.go" \
+   && grep -q '^ENV ANTHROPIC_MODEL=big/262k$' "$REC"; then
+  ok "D25d: LC_WORKER=1 on a TTY → no prompt, default model, pane text identical"
+else
+  bad "D25d: watcher-guarantee pins failed — pane: $(tr '\n' '|' < "$SUITE/pane.oracle" | head -c 200)"
+fi
+
+# D25e — an explicit AGENTY_MODEL is already the user's decision: no prompt,
+# and the whole-list validation accepts the non-last model on a TTY too.
+pane_pick oracle picke-o "AGENTY_MODEL=small/131k" ""
+pane_pick go     picke-g "AGENTY_MODEL=small/131k" ""
+if pane_diff_clean \
+   && ! grep -qF 'Pick a model' "$SUITE/pane.oracle" \
+   && ! grep -qF 'Pick a model' "$SUITE/pane.go" \
+   && grep -q '^ENV ANTHROPIC_MODEL=small/131k$' "$REC"; then
+  ok "D25e: explicit AGENTY_MODEL → no prompt, whole-list validation, pane text identical"
+else
+  bad "D25e: explicit-model pins failed — pane: $(tr '\n' '|' < "$SUITE/pane.oracle" | head -c 200)"
+fi
+
 # ================================================================= L — --list rendering
 kill_iso
 new_iso new-session -d -s "$DERIVED"    -c "$PROJ"         "sleep 600"
@@ -598,17 +729,21 @@ tmux_iso has-session -t "$DERIVED" 2>/dev/null || bad "L setup: server does not 
 } > "$SB/home/work/.agenty-session"
 
 ENV_EXTRA=()
-both_sides reset_keep "L1: --list renders the shared server (marks, numbering, raw path, model tags)" --list
+both_sides reset_keep "L1: --list renders the shared server (marks, numbering, ~/… paths under HOME, model tags)" --list
 if grep -q '\[this project\]' "$SUITE/oracle.out" \
   && grep -q 'model: big/262k (default)' "$SUITE/oracle.out" \
-  && grep -q "$SB/home/work | model: small/131k\$" "$SUITE/oracle.out"
+  && grep -q '~/work | model: small/131k$' "$SUITE/oracle.out" \
+  && grep -qE "\| $SB/proj/my-proj\.v2 \| model: big/262k \(default\)" "$SUITE/oracle.out"
 then
-  # RAW path pin: the oracle's "${path/#$HOME/~}" (bin/agenty:256) is an
-  # identity no-op — bash tilde-expands the REPLACEMENT of a parameter
-  # expansion, so ~ becomes $HOME and the substitution changes nothing
-  # (verified 2026-12-09, bash 5.2.21). A real ~/work would be a divergence;
-  # see the MIRRORED QUIRK comment in wrapper.go.
-  ok "L1: list content — [this project] mark, (default) tag only on the default model, raw absolute path (oracle's ~ substitution is a bash no-op)"
+  # LOCA-29 quirk-2 FIX (operator decision 2026-12-09: "fix this"): the old
+  # oracle's "${path/#$HOME/~}" was an identity — bash tilde-expands the
+  # REPLACEMENT of a parameter expansion, so ~ became $HOME and --list always
+  # printed the raw absolute path. The fix escapes the tilde
+  # ("${path/#$HOME/\~}"): paths under $HOME now render ~/… (the
+  # other-session line pinned above), paths outside it stay raw (the
+  # [this project] line — $PROJ sits beside $HOME, not inside it). The
+  # byte-diff above proves the Go runner renders identical text.
+  ok "L1: ~/… shortening under HOME, raw outside it, (default) tag intact (quirk fixed, LOCA-29)"
 else
   bad "L1: list content pins failed — oracle.out: $(head -c 300 "$SUITE/oracle.out" | tr '\n' '|')"
 fi

@@ -564,9 +564,11 @@ echo "== go wrapper parity (tests/go-wrapper-parity.sh) =="
 # plus artifact snapshots (session marker, claude argv recording, lean MCP
 # rewrite): env/arg surface (D), --list rendering (L), spawn paths (S) and
 # reattach paths (R), under env -i sandboxes with a stub vLLM HTTP server, a
-# stub claude and a private tmux server. Mirrored shell quirks are pinned,
-# not fixed (the jq -e last-output model check, bash's identity ~
-# substitution in --list). Same gate block as the watcher parity — a behavior
+# stub claude and a private tmux server. The two shell quirks LOCA-24 mirrored
+# (the jq -e last-output model check, bash's identity ~ substitution in --list)
+# were FIXED on both sides per the operator decision of 2026-12-09 (LOCA-29);
+# the harness pins the fixed behavior (whole-list validation, ~/… paths, the
+# interactive model picker). Same gate block as the watcher parity — a behavior
 # check with a toolchain build step, so the pre-commit hook keeps the fast
 # suite only; the check SKIPs cleanly without the toolchain or tmux.
 if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then

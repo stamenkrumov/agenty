@@ -554,6 +554,30 @@ else
   bad "non-loopback bind without opt-in: refused=$guard_exited log:$(sed -n '1,4p' "$SUITE/panel3.log" | tr '\n' ';')"
 fi
 
+# LOCA-36: a panel fatal speaks in the PANEL's voice, not the watcher's.
+# die() in main.go hardcodes "agenty watch: error:" and panelMain routed its
+# fatals through it, so every panel refusal read `agenty watch: error: agenty
+# panel: refusing to bind ...` — a panel failure misattributed as a watcher
+# failure in the logs. Pin the prefix on the LOCA-32 bind-guard refusal:
+# `agenty panel: error: refusing to bind ...`, and never the watcher's prefix
+# on a panel fatal.
+if grep -q '^agenty panel: error: refusing to bind ' "$SUITE/panel3.log" \
+   && ! grep -q 'agenty watch:' "$SUITE/panel3.log"; then
+  ok "the bind-guard refusal carries the panel's own prefix (agenty panel: error:)"
+else
+  bad "bind-guard refusal prefix: $(grep -m1 'refusing to bind' "$SUITE/panel3.log" || echo '<no refusal line>')"
+fi
+
+# The same helper serves every panel fatal — an unknown option refuses the
+# same way (no server needed, so this is a cheap second pin of the voice).
+opt_err="$(env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
+  "$SUITE/agenty" panel --bogus 2>&1)"
+if [[ "$opt_err" == 'agenty panel: error: unknown option'* ]]; then
+  ok "an unknown panel option dies with the panel prefix"
+else
+  bad "unknown-option fatal: $opt_err"
+fi
+
 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$GUARD_PORT" \
   PANEL_BIND=0.0.0.0 PANEL_ALLOW_NON_LOOPBACK=1 SMOKE_SUDO_PW="$SMOKE_PW" \
   "$SUITE/agenty" panel > "$SUITE/panel4.log" 2>&1 &

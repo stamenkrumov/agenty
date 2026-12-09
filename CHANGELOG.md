@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.12.3 — 2026-12-09
+
+- **Panel failures speak in the panel's voice** (LOCA-36): every fatal on the
+  panel path used to be printed through the watcher's error helper, so a
+  panel refusal read `agenty watch: error: agenty panel: refusing to bind …` —
+  a panel problem misattributed as a watcher problem in the logs, including
+  the LOCA-32 bind-guard refusal that operators are told to act on. Panel
+  fatals now have their own helper and read `agenty panel: error: …`, with
+  the previously hand-written bind/serve failure lines brought into the same
+  voice. The watcher's output is untouched (byte-identical, as the parity
+  harnesses pin); the panel suite pins the new prefix on the bind-guard
+  refusal and on an unknown option.
+
 ## 0.12.2 — 2026-12-09
 
 - **Stopping the panel now ends the process** (LOCA-35): `agenty panel` used to

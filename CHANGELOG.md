@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.11.1 — 2026-12-09
+
+- **The panel is localhost-first by enforcement, not by convention** (LOCA-32
+  hardening): a non-loopback bind is refused unless the operator opts in
+  explicitly with `PANEL_ALLOW_NON_LOOPBACK=1` (only `1`/`true` count — it
+  fails closed), and even then it starts behind a loud warning. The guard
+  checks the resolved bind, so `panel.conf` and the environment alike are
+  covered and every restart path — the only way a bind change takes effect —
+  passes through it. Session token lookups (valid / expiry / drop) are now
+  constant-time: a full scan with `crypto/subtle` instead of a map's
+  early-exit, so neither the work nor the timing of a lookup depends on which
+  token matched, or whether one did.
+- **The panel is documented as part of the framework**: `docs/DESIGN.md`
+  gains section 16 — what it serves (screens and API surface), how the
+  PAM-via-sudo sign-in and the in-memory sessions work, the line-preserving
+  write/backup contract, the port/bind/TTL defaults and precedence, and the
+  hardening list. The hermetic panel suite grows from 52 to 55 checks: the
+  bind-guard refusal, the opt-in proceed-with-warning, and a loopback bind
+  never tripping the guard.
+
 ## 0.11.0 — 2026-12-09
 
 - **The settings panel gets its designed face** (LOCA-31, the UI half of the

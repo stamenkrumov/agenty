@@ -834,3 +834,104 @@ through a live session and spawned it with the PULL prompt, although
   `agenty watch --status` lists exactly those folders.
 * Orphan recovery still works for registered folders whose session or marker
   was lost (the S25 guard against the gate over-blocking recovery).
+
+## 16. Settings panel — a localhost-first web UI over the config surface (added 2026-12-09, LOCA-30/31/32)
+
+### Context
+
+The framework's configuration surface is files (`watch.conf`, the two prompt
+files, `mcp-keep.json`, `panel.conf`) and the `agenty` CLI. That works for
+operators who live in a terminal, but it leaves two gaps: there is no way to
+see the watcher's live state without running a command, and editing config
+means hand-editing files whose format tooling later has to preserve
+(line-preserving edits, backups, secret masking). The settings panel closes
+both gaps as a local web app: the backend shipped as LOCA-30 (0.10.0), the
+designed six-screen UI as LOCA-31 (0.11.0), and LOCA-32 made it documented,
+hardened and covered by the gate suite.
+
+### What it serves
+
+`agenty panel` starts an HTTP server with everything embedded in the binary —
+the shell document, the css/js design system and the API — so it renders on a
+machine with no internet at all (zero network fetches; system font stacks).
+Screens: Login, Overview, General, Agent & Prompts, Watcher, MCP Servers.
+The API behind them:
+
+- `GET /api/health` — liveness, unauthenticated.
+- `POST /api/login`, `POST /api/logout`, `GET /api/session` — the PAM
+  sign-in (below).
+- `GET /api/status` — the read-only `agenty watch --status` sequence run
+  in-process: per-project decisions and sessions, engine probe, watcher
+  configuration, machine facts, log tail. Serialized, panic-guarded, one
+  pass at a time, no artifact left on disk.
+- `GET|PUT /api/config/watch` — the watch.conf knobs (line-preserving edits).
+- `GET|PUT /api/config/prompts` — the two prompt files.
+- `GET|PUT /api/config/mcp` — the MCP allowlist, secrets masked.
+- `GET|PUT /api/config/panel` — the panel's own knobs (a PORT/BIND change
+  answers `restart_required`).
+- `POST /api/watcher/pause|resume|register` — the same `.agenty-watch-pause`
+  marker and `WATCH_SCAN_DIRS` registration the CLI touches; pause/resume
+  only for folders already registered for watching.
+- `POST /api/prompts/restore` — stock prompt files, compare-then-write.
+
+### Sign-in and sessions
+
+Verification goes through the system's own PAM stack the one way an
+unprivileged local tool can reach it: setuid sudo authenticates the invoking
+machine user (common-auth → pam_unix) and then runs `true`. The password
+travels only through the stdin pipe — never stored, never logged, never an
+argument. Fail-closed by construction: the submitted username must equal the
+invoking OS user; a host without a usable sudo answers 503 (never an implicit
+pass); every failure path is one generic 401 — no detail that could aid
+enumeration. Sessions are in-memory tokens (32 random bytes from
+`crypto/rand`): a restart signs everyone out and nothing credential-shaped
+ever reaches disk. The token rides in a `SameSite=Strict` + `HttpOnly` cookie
+or a Bearer header, and every session lookup — valid, expiry, drop — scans
+the live tokens in constant time (LOCA-32), so neither the lookup's work nor
+its timing depends on which token matched, or whether one did.
+
+### What it edits (and how)
+
+Every write goes through one line-preserving conf writer: existing entries
+and trailing comments survive, writes are atomic, and the replaced file is
+backed up as `*.bak-pre-panel-<UTC>` first. An unchanged save is a full
+no-op (no backup, no rewrite). The MCP allowlist keeps its secret contract:
+GET masks secret-shaped values, the `********` sentinel in a PUT means "keep
+the stored value", a rotated secret is never echoed, and a freshly created
+file is 0600.
+
+### Port, bind and precedence
+
+Defaults: port **8420**, bind **127.0.0.1**, session TTL **480 minutes**;
+precedence mirrors watch.conf exactly — `panel.conf` > environment
+(`PANEL_PORT` / `PANEL_BIND` / `PANEL_SESSION_MINUTES`) > built-in defaults.
+The panel is deliberately NOT autostarted: packaging it as a systemd user
+service is LOCA-33's job (Backlog, operator activates).
+
+### Hardening (LOCA-32)
+
+- **Bind-address guard** — the panel is localhost-first. A non-loopback bind
+  is refused unless the operator opts in with `PANEL_ALLOW_NON_LOOPBACK=1`
+  (only `1`/`true` count — anything else fails closed); with the opt-in it
+  proceeds behind a loud warning. The guard checks the RESOLVED bind, so
+  `panel.conf` and the environment alike are covered, and every restart
+  path — the only way a bind change takes effect — passes through it.
+- Request bodies capped at 1 MiB; mutations require
+  `Content-Type: application/json` (415 otherwise), so a cross-site form
+  post cannot reach them without a CORS preflight.
+- No secret material in logs or error bodies: the password never leaves the
+  stdin pipe, request lines are logged without bodies, and the hermetic
+  suite greps every log for its fixture secrets after each run.
+- Constant-time session lookup (above).
+
+### Resulting behavior
+
+- The panel is safe by default: loopback-only unless explicitly opted in,
+  PAM-verified, fail-closed, and every edit it makes is backed up.
+- It is covered by the gate: `tests/panel.sh` runs hermetically (sandboxed
+  HOME, a fake sudo first on PATH, throwaway loopback ports, `env -i`
+  launches; the binary carries no test backdoor — between suite and
+  production only PATH differs) and skips cleanly when no Go toolchain is
+  reachable.
+- The design source is the Doop canvas `MgQy45lKWS` (Login, Overview,
+  General, Agent & Prompts, Watcher, MCP Servers frames).

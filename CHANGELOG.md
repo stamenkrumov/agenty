@@ -8,6 +8,31 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.8.0 — 2026-12-09
+
+- **Watcher management is now opt-in per folder** (LOCA-27). A folder becomes
+  watcher-managed only when the operator runs `agenty watch <folder>` for
+  it: the command appends the folder to `WATCH_SCAN_DIRS` in `watch.conf`
+  (append, idempotent — existing entries and trailing comments preserved,
+  relative paths resolved, a missing folder dies before any write), and
+  every discovery path — the marker sweep, tmux-session adoption and
+  orphan-marker recovery — is gated against that registered set. Starting a
+  project with `agenty` registers nothing; a folder nobody opted in is
+  invisible to the watcher (no adoption, no recovery, no state file, no
+  spawn, no decision row). This closes the 2026-12-08 doop incident, where an
+  unregistered folder was adopted through a live session and spawned with
+  the PULL prompt although nobody asked for it to be watched. The
+  already-managed projects stay managed without re-registration — they are
+  already listed in the live `watch.conf`, which *is* the registration.
+  Orphan recovery still works for registered folders whose session or marker
+  was lost. The pause valve (`.agenty-watch-pause`) stays as the
+  operator-level override on top. Both implementations (the bash oracle and
+  the Go binary) carry the same CLI surface byte-for-byte — identical exit
+  codes, stdout and conf bytes — pinned by `tests/go-status-parity.sh`
+  (fixture I + the CLI-registration parity block) and watcher scenarios
+  S24–S26 (`tests/watcher.sh`: unregistered ignored, registered fully
+  managed, registration CLI). `docs/DESIGN.md` §15 documents the model.
+
 ## 0.7.1 — 2026-12-09
 
 - **Session names now use the `ag-` prefix** (LOCA-25). New tmux sessions

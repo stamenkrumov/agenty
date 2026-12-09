@@ -8,6 +8,45 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.10.0 — 2026-12-09
+
+- **The settings-panel backend lands: `agenty panel`** (LOCA-30, the
+  backend for the LOCA-26 design; the UI ships as LOCA-31). A localhost-first
+  HTTP server over the framework's config surface — watcher knobs, prompt
+  files and the MCP allowlist — with a PAM login for the machine user and a
+  read/write API behind it. Defaults: port 8420, bind 127.0.0.1, session
+  lifetime 480 min, each overridable in `panel.conf` (file > environment >
+  built-in defaults, the same precedence the watcher gives `watch.conf`).
+- **Login verifies against the real PAM stack** (common-auth → pam_unix).
+  The build is stdlib-only with CGO disabled, so libpam cannot be linked;
+  instead verification goes through setuid `sudo -S -k true` — the password
+  travels only on the stdin pipe, is never stored, logged or passed as an
+  argument, and `-k` forces a fresh verification on every login. Foreign
+  usernames and every failure answer one generic 401; a host without sudo
+  fails closed with 503. Sessions are in-memory tokens (HttpOnly,
+  SameSite=Strict cookie or bearer header) — a panel restart signs everyone
+  out by design.
+- **Writes preserve the config files' own grammar.** `watch.conf` edits go
+  through a line-preserving writer: untouched lines keep their comments and
+  quoting byte-for-byte, changed values keep their inline comment, and what
+  the panel writes is pinned to parse through the watcher's own loader
+  (unit test + live `agenty watch --status` check). Saving an unchanged
+  value is a full no-op — no write, no backup — the same idempotence
+  contract `install.sh` holds itself to; actual changes are atomic
+  (temp+rename) and back up the old file as `*.bak-pre-panel-<UTC>`.
+- **Secrets never leave the box.** MCP allowlist reads mask any
+  secret-shaped key (TOKEN/SECRET/PASSWORD/APIKEY/…) as `********`; that
+  sentinel on write means "keep the stored value", so rotating a secret is
+  the only path that touches one, and a rotated value is never echoed back.
+  Validation errors name the key, never the submitted value. Request logs
+  carry method, path and status only — no bodies.
+- **`tests/panel.sh` joins the gate**: a hermetic behavior suite (sandboxed
+  HOME, a fake `sudo` on PATH — the binary carries no test backdoor — and a
+  throwaway port) covering login, every config endpoint, backup and
+  idempotence behaviour, secret hygiene in responses AND logs, and refusal
+  of a second bind on a taken port. Like the watcher and parity suites it
+  runs only in the full gate, never in the fast pre-commit pass.
+
 ## 0.9.0 — 2026-12-09
 
 - **The two bash quirks the Go port mirrored in 0.7.0 are fixed, on both

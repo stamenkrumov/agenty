@@ -388,6 +388,119 @@ else
   bad "panel.conf not written"
 fi
 
+# ------------------------------------------------- LOCA-31: UI surface
+# The designed UI ships embedded in the binary: the shell, the css and the
+# js are all served by the process itself — no network fetch beyond them.
+ctype="$(curl -s -o /dev/null -w '%{content_type}' --max-time 5 "$BASE/ui/app.css")"
+body="$(curl -s --max-time 5 "$BASE/ui/app.css")"
+if [[ "$(http_code GET "$BASE/ui/app.css")" == "200" && "$ctype" == text/css* && "$body" == *"--color-accent"* ]]; then
+  ok "embedded /ui/app.css is served with the design tokens"
+else
+  bad "/ui/app.css not served (code/type/body wrong: $ctype)"
+fi
+body="$(curl -s --max-time 5 "$BASE/ui/app.js")"
+if [[ "$(http_code GET "$BASE/ui/app.js")" == "200" && "$body" == *"/api/session"* ]]; then
+  ok "embedded /ui/app.js is served"
+else
+  bad "/ui/app.js not served"
+fi
+body="$(curl -s --max-time 5 "$BASE/")"
+if [[ "$body" == *'type="password"'* && "$body" == *"MCP Servers"* && "$body" == *"PAM"* ]]; then
+  ok "the shell serves the designed login form and the five-screen nav"
+else
+  bad "shell incomplete (login form, nav or PAM footnote missing)"
+fi
+
+# login → GET each screen → 200 (acceptance criterion); the shell marks the
+# requested screen on <body data-screen="…"> so each route is distinguishable.
+for screen in overview general prompts watcher mcp; do
+  body="$(curl -s --max-time 5 -H "$AUTH" "$BASE/ui/$screen")"
+  if [[ "$(http_code GET "$BASE/ui/$screen" -H "$AUTH")" == "200" && "$body" == *"data-screen=\"$screen\""* ]]; then
+    ok "GET /ui/$screen → 200 with the $screen screen marked"
+  else
+    bad "GET /ui/$screen did not serve the $screen shell"
+  fi
+done
+code="$(http_code GET "$BASE/ui/nope" -H "$AUTH")"
+[[ "$code" == "404" ]] && ok "unknown /ui screen is 404" || bad "unknown /ui screen returned $code (want 404)"
+
+# ------------------------------------------------- LOCA-31: read-only status
+code="$(http_code GET "$BASE/api/status")"
+[[ "$code" == "401" ]] && ok "GET /api/status unauthenticated gets 401" \
+                       || bad "unauthenticated /api/status returned $code (want 401)"
+status_resp="$(curl -s --max-time 25 -H "$AUTH" "$BASE/api/status")"
+if printf '%s' "$status_resp" | grep -q '"ok":true' \
+   && printf '%s' "$status_resp" | grep -q '"projects"' \
+   && printf '%s' "$status_resp" | grep -q '"engine"' \
+   && printf '%s' "$status_resp" | grep -q '"watcher"'; then
+  ok "GET /api/status returns the read-only status document"
+else
+  bad "GET /api/status incomplete: $(printf '%s' "$status_resp" | head -c 200)"
+fi
+
+# --------------------------------------------- LOCA-31: watcher registry ops
+# register/pause/resume act on the SAME artifacts the CLI touches: the
+# WATCH_SCAN_DIRS conf line and the .agenty-watch-pause marker.
+mkdir -p "$HOME_DIR/work/gamma" "$HOME_DIR/work/unreg"
+reg_resp="$(curl -s --max-time 5 -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  --data "{\"folder\":\"$HOME_DIR/work/gamma\"}" "$BASE/api/watcher/register")"
+if printf '%s' "$reg_resp" | grep -q '"ok":true' && grep -q "$HOME_DIR/work/gamma" "$CONF_PATH"; then
+  ok "watcher register appends the folder to WATCH_SCAN_DIRS"
+else
+  bad "register did not round-trip: $(printf '%s' "$reg_resp" | head -c 200)"
+fi
+reg_hash_1="$(sha256sum "$CONF_PATH" | cut -d' ' -f1)"
+reg_resp="$(curl -s --max-time 5 -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  --data "{\"folder\":\"$HOME_DIR/work/gamma\"}" "$BASE/api/watcher/register")"
+reg_hash_2="$(sha256sum "$CONF_PATH" | cut -d' ' -f1)"
+if [[ "$reg_hash_1" == "$reg_hash_2" ]] && printf '%s' "$reg_resp" | grep -q '"already":true'; then
+  ok "re-registering a watched folder is a no-op (already:true)"
+else
+  bad "duplicate register changed the conf or missed the already flag"
+fi
+code="$(http_code POST "$BASE/api/watcher/register" -H "$AUTH" -H 'Content-Type: application/json' \
+  --data "{\"folder\":\"$HOME_DIR/work/missing-dir\"}")"
+[[ "$code" == "400" ]] && ok "registering a missing folder is 400" \
+                       || bad "registering a missing folder returned $code (want 400)"
+code="$(http_code POST "$BASE/api/watcher/register" -H 'Content-Type: application/json' \
+  --data "{\"folder\":\"$HOME_DIR/work/gamma\"}")"
+[[ "$code" == "401" ]] && ok "watcher register unauthenticated gets 401" \
+                       || bad "unauthenticated register returned $code (want 401)"
+
+code="$(http_code POST "$BASE/api/watcher/pause" -H "$AUTH" -H 'Content-Type: application/json' \
+  --data "{\"folder\":\"$HOME_DIR/work/alpha\"}")"
+if [[ "$code" == "200" && -e "$HOME_DIR/work/alpha/.agenty-watch-pause" ]]; then
+  ok "pause touches the .agenty-watch-pause marker"
+else
+  bad "pause did not create the marker (code=$code)"
+fi
+code="$(http_code POST "$BASE/api/watcher/resume" -H "$AUTH" -H 'Content-Type: application/json' \
+  --data "{\"folder\":\"$HOME_DIR/work/alpha\"}")"
+if [[ "$code" == "200" && ! -e "$HOME_DIR/work/alpha/.agenty-watch-pause" ]]; then
+  ok "resume removes the pause marker"
+else
+  bad "resume did not remove the marker (code=$code)"
+fi
+code="$(http_code POST "$BASE/api/watcher/pause" -H "$AUTH" -H 'Content-Type: application/json' \
+  --data "{\"folder\":\"$HOME_DIR/work/unreg\"}")"
+[[ "$code" == "400" ]] && ok "pausing an unregistered folder is refused (400)" \
+                       || bad "unregistered pause returned $code (want 400)"
+
+# ---------------------------------------------- LOCA-31: stock prompt restore
+curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"pull":"pull seed v3 edited in place\n"}' "$BASE/api/config/prompts" > /dev/null
+res_resp="$(curl -s --max-time 5 -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"file":"pull"}' "$BASE/api/prompts/restore")"
+if printf '%s' "$res_resp" | grep -q '"ok":true' && ! grep -q 'pull seed v3' "$PULL_PATH" && [[ -s "$PULL_PATH" ]]; then
+  ok "prompts restore replaces the edited file with the stock prompt"
+else
+  bad "restore did not round-trip: $(printf '%s' "$res_resp" | head -c 200)"
+fi
+code="$(http_code POST "$BASE/api/prompts/restore" -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"file":"nope"}')"
+[[ "$code" == "400" ]] && ok "restore with a bad file name is 400" \
+                       || bad "bad restore file returned $code (want 400)"
+
 # ------------------------------------------------------- logout + session
 code="$(http_code POST "$BASE/api/logout" -H "$AUTH")"
 [[ "$code" == "200" ]] && ok "logout succeeds" || bad "logout returned $code"

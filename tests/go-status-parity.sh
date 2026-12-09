@@ -37,6 +37,20 @@
 #       backstop (E2, WATCH_STUCK_MIN raised so it does not outrank the
 #       stall) reclaim a session that never logged conversation work —
 #       kill + rotated_at + PULL-pending, no board writes on either path.
+#   F0 — the same interrupted-session shape as F but with the REPL display
+#       anchored at the pane TOP (bottom-16 capture window all blank): the
+#       oracle's pane_idle takes its window from the RAW capture and lets
+#       $(...) strip the newlines → c="" → NOT idle. Neither runner may
+#       recover this session. Pins the raw-window semantics the Go port got
+#       wrong on 2026-12-09 (it stripped before windowing, called the pane
+#       idle and recovered — see the paneIdle incident comment).
+#   F — git project + idle fake-REPL session (died-mid-turn shape), `--once`
+#       LIVE with WATCH_INTERRUPT_MIN=30 and the spawn gate closed: Monitor C
+#       auto-recovers the interrupted session — recovery HANDOFF.md written
+#       (conversation tail + pane task list + git state), INTERRUPTED log
+#       line, kill, RECOVERING + "CONTINUE spawn pending (free KV slot /
+#       one-per-pass)". The recovery HANDOFF content itself is compared
+#       byte-for-byte (its wall-clock reconstruction timestamp normalized).
 #
 # Hermetic: throwaway HOME, private tmux server, stub board+metrics HTTP
 # server, stub agenty wrapper (records spawns). SKIPs cleanly (exit 0) when
@@ -900,6 +914,278 @@ keep_after_e="$(wc -c < "$KEEP_LOG")"
 [[ "$keep_before_e" == "$keep_after_e" ]] \
   && ok "fixture E: closed spawn gate held (nothing spawned)" \
   || bad "fixture E: something spawned despite the closed gate (KEEP_LOG grew)"
+
+# ------------------------ fixture F: Monitor C recovery, LIVE (interrupted)
+# A watcher-owned session that died mid-turn and sits back at an EMPTY input
+# box: pane_idle (static fake-REPL display, BOTTOM-anchored so the bottom-16
+# capture window carries content — empty ❯ line 3 rows from the bottom, task
+# glyphs, no busy markers; a TOP-anchored display would leave the window all
+# blank and read as NOT idle — that contract is fixture F0 above), conv_quiet
+# (the only .jsonl was touched an hour ago, older
+# than WATCH_INTERRUPT_MIN=30), no R/D descendants of the pane, did_work
+# (seeded conv_baseline is a ghost — the conversation dir DID change since
+# spawn, so the stuck guard's territory is ruled out) and zero marker
+# triggers (no HANDOFF/.agenty-done/.agenty-mcp-stale). The pass must write a
+# recovery HANDOFF.md (conversation tail via the jq mirror, pane task list,
+# git branch/status/log5), log the INTERRUPTED line, kill the session, and
+# render RECOVERING + "CONTINUE spawn pending (free KV slot / one-per-pass)"
+# — with the spawn gate still closed (busy 1/1) nothing spawns, and the board
+# stays untouched (recovery is a local-only path).
+#
+# The pane runs fake-repl-f.sh: it prints a static idle display, then execs
+# the sleep copy named bin-claude so session_state's pstree grep sees RUNNING
+# (a bare python/bash pane would read as EXITED — zombie reclaim, not Monitor
+# C; the same bin-claude trick fixtures B/D/E use). Nothing is ever typed
+# into this pane (the gate is closed), so no input loop is needed — unlike
+# tests/watcher.sh's fake-repl.py, which exists for the typed-prompt path.
+#
+# The git repo is created ONCE and never re-inited between runs: the recovery
+# HANDOFF embeds `git log --oneline` (commit hashes) — re-initing would change
+# them between the two runs and break byte parity. reset_f must delete the
+# previous run's recovery HANDOFF.md: a leftover would flip H_PRESENT and the
+# hash inputs of the next run (a fresh unconsumed handoff is Monitor A's
+# trigger, not Monitor C's).
+projF="$SB/projects-f/zeta"
+mkdir -p "$SB/projects-f" "$projF"
+git -C "$projF" init -q 2>/dev/null || git -C "$projF" init 2>/dev/null
+printf 'seed\n' > "$projF/README.md"
+printf 'stray\n' > "$projF/stray.txt"   # untracked → the HANDOFF git-status block is non-empty
+git -C "$projF" add README.md 2>/dev/null
+git -C "$projF" -c user.email=stub@test -c user.name=stub commit -qm seed >/dev/null 2>&1
+nowF=$(date +%s)
+startedF=$((nowF - 300))   # recent: the stuck/stall guards stay quiet regardless of conv state
+sessF=$(write_marker "$projF" "$startedF")
+# Conversation log — deterministic content (one user message >10 chars, two
+# assistant text blocks >20 chars → the 2-block join and the tail cuts are
+# both exercised), mtime pinned an hour back: conv_quiet (>= 30 min) and the
+# act_ts stamped into the HANDOFF are deterministic across the two runs.
+escF="${projF//\//-}"
+mkdir -p "$SB/home/.claude/projects/$escF"
+cat > "$SB/home/.claude/projects/$escF/conv-f.jsonl" <<'EOF'
+{"type":"user","message":{"role":"user","content":"fixture F: please continue the parity work"}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"First assistant block — over twenty characters, so the recovery handoff captures it verbatim."}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Second assistant block — the two-block join and the 2500-byte tail cut are both covered here."}]}}
+EOF
+touch -d "@$((nowF - 3600))" "$SB/home/.claude/projects/$escF/conv-f.jsonl"
+write_metrics 1 0   # gate closed: busy 1 >= cap 1 → recovery never spawns in-pass
+jq -n --arg z "$projF" '{($z):"pid-test"}' > "$SB/boardmap-f.json"
+
+# The pane display comes in two anchorings (fixture F0 vs F):
+#   top    — display at the pane TOP: the bottom-16 capture window is all
+#            blank lines. The oracle windowizes the RAW capture and lets
+#            $(...) strip the window's newlines → c="" → NOT idle, even
+#            though the pane's top carries content. Neither runner may
+#            recover this session (F0 — pins the raw-window semantics).
+#   bottom — display bottom-anchored like the real REPL: title + task glyphs
+#            inside the window, ❯ exactly 3 lines from the bottom, footer
+#            last, no busy markers → pane_idle passes and the pane task
+#            capture (grep 'tasks? done|✔|⏳|✳|◼|◻') picks up the glyph lines.
+# Both layouts are exactly 24 lines with NO trailing newline — the cursor
+# must never move past the last line, or tmux scrolls the pane and shifts
+# the layout by one. bin-claude (the sleep copy) keeps session_state's
+# pstree grep on RUNNING in both modes.
+cat > "$SUITE/fake-repl-f.sh" <<EOF
+#!/usr/bin/env bash
+mode="\${1:-bottom}"
+trap '' INT
+if [[ "\$mode" == top ]]; then
+  printf 'fake claude (test REPL — fixture F)\n\n✔ seed commit\n⏳ fixture F in flight\n\n❯ \n⏵⏵ bypass permissions on · shift+tab to cycle'
+else
+  # 24 rows, count-safe padding: 8 blank (1-8), title (9), blank (10),
+  # ✔ (11), ⏳ (12), 9 blank (13-21), ❯ (22 = window line 14, 3 rows from
+  # the bottom), blank (23), footer (24). NO trailing newline — the cursor
+  # must not move past row 24 or tmux scrolls the pane and shifts it by one.
+  printf '\n%.0s' {1..8}
+  printf 'fake claude (test REPL — fixture F)\n\n✔ seed commit\n⏳ fixture F in flight\n'
+  printf '\n%.0s' {1..9}
+  printf '❯ \n\n⏵⏵ bypass permissions on · shift+tab to cycle'
+fi
+exec "$SUITE/bin-claude" 600
+EOF
+chmod +x "$SUITE/fake-repl-f.sh"
+
+run_f() { # $1=command... — fixture F env: own scan dir + board map, LIVE, interrupt detection ON (30 min)
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap-f.json" \
+    WATCH_SCAN_DIRS="$SB/projects-f" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_INTERRUPT_MIN=30 WATCH_NEW_SESSION_MODE=-p \
+    "$@"
+}
+seed_f_state() {
+  jq -n --arg p "$projF" --argjson st "$startedF" \
+    '{project:$p, spawned_marker_started:$st, conv_baseline:"999 ghost.jsonl"}' \
+    > "$(state_file "$projF")"
+}
+reset_f() { # $1 = pane display mode: top|bottom (see fake-repl-f.sh)
+  rm -f "$STATE_DIR"/*.json "$STATE_DIR"/.tmp.* "$LOG_PATH"
+  cp -a "$SUITE/d-base/." "$STATE_DIR/"
+  rm -f "$projF/HANDOFF.md"
+  write_marker "$projF" "$startedF" >/dev/null
+  seed_f_state
+  : > "$REQ_LOG"
+  tmux_iso kill-session -t "$sessF" 2>/dev/null || true
+  tmux_iso new-session -d -s "$sessF" -c "$projF" "$SUITE/fake-repl-f.sh" "${1:-bottom}"
+  for _ in $(seq 1 30); do
+    tmux_iso list-panes -t "$sessF" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+    sleep 0.2
+  done
+  # pane_pid exists before the pane's script has printed — let the display
+  # land so both runners capture the same bytes (the Go binary starts fast).
+  sleep 1
+}
+# The recovery HANDOFF embeds the wall-clock reconstruction timestamp — the
+# ONLY run-varying byte in it (act_ts comes from the pinned jsonl mtime);
+# normalize that one line, compare everything else byte-for-byte.
+norm_recovery() {
+  sed -E 's/^> [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} from the conversation log/> TS from the conversation log/'
+}
+
+# ----------------- fixture F0: pane_idle's empty-window contract (top anchor)
+# Same interrupted-session shape as fixture F, but the REPL display is
+# anchored at the pane TOP: the bottom-16 capture window is all blank lines.
+# The oracle's pane_idle takes its window from the RAW capture and lets
+# $(...) strip the window's newlines → c="" → NOT idle (an empty capture,
+# not "idle with content"). Neither runner may touch this session: no
+# HANDOFF.md, no kill, the no-trigger NEXT_ACTION stands. This fixture went
+# in RED on 2026-12-09: the Go port stripped trailing newlines from the
+# whole capture BEFORE windowing, read the top content as an idle window
+# and recovered a session the oracle leaves alone — see the paneIdle
+# incident comment in go/cmd/agenty-watch/probe.go.
+reset_f top
+rc=0; run_f bash "$WATCH_SH" --once > "$SUITE/out-f0-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F0: oracle --once exited 0" || bad "fixture F0: oracle exited $rc"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && ok "fixture F0: oracle left the session alone (empty window ≠ idle)" \
+  || bad "fixture F0: oracle reclaimed the session despite the empty window"
+[[ -e "$projF/HANDOFF.md" ]] \
+  && bad "fixture F0: oracle wrote a recovery HANDOFF.md (window contract broken)" \
+  || ok "fixture F0: no recovery HANDOFF.md (oracle)"
+snapshot_state "$SUITE/state-f0-oracle.txt"
+dump_log "$SUITE/log-f0-oracle.txt"
+
+reset_f top
+rc=0; run_f "$GO_BIN" --once > "$SUITE/out-f0-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F0: go --once exited 0" || bad "fixture F0: go exited $rc"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && ok "fixture F0: go left the session alone (empty window ≠ idle)" \
+  || bad "fixture F0: go reclaimed the session despite the empty window"
+[[ -e "$projF/HANDOFF.md" ]] \
+  && bad "fixture F0: go wrote a recovery HANDOFF.md (raw-window strip diverged)" \
+  || ok "fixture F0: no recovery HANDOFF.md (go)"
+snapshot_state "$SUITE/state-f0-go.txt"
+dump_log "$SUITE/log-f0-go.txt"
+if diff -u <(norm < "$SUITE/out-f0-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-f0-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-f0-out.txt"; then
+  ok "fixture F0: go --once output matches the oracle (row set)"
+else
+  bad "fixture F0 stdout differs: $(sed -n '1,20p' "$SUITE/diff-f0-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-f0-oracle.txt" "$SUITE/state-f0-go.txt" > "$SUITE/diff-f0-state.txt"; then
+  ok "fixture F0: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture F0 state drift: $(sed -n '1,20p' "$SUITE/diff-f0-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-f0-oracle.txt" "$SUITE/log-f0-go.txt" > "$SUITE/diff-f0-log.txt"; then
+  ok "fixture F0: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture F0 watch.log differs: $(sed -n '1,20p' "$SUITE/diff-f0-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+
+keep_before_f="$(wc -c < "$KEEP_LOG")"
+
+reset_f bottom
+rc=0; run_f bash "$WATCH_SH" --once > "$SUITE/out-f-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F: oracle --once exited 0" || bad "fixture F: oracle exited $rc"
+if [[ -f "$projF/HANDOFF.md" ]] && grep -qF '# HANDOFF — recovery after interrupted session' "$projF/HANDOFF.md"; then
+  ok "fixture F: oracle wrote the recovery HANDOFF.md (recovery branch reached)"
+else
+  bad "fixture F: no recovery HANDOFF.md after oracle run (scenario vacuous)"
+fi
+if grep -qF 'First assistant block' "$projF/HANDOFF.md" && grep -qxF -- '---' "$projF/HANDOFF.md" \
+   && grep -qF 'Second assistant block' "$projF/HANDOFF.md" \
+   && grep -qF 'fixture F: please continue the parity work' "$projF/HANDOFF.md"; then
+  ok "fixture F: oracle HANDOFF carries the conversation tail (2-block join + last user message)"
+else
+  bad "fixture F: conversation tail missing/wrong in oracle HANDOFF.md"
+fi
+if grep -qF '## Task list at interruption (pane capture)' "$projF/HANDOFF.md" \
+   && grep -qF '✔ seed commit' "$projF/HANDOFF.md" && grep -qF '⏳ fixture F in flight' "$projF/HANDOFF.md"; then
+  ok "fixture F: oracle HANDOFF carries the pane task list"
+else
+  bad "fixture F: pane task-list section missing in oracle HANDOFF.md"
+fi
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && bad "fixture F: oracle left the session alive (recovery kill not reached)" \
+  || ok "fixture F: oracle killed the interrupted session"
+snapshot_state "$SUITE/state-f-oracle.txt"
+dump_log "$SUITE/log-f-oracle.txt"
+norm_recovery < "$projF/HANDOFF.md" > "$SUITE/handoff-f-oracle.md" 2>/dev/null
+if grep -qF "INTERRUPTED session detected + auto-recovered: $sessF idle at REPL, no work for >30m, no marker" "$SUITE/log-f-oracle.txt" \
+   && grep -qF 'recovery HANDOFF.md written' "$SUITE/log-f-oracle.txt"; then
+  ok "fixture F: oracle log carries the INTERRUPTED + recovery lines"
+else
+  bad "fixture F: oracle log missing recovery lines: $(sed -n '1,8p' "$SUITE/log-f-oracle.txt" | tr '\n' ';')"
+fi
+v="$(state_get "$projF" prev_handoff_hash)"
+[[ -z "$v" ]] && ok "fixture F: prev_handoff_hash rewritten empty (recovery HANDOFF not hashed)" \
+  || bad "fixture F: prev_handoff_hash='$v' after oracle run (expected empty)"
+if [[ -s "$REQ_LOG" ]]; then
+  bad "fixture F: oracle wrote to the board during recovery: $(head -c 200 "$REQ_LOG" | tr '\n' ';')"
+else
+  ok "fixture F: no board writes during recovery (local-only path)"
+fi
+
+reset_f bottom
+rc=0; run_f "$GO_BIN" --once > "$SUITE/out-f-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F: go --once exited 0" || bad "fixture F: go exited $rc"
+if [[ -f "$projF/HANDOFF.md" ]] && grep -qF '# HANDOFF — recovery after interrupted session' "$projF/HANDOFF.md"; then
+  ok "fixture F: go wrote the recovery HANDOFF.md"
+else
+  bad "fixture F: no recovery HANDOFF.md after go run"
+fi
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && bad "fixture F: go left the session alive" \
+  || ok "fixture F: go killed the interrupted session"
+snapshot_state "$SUITE/state-f-go.txt"
+dump_log "$SUITE/log-f-go.txt"
+norm_recovery < "$projF/HANDOFF.md" > "$SUITE/handoff-f-go.md" 2>/dev/null
+if [[ -s "$REQ_LOG" ]]; then
+  bad "fixture F: go wrote to the board during recovery"
+else
+  ok "fixture F: go made no board writes"
+fi
+if diff -u <(norm < "$SUITE/out-f-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-f-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-f-out.txt"; then
+  ok "fixture F: go --once output matches the oracle (row set)"
+else
+  bad "fixture F stdout differs: $(sed -n '1,20p' "$SUITE/diff-f-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-f-oracle.txt" "$SUITE/state-f-go.txt" > "$SUITE/diff-f-state.txt"; then
+  ok "fixture F: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture F state drift: $(sed -n '1,20p' "$SUITE/diff-f-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-f-oracle.txt" "$SUITE/log-f-go.txt" > "$SUITE/diff-f-log.txt"; then
+  ok "fixture F: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture F watch.log differs: $(sed -n '1,20p' "$SUITE/diff-f-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/handoff-f-oracle.md" "$SUITE/handoff-f-go.md" > "$SUITE/diff-f-handoff.txt"; then
+  ok "fixture F: recovery HANDOFF.md content matches the oracle byte-for-byte (timestamp normalized)"
+else
+  bad "fixture F recovery HANDOFF differs: $(sed -n '1,20p' "$SUITE/diff-f-handoff.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+grep -qF 'interrupted session killed — recovery handoff written; CONTINUE spawn pending (free KV slot / one-per-pass)' "$SUITE/out-f-go.txt" \
+  && ok "fixture F: RECOVERING NEXT_ACTION rendered" || bad "fixture F: recovery NEXT_ACTION missing"
+keep_after_f="$(wc -c < "$KEEP_LOG")"
+[[ "$keep_before_f" == "$keep_after_f" ]] \
+  && ok "fixture F: closed spawn gate held (nothing spawned)" \
+  || bad "fixture F: something spawned despite the closed gate (KEEP_LOG grew)"
 
 result
 (( FAIL == 0 )) || exit 1

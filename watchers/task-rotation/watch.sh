@@ -51,6 +51,9 @@
 #   --project <P>    restrict the pass to one project root
 #   --pause <P>      write <P>/.agenty-watch-pause (watcher skips it)
 #   --resume <P>     remove the pause file
+#   <folder>…       register folder(s) for watching (opt-in, LOCA-27):
+#                   appends to WATCH_SCAN_DIRS in the conf, idempotent;
+#                   a folder is managed ONLY once registered here
 #
 # Config: ~/.config/agenty/watch.conf (WATCH_* vars). Env overrides the
 # built-in defaults and the conf (e.g. the unit forces WATCH_DRY_RUN=1).
@@ -229,6 +232,8 @@ warn() { printf 'agenty watch: %s\n' "$*" >&2; }
 # ------------------------------------------------------- flags
 ONCE=0; DRY="$WATCH_DRY_RUN"; STATUS=0; SIM_STATE=1
 PROJECT_FILTER=""; PAUSE_TARGET=""; RESUME_TARGET=""
+# LOCA-27: positional args are folders to register (`agenty watch <folder>…`).
+REG_FOLDERS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     watch|--watch) shift ;;
@@ -239,9 +244,101 @@ while [[ $# -gt 0 ]]; do
     --pause)   [[ $# -ge 2 ]] || die "--pause requires a value";   PAUSE_TARGET="$2"; shift 2 ;;
     --resume)  [[ $# -ge 2 ]] || die "--resume requires a value";  RESUME_TARGET="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
-    *) die "unknown option '$1' (see --help)" ;;
+    -*) die "unknown option '$1' (see --help)" ;;
+    *) REG_FOLDERS+=("$1"); shift ;;
   esac
 done
+
+# ------------------------------------------------------- opt-in registration (LOCA-27)
+# A folder becomes watcher-managed ONLY when the operator runs
+# `agenty watch <folder>` for it: the registration IS the WATCH_SCAN_DIRS list
+# in the conf (precedence: conf > env > built-in), so a folder nobody ever
+# registered is invisible to EVERY discovery path — no adoption, no
+# orphan-marker restoration, no state file, no decision row. This is the fix
+# for the 2026-12-08 doop incident: an unregistered folder got adopted through
+# a live session and spawned with the PULL prompt although nobody asked for it
+# to be watched. Starting a project with `agenty` does NOT register anything —
+# a new project runs as an ordinary session until someone opts it in.
+#
+# Append semantics: existing WATCH_SCAN_DIRS entries and trailing comments in
+# the conf survive; re-registering an already-watched folder is a no-op that
+# reports "already watched" (idempotence is a hard repo requirement), and the
+# conf is only rewritten when something was actually added. The Go binary
+# implements the same algorithm byte-for-byte — the CLI-parity block in
+# tests/go-status-parity.sh pins exit codes, stdout and conf bytes.
+register_folders() { # $@ = folders (relative paths resolve against the cwd)
+  local f p conf idx i line tail value rest dup d changed=0
+  local -a norm=() lines=()
+  # Validate + normalize ALL folders first: a bad folder must not leave a
+  # half-written conf behind (and both runners die with the same message).
+  for f in "$@"; do
+    p="$f"
+    [[ "$p" == /* ]] || p="$PWD/$p"
+    while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
+    [[ -d "$p" ]] || die "not a directory: $f"
+    norm+=("$p")
+  done
+  conf="$LC_CONF"
+  [[ -f "$conf" ]] && mapfile -t lines < "$conf"
+  idx=-1
+  for i in "${!lines[@]}"; do
+    [[ "${lines[$i]}" == WATCH_SCAN_DIRS=* ]] && { idx=$i; break; }
+  done
+  for p in "${norm[@]}"; do
+    if (( idx >= 0 )); then
+      line="${lines[$idx]}"
+      tail="${line#WATCH_SCAN_DIRS=}"
+      if [[ "$tail" == \"* ]]; then
+        # quoted value: up to the closing quote; rest = everything after it
+        value="${tail:1}"; value="${value%%\"*}"
+        rest="${tail:$(( ${#value} + 2 ))}"
+      else
+        # unquoted value: up to the first space; rest = from that space on
+        value="${tail%% *}"; rest="${tail:${#value}}"
+      fi
+      dup=0
+      for d in $value; do [[ "$d" == "$p" ]] && { dup=1; break; }; done
+      if (( dup )); then
+        echo "already watched: $p"
+        continue
+      fi
+      if [[ -n "$value" ]]; then value="$value $p"; else value="$p"; fi
+      lines[$idx]="WATCH_SCAN_DIRS=\"$value\"$rest"
+      changed=1
+      echo "watching $p"
+    else
+      # no WATCH_SCAN_DIRS line yet — create one (the first folder wins)
+      lines+=("WATCH_SCAN_DIRS=\"$p\"")
+      idx=$(( ${#lines[@]} - 1 ))
+      changed=1
+      echo "watching $p"
+    fi
+  done
+  if (( changed )); then
+    local tmp="$conf.tmp.$$"
+    {
+      for line in "${lines[@]}"; do printf '%s\n' "$line"; done
+    } > "$tmp"
+    mv "$tmp" "$conf"
+  fi
+}
+
+# LOCA-27 opt-in gate: a project is watcher-managed only when it sits under a
+# registered scan dir (WATCH_SCAN_DIRS — the list `agenty watch <folder>`
+# writes). Applied at BOTH discovery choke points: the marker loop in
+# one_pass (covers the find sweep AND the tmux adoption path) and
+# adopt_orphan_sessions (a lost marker is never restored for an unregistered
+# folder). Registered folders keep the full management, orphan recovery
+# included.
+is_registered() { # $1=project → 0 when the project is under a scan dir
+  local p="${1%/}" d
+  [[ -n "$p" ]] || p="/"
+  for d in $WATCH_SCAN_DIRS; do
+    d="${d%/}"; [[ -n "$d" ]] || d="/"
+    [[ "$p" == "$d" || "$p" == "$d"/* ]] && return 0
+  done
+  return 1
+}
 
 QUIET=0
 TTY_OUT=0; [[ -t 1 ]] && TTY_OUT=1
@@ -969,6 +1066,10 @@ adopt_orphan_sessions() {
     [[ -n "$cwd" ]] || continue
     p="${cwd% (deleted)}"
     [[ -d "$p" ]] || { log "*" "orphan session $sess: pane cwd '$cwd' no longer exists — nothing to re-attach; the session is unmanaged until a human handles it"; continue; }
+    # LOCA-27 opt-in gate: never restore a marker for an unregistered folder
+    # (this is the doop-incident path — recovery must not pull in folders
+    # nobody opted in). Registered folders keep the full recovery.
+    is_registered "$p" || continue
     [[ -n "${seenp["$p"]:-}" ]] && continue
     [[ -f "$p/.agenty-session" ]] && continue
     base=$(basename "$p" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base="root"
@@ -2302,6 +2403,9 @@ one_pass() {
     proj=$(marker_field "$marker" project)
     [[ -n "$proj" ]] || proj=$(dirname "$marker")
     [[ -d "$proj" ]] || continue
+    # LOCA-27 opt-in gate: only registered folders are managed — a marker
+    # (or a tmux-adopted session) for an unregistered project is invisible.
+    is_registered "$proj" || continue
     [[ -n "${seen["$proj"]:-}" ]] && continue
     seen["$proj"]=1
     [[ -n "$PROJECT_FILTER" && "$proj" != "$PROJECT_FILTER" ]] && continue
@@ -2374,6 +2478,14 @@ main() {
   fi
   if [[ -n "$PROJECT_FILTER" && ! -d "$PROJECT_FILTER" ]]; then
     die "project dir not found: $PROJECT_FILTER"
+  fi
+
+  # LOCA-27: `agenty watch <folder>…` registers folders for watching and
+  # exits — it never runs a pass (the registration takes effect from the
+  # next daemon pass / --status on).
+  if (( ${#REG_FOLDERS[@]} > 0 )); then
+    register_folders "${REG_FOLDERS[@]}"
+    exit 0
   fi
 
   if (( STATUS )); then

@@ -687,6 +687,22 @@ run_status() { # $1=out-file — same env, --status (read-only) mode
   return 0
 }
 
+# Arbitrary watcher CLI args (no --once/--status injected) under the same
+# isolated env as run_watch — LOCA-27's `agenty watch <folder>` registration
+# path needs the real argument list. Echoes the exit code on stdout.
+run_watch_args() { # $1=out-file, rest = watcher args
+  local out="$1" rc=0
+  shift
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap.json" \
+    "$BASH_RUN" "$WATCH_SH" "$@" > "$out" 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+
 # The maintenance watcher runner (LOCA-4): same isolation style — throwaway
 # HOME, stub board + metrics endpoints, stub npm/notify on PATH, per-scenario
 # config via AGENTY_MAINT_CONF. $2 picks the mode flag (--once | --dry-run |
@@ -1349,6 +1365,120 @@ s23_session_prefix_migration() {
   assert_out "$SB/out2.txt" "$sessB" "S23c: --status shows the legacy session by its real name"
 }
 
+# ------------------------------------------------- opt-in watching (LOCA-27)
+# The watcher manages ONLY opted-in folders: WATCH_SCAN_DIRS (watch.conf) is
+# the registration. A folder enters the watched set only via
+# `agenty watch <folder>`; a live session for an unregistered folder must be
+# ignored by EVERY discovery path (tmux adoption, orphan-marker recovery,
+# sweep, spawn, rotation). Registered folders keep the full management.
+# These scenarios were red until the opt-in gate existed (LOCA-27): before
+# it, ANY live ag-*/lc-* session was adopted by its project path — the
+# 2026-12-08 doop incident (a folder nobody registered got spawned with the
+# PULL prompt). S24 pins the ignore path, S25 the registered-is-managed
+# path (a guard against the gate over-blocking), S26 the CLI registration
+# itself (append, idempotence, comment preservation, conf-wins-over-env).
+
+s24_unregistered_ignored() {
+  echo "== S24 unregistered sessions ignored — LOCA-27 opt-in =="
+  new_sandbox s24
+  local proj sess
+  # A project OUTSIDE WATCH_SCAN_DIRS ($SB/projects) with a live, correctly
+  # named session and a marker — the doop shape.
+  mkdir -p "$SB/outside"
+  proj="$SB/outside/unregproj"
+  mkdir -p "$proj"
+  sess=$(make_running_session "$proj" "$(date +%s)")
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # (a) Adoption gate: a live session + marker for an unregistered project
+  #     must NOT appear in the decision table.
+  run_status "$SB/out1.txt"
+  assert_no_out "$SB/out1.txt" "unregproj" "S24a: unregistered session not adopted into the decision table"
+  # (b) Orphan-recovery gate: with the marker lost, the watcher must NOT
+  #     restore it, must not create state, and must not spawn.
+  rm -f "$proj/.agenty-session"
+  run_watch "$SB/out2.txt"
+  [[ ! -f "$proj/.agenty-session" ]] \
+    && ok "S24b: marker for the unregistered project was not restored" \
+    || bad "S24b: watcher recovered an orphan marker for an unregistered project"
+  [[ ! -f "$(state_file "$proj")" ]] \
+    && ok "S24b: no state file created for the unregistered project" \
+    || bad "S24b: state file created for an unregistered project"
+  if grep -qF "restored lost session marker for $proj" "$SB/home/.local/state/agenty/watch.log" 2>/dev/null; then
+    bad "S24b: restoration logged for an unregistered project"
+  else
+    ok "S24b: no restoration logged for the unregistered project"
+  fi
+  assert_spawn_count 0 "S24: no spawn for the unregistered project"
+  tmux_iso kill-session -t "$sess" 2>/dev/null || true
+}
+
+s25_registered_managed() {
+  echo "== S25 registered folders stay fully managed — LOCA-27 guard =="
+  new_sandbox s25
+  local proj sess
+  proj=$(new_project registproj)   # inside $SB/projects = WATCH_SCAN_DIRS
+  sess=$(make_running_session "$proj" "$(date +%s)")
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  run_status "$SB/out1.txt"
+  assert_out "$SB/out1.txt" "registproj" "S25a: registered project appears in the decision table"
+  # Orphan recovery must STILL work for registered folders (the gate must
+  # not over-block): marker lost + session alive → restored, as before.
+  rm -f "$proj/.agenty-session"
+  run_watch "$SB/out2.txt"
+  [[ "$(sed -n 's/^session=//p' "$proj/.agenty-session" 2>/dev/null | head -n1)" == "$sess" ]] \
+    && ok "S25b: orphan marker restored for the registered project" \
+    || bad "S25b: orphan marker NOT restored for the registered project (gate over-blocks recovery)"
+  assert_log "restored lost session marker for $proj" "S25: restoration logged for the registered project"
+  tmux_iso kill-session -t "$sess" 2>/dev/null || true
+}
+
+s26_registration_cli() {
+  echo "== S26 'agenty watch <folder>' opt-in registration — LOCA-27 =="
+  new_sandbox s26
+  local conf="$SB/home/.config/agenty/watch.conf" proj rc
+  # A pre-existing conf with a WATCH_SCAN_DIRS line + trailing comment that
+  # the registration must preserve (append, never clobber).
+  printf 'WATCH_SCAN_DIRS="%s"   # operator comment — must survive\n' "$SB/projects" > "$conf"
+  proj="$SB/outside/newreg"
+  mkdir -p "$proj"
+  # (a) Register: appended to the conf, comment + existing entries kept,
+  #     confirmation printed, exit 0.
+  rc=$(run_watch_args "$SB/out1.txt" watch "$proj")
+  (( rc == 0 )) && ok "S26a: registration exits 0" \
+    || bad "S26a: registration exited $rc ($(tail -n2 "$SB/out1.txt" | tr '\n' ';'))"
+  assert_out "$SB/out1.txt" "watching $proj" "S26a: confirmation printed"
+  grep -qF "$proj" "$conf" && ok "S26a: folder recorded in WATCH_SCAN_DIRS" || bad "S26a: conf not updated"
+  grep -qF "# operator comment" "$conf" && ok "S26a: trailing comment preserved" || bad "S26a: comment clobbered"
+  grep -qF "$SB/projects" "$conf" && ok "S26a: existing entries kept" || bad "S26a: existing entries lost"
+  # (b) Idempotence: a second registration is a no-op (hard repo requirement).
+  cp "$conf" "$SB/conf.before"
+  rc=$(run_watch_args "$SB/out2.txt" watch "$proj")
+  assert_out "$SB/out2.txt" "already watched" "S26b: second registration reports already-watched"
+  cmp -s "$conf" "$SB/conf.before" && ok "S26b: conf byte-identical (idempotent)" || bad "S26b: conf changed on re-run"
+  # (c) Relative paths resolve against the cwd (same rule in both impls).
+  mkdir -p "$SB/outside/relreg"
+  rc=$( cd "$SB" && run_watch_args "$SB/out3.txt" watch outside/relreg )
+  (( rc == 0 )) && ok "S26c: relative registration exits 0" || bad "S26c: relative registration exited $rc"
+  grep -qF "$SB/outside/relreg" "$conf" && ok "S26c: relative path stored absolute" || bad "S26c: relative path not resolved"
+  # (d) A missing folder dies cleanly.
+  rc=$(run_watch_args "$SB/out4.txt" watch /nonexistent-path-xyz)
+  if (( rc != 0 )) && grep -qF "not a directory" "$SB/out4.txt"; then
+    ok "S26d: missing folder dies with 'not a directory'"
+  else
+    bad "S26d: missing folder did not die cleanly (rc=$rc, out: $(tail -n1 "$SB/out4.txt"))"
+  fi
+  # (e) The conf registration takes effect: the registered folder is
+  #     discovered through the conf even though the env scan dir does not
+  #     list it (conf > env precedence — the daemon's own rule).
+  write_marker "$proj" "$(date +%s)" >/dev/null
+  run_status "$SB/out5.txt"
+  assert_out "$SB/out5.txt" "newreg" "S26e: registered folder discovered via the conf"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -1654,6 +1784,9 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s21_autopark_churn_guard
   s22_autopark_retry_valve
   s23_session_prefix_migration
+  s24_unregistered_ignored
+  s25_registered_managed
+  s26_registration_cli
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

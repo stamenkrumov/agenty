@@ -161,8 +161,23 @@ else
 fi
 
 echo "== installer & uninstaller (sandboxed HOME) =="
+# LOCA-24: when a Go toolchain is present the installer deploys the single
+# Go binary (agenty = wrapper CLI + watcher dispatch in one file) and retires
+# the deployed watch.sh. Detection mirrors install.sh's order but probes the
+# REAL home (~/.local/go/bin/go — the sandbox HOMEs never carry a toolchain),
+# and passes the toolchain to the sandboxes as an explicit AGENTY_GO override;
+# hosts without a toolchain exercise install.sh's bash-fallback path and the
+# legacy assertions below instead. GOCACHE is suite-shared so the one cold
+# build (~7s) is paid once per run and every later build is a warm ~0.5s link.
+SMOKE_GO=""
+if [[ -n "${AGENTY_GO:-}" && -x "${AGENTY_GO:-}" ]]; then SMOKE_GO="$AGENTY_GO"
+elif command -v go >/dev/null 2>&1; then SMOKE_GO="$(command -v go)"
+elif [[ -x "$HOME/.local/go/bin/go" ]]; then SMOKE_GO="$HOME/.local/go/bin/go"
+elif [[ -x /usr/local/go/bin/go ]]; then SMOKE_GO="/usr/local/go/bin/go"
+fi
+SMOKE_GOCACHE="$(mktemp -d)"
 TMPHOME="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME"' EXIT
+trap 'rm -rf "$TMPHOME" "$SMOKE_GOCACHE"' EXIT
 # Every sandboxed run gets a throwaway HOME and an empty XDG_RUNTIME_DIR.
 # DBUS_SESSION_BUS_ADDRESS must ALSO be scrubbed: systemctl --user prefers it
 # over XDG_RUNTIME_DIR, and it is inherited by every shell inside a tmux pane —
@@ -181,6 +196,10 @@ sandbox() {
     unset AGENTY_CONFIG_HOME
     # connection-refused instantly: keeps the preflight probe hermetic+fast
     export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    # LOCA-24: point sandboxed installs at the real toolchain (detection can
+    # never find it under a throwaway HOME) with the suite-shared build cache.
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
     "$@" )
 }
 
@@ -195,16 +214,44 @@ else
   ok "sandbox cannot reach the systemd user bus (hermetic)"
 fi
 
+# LOCA-24: stage a pre-cutover watch.sh in the share dir so the Go path's
+# retirement (back up + remove) is exercised, not just "never deployed".
+mkdir -p "$TMPHOME/.local/share/agenty"
+printf 'old watcher body\n' > "$TMPHOME/.local/share/agenty/watch.sh"
 sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "copy-mode install exits 0" || bad "copy-mode install exited non-zero"
-[[ -x "$TMPHOME/.local/bin/agenty" ]] \
-  && ok "copy mode: wrapper installed"   || bad "copy mode: wrapper missing/not executable"
+if [[ -n "$SMOKE_GO" ]]; then
+  # Single-binary deployment: the ELF magic proves the deployed entry point is
+  # the Go build, not the bash wrapper script (one binary carries wrapper CLI
+  # + watcher dispatch).
+  if [[ -x "$TMPHOME/.local/bin/agenty" ]] \
+     && [[ "$(head -c 4 "$TMPHOME/.local/bin/agenty" | LC_ALL=C tr -d '\177')" == "ELF" ]]; then
+    ok "copy mode: Go binary installed (ELF, executable)"
+  else
+    bad "copy mode: Go binary missing or not an ELF executable"
+  fi
+  if [[ ! -e "$TMPHOME/.local/share/agenty/watch.sh" ]]; then
+    ok "copy mode: pre-cutover watch.sh retired (the binary carries the watcher)"
+  else
+    bad "copy mode: watch.sh still deployed in Go mode"
+  fi
+else
+  [[ -x "$TMPHOME/.local/bin/agenty" ]] \
+    && ok "copy mode: wrapper installed"   || bad "copy mode: wrapper missing/not executable"
+  [[ -x "$TMPHOME/.local/share/agenty/watch.sh" ]] \
+    && ok "copy mode: watcher installed"   || bad "copy mode: watcher missing/not executable"
+fi
+# Either mode must have kept the staged watch.sh as a backup before replacing
+# it (Go mode: retirement; bash fallback: redeploy over a differing file).
+if find "$TMPHOME" -name 'watch.sh.bak-pre-repo-*' 2>/dev/null | grep -q .; then
+  ok "copy mode: replaced watch.sh backed up"
+else
+  bad "copy mode: staged watch.sh was not backed up"
+fi
 # LOCA-16: mcp-doctor (the rotation-defense MCP diagnostic) is deployed like
 # the other entry points — assert it lands executable in the sandbox.
 [[ -x "$TMPHOME/.local/bin/mcp-doctor" ]] \
   && ok "copy mode: mcp-doctor installed" || bad "copy mode: mcp-doctor missing/not executable"
-[[ -x "$TMPHOME/.local/share/agenty/watch.sh" ]] \
-  && ok "copy mode: watcher installed"   || bad "copy mode: watcher missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "copy mode: watch.conf seeded"  || bad "copy mode: watch.conf not seeded"
 [[ -x "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
@@ -216,21 +263,36 @@ sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
 [[ ! -e "$TMPHOME/.config/agenty/mcp-keep.json" ]] \
   && ok "copy mode: secret file NOT seeded" || bad "copy mode: installer seeded mcp-keep.json"
 
+# Before/after backup counting: the FIRST run may legitimately create a
+# backup (the staged watch.sh retirement/redeploy above); what must never
+# happen is a LATER run creating one — that is the idempotence contract.
+bk_before="$(find "$TMPHOME" -name '*.bak-pre-repo-*' 2>/dev/null | wc -l)"
 sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "second install exits 0" || bad "second install exited non-zero"
-if find "$TMPHOME" -name '*.bak-pre-repo-*' 2>/dev/null | grep -q .; then
-  bad "second run created backups — install is not idempotent"
-else
-  ok "second run idempotent (no backups created)"
-fi
+bk_after="$(find "$TMPHOME" -name '*.bak-pre-repo-*' 2>/dev/null | wc -l)"
+[[ "$bk_before" == "$bk_after" ]] \
+  && ok "second run idempotent (no new backups)" \
+  || bad "second run created backups — install is not idempotent"
 
 sandbox "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
   && ok "link-mode install exits 0" || bad "link-mode install exited non-zero"
-if [[ -L "$TMPHOME/.local/bin/agenty" ]] \
-   && [[ "$(readlink -f "$TMPHOME/.local/bin/agenty")" == "$ROOT/bin/agenty" ]]; then
-  ok "link mode: wrapper symlinked at the repo"
+if [[ -n "$SMOKE_GO" ]]; then
+  # A compiled binary cannot be symlinked to source: link mode builds it into
+  # the repo tree (go/agenty — git-ignored) and links the live path at that
+  # artifact, so uninstall's "remove repo links" rule still applies.
+  if [[ -L "$TMPHOME/.local/bin/agenty" ]] \
+     && [[ "$(readlink -f "$TMPHOME/.local/bin/agenty")" == "$ROOT/go/agenty" ]]; then
+    ok "link mode: Go binary symlinked at go/agenty (repo build output)"
+  else
+    bad "link mode: Go binary not symlinked at go/agenty"
+  fi
 else
-  bad "link mode: wrapper not symlinked at the repo"
+  if [[ -L "$TMPHOME/.local/bin/agenty" ]] \
+     && [[ "$(readlink -f "$TMPHOME/.local/bin/agenty")" == "$ROOT/bin/agenty" ]]; then
+    ok "link mode: wrapper symlinked at the repo"
+  else
+    bad "link mode: wrapper not symlinked at the repo"
+  fi
 fi
 if [[ -L "$TMPHOME/.local/bin/mcp-doctor" ]] \
    && [[ "$(readlink -f "$TMPHOME/.local/bin/mcp-doctor")" == "$ROOT/bin/mcp-doctor" ]]; then
@@ -238,11 +300,13 @@ if [[ -L "$TMPHOME/.local/bin/mcp-doctor" ]] \
 else
   bad "link mode: mcp-doctor not symlinked at the repo"
 fi
-if [[ -L "$TMPHOME/.local/share/agenty/watch.sh" ]] \
-   && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/watch.sh")" == "$ROOT/watchers/task-rotation/watch.sh" ]]; then
-  ok "link mode: watcher symlinked at the repo"
-else
-  bad "link mode: watcher not symlinked at the repo"
+if [[ -z "$SMOKE_GO" ]]; then
+  if [[ -L "$TMPHOME/.local/share/agenty/watch.sh" ]] \
+     && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/watch.sh")" == "$ROOT/watchers/task-rotation/watch.sh" ]]; then
+    ok "link mode: watcher symlinked at the repo"
+  else
+    bad "link mode: watcher not symlinked at the repo"
+  fi
 fi
 if [[ -L "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
    && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/maintenance.sh")" == "$ROOT/watchers/maintenance/maintenance.sh" ]]; then
@@ -270,7 +334,7 @@ echo "== link→copy transition (sandboxed HOME #2) =="
 # "already in place" check accepted the symlink and silently kept the repo
 # tree live. Second sandbox so the uninstall semantics above stay intact.
 TMPHOME2="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2"' EXIT
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$SMOKE_GOCACHE"' EXIT
 sandbox2() {
   ( export HOME="$TMPHOME2" XDG_RUNTIME_DIR="$TMPHOME2/xdg"
     mkdir -p "$XDG_RUNTIME_DIR"
@@ -278,6 +342,9 @@ sandbox2() {
     unset DBUS_SESSION_BUS_ADDRESS
     unset AGENTY_CONFIG_HOME
     export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    # LOCA-24: same toolchain override + shared build cache as sandbox().
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
     "$@" )
 }
 sandbox2 "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
@@ -288,12 +355,20 @@ link_left=0
 for f in ".local/bin/agenty" ".local/bin/mcp-doctor" ".local/share/agenty/watch.sh" ".local/share/agenty/maintenance.sh"; do
   [[ -L "$TMPHOME2/$f" ]] && { bad "copy-mode run left a symlink: $f"; link_left=1; }
 done
-if (( link_left == 0 )) \
-   && cmp -s "$ROOT/bin/agenty" "$TMPHOME2/.local/bin/agenty" \
-   && cmp -s "$ROOT/bin/mcp-doctor" "$TMPHOME2/.local/bin/mcp-doctor" \
-   && cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/agenty/watch.sh" \
-   && cmp -s "$ROOT/watchers/maintenance/maintenance.sh" "$TMPHOME2/.local/share/agenty/maintenance.sh"; then
-  ok "link→copy transition deployed identical real files (no symlinks)"
+files_ok=1
+cmp -s "$ROOT/bin/mcp-doctor" "$TMPHOME2/.local/bin/mcp-doctor" || files_ok=0
+cmp -s "$ROOT/watchers/maintenance/maintenance.sh" "$TMPHOME2/.local/share/agenty/maintenance.sh" || files_ok=0
+if [[ -n "$SMOKE_GO" ]]; then
+  # Go mode: the deployed binary is a real ELF file built from go/ (not the
+  # repo's linked artifact), and watch.sh is simply not deployed at all.
+  [[ "$(head -c 4 "$TMPHOME2/.local/bin/agenty" | LC_ALL=C tr -d '\177')" == "ELF" ]] || files_ok=0
+  [[ ! -e "$TMPHOME2/.local/share/agenty/watch.sh" ]] || files_ok=0
+else
+  cmp -s "$ROOT/bin/agenty" "$TMPHOME2/.local/bin/agenty" || files_ok=0
+  cmp -s "$ROOT/watchers/task-rotation/watch.sh" "$TMPHOME2/.local/share/agenty/watch.sh" || files_ok=0
+fi
+if (( link_left == 0 )) && (( files_ok == 1 )); then
+  ok "link→copy transition deployed real files (no symlinks)"
 else
   bad "link→copy transition: deployed files missing or differ from the repo"
 fi
@@ -307,7 +382,7 @@ echo "== rename migration (LOCA-14, sandboxed HOME #3) =="
 # from OLDFW below so this check does not defeat the nomenclature-hygiene
 # guard (only its tagged definition line carries the literal).
 TMPHOME3="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3"' EXIT
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$SMOKE_GOCACHE"' EXIT
 OLDFW="local-claude"   # LOCA-14: pre-rename framework name (stages the old layout)
 sandbox3() {
   ( export HOME="$TMPHOME3" XDG_RUNTIME_DIR="$TMPHOME3/xdg"
@@ -315,6 +390,9 @@ sandbox3() {
     unset DBUS_SESSION_BUS_ADDRESS
     unset AGENTY_CONFIG_HOME
     export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    # LOCA-24: same toolchain override + shared build cache as sandbox().
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
     "$@" )
 }
 # stage the old layout: config/state/share dirs, old unit, old command, a
@@ -458,6 +536,46 @@ else
     ok "watcher behavior suite green"
   else
     bad "watcher behavior suite failed (its output is above)"
+  fi
+fi
+
+echo "== go watcher parity (tests/go-status-parity.sh) =="
+# LOCA-24: the Go port of the rotation watcher must behave like the bash
+# oracle on identical fixtures — byte-identical after timestamp
+# normalization: the read-only `--status` decision table (fixtures A/B), the
+# DRY `--once` write paths (C) and the LIVE autopark churn guard (D — board
+# PATCH/POST recorded by the stub server, state files and watch.log compared
+# too). Same gate block as the watcher suite (a behavior check with a
+# toolchain build step — the pre-commit hook keeps the fast suite only); the
+# check SKIPs cleanly on hosts without the Go toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "go watcher parity" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/go-status-parity.sh; then
+    ok "go watcher parity green"
+  else
+    bad "go watcher parity failed (its output is above)"
+  fi
+fi
+
+echo "== go wrapper parity (tests/go-wrapper-parity.sh) =="
+# LOCA-24: the Go port of the `agenty` wrapper CLI must behave like the bash
+# oracle bin/agenty on identical fixtures — byte-identical stdout/stderr/rc
+# plus artifact snapshots (session marker, claude argv recording, lean MCP
+# rewrite): env/arg surface (D), --list rendering (L), spawn paths (S) and
+# reattach paths (R), under env -i sandboxes with a stub vLLM HTTP server, a
+# stub claude and a private tmux server. Mirrored shell quirks are pinned,
+# not fixed (the jq -e last-output model check, bash's identity ~
+# substitution in --list). Same gate block as the watcher parity — a behavior
+# check with a toolchain build step, so the pre-commit hook keeps the fast
+# suite only; the check SKIPs cleanly without the toolchain or tmux.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "go wrapper parity" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/go-wrapper-parity.sh; then
+    ok "go wrapper parity green"
+  else
+    bad "go wrapper parity failed (its output is above)"
   fi
 fi
 

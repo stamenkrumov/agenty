@@ -10,6 +10,17 @@ Supersedes: `/home/i/work/agent-monitor/DESIGN.md` (the Jul-2026 "agmon" design:
 single-project, context-threshold-driven agent chains via `report.jsonl` +
 `--append-system-prompt`; never implemented — `bin/` there is empty).
 
+> **Update note (LOCA-24, 2026-12-09):** this document describes the original
+> bash architecture. The framework is now a **single Go binary** built from
+> `go/cmd/agenty`: `agenty` dispatches `watch`/`--watch` to the daemon port and
+> everything else to the wrapper CLI port; `install.sh` builds it, deploys it
+> at `~/.local/bin/agenty`, and retires the deployed `watch.sh` (backup kept).
+> Wherever this document says `watch.sh` or `bin/agenty` (bash), read "the Go
+> binary in watcher/wrapper mode". The design decisions below — monitors,
+> state machines, board principles, prompts — are unchanged; the wire
+> compatibility with the bash oracle is enforced by `tests/go-status-parity.sh`
+> and `tests/go-wrapper-parity.sh`.
+
 ---
 
 ## 1. What was requested

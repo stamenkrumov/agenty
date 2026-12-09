@@ -8,6 +8,35 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.7.0 — 2026-12-09
+
+- **Go port: the framework is now a single Go binary** (LOCA-24). The
+  wrapper CLI and the watcher daemon were ported from bash to Go
+  (`go/cmd/agenty`), one binary that dispatches `watch`/`--watch` to the
+  daemon and everything else to the wrapper. Wire compatibility with the
+  bash oracle is enforced by two differential parity harnesses in the smoke
+  suite: `tests/go-status-parity.sh` (119 checks — state files, watch.log,
+  board writes and typed prompts compared byte-for-byte across fixtures
+  A–G, including live tmux scenarios) and `tests/go-wrapper-parity.sh`
+  (84 checks — CLI output parity against `bin/agenty`). Both skip cleanly
+  when no Go toolchain is reachable.
+- **Cutover**: `install.sh` now detects a Go toolchain, builds the binary
+  and deploys it at `~/.local/bin/agenty` in place of `bin/agenty` + the
+  watcher script; the deployed `watch.sh` is retired with a backup.
+  Identical rebuilds leave the live file untouched (cmp-based idempotence);
+  with no toolchain the installer falls back to the bash code, with a
+  warning. Link mode builds the git-ignored `go/agenty` and symlinks the
+  live path at it, rebuilding only when Go sources are newer.
+- **Watcher startup parity gap fixed**: the daemon now resolves `~/.local/bin`
+  and the newest nvm node dir into PATH at startup, mirroring watch.sh's
+  source-time block — the daemon's PATH flows into the tmux server and the
+  panes it spawns.
+- Two bash quirks are deliberately **mirrored, not fixed** (documented in
+  code; the operator decides on real fixes, tracked on the board): the
+  model-validation `jq -e` last-output semantics, and `--list`'s "~ path"
+  substitution, which bash's tilde-expansion of the replacement turns into
+  an identity no-op (raw absolute paths are always printed).
+
 ## 0.6.0 — 2026-12-08
 
 - **Autopark churn guard: repeated deferrals now park the task instead of

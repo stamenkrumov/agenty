@@ -1,0 +1,674 @@
+// Command agenty — the Go port of the agenty framework (LOCA-24): ONE static
+// binary carrying the wrapper CLI (the default path: model select, tmux
+// session management, marker files) and the task-rotation watcher (the
+// `watch` subcommand). The operator's distribution decision (2026-12-08,
+// LOCA-24 sign-off): a single binary.
+//
+// The watcher half mirrors watch.sh function for function — same CLI, same
+// marker files, same jq-format state, same WATCH_* config precedence, same
+// log lines — verified byte-for-byte by tests/go-status-parity.sh. The
+// wrapper half mirrors bin/agenty — same flags, same env exports, same
+// claude argv, same marker format — verified by tests/go-wrapper-parity.sh.
+// Wire compatibility throughout: the deployed `agenty watch` entry point
+// (systemd agenty-watch.service) and the AGENTY_BIN spawn path keep working
+// across the cut-over.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func die(msg string) {
+	fmt.Fprintf(os.Stderr, "agenty watch: error: %s\n", msg)
+	os.Exit(1)
+}
+
+// main dispatches the two halves of the single binary, mirroring the bash
+// wrapper's line-81 rule: a leading `watch`/`--watch` argument runs the
+// watcher (the oracle receives the same leading word as a no-op flag), any
+// other argv is the wrapper CLI. The watcher keeps parsing its own args
+// including the leading word, so `agenty watch --status` reaches it
+// identically to how `agenty watch …` execs `watch.sh watch …` today.
+func main() {
+	args := os.Args[1:]
+	if len(args) > 0 && (args[0] == "watch" || args[0] == "--watch") {
+		watchMain(args)
+	}
+	wrapperMain(args)
+}
+
+// initDaemonEnv mirrors watch.sh's source-time PATH block (watch.sh 62–70):
+// the daemon runs under a minimal systemd env, so make sure the framework
+// bin dir resolves for the daemon itself AND put the newest nvm node dir
+// ahead of everything — nvm-managed node is only on the PATH of interactive
+// shells, and the daemon's PATH flows into the tmux server and the panes it
+// spawns, whose npx-based MCP servers (paca, playwright) need node. The
+// oracle self-heals across nvm upgrades instead of relying on the unit
+// file's version pin; the port mirrors that — a cutover without this block
+// would silently downgrade every spawned pane's PATH to the unit pin.
+// Prepend order matches the oracle exactly: nvm-bin : ~/.local/bin : PATH.
+func initDaemonEnv() {
+	home := os.Getenv("HOME")
+	path := os.Getenv("PATH")
+	if path == "" {
+		// ${PATH:-/usr/local/sbin:...} — the oracle's fallback for an empty PATH
+		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	newPath := filepath.Join(home, ".local", "bin") + ":" + path
+	if nvmBin := newestNVMNodeBin(home); nvmBin != "" {
+		newPath = nvmBin + ":" + newPath
+	}
+	os.Setenv("PATH", newPath)
+}
+
+// newestNVMNodeBin returns the newest ~/.nvm/versions/node/<v>/bin directory
+// or "". It mirrors the oracle's
+//
+//	_nvm_node_dir="$HOME/.nvm/versions/node/$(ls ... 2>/dev/null | sort -V | tail -n 1)/bin"
+//	[[ -d "$_nvm_node_dir" ]] && export PATH="$_nvm_node_dir:$PATH"
+//
+// ONE candidate — the sort -V maximum among ALL entries, files included —
+// used only when its bin/ is a real directory. The oracle does not fall
+// back to the next-newest version when the newest candidate's bin is
+// missing; neither does this.
+func newestNVMNodeBin(home string) string {
+	root := filepath.Join(home, ".nvm", "versions", "node")
+	ents, err := os.ReadDir(root)
+	if err != nil || len(ents) == 0 {
+		return ""
+	}
+	newest := ""
+	for _, e := range ents {
+		// keep the MAXIMUM (sort -V tail): replace when the candidate sorts
+		// after what we have — verLess(newest, candidate).
+		if newest == "" || verLess(newest, e.Name()) {
+			newest = e.Name()
+		}
+	}
+	binDir := filepath.Join(root, newest, "bin")
+	if st, err := os.Stat(binDir); err == nil && st.IsDir() {
+		return binDir
+	}
+	return ""
+}
+
+// verLess is a pragmatic `sort -V` for nvm version dir names (vX.Y.Z): a
+// leading 'v' is stripped, dot-separated components compare numerically
+// when both sides are numbers and otherwise as strings, and a shorter name
+// sorts before its longer extension (v1.0 < v1.0.0). sort -V's full
+// semantics (alphabetic suffixes, tildes) do not occur in nvm's version
+// dirs; this mirror covers the shapes that do.
+func verLess(a, b string) bool {
+	a = strings.TrimPrefix(a, "v")
+	b = strings.TrimPrefix(b, "v")
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(as) || i < len(bs); i++ {
+		av, bv := "", ""
+		if i < len(as) {
+			av = as[i]
+		}
+		if i < len(bs) {
+			bv = bs[i]
+		}
+		ai, aErr := strconv.Atoi(av)
+		bi, bErr := strconv.Atoi(bv)
+		if aErr == nil && bErr == nil {
+			if ai != bi {
+				return ai < bi
+			}
+			continue
+		}
+		if av != bv {
+			return av < bv
+		}
+	}
+	return false
+}
+
+// watchMain is the watcher's CLI (formerly cmd/agenty-watch main): flag
+// surface, pause/resume markers, --status/--once/daemon branches.
+func watchMain(args []string) {
+	// watch.sh's PATH block runs at SOURCE time (watch.sh 62–70) — before
+	// any flag parsing, in every mode including --status. Mirror that placement.
+	initDaemonEnv()
+
+	// Flag surface (watch.sh 232–244): accepted no-ops, value flags that die
+	// on a missing value, -h printing the oracle's usage text verbatim.
+	once, dryFlag, status := false, false, false
+	project, pauseTarget, resumeTarget := "", "", ""
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "watch", "--watch":
+			// accepted no-ops, same as the oracle
+		case "--once":
+			once = true
+		case "--dry-run":
+			dryFlag = true // sets DRY=1 before the status branch captures DRY_EFFECTIVE
+		case "--status":
+			status = true
+		case "--project":
+			if i+1 >= len(args) {
+				die("--project requires a value")
+			}
+			i++
+			project = args[i]
+		case "--pause":
+			if i+1 >= len(args) {
+				die("--pause requires a value")
+			}
+			i++
+			pauseTarget = args[i]
+		case "--resume":
+			if i+1 >= len(args) {
+				die("--resume requires a value")
+			}
+			i++
+			resumeTarget = args[i]
+		case "-h", "--help":
+			fmt.Print(usageText)
+			os.Exit(0)
+		default:
+			die("unknown option '" + a + "' (see --help)")
+		}
+	}
+
+	cfg := loadCfg()
+	cfg.ProjectFilter = project
+	w := newWatcher(cfg)
+	w.simState = 1 // the oracle's SIM_STATE defaults to 1 at source time; --status forces 0
+
+	// watch.sh main() line 2339: mkdir -p "$WATCH_STATE_DIR" before anything.
+	if err := os.MkdirAll(cfg.WatchStateDir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "agenty watch: error: cannot create state dir: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Prompt files (watch.sh main() 2341–2349): the configured dir wins; a
+	// missing file falls back to a temp file holding the builtin prompt — a
+	// spawn must never send an empty prompt.
+	w.cfg.PromptContinueFile = resolvePromptFile(filepath.Join(w.cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt)
+	w.cfg.PromptPullFile = resolvePromptFile(filepath.Join(w.cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt)
+
+	if pauseTarget != "" {
+		if st, err := os.Stat(pauseTarget); err != nil || !st.IsDir() {
+			die("not a directory: " + pauseTarget)
+		}
+		// touch — always the new-name marker (the oracle touches it directly).
+		if f, err := os.OpenFile(filepath.Join(pauseTarget, ".agenty-watch-pause"), os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			f.Close()
+		}
+		fmt.Printf("watcher will skip %s — resume with: agenty watch --resume %s\n", pauseTarget, pauseTarget)
+		os.Exit(0)
+	}
+	if resumeTarget != "" {
+		if st, err := os.Stat(resumeTarget); err != nil || !st.IsDir() {
+			die("not a directory: " + resumeTarget)
+		}
+		// LOCA-14 transitional: clear whichever pause marker exists (a
+		// pre-rename session may still have written the old-name one).
+		if pf := w.markerPath(resumeTarget, "watch-pause"); pf != "" {
+			os.Remove(pf)
+		}
+		fmt.Printf("watcher will manage %s again\n", resumeTarget)
+		os.Exit(0)
+	}
+	if project != "" {
+		if st, err := os.Stat(project); err != nil || !st.IsDir() {
+			die("project dir not found: " + project)
+		}
+	}
+
+	// TTY_OUT (watch.sh 247): echo log lines to stdout when it is a terminal.
+	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		w.ttyOut = 1
+	}
+
+	// DRY_EFFECTIVE captures the CONFIGURED dry-run flag (the header's live=
+	// field) in every mode; --dry-run forces the flag itself. The gates read
+	// w.dry (any non-zero counts, like the oracle's (( DRY ))).
+	dryRaw := w.cfg.DryRun
+	if dryFlag {
+		dryRaw = 1
+	}
+	w.dryEffective = dryRaw
+	// The daemon branch must carry the CONFIGURED dry flag too — without this
+	// it would run live writes under WATCH_DRY_RUN=1/--dry-run (the oracle's
+	// DRY is a source-time global, set by the flag parsing for every mode).
+	w.dry = dryRaw
+
+	if status {
+		// watch.sh STATUS branch: the read-only view.
+		w.quiet = 1
+		w.dry = 1
+		w.simState = 0
+		w.onePass()
+		w.printStatus()
+		os.Exit(0)
+	}
+	if once {
+		// watch.sh ONCE branch: one full pass with the CONFIGURED dry flag
+		// and SIM_STATE=1 — the write paths run for real against the state.
+		w.dry = dryRaw
+		w.simState = 1
+		w.onePass()
+		w.printStatus()
+		os.Exit(0)
+	}
+	runDaemon(w)
+}
+
+// resolvePromptFile mirrors the oracle's mktemp fallback: a missing (or
+// non-regular) prompt file is replaced by a temp file holding the builtin
+// prompt + newline, so the spawn still sends real text and `basename` shows
+// a tmp.* name.
+func resolvePromptFile(path, builtin string) string {
+	if isRegularFile(path) {
+		return path
+	}
+	f, err := os.CreateTemp("", "tmp.")
+	if err != nil {
+		return path // the spawn fails on the missing file — same as the oracle
+	}
+	f.WriteString(builtin + "\n")
+	f.Close()
+	return f.Name()
+}
+
+// runDaemon is the oracle's daemon tail (watch.sh 2383–2408): flock the lock
+// file, list the holders when another watcher owns it, trap TERM/INT, probe
+// the engine ceiling once, log the startup line and loop one_pass.
+func runDaemon(w *watcher) {
+	// exec 9>"$LOCK_FILE"; flock -n 9. Go's os.OpenFile sets FD_CLOEXEC, so
+	// spawned children never inherit the lock (the oracle needs 9>&- for the
+	// same reason — the VODO-130 fix).
+	lock, err := os.OpenFile(w.cfg.LockFile, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	if err != nil {
+		die("cannot open lock file: " + w.cfg.LockFile)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		// Distinguish a real second daemon from an orphaned lock holder (e.g. a
+		// tmux server that inherited the lock fd from a previous daemon
+		// generation): the latter keeps the flock alive after its daemon is
+		// gone and blocks every restart. List the holders so the operator can
+		// close fd 9 in them (gdb 'call (int)close(9)') or kill the holder.
+		var holders strings.Builder
+		dirs, _ := filepath.Glob("/proc/[0-9]*/fd")
+		sort.Strings(dirs)
+		for _, d := range dirs {
+			ents, err := os.ReadDir(d)
+			if err != nil {
+				continue // [[ -r "$d" ]] || continue
+			}
+			hit := false
+			for _, e := range ents {
+				if tgt, err := os.Readlink(filepath.Join(d, e.Name())); err == nil && strings.Contains(tgt, "watch.lock") {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+			hpid := strings.TrimSuffix(strings.TrimPrefix(d, "/proc/"), "/fd")
+			cl, _ := os.ReadFile("/proc/" + hpid + "/cmdline")
+			s := strings.ReplaceAll(string(cl), "\x00", " ")
+			if len(s) > 60 {
+				s = s[:60] // head -c 60
+			}
+			holders.WriteString(fmt.Sprintf("pid %s (%s), ", hpid, s))
+		}
+		hs := holders.String()
+		if hs == "" {
+			hs = "none scannable; held by a process outside /proc access"
+		}
+		die(fmt.Sprintf("another watcher is already running (lock: %s) — lock holders: %s", w.cfg.LockFile, hs))
+	}
+
+	// trap 'log "*" "watcher stopping (signal)"; exit 0' TERM INT
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sig
+		w.log("*", "watcher stopping (signal)")
+		os.Exit(0)
+	}()
+
+	w.computeSessCap() // so the startup line reports the live ceiling
+	mode := w.cfg.NewSessionMode
+	if mode == "" {
+		mode = "interactive"
+	}
+	kv := w.vllmMaxConc
+	if kv == "" {
+		kv = "?"
+	}
+	w.log("*", fmt.Sprintf("watcher started (poll=%ds dry=%d mode=%s concurrency cap=%d [vllm kv_cache_max_concurrency=%s])",
+		w.cfg.Poll, w.dry, mode, w.sessCap, kv))
+	for {
+		w.onePass()
+		if w.cfg.Poll > 0 {
+			time.Sleep(time.Duration(w.cfg.Poll) * time.Second)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// config — precedence: watch.conf > environment > built-ins (watch.sh lines
+// 91–215: the ${VAR:-default} chain runs first, `source "$LC_CONF"` last and
+// therefore wins). The conf parser covers the documented conf shape (simple
+// KEY=VALUE assignments, optional quoting, $HOME expansion in double quotes,
+// trailing comments); arbitrary bash in a conf file is a Phase 1 concern.
+// ---------------------------------------------------------------------------
+
+type cfg struct {
+	// paths
+	LCState       string // $HOME/.local/state/agenty (watch.sh 73 — fixed, no env override)
+	WatchStateDir string // $LCState/watch
+	BoardMCPCfg   string
+	BoardMap      string
+	VLLMURL       string
+	ScanDirs      string
+	HandoffName   string
+	AgentyBin     string // AGENTY_BIN (71) — the wrapper a spawn execs
+	PromptDir     string // AGENTY_CONFIG_DIR (75) — prompt-continue/pull live here
+	LogFile       string // $LCState/watch.log (77)
+	LockFile      string // $LCState/watch.lock.gen2 (88)
+
+	// resolved in main() from PromptDir (or the builtin-prompt temp fallback)
+	PromptContinueFile string
+	PromptPullFile     string
+
+	// --project <dir> filter (a CLI flag, not an env var — watch.sh line 238)
+	ProjectFilter string
+
+	// numeric knobs (bash arithmetic ints; a non-numeric conf value reads as
+	// 0 here — the oracle would die on the arithmetic instead, which is fine:
+	// the conf is operator-controlled)
+	Poll               int
+	RotateCooldown     int
+	RotateGrace        int
+	SpawnCooldown      int
+	SpawnBackoffMax    int
+	IdleSamples        int
+	TopIdleSamples     int
+	DoneCooldown       int
+	StuckMin           int
+	StallMin           int
+	FastDoneMin        int
+	InterruptMin       int
+	BoardREST          int
+	BoardEmptyCooldown int
+	AutoparkStreak     int
+	AutoparkRetry      int
+	AutoparkRetryMax   int
+	Preempt            int
+	MinFreeMemKB       int
+	VerifyFreshWindow  int // WATCH_VERIFY_FRESH_WINDOW (inline default 120, watch.sh 1321)
+	SendChunk          int // LC_SEND_CHUNK clamped to [64,12000] (1086–1091)
+
+	// string knobs
+	DryRun              int // WATCH_DRY_RUN, used as 0/1
+	NewSessionMode      string
+	AllowAttached       int
+	Priority            string
+	PriorityDefault     string
+	MaxSessions         string // "auto" or an int
+	MaxSessionsFallback string
+	BoardAPI            string
+
+	sendChunkRaw string // LC_SEND_CHUNK before the clamp
+}
+
+func envInt(key string, def int) int {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		if n, err := atoiSafe(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func envStr(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
+
+func atoiSafe(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, fmt.Errorf("empty")
+	}
+	n := 0
+	neg := false
+	i := 0
+	if s[0] == '-' || s[0] == '+' {
+		neg = s[0] == '-'
+		i = 1
+	}
+	if i >= len(s) {
+		return 0, fmt.Errorf("no digits")
+	}
+	for ; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, fmt.Errorf("non-digit in %q", s)
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	if neg {
+		n = -n
+	}
+	return n, nil
+}
+
+func loadCfg() cfg {
+	home := os.Getenv("HOME")
+	c := cfg{
+		LCState:             filepath.Join(home, ".local", "state", "agenty"),
+		BoardMCPCfg:         envStr("WATCH_BOARD_MCP_CFG", filepath.Join(home, ".config", "agenty", "mcp-keep.json")),
+		BoardMap:            envStr("WATCH_BOARD_MAP", filepath.Join(home, ".config", "agenty", "paca-projects.json")),
+		VLLMURL:             envStr("AGENTY_VLLM_URL", "http://localhost:8000"),
+		ScanDirs:            envStr("WATCH_SCAN_DIRS", filepath.Join(home, "work")),
+		HandoffName:         envStr("WATCH_HANDOFF_NAME", "HANDOFF.md"),
+		AgentyBin:           envStr("AGENTY_BIN", filepath.Join(home, ".local", "bin", "agenty")),
+		PromptDir:           envStr("AGENTY_CONFIG_DIR", filepath.Join(home, ".config", "agenty")),
+		Poll:                envInt("WATCH_POLL", 20),
+		RotateCooldown:      envInt("WATCH_ROTATE_COOLDOWN", 60),
+		RotateGrace:         envInt("WATCH_ROTATE_GRACE", 180),
+		SpawnCooldown:       envInt("WATCH_SPAWN_COOLDOWN", 300),
+		SpawnBackoffMax:     envInt("WATCH_SPAWN_BACKOFF_MAX", 1800),
+		IdleSamples:         envInt("WATCH_IDLE_SAMPLES", 10),
+		TopIdleSamples:      envInt("WATCH_TOP_IDLE_SAMPLES", 3),
+		DoneCooldown:        envInt("WATCH_DONE_COOLDOWN", 1800),
+		StuckMin:            envInt("WATCH_STUCK_MIN", 10),
+		StallMin:            envInt("WATCH_STALL_MIN", 120),
+		FastDoneMin:         envInt("WATCH_FAST_DONE_MIN", 3),
+		InterruptMin:        envInt("WATCH_INTERRUPT_MIN", 10),
+		BoardREST:           envInt("WATCH_BOARD_REST", 1),
+		BoardEmptyCooldown:  envInt("WATCH_BOARD_EMPTY_COOLDOWN", 900),
+		AutoparkStreak:      envInt("WATCH_AUTOPARK_STREAK", 3),
+		AutoparkRetry:       envInt("WATCH_AUTOPARK_RETRY", 7200),
+		AutoparkRetryMax:    envInt("WATCH_AUTOPARK_RETRY_MAX", 86400),
+		Preempt:             envInt("WATCH_PREEMPT", 1),
+		MinFreeMemKB:        envInt("WATCH_MIN_FREE_MEM_KB", 8000000),
+		VerifyFreshWindow:   envInt("WATCH_VERIFY_FRESH_WINDOW", 120),
+		DryRun:              envInt("WATCH_DRY_RUN", 0),
+		NewSessionMode:      envStr("WATCH_NEW_SESSION_MODE", ""),
+		AllowAttached:       envInt("WATCH_ALLOW_ATTACHED_ROTATION", 0),
+		Priority:            envStr("WATCH_PRIORITY", ""),
+		PriorityDefault:     envStr("WATCH_PRIORITY_DEFAULT", "5"),
+		MaxSessions:         envStr("WATCH_MAX_SESSIONS", "auto"),
+		MaxSessionsFallback: envStr("WATCH_MAX_SESSIONS_FALLBACK", "3"),
+		BoardAPI:            envStr("WATCH_BOARD_API", ""),
+		sendChunkRaw:        "6000",
+	}
+	c.WatchStateDir = filepath.Join(c.LCState, "watch")
+	c.LogFile = filepath.Join(c.LCState, "watch.log")
+	c.LockFile = filepath.Join(c.LCState, "watch.lock.gen2")
+	if v, ok := os.LookupEnv("LC_SEND_CHUNK"); ok && v != "" {
+		c.sendChunkRaw = v
+	}
+
+	// conf file (sourced last in the oracle → wins over env and defaults)
+	confPath := envStr("AGENTY_CONFIG", filepath.Join(home, ".config", "agenty", "watch.conf"))
+	if b, err := os.ReadFile(confPath); err == nil {
+		applyConf(&c, string(b))
+	}
+
+	// LC_SEND_CHUNK clamp (watch.sh 1086–1091 — runs after the conf is
+	// sourced, so the conf value clamps too): non-numeric or < 64 → 64,
+	// > 12000 → 12000.
+	if !isNonNegInt(c.sendChunkRaw) {
+		c.SendChunk = 64
+	} else {
+		n, _ := strconv.Atoi(c.sendChunkRaw)
+		if n < 64 {
+			n = 64
+		}
+		if n > 12000 {
+			n = 12000
+		}
+		c.SendChunk = n
+	}
+	return c
+}
+
+// applyConf parses simple KEY=VALUE assignments (the seeded watch.conf shape)
+// and overrides the config. Quoted values keep their content ($HOME is
+// expanded in double quotes, as bash does); unquoted values end at a
+// whitespace-preceded `#` comment.
+func applyConf(c *cfg, text string) {
+	vals := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		eq := strings.Index(line, "=")
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		if !isIdent(key) {
+			continue
+		}
+		vals[key] = confValue(strings.TrimSpace(line[eq+1:]))
+	}
+	setStrConf(c, vals)
+	if v, ok := vals["LC_SEND_CHUNK"]; ok {
+		c.sendChunkRaw = v
+	}
+}
+
+func setStrConf(c *cfg, vals map[string]string) {
+	s := func(k string, dst *string) {
+		if v, ok := vals[k]; ok {
+			*dst = v
+		}
+	}
+	i := func(k string, dst *int) {
+		if v, ok := vals[k]; ok {
+			if n, err := atoiSafe(v); err == nil {
+				*dst = n
+			} else {
+				*dst = 0
+			}
+		}
+	}
+	s("WATCH_SCAN_DIRS", &c.ScanDirs)
+	s("WATCH_HANDOFF_NAME", &c.HandoffName)
+	s("WATCH_NEW_SESSION_MODE", &c.NewSessionMode)
+	s("WATCH_BOARD_API", &c.BoardAPI)
+	s("WATCH_BOARD_MCP_CFG", &c.BoardMCPCfg)
+	s("WATCH_BOARD_MAP", &c.BoardMap)
+	s("WATCH_PRIORITY", &c.Priority)
+	s("WATCH_PRIORITY_DEFAULT", &c.PriorityDefault)
+	s("WATCH_MAX_SESSIONS", &c.MaxSessions)
+	s("WATCH_MAX_SESSIONS_FALLBACK", &c.MaxSessionsFallback)
+	i("WATCH_ROTATE_COOLDOWN", &c.RotateCooldown)
+	i("WATCH_ROTATE_GRACE", &c.RotateGrace)
+	i("WATCH_SPAWN_COOLDOWN", &c.SpawnCooldown)
+	i("WATCH_SPAWN_BACKOFF_MAX", &c.SpawnBackoffMax)
+	i("WATCH_IDLE_SAMPLES", &c.IdleSamples)
+	i("WATCH_TOP_IDLE_SAMPLES", &c.TopIdleSamples)
+	i("WATCH_DONE_COOLDOWN", &c.DoneCooldown)
+	i("WATCH_STUCK_MIN", &c.StuckMin)
+	i("WATCH_STALL_MIN", &c.StallMin)
+	i("WATCH_FAST_DONE_MIN", &c.FastDoneMin)
+	i("WATCH_INTERRUPT_MIN", &c.InterruptMin)
+	i("WATCH_BOARD_REST", &c.BoardREST)
+	i("WATCH_BOARD_EMPTY_COOLDOWN", &c.BoardEmptyCooldown)
+	i("WATCH_AUTOPARK_STREAK", &c.AutoparkStreak)
+	i("WATCH_AUTOPARK_RETRY", &c.AutoparkRetry)
+	i("WATCH_AUTOPARK_RETRY_MAX", &c.AutoparkRetryMax)
+	i("WATCH_PREEMPT", &c.Preempt)
+	i("WATCH_MIN_FREE_MEM_KB", &c.MinFreeMemKB)
+	i("WATCH_ALLOW_ATTACHED_ROTATION", &c.AllowAttached)
+	i("WATCH_VERIFY_FRESH_WINDOW", &c.VerifyFreshWindow)
+	if v, ok := vals["WATCH_DRY_RUN"]; ok {
+		if n, err := atoiSafe(v); err == nil {
+			c.DryRun = n
+		} else {
+			c.DryRun = 0
+		}
+	}
+	if v, ok := vals["WATCH_POLL"]; ok {
+		if n, err := atoiSafe(v); err == nil {
+			c.Poll = n
+		} else {
+			c.Poll = 0
+		}
+	}
+}
+
+func isIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (i > 0 && ch >= '0' && ch <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func confValue(v string) string {
+	home := os.Getenv("HOME")
+	if len(v) >= 2 && (v[0] == '\'' || v[0] == '"') {
+		q := v[0]
+		if end := strings.IndexByte(v[1:], q); end >= 0 {
+			inner := v[1 : 1+end]
+			if q == '"' {
+				inner = expandHome(inner, home)
+			}
+			return inner
+		}
+	}
+	// unquoted: strip a whitespace-preceded trailing comment, then $HOME
+	if i := strings.Index(v, " #"); i >= 0 {
+		v = v[:i]
+	}
+	v = strings.TrimRight(v, " \t")
+	return expandHome(v, home)
+}
+
+func expandHome(s, home string) string {
+	s = strings.ReplaceAll(s, "$HOME", home)
+	s = strings.ReplaceAll(s, "${HOME}", home)
+	if strings.HasPrefix(s, "~/") {
+		s = home + s[1:]
+	}
+	return s
+}

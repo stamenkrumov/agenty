@@ -66,6 +66,8 @@ config/
   mcp-keep.template.json          MCP allowlist template — placeholders only;
                                   the real file with API keys stays out of git
 systemd/agenty-watch.service
+systemd/agenty-panel.service    settings-panel unit (opt-in:
+                                AGENTY_ENABLE_PANEL=1 — default OFF)
 tests/smoke.sh                    the verification gate — hermetic suite that
                                   the pre-commit hook runs on every commit
 .githooks/pre-commit              commit hook: runs the gate (docs-only skip)

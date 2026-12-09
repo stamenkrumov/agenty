@@ -1,0 +1,23 @@
+[Unit]
+Description=agenty settings panel (localhost HTTP config UI)
+# OFF unless enabled on purpose (LOCA-33 decision, docs/DESIGN.md §16): the
+# panel serves a PAM login and a config-write API on localhost, so seeding
+# and enabling this unit at every install would be a surprising
+# attack-surface change. install.sh therefore installs and enables it ONLY
+# with AGENTY_ENABLE_PANEL=1; without that opt-in the file is not deployed
+# and nothing starts at boot.
+
+[Service]
+Type=simple
+# %h = this user's home (systemd user-unit specifier) — keeps the unit portable.
+ExecStart=%h/.local/bin/agenty panel
+# Restart=on-failure mirrors the watcher's house style. The clean exit-0
+# graceful-stop path is pinned by LOCA-35 (filed the same day): until that
+# fix is deployed, an out-of-band SIGTERM can exit non-zero via the wrapper
+# fall-through and trigger a restart (an explicit `systemctl stop` never
+# restarts, so the operator's stop path is unaffected).
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

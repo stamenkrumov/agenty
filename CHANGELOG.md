@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.12.0 — 2026-12-09
+
+- **The settings panel can run as a systemd user service — off by default**
+  (LOCA-33): a new `agenty-panel.service` unit packages `agenty panel` with
+  the watcher's house style (`%h`-portable paths, `Restart=on-failure`).
+  Because the panel serves a PAM login and a config-write API on localhost,
+  `install.sh` neither seeds nor enables the unit unless the operator opts in
+  with `AGENTY_ENABLE_PANEL=1` — autostarting it would be a surprising
+  attack-surface change, so the default is OFF (the decision is recorded in
+  `docs/DESIGN.md` §16). An existing unit file is never overwritten: a file
+  that differs from the repo template is left in place for the operator to
+  resolve. `uninstall.sh` disables, backs up and removes the unit like the
+  others, and keeps `~/.config/agenty`. The hermetic installer suite grows a
+  fourth sandboxed HOME whose PATH carries a fake `systemctl` shim (the
+  `tests/panel.sh` fake-sudo pattern), pinning: default install leaves the
+  panel uninstalled and unenabled (with a watcher-enable control line proving
+  the shim records enables), opt-in installs the template and enables it,
+  re-runs are no-ops, a modified existing unit is never overwritten, and
+  uninstall removes it with a backup while keeping config.
+
 ## 0.11.1 — 2026-12-09
 
 - **The panel is localhost-first by enforcement, not by convention** (LOCA-32

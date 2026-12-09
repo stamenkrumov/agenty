@@ -456,6 +456,135 @@ sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
 [[ -f "$TMPHOME3/work/value-screener/.agenty-session" && ! -e "$TMPHOME3/work/value-screener/.$OLDFW-session" ]] \
   && ok "migration: straggler marker healed on re-run" || bad "migration: straggler marker not healed"
 
+echo "== panel service packaging (LOCA-33, sandboxed HOME #4) =="
+# The panel's systemd unit is OPT-IN (default OFF): install.sh seeds and
+# enables agenty-panel.service only with AGENTY_ENABLE_PANEL=1, never
+# overwrites an existing unit, and uninstall.sh removes it with a backup.
+# The sandbox has no real user bus (the hermetic guard above proves it), so
+# a FAKE systemctl stands in — the same PATH-shim pattern tests/panel.sh
+# uses for sudo: it records every call to $PANEL_SYSCTL_LOG, claims a
+# reachable bus, and answers `list-unit-files` from the sandbox's own
+# ~/.config/systemd/user. It is a test double only; nothing here can reach
+# the real manager.
+TMPHOME4="$(mktemp -d)"
+PANEL_SHIM="$(mktemp -d)"
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+cat > "$PANEL_SHIM/systemctl" <<'EOF'
+#!/usr/bin/env bash
+# fake systemctl for the hermetic panel-packaging checks (LOCA-33)
+printf '%s\n' "$*" >> "${PANEL_SYSCTL_LOG:-/dev/null}"
+case "$*" in
+  *show-environment*) exit 0 ;;
+  *list-unit-files*)
+    u="${@: -1}"
+    if [[ -e "$HOME/.config/systemd/user/$u" ]]; then exit 0; else exit 1; fi ;;
+  *) exit 0 ;;
+esac
+EOF
+chmod +x "$PANEL_SHIM/systemctl"
+sandbox4() {
+  ( export HOME="$TMPHOME4" XDG_RUNTIME_DIR="$TMPHOME4/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    # LOCA-12: same DBUS leak vector as sandbox()/sandbox2()/sandbox3().
+    unset DBUS_SESSION_BUS_ADDRESS
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    export PANEL_SYSCTL_LOG="$TMPHOME4/systemctl.log"
+    # LOCA-24: same toolchain override + shared build cache as the others.
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
+    # the fake systemctl shadows the real one for this sandbox only
+    export PATH="$PANEL_SHIM:$PATH"
+    "$@" )
+}
+PANEL_UNIT="$TMPHOME4/.config/systemd/user/agenty-panel.service"
+
+# static shape of the template (house rules): %h specifier for portability,
+# own-line comments only, [Install] present so `systemctl --user enable`
+# can wire it in, and the watcher's restart-on-failure house style
+if [[ -f "$ROOT/systemd/agenty-panel.service" ]]; then
+  grep -qE '^ExecStart=%h/\.local/bin/agenty panel$' "$ROOT/systemd/agenty-panel.service" \
+    && ok "panel unit: ExecStart uses the %h-portable deployed binary" \
+    || bad "panel unit: ExecStart missing or not %h-portable"
+  if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-panel.service"; then
+    bad "panel unit: inline comment after a value (house rule: own line only)"
+  else
+    ok "panel unit: no inline comments after values"
+  fi
+  grep -q '^WantedBy=default.target' "$ROOT/systemd/agenty-panel.service" \
+    && ok "panel unit: [Install] WantedBy present (enable-able)" \
+    || bad "panel unit: no [Install]/WantedBy — enable could not wire it"
+  grep -q '^Restart=on-failure' "$ROOT/systemd/agenty-panel.service" \
+    && ok "panel unit: restart-on-failure (watcher house style)" \
+    || bad "panel unit: no Restart=on-failure"
+else
+  bad "panel unit: systemd/agenty-panel.service missing"
+fi
+
+# 1) DEFAULT install: the panel unit is NOT seeded and NOT enabled —
+#    autostart stays OFF unless the operator opts in. The watcher's enable
+#    line is the control: it proves the shim records enables at all.
+: > "$TMPHOME4/systemctl.log"
+sandbox4 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "panel: default install exits 0" || bad "panel: default install exited non-zero"
+[[ ! -e "$PANEL_UNIT" ]] \
+  && ok "panel: unit NOT installed by default (autostart OFF)" \
+  || bad "panel: default install seeded the panel unit"
+if grep -q 'enable agenty-panel' "$TMPHOME4/systemctl.log"; then
+  bad "panel: default run enabled the panel unit"
+else
+  ok "panel: default run never enables the panel unit"
+fi
+if grep -q 'enable agenty-watch' "$TMPHOME4/systemctl.log"; then
+  ok "panel: control — watcher enable IS logged (shim records enables)"
+else
+  bad "panel: control failed — no watcher enable line (shim not recording?)"
+fi
+
+# 2) OPT-IN install: the unit lands matching the repo template and is enabled
+sandbox4 env AGENTY_ENABLE_PANEL=1 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "panel: opt-in install exits 0" || bad "panel: opt-in install exited non-zero"
+if [[ -e "$PANEL_UNIT" ]] && cmp -s "$ROOT/systemd/agenty-panel.service" "$PANEL_UNIT"; then
+  ok "panel: opt-in installed the unit (identical to the repo template)"
+else
+  bad "panel: opt-in did not install the repo unit template"
+fi
+grep -q 'enable agenty-panel.service' "$TMPHOME4/systemctl.log" \
+  && ok "panel: opt-in enabled the panel unit" \
+  || bad "panel: opt-in did not enable the panel unit"
+
+# 3) idempotence: re-running the opt-in install is a no-op (no new backups)
+bk_before="$(find "$TMPHOME4" -name 'agenty-panel.service.bak-pre-repo-*' 2>/dev/null | wc -l)"
+sandbox4 env AGENTY_ENABLE_PANEL=1 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "panel: opt-in re-run exits 0" || bad "panel: opt-in re-run exited non-zero"
+bk_after="$(find "$TMPHOME4" -name 'agenty-panel.service.bak-pre-repo-*' 2>/dev/null | wc -l)"
+[[ "$bk_before" == "$bk_after" ]] \
+  && ok "panel: opt-in re-run idempotent (no new backups)" \
+  || bad "panel: opt-in re-run created backups — not idempotent"
+
+# 4) never overwrite: a differing existing unit is left in place
+printf '[Unit]\nDescription=operator-owned panel unit (not the repo template)\n' > "$PANEL_UNIT"
+sandbox4 env AGENTY_ENABLE_PANEL=1 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "panel: run over a modified unit exits 0" || bad "panel: run over a modified unit exited non-zero"
+grep -q 'operator-owned panel unit' "$PANEL_UNIT" \
+  && ok "panel: modified existing unit left in place (never overwritten)" \
+  || bad "panel: install overwrote an existing unit"
+
+# 5) uninstall removes the unit (with a backup) and keeps the config
+sandbox4 "$ROOT/uninstall.sh" >/dev/null 2>&1 \
+  && ok "panel: uninstall exits 0" || bad "panel: uninstall exited non-zero"
+[[ ! -e "$PANEL_UNIT" ]] \
+  && ok "panel: uninstall removed the unit" || bad "panel: uninstall left the unit in place"
+if find "$TMPHOME4" -name 'agenty-panel.service.bak-uninstall-*' 2>/dev/null | grep -q .; then
+  ok "panel: removed unit backed up first"
+else
+  bad "panel: removed unit was not backed up"
+fi
+grep -q 'disable agenty-panel.service' "$TMPHOME4/systemctl.log" \
+  && ok "panel: uninstall disabled the unit" || bad "panel: uninstall did not disable the unit"
+[[ -f "$TMPHOME4/.config/agenty/watch.conf" ]] \
+  && ok "panel: uninstall kept the config" || bad "panel: uninstall removed the config"
+
 echo "== live probes (optional) =="
 if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then
   if bash bin/agenty --list-models >/dev/null 2>&1; then

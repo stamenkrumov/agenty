@@ -27,6 +27,12 @@
 #   systemd/agenty-maintenance.{service,timer}
 #                            -> ~/.config/systemd/user/ + daemon-reload; only the
 #                                           TIMER is enabled (weekly, Sun 04:00)
+#   systemd/agenty-panel.service
+#                            -> ~/.config/systemd/user/ ONLY with the
+#                                           AGENTY_ENABLE_PANEL=1 opt-in
+#                                           (default OFF — the panel serves a
+#                                           config-write API on localhost; an
+#                                           existing unit is never overwritten)
 #
 # Modes:
 #   ./install.sh             copy (default; anything replaced is backed up)
@@ -50,10 +56,17 @@ SHARE_DIR="$HOME/.local/share/agenty"
 CONF_DIR="${AGENTY_CONFIG_HOME:-$HOME/.config/agenty}"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 SERVICE="agenty-watch.service"
+PANEL_SERVICE="agenty-panel.service"
 TS="$(date +%Y%m%d-%H%M%S)"
 VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
 
 LINK=0; DRY=0; ENABLE=1
+# LOCA-33: the settings-panel unit is opt-in — default OFF. The panel serves
+# a PAM login and a config-write API on localhost, so seeding and enabling
+# its unit at every install would be a surprising attack-surface change;
+# AGENTY_ENABLE_PANEL=1 is the operator's explicit ask (docs/DESIGN.md §16).
+PANEL_OPTIN=0
+[[ "${AGENTY_ENABLE_PANEL:-0}" == "1" ]] && PANEL_OPTIN=1
 
 usage() {
   cat <<'EOF'
@@ -67,6 +80,14 @@ Options:
   --no-enable   skip `systemctl --user enable agenty-watch` (and the
                 maintenance timer)
   -h, --help    this text
+
+Environment:
+  AGENTY_ENABLE_PANEL=1
+                install + enable the agenty-panel settings service. Default
+                OFF: the panel serves a config-write API on localhost, so
+                nothing panel-related is seeded or enabled without this
+                opt-in (LOCA-33). An existing panel unit is never
+                overwritten — a differing file is left in place.
 
 Config under ~/.config/agenty is seeded only when missing and never
 overwritten. Secret-bearing MCP files are never installed from the repo.
@@ -516,6 +537,43 @@ if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
     note "enabled $SERVICE"
   else
     note "warning: enable failed — start it manually: systemctl --user enable --now $SERVICE"
+  fi
+fi
+
+# Settings-panel unit (LOCA-33): OFF unless the operator opts in with
+# AGENTY_ENABLE_PANEL=1. Idempotence contract: an identical unit is a no-op,
+# and a DIFFERING existing unit is never overwritten — the operator owns it
+# (remove or update it by hand to adopt the repo template). uninstall.sh
+# removes the unit with a backup, like the other units.
+panel_unit_dst="$SYSTEMD_DIR/$PANEL_SERVICE"
+if [[ $PANEL_OPTIN -eq 0 ]]; then
+  if [[ -e "$panel_unit_dst" ]]; then
+    note "panel service already present, opt-in not set — left in place: $panel_unit_dst"
+  else
+    note "panel service not installed (default OFF — opt in: AGENTY_ENABLE_PANEL=1 ./install.sh)"
+  fi
+elif [[ $HAVE_BUS -eq 0 ]]; then
+  note "warning: AGENTY_ENABLE_PANEL=1 but no systemd user manager — $PANEL_SERVICE NOT installed"
+elif [[ -e "$panel_unit_dst" ]] && cmp -s "$REPO/systemd/$PANEL_SERVICE" "$panel_unit_dst"; then
+  note "ok (identical): $panel_unit_dst"
+elif [[ -e "$panel_unit_dst" ]]; then
+  note "left in place (differs from the repo template — never overwritten): $panel_unit_dst"
+  note "         (remove or update it by hand to adopt the repo version)"
+elif [[ $DRY -eq 1 ]]; then
+  note "would install $PANEL_SERVICE and daemon-reload"
+else
+  mkdir -p "$SYSTEMD_DIR"
+  install -m 644 "$REPO/systemd/$PANEL_SERVICE" "$panel_unit_dst"
+  systemctl --user daemon-reload
+  note "installed $PANEL_SERVICE and daemon-reloaded"
+fi
+if [[ $PANEL_OPTIN -eq 1 && $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
+  if [[ $DRY -eq 1 ]]; then
+    note "would run: systemctl --user enable $PANEL_SERVICE"
+  elif systemctl --user enable "$PANEL_SERVICE" >/dev/null 2>&1; then
+    note "enabled $PANEL_SERVICE — start it with: systemctl --user start $PANEL_SERVICE"
+  else
+    note "warning: panel enable failed — run: systemctl --user enable --now $PANEL_SERVICE"
   fi
 fi
 

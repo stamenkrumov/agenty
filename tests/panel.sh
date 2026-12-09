@@ -665,10 +665,65 @@ else
   bad "app.js has no framework-version row (dataset.fwversion absent)"
 fi
 
+# ------------------------------------------------- LOCA-35: a clean stop ends the process
+# `agenty panel` used to fall through to wrapperMain after panelMain returned,
+# so a stopped panel logged its stop line and then ran the wrapper path on the
+# leftover argv: on this hermetic PATH (no `claude`) that is
+# `agenty: error: claude not found in PATH` and a non-zero exit — which the
+# LOCA-33 unit's Restart=on-failure turns into a restart loop, and on a host
+# WITH claude it would spawn a session after the panel had already stopped.
+# Pin both halves for each signal: exit code 0, and nothing in the log after
+# the panel's own stop line.
+stop_case() { # $1 = signal name (TERM|INT), $2 = log file name
+  local sig="$1" log="$SUITE/$2" pid rc exited=0 i code port
+  port="$(python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()')"
+  env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
+    PANEL_PORT="$port" PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
+    "$SUITE/agenty" panel > "$log" 2>&1 &
+  pid=$!
+  for i in $(seq 1 50); do
+    kill -0 "$pid" 2>/dev/null || break
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$port/api/health" 2>/dev/null)"
+    [[ "$code" == "200" ]] && break
+    sleep 0.1
+  done
+  if [[ "$code" != "200" ]]; then
+    bad "SIG$sig case: panel never became ready on port $port:$(sed -n '1,4p' "$log" | sed 's/^/ | /' | tr '\n' ';')"
+    kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    return
+  fi
+  kill "-$sig" "$pid" 2>/dev/null
+  for i in $(seq 1 60); do
+    kill -0 "$pid" 2>/dev/null || { exited=1; break; }
+    sleep 0.1
+  done
+  [[ "$exited" == "1" ]] || kill -9 "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null; rc=$?
+  [[ "$exited" == "1" ]] || rc=124 # still alive after the grace period: report the hang
+  # 1. the stop line is there, exactly once
+  local stops
+  stops="$(grep -c 'agenty panel stopped' "$log" 2>/dev/null)"
+  # 2. nothing at all follows it (the fall-through's wrapper output lands here)
+  local after
+  after="$(awk '/agenty panel stopped/{found=1; next} found && NF' "$log" 2>/dev/null | head -3 | tr '\n' ';')"
+  if [[ "$rc" == "0" && "$stops" == "1" && -z "$after" ]]; then
+    ok "SIG$sig stop: panel exits 0 with nothing logged after its stop line"
+  else
+    bad "SIG$sig stop: rc=$rc stop-lines=$stops output-after-stop='$after' (LOCA-35 fall-through)"
+  fi
+}
+
+stop_case TERM stop-term.log
+stop_case INT  stop-int.log
+
 # ------------------------------------------------------------ log hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW" "$FAKE_KEY" "$FAKE_DOOP" "$ROTATED_KEY"; do
-  if grep -qF "$secret" "$SUITE/panel.log" "$SUITE/panel2.log" "$SUITE/panel3.log" "$SUITE/panel4.log" "$SUITE/panel5.log" "$SUITE/status.log" 2>/dev/null; then
+  if grep -qF "$secret" "$SUITE/panel.log" "$SUITE/panel2.log" "$SUITE/panel3.log" "$SUITE/panel4.log" "$SUITE/panel5.log" "$SUITE/status.log" "$SUITE/stop-term.log" "$SUITE/stop-int.log" 2>/dev/null; then
     leak="$leak $secret"
   fi
 done

@@ -58,6 +58,14 @@ type watcher struct {
 	lastSessCap string
 	pacaKey     string
 	pacaAgent   string
+
+	// output routing (watch.sh 246–254): QUIET gates the log-file append
+	// (--status), TTY_OUT gates the stdout echo of every log line.
+	quiet  int
+	ttyOut int
+	// sendChunks is the chunk count of the last send_text_chunked() — the
+	// oracle's SEND_CHUNKS global, read by nothing but kept for fidelity.
+	sendChunks int
 }
 
 func newWatcher(c cfg) *watcher {
@@ -79,11 +87,30 @@ func (w *watcher) warnf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "agenty watch: "+format+"\n", a...)
 }
 
+// log mirrors the oracle's log() (watch.sh 248–254) byte for byte:
+// "[<date +time>] [<proj|*>] <msg>", appended to $LOG_FILE unless QUIET
+// (append failures are tolerated — `|| true`), echoed to stdout when
+// TTY_OUT. --status runs QUIET=1 with no TTY in the parity harness, so the
+// decision table stays the only output there.
 func (w *watcher) log(projBase, msg string) {
-	// QUIET=1 in the --status view and no TTY → the oracle's log() is silent;
-	// Phase 0 keeps it silent (the decision table is the output).
-	_ = projBase
-	_ = msg
+	line := fmt.Sprintf("[%s] [%s] %s", time.Now().Format("2006-01-02 15:04:05"), projBase, msg)
+	if w.quiet == 0 {
+		if f, err := os.OpenFile(w.cfg.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			f.WriteString(line + "\n")
+			f.Close()
+		}
+	}
+	if w.ttyOut == 1 {
+		fmt.Println(line)
+	}
+}
+
+// hash8 is bash's ${s:0:8} — at most 8 bytes, no panic on short values.
+func hash8(s string) string {
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
 }
 
 func nowEpoch() int64 { return time.Now().Unix() }
@@ -152,6 +179,9 @@ func (w *watcher) computeSessCap() {
 	w.vllmMaxConc = conc
 	w.vllmMaxSeqs = seq
 
+	// base/ceil_note reproduce the oracle's log annotation (watch.sh 775–791):
+	// which metric drove the cap, plus the operator ceiling when it lowered.
+	base := fmt.Sprintf("vllm max_num_seqs=%s (kv concurrency unreadable, using fallback)", seq)
 	raw := seq
 	if isFloat(conc) {
 		raw = conc
@@ -161,6 +191,7 @@ func (w *watcher) computeSessCap() {
 		if raw == "" {
 			raw = "0"
 		}
+		base = fmt.Sprintf("vllm kv_cache_max_concurrency=%s, max_num_seqs=%s", conc, seq)
 	}
 	v, err := strconv.Atoi(raw)
 	if err != nil {
@@ -173,9 +204,11 @@ func (w *watcher) computeSessCap() {
 		}
 	}
 	// operator hard ceiling (can only lower)
+	ceilNote := ""
 	if isNonNegInt(w.cfg.MaxSessions) {
 		if n, _ := strconv.Atoi(w.cfg.MaxSessions); n > 0 && n < v {
 			v = n
+			ceilNote = ", ceiling=" + w.cfg.MaxSessions
 		}
 	}
 	if v < 1 {
@@ -188,8 +221,9 @@ func (w *watcher) computeSessCap() {
 		w.freeSlot = 1
 	}
 
+	// Log only when the effective cap changes (not every pass) — watch.sh 810.
 	if w.lastSessCap != strconv.Itoa(w.sessCap) {
-		w.log("*", fmt.Sprintf("concurrency cap -> %d session(s)", w.sessCap))
+		w.log("*", fmt.Sprintf("concurrency cap -> %d session(s) (%s%s)", w.sessCap, base, ceilNote))
 		w.lastSessCap = strconv.Itoa(w.sessCap)
 	}
 }
@@ -282,19 +316,33 @@ func (w *watcher) preemptCheck(top string) {
 		sf2 := w.stateFileFor(q)
 		g := w.stGet(sf2, "gentle_at", "0")
 		if g != "0" {
-			return // its own rotation is already in flight
+			continue // its own rotation is already in flight — try the next candidate
 		}
 		pg := w.stGet(sf2, "preempt_gentle_at", "0")
 		if pg == "0" {
-			w.log(filepath.Base(q), fmt.Sprintf("preempt (for %s, prio %s<%s): would C-c %s",
-				filepath.Base(top), w.scanPrio[q], w.scanPrio[top], w.scanSess[q]))
+			if w.dry == 1 {
+				w.log(filepath.Base(q), fmt.Sprintf("preempt (for %s, prio %s<%s): would C-c %s",
+					filepath.Base(top), w.scanPrio[q], w.scanPrio[top], w.scanSess[q]))
+			} else {
+				w.tmuxSendC_c(w.scanSess[q])
+				w.log(filepath.Base(top), fmt.Sprintf("preempt: C-c sent to %s (%s, prio %s<%s) to free the slot",
+					w.scanSess[q], filepath.Base(q), w.scanPrio[q], w.scanPrio[top]))
+			}
 			w.stSet(sf2, "preempt_gentle_at", strconv.FormatInt(now, 10))
 			return
 		}
 		pgn, _ := strconv.Atoi(pg)
 		if now-int64(pgn) >= int64(w.cfg.RotateGrace) {
-			w.log(filepath.Base(q), fmt.Sprintf("preempt (for %s): would kill %s",
-				filepath.Base(top), w.scanSess[q]))
+			if w.dry == 1 {
+				w.log(filepath.Base(q), fmt.Sprintf("preempt (for %s): would kill %s",
+					filepath.Base(top), w.scanSess[q]))
+			} else {
+				w.tmuxKillSession(w.scanSess[q])
+				// The oracle's log line carries a stray third closing paren
+				// ("(%s))") — preserved byte-for-byte on purpose.
+				w.log(filepath.Base(top), fmt.Sprintf("preempt: killed %s (%s)) — slot freed for %s",
+					w.scanSess[q], filepath.Base(q), filepath.Base(top)))
+			}
 			w.stSet(sf2, "preempt_gentle_at", "0")
 			return
 		}
@@ -430,8 +478,11 @@ func (w *watcher) autoparkTryPark(proj, sf string, streak int) {
 	if len(parts) != 4 {
 		return
 	}
-	tid, title := parts[1], parts[2]
+	pid, tid, title, blocked := parts[0], parts[1], parts[2], parts[3]
 	now := nowEpoch()
+	// Retry interval: WATCH_AUTOPARK_RETRY doubling per park OF THE SAME TASK
+	// (autopark_last_task), capped at WATCH_AUTOPARK_RETRY_MAX. The oracle's
+	// DRY log prints the DOUBLED secs, not the configured base.
 	count := 1
 	if n, err := strconv.Atoi(w.stGet(sf, "autopark_count", "0")); err == nil {
 		count = n + 1
@@ -442,19 +493,52 @@ func (w *watcher) autoparkTryPark(proj, sf string, streak int) {
 	secs := w.cfg.AutoparkRetry
 	next := int64(0)
 	if secs > 0 {
-		s := int64(secs)
-		for i := 1; i < count && s < int64(w.cfg.AutoparkRetryMax); i++ {
-			s *= 2
-			if s > int64(w.cfg.AutoparkRetryMax) {
-				s = int64(w.cfg.AutoparkRetryMax)
+		for i := 1; i < count && secs < w.cfg.AutoparkRetryMax; i++ {
+			secs *= 2
+			if secs > w.cfg.AutoparkRetryMax {
+				secs = w.cfg.AutoparkRetryMax
 			}
 		}
-		next = now + s
+		next = now + int64(secs)
+	} else {
+		next = 0 // valve disabled: parked stays parked until a human acts
 	}
-	w.log(filepath.Base(proj), fmt.Sprintf("autopark: would park task %s ('%s') to the Blocked lane after %d no-progress rotations (count=%d, auto-retry after %ds) — dry run, no board writes",
-		tid, title, streak, count, secs))
-	// st_set calls are gated by SIM_STATE (--status: no-ops), exactly as in
-	// the oracle's DRY branch.
+	if w.dry == 1 {
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark: would park task %s ('%s') to the Blocked lane after %d no-progress rotations (count=%d, auto-retry after %ds) — dry run, no board writes",
+			tid, title, streak, count, secs))
+		// The st_set group runs in BOTH branches; the stSet calls are gated by
+		// SIM_STATE (--status: no-ops), exactly as in the oracle.
+		w.stSet(sf, "autopark_task", tid)
+		w.stSet(sf, "autopark_title", title)
+		w.stSet(sf, "autopark_at", strconv.FormatInt(now, 10))
+		w.stSet(sf, "autopark_count", strconv.Itoa(count))
+		w.stSet(sf, "autopark_last_task", tid)
+		w.stSet(sf, "autopark_next", strconv.FormatInt(next, 10))
+		w.stSet(sf, "autopark_streak", "0")
+		return
+	}
+	// Live: PATCH the task into the Blocked lane first. A failed PATCH means no
+	// park at all — state untouched, guard retries next rotation.
+	if !w.pacaAPIM("PATCH", "/api/v1/projects/"+pid+"/tasks/"+tid, `{"status_id":`+jqStr(blocked)+`}`) {
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark: PATCH failed parking task %s — NOT recording the park (guard retries next rotation)", tid))
+		return
+	}
+	retryNote := ""
+	if next > 0 {
+		retryNote = fmt.Sprintf("It returns to Todo automatically after %ds when the retry window elapses (the interval doubles per park of the same task, capped at %ds) unless a worker completes it first.",
+			next-now, w.cfg.AutoparkRetryMax)
+	} else {
+		retryNote = "Auto-retry is DISABLED (WATCH_AUTOPARK_RETRY=0): it stays parked until a human returns it to a workable lane."
+	}
+	// The audit comment is best-effort: a failed POST still leaves the task
+	// parked — the log line is the fallback record.
+	cbody := autoparkCommentBody(
+		fmt.Sprintf("Watcher autopark (churn guard): parked after %d consecutive deferral rotations with no repo progress (git fingerprint unchanged since the last spawn).", streak),
+		fmt.Sprintf("The task leaves the In Progress lane, so the rotation loop ends and the rest of the board becomes adoptable again. %s Knobs: WATCH_AUTOPARK_STREAK / WATCH_AUTOPARK_RETRY / WATCH_AUTOPARK_RETRY_MAX in watch.conf.", retryNote),
+		"Audit trail: this comment is the record of the automatic park. Incident pattern: agenty 2026-12-08 (LOCA-17 — 35 deferral rotations, zero progress).")
+	if cbody != "" && !w.pacaAPIM("POST", "/api/v1/projects/"+pid+"/tasks/"+tid+"/activities/comments", `{"content":`+cbody+`}`) {
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark: parked task %s but the audit comment failed to post (non-fatal)", tid))
+	}
 	w.stSet(sf, "autopark_task", tid)
 	w.stSet(sf, "autopark_title", title)
 	w.stSet(sf, "autopark_at", strconv.FormatInt(now, 10))
@@ -462,6 +546,11 @@ func (w *watcher) autoparkTryPark(proj, sf string, streak int) {
 	w.stSet(sf, "autopark_last_task", tid)
 	w.stSet(sf, "autopark_next", strconv.FormatInt(next, 10))
 	w.stSet(sf, "autopark_streak", "0")
+	// The oracle's ${next:+, auto-retry in …} tests for NON-EMPTY (not >0), so
+	// the clause is ALWAYS included — with the valve disabled (next=0) it
+	// prints a negative "auto-retry in". Kept byte-faithful on purpose.
+	w.log(filepath.Base(proj), fmt.Sprintf("autopark: parked task %s ('%s') to the Blocked lane after %d no-progress rotations (count=%d, auto-retry in %ds)",
+		tid, title, streak, count, next-now))
 }
 
 // autoparkValve mirrors autopark_valve(): when a parked task's retry window
@@ -489,13 +578,13 @@ func (w *watcher) autoparkValve(proj, sf string, now int64) {
 		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: task-statuses unreadable — keeping task %s parked (will retry)", apTask))
 		return
 	}
-	tr, ok := decodeBoard(body)
-	if !ok {
-		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: task-statuses unreadable — keeping task %s parked (will retry)", apTask))
-		return
-	}
+	// decodeBoardItems (NOT decodeBoard): the oracle's lane lookup is a bare jq
+	// with 2>/dev/null and NO .success check — items decode whenever the JSON
+	// parses; a broken body yields no lane ("no Todo lane found"), never an
+	// "unreadable" log.
+	items, _ := decodeBoardItems(body)
 	apLane := ""
-	for _, it := range tr.Data.Items {
+	for _, it := range items {
 		if it.Category == "todo" {
 			apLane = it.ID
 			break
@@ -505,31 +594,24 @@ func (w *watcher) autoparkValve(proj, sf string, now int64) {
 		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: no Todo lane found — keeping parked task %s parked (will retry)", apTask))
 		return
 	}
-	w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: would return parked task %s to Todo (retry window elapsed)", apTask))
-	// DRY: state clears are gated by SIM_STATE, as in the oracle.
-	w.stSet(sf, "autopark_task", "")
-	w.stSet(sf, "autopark_next", "0")
-	w.stSet(sf, "autopark_title", "")
-}
-
-// ---------------------------------------------------------------------------
-// spawn (watch.sh 1507–1560) — Phase 0 reaches only the DRY branch
-// ---------------------------------------------------------------------------
-
-func (w *watcher) doSpawn(proj, label, sf string) {
-	now := nowEpoch()
-	// (a) RAM guard — runs BEFORE the DRY check, as in the oracle.
-	if avail, ok := memAvailableKB(); ok && avail < w.cfg.MinFreeMemKB {
-		w.stSet(sf, "last_spawn_at", strconv.FormatInt(now, 10))
-		w.globalSpawned = 1
-		return
-	}
+	rc := 0
 	if w.dry == 1 {
-		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] (dry) — not started", label))
-		return
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: would return parked task %s to Todo (retry window elapsed)", apTask))
+	} else if w.pacaAPIM("PATCH", "/api/v1/projects/"+apPID+"/tasks/"+apTask, `{"status_id":`+jqStr(apLane)+`}`) {
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: returned parked task %s to Todo — retry window elapsed (interval doubles per park, capped at %ds)",
+			apTask, w.cfg.AutoparkRetryMax))
+	} else {
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: PATCH failed returning %s to Todo — keeping the park (will retry next pass)", apTask))
+		rc = 1
 	}
-	// Phase 1+: the real spawn through $AGENTY_BIN (tmux + wrapper).
-	w.phase0("do_spawn " + label)
+	// rc==0 covers DRY and a live PATCH success; on a failed live PATCH the
+	// park state stays and the valve retries next pass. The stSet calls are
+	// gated by SIM_STATE, as in the oracle.
+	if rc == 0 {
+		w.stSet(sf, "autopark_task", "")
+		w.stSet(sf, "autopark_next", "0")
+		w.stSet(sf, "autopark_title", "")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -686,7 +768,16 @@ func (w *watcher) passProject(proj string) {
 							w.dState[proj] = "RECOVERING"
 							nextAction = fmt.Sprintf("would RECOVER interrupted session %s: write recovery HANDOFF.md + kill + respawn CONTINUE when a slot is free (idle at REPL, no work >%dm, no marker)", sess, w.cfg.InterruptMin)
 						} else {
-							w.phase0("write_recovery_handoff")
+							// The marker is written BEFORE the kill on purpose: if
+							// the kill fails, the next pass sees a RUNNING session
+							// with a fresh unconsumed handoff and Monitor A
+							// completes the recovery.
+							w.writeRecoveryHandoff(proj, sess, w.convNewestEpoch(projEsc))
+							recoveredNow = 1
+							w.log(base, fmt.Sprintf("INTERRUPTED session detected + auto-recovered: %s idle at REPL, no work for >%dm, no marker — recovery HANDOFF.md written, killing the dead session; the next pass spawns CONTINUE when a free slot exists", sess, w.cfg.InterruptMin))
+							w.tmuxKillSession(sess)
+							w.dState[proj] = "RECOVERING"
+							nextAction = "interrupted session killed — recovery handoff written; CONTINUE spawn pending (free KV slot / one-per-pass)"
 						}
 					}
 				}
@@ -710,16 +801,24 @@ func (w *watcher) passProject(proj string) {
 			if w.dry == 1 {
 				nextAction = fmt.Sprintf("stuck (prompt never submitted >%dm) — would reclaim %s + respawn PULL", w.cfg.StuckMin, sess)
 			} else {
-				w.phase0("stuck reclaim")
+				w.tmuxKillSession(sess)
+				w.log(base, fmt.Sprintf("reclaimed stuck session %s (RUNNING but no prompt submitted for >%dm)", sess, w.cfg.StuckMin))
+				w.stSet(sf, "rotated_at", strconv.FormatInt(now, 10))
+				if gateOK == 1 {
+					w.doSpawn(proj, "stuck-reclaim", sf, w.cfg.PromptPullFile, hHash)
+					nextAction = "reclaimed stuck session → respawn PULL"
+				} else {
+					nextAction = fmt.Sprintf("reclaimed stuck session — PULL pending (%s)", gateWhy)
+				}
 			}
 		case handoffTrigger == 1:
 			nextAction = w.handoffRotation(proj, sf, sess, hHash, attached, rotatedAt, gentleAt, now, gateOK, gateWhy, external)
 		case doneTrigger == 1 && gentleAt == "0":
-			nextAction, fdNote = w.doneRotation(proj, sf, sess, doneHash, doneMtime, attached, doneRotatedAt, doneGentleAt, donePath, now, gateOK, gateWhy)
+			nextAction, fdNote = w.doneRotation(proj, sf, sess, doneHash, doneMtime, attached, doneRotatedAt, doneGentleAt, donePath, now, gateOK, gateWhy, hHash)
 		case mcpTrigger == 1 && gentleAt == "0":
-			nextAction = w.mcpRotation(proj, sf, sess, mcpHash, attached, mcpRotatedAt, mcpGentleAt, mcpPath, now, gateOK, gateWhy)
+			nextAction = w.mcpRotation(proj, sf, sess, mcpHash, attached, mcpRotatedAt, mcpGentleAt, mcpPath, now, gateOK, gateWhy, hHash)
 		default:
-			nextAction = w.noTriggerBranch(proj, sf, sess, external, attached, startedN, gentleAt, doneGentleAt, mcpGentleAt, now, gateOK, gateWhy)
+			nextAction = w.noTriggerBranch(proj, sf, sess, external, attached, startedN, gentleAt, doneGentleAt, mcpGentleAt, now, gateOK, gateWhy, hHash)
 		}
 	} else {
 		// ------------------------------------------- Monitor B — EXITED / NONE
@@ -737,7 +836,8 @@ func (w *watcher) passProject(proj string) {
 			if w.dry == 1 {
 				nextAction = "would reclaim zombie " + sess
 			} else {
-				w.phase0("zombie reclaim")
+				w.tmuxKillSession(sess)
+				w.log(base, "reclaimed zombie session "+sess)
 			}
 		}
 
@@ -759,8 +859,21 @@ func (w *watcher) passProject(proj string) {
 				}
 				w.stSet(sf, "noop_streak", strconv.Itoa(ns))
 				w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(backoff), 10))
-				w.log(base, fmt.Sprintf("spawned session was a no-op (life=%ds) — backoff %ds (streak=%d)", life, backoff, ns))
+				// The SUSPECT note rides the no-op line: a fast done-marker
+				// streak means the last "queue exhausted" verdict was probably
+				// a mis-read board, not a genuinely empty one.
+				suspectNote := ""
+				fdsRaw := w.stGet(sf, "fast_done_streak", "0")
+				if isNonNegInt(fdsRaw) {
+					if fdsNow, err := strconv.Atoi(fdsRaw); err == nil && fdsNow > 0 {
+						suspectNote = fmt.Sprintf(" — last verdict was a SUSPECT fast done-marker (fast_done_streak=%d): suspect a mis-read board, not an empty queue", fdsNow)
+					}
+				}
+				w.log(base, fmt.Sprintf("spawned session was a no-op (life=%ds) — backoff %ds (streak=%d)%s", life, backoff, ns, suspectNote))
 			} else {
+				if ns0, err := strconv.Atoi(noopStreak); err == nil && ns0 > 0 {
+					w.log(base, "progress detected — backoff cleared")
+				}
 				w.stSet(sf, "noop_streak", "0")
 				w.stSet(sf, "backoff_until", "0")
 				w.stSet(sf, "fast_done_streak", "0")
@@ -782,8 +895,8 @@ func (w *watcher) passProject(proj string) {
 
 		if hPresent == 1 {
 			if spawnOK == 1 && gateOK == 1 {
-				w.doSpawn(proj, "continue", sf)
-				nextAction = fmt.Sprintf("spawned CONTINUE (handoff=%s)", hHash[:8])
+				w.doSpawn(proj, "continue", sf, w.cfg.PromptContinueFile, hHash)
+				nextAction = fmt.Sprintf("spawned CONTINUE (handoff=%s)", hash8(hHash))
 			} else {
 				why := ""
 				if spawnOK == 0 {
@@ -811,12 +924,13 @@ func (w *watcher) passProject(proj string) {
 				w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
 				nextAction = fmt.Sprintf("board empty (REST %s) — PULL skipped, recheck %ds",
 					strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown)
-				w.log(base, "PULL SKIPPED (REST board check) — no session spawned")
+				w.log(base, fmt.Sprintf("PULL SKIPPED (REST board check: %s) — no session spawned", strings.TrimPrefix(bv, "empty:")))
 			} else if brc == 2 {
-				w.doSpawn(proj, "pull", sf)
+				w.log(base, fmt.Sprintf("PULL: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
+				w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
 				nextAction = fmt.Sprintf("spawned PULL unverified (busy %d/%d)", w.vllmBusy, w.sessCap)
 			} else {
-				w.doSpawn(proj, "pull", sf)
+				w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
 				nextAction = fmt.Sprintf("spawned PULL (REST %s, busy %d/%d)", bv, w.vllmBusy, w.sessCap)
 			}
 		} else {
@@ -869,20 +983,28 @@ func (w *watcher) handoffRotation(proj, sf, sess, hHash string, attached int, ro
 		return fmt.Sprintf("rotate pending (cooldown %ds)", w.cfg.RotateCooldown)
 	}
 	if gentleAt == "0" {
-		if w.dry == 1 {
-			w.log(filepath.Base(proj), fmt.Sprintf("gentle stop: C-c would be sent to %s", sess))
+		// Dry runs mirror the state so stages advance (the oracle sets
+		// gentle_at in BOTH branches); only the live branch touches tmux and
+		// logs — the oracle's DRY branch has no log call.
+		if w.dry != 1 {
+			w.tmuxSendC_c(sess)
+			w.log(filepath.Base(proj), fmt.Sprintf("gentle stop: C-c sent to %s (handoff=%s)", sess, hash8(hHash)))
 		}
 		w.stSet(sf, "gentle_at", strconv.FormatInt(now, 10))
-		return fmt.Sprintf("would C-c %s (hard kill after %ds grace)", sess, w.cfg.RotateGrace)
+		if w.dry == 1 {
+			return fmt.Sprintf("would C-c %s (hard kill after %ds grace)", sess, w.cfg.RotateGrace)
+		}
+		return "C-c sent — waiting for exit"
 	}
 	ga, _ := strconv.ParseInt(gentleAt, 10, 64)
 	if now-ga < int64(w.cfg.RotateGrace) {
 		return fmt.Sprintf("waiting for exit (grace %ds)", int64(w.cfg.RotateGrace)-(now-ga))
 	}
-	if w.dry == 1 {
-		w.log(filepath.Base(proj), "would kill "+sess+" + spawn CONTINUE")
-	} else {
-		w.phase0("handoff kill")
+	// The oracle's DRY branch assigns NEXT_ACTION="would kill …" here, but the
+	// gate_ok block below always overwrites it — a dead assignment, not ported.
+	if w.dry != 1 {
+		w.tmuxKillSession(sess)
+		w.log(filepath.Base(proj), fmt.Sprintf("killed %s (handoff left: %s)", sess, hash8(hHash)))
 	}
 	w.stSet(sf, "consumed_hash", hHash)
 	w.stSet(sf, "rotated_at", strconv.FormatInt(now, 10))
@@ -908,7 +1030,7 @@ func (w *watcher) handoffRotation(proj, sf, sess, hHash string, attached int, ro
 		w.stSet(sf, "autopark_streak", "0")
 	}
 	if gateOK == 1 {
-		w.doSpawn(proj, "rotate", sf)
+		w.doSpawn(proj, "rotate", sf, w.cfg.PromptContinueFile, hHash)
 		return "rotated → CONTINUE"
 	}
 	return "rotated (killed) — CONTINUE pending (" + gateWhy + ")"
@@ -916,7 +1038,8 @@ func (w *watcher) handoffRotation(proj, sf, sess, hHash string, attached int, ro
 
 // doneRotation mirrors the done-trigger branch incl. the fast-done guard
 // (watch.sh 1990–2082). Returns (nextAction, fdNote).
-func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64, attached int, doneRotatedAt, doneGentleAt, donePath string, now int64, gateOK int, gateWhy string) (string, string) {
+func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64, attached int, doneRotatedAt, doneGentleAt, donePath string, now int64, gateOK int, gateWhy, hHash string) (string, string) {
+	base := filepath.Base(proj)
 	fdNote := ""
 	// fast-done guard: a .agenty-done sooner than WATCH_FAST_DONE_MIN after
 	// the spawn is almost never a genuine verdict — logged and counted,
@@ -955,20 +1078,25 @@ func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64,
 		return fmt.Sprintf("done rotate pending (cooldown %ds, %ds left)", w.cfg.DoneCooldown, int64(w.cfg.DoneCooldown)-(now-dra)), fdNote
 	}
 	if doneGentleAt == "0" {
-		if w.dry == 1 {
-			w.log(filepath.Base(proj), "gentle stop: C-c would be sent to "+sess+" [done]")
+		// As in the handoff rotation: state mirrors in both modes, tmux and
+		// logs only in the live branch.
+		if w.dry != 1 {
+			w.tmuxSendC_c(sess)
+			w.log(base, fmt.Sprintf("gentle stop: C-c sent to %s (done marker=%s)", sess, hash8(doneHash)))
 		}
 		w.stSet(sf, "done_gentle_at", strconv.FormatInt(now, 10))
-		return fmt.Sprintf("would C-c %s (hard kill after %ds grace) [done]", sess, w.cfg.RotateGrace), fdNote
+		if w.dry == 1 {
+			return fmt.Sprintf("would C-c %s (hard kill after %ds grace) [done]", sess, w.cfg.RotateGrace), fdNote
+		}
+		return "C-c sent [done] — waiting for exit", fdNote
 	}
 	dga, _ := strconv.ParseInt(doneGentleAt, 10, 64)
 	if now-dga < int64(w.cfg.RotateGrace) {
 		return fmt.Sprintf("waiting for exit [done] (grace %ds)", int64(w.cfg.RotateGrace)-(now-dga)), fdNote
 	}
-	if w.dry == 1 {
-		w.log(filepath.Base(proj), fmt.Sprintf("would kill %s + spawn PULL (done marker=%s)", sess, doneHash[:8]))
-	} else {
-		w.phase0("done kill")
+	if w.dry != 1 {
+		w.tmuxKillSession(sess)
+		w.log(base, fmt.Sprintf("killed %s (done marker: %s)", sess, hash8(doneHash)))
 	}
 	w.stSet(sf, "consumed_done_hash", doneHash)
 	w.stSet(sf, "done_rotated_at", strconv.FormatInt(now, 10))
@@ -982,17 +1110,22 @@ func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64,
 		bv, brc := w.boardWork(proj)
 		if brc == 1 {
 			w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
+			w.log(base, fmt.Sprintf("done marker consumed; PULL deferred (REST board check: %s)", strings.TrimPrefix(bv, "empty:")))
 			return fmt.Sprintf("done marker consumed — board empty (REST %s), PULL deferred %ds",
 				strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown), fdNote
 		}
-		w.doSpawn(proj, "done-pull", sf)
+		if brc == 2 {
+			w.log(base, fmt.Sprintf("done-pull: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
+		}
+		w.doSpawn(proj, "done-pull", sf, w.cfg.PromptPullFile, hHash)
 		return "done marker consumed → PULL (" + bv + ")", fdNote
 	}
 	return "done marker consumed — PULL pending (" + gateWhy + ")", fdNote
 }
 
 // mcpRotation mirrors the mcp-stale rotation branch (watch.sh 2083–2119).
-func (w *watcher) mcpRotation(proj, sf, sess, mcpHash string, attached int, mcpRotatedAt, mcpGentleAt, mcpPath string, now int64, gateOK int, gateWhy string) string {
+func (w *watcher) mcpRotation(proj, sf, sess, mcpHash string, attached int, mcpRotatedAt, mcpGentleAt, mcpPath string, now int64, gateOK int, gateWhy, hHash string) string {
+	base := filepath.Base(proj)
 	if attached == 1 && w.cfg.AllowAttached == 0 {
 		return "mcp-stale but session attached — skipped (human at the wheel)"
 	}
@@ -1001,20 +1134,23 @@ func (w *watcher) mcpRotation(proj, sf, sess, mcpHash string, attached int, mcpR
 		return fmt.Sprintf("mcp rotate pending (cooldown %ds)", w.cfg.RotateCooldown)
 	}
 	if mcpGentleAt == "0" {
-		if w.dry == 1 {
-			w.log(filepath.Base(proj), "gentle stop: C-c would be sent to "+sess+" [mcp]")
+		if w.dry != 1 {
+			w.tmuxSendC_c(sess)
+			w.log(base, fmt.Sprintf("gentle stop: C-c sent to %s (mcp stale)", sess))
 		}
 		w.stSet(sf, "mcp_gentle_at", strconv.FormatInt(now, 10))
-		return fmt.Sprintf("would C-c %s (hard kill after %ds grace) [mcp]", sess, w.cfg.RotateGrace)
+		if w.dry == 1 {
+			return fmt.Sprintf("would C-c %s (hard kill after %ds grace) [mcp]", sess, w.cfg.RotateGrace)
+		}
+		return "C-c sent [mcp] — waiting for exit"
 	}
 	mga, _ := strconv.ParseInt(mcpGentleAt, 10, 64)
 	if now-mga < int64(w.cfg.RotateGrace) {
 		return fmt.Sprintf("waiting for exit [mcp] (grace %ds)", int64(w.cfg.RotateGrace)-(now-mga))
 	}
-	if w.dry == 1 {
-		w.log(filepath.Base(proj), "would kill "+sess+" + spawn CONTINUE [mcp reconnect]")
-	} else {
-		w.phase0("mcp kill")
+	if w.dry != 1 {
+		w.tmuxKillSession(sess)
+		w.log(base, fmt.Sprintf("killed %s (mcp stale: %s)", sess, hash8(mcpHash)))
 	}
 	w.stSet(sf, "consumed_mcp_hash", mcpHash)
 	w.stSet(sf, "mcp_rotated_at", strconv.FormatInt(now, 10))
@@ -1023,7 +1159,7 @@ func (w *watcher) mcpRotation(proj, sf, sess, mcpHash string, attached int, mcpR
 		os.Remove(mcpPath)
 	}
 	if gateOK == 1 {
-		w.doSpawn(proj, "mcp-reconnect", sf)
+		w.doSpawn(proj, "mcp-reconnect", sf, w.cfg.PromptContinueFile, hHash)
 		return "mcp marker consumed → CONTINUE (reconnect)"
 	}
 	return "mcp marker consumed — CONTINUE pending (" + gateWhy + ")"
@@ -1031,7 +1167,7 @@ func (w *watcher) mcpRotation(proj, sf, sess, mcpHash string, attached int, mcpR
 
 // noTriggerBranch mirrors the stall backstop + "running" fallback
 // (watch.sh 2120–2165).
-func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int, startedN int64, gentleAt, doneGentleAt, mcpGentleAt string, now int64, gateOK int, gateWhy string) string {
+func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int, startedN int64, gentleAt, doneGentleAt, mcpGentleAt string, now int64, gateOK int, gateWhy, hHash string) string {
 	projEsc := strings.ReplaceAll(proj, "/", "-")
 	stallTrigger := 0
 	if attached == 0 && external == "0" && startedN > 0 && now-startedN > int64(w.cfg.StallMin)*60 &&
@@ -1051,8 +1187,14 @@ func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int,
 		if w.dry == 1 {
 			return fmt.Sprintf("stalled (no markers, no conversation activity >%dm) — would reclaim %s + respawn PULL", w.cfg.StallMin, sess)
 		}
-		w.phase0("stall reclaim")
-		return ""
+		w.tmuxKillSession(sess)
+		w.log(filepath.Base(proj), fmt.Sprintf("reclaimed stalled session %s (RUNNING, no markers, no conversation activity for >%dm)", sess, w.cfg.StallMin))
+		w.stSet(sf, "rotated_at", strconv.FormatInt(now, 10))
+		if gateOK == 1 {
+			w.doSpawn(proj, "stall-reclaim", sf, w.cfg.PromptPullFile, hHash)
+			return "reclaimed stalled session → respawn PULL"
+		}
+		return fmt.Sprintf("reclaimed stalled session — PULL pending (%s)", gateWhy)
 	}
 	if external == "1" {
 		return "running (external/manual session) — watcher never rotates it; waits for it to finish"

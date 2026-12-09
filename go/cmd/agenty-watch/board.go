@@ -1,17 +1,22 @@
 package main
 
-// Paca REST board check + autopark target lookup (watch.sh lines 472–603).
-// Read-only by design in Phase 0: the board writes (park/valve PATCHes and
-// the audit comment) belong to Phase 1; the DRY branches below are what the
-// --status view exercises.
+// Paca REST board reads + autopark target lookup (watch.sh lines 472–603)
+// and the autopark guard's board WRITES (park/valve PATCHes and the audit
+// comment — watch.sh 604–731): pacaAPIM, jqStr, autoparkCommentBody and
+// decodeBoardItems below.
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -358,4 +363,121 @@ func (w *watcher) autoparkTarget(proj string) (string, bool) {
 		}
 	}
 	return fail()
+}
+
+// pacaAPIM mirrors paca_api_m(): the authenticated WRITE half — curl with
+// X-API-Key (+ optional X-Agent-ID), the JSON body via --data-binary, -f so a
+// 4xx/5xx is a failure. The URL is used AS-IS: only board_work and
+// autopark_target fill WATCH_BOARD_API from the MCP cfg, so a caller that
+// never went through them fails exactly like the oracle's empty-valve curl.
+// The response body goes to stdout (the oracle inherits it into the journal),
+// stderr is dropped.
+func (w *watcher) pacaAPIM(method, path, body string) bool {
+	if w.pacaKey == "" {
+		w.pacaKey, w.pacaAgent = pacaCreds(w.cfg.BoardMCPCfg)
+	}
+	if w.pacaKey == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	args := []string{"-fsS", "--max-time", "8", "-X", method, "-H", "X-API-Key: " + w.pacaKey}
+	if w.pacaAgent != "" {
+		args = append(args, "-H", "X-Agent-ID: "+w.pacaAgent)
+	}
+	if body != "" {
+		args = append(args, "-H", "Content-Type: application/json", "--data-binary", body)
+	}
+	args = append(args, w.cfg.BoardAPI+path)
+	cmd := exec.CommandContext(ctx, "curl", args...)
+	cmd.Stdout = os.Stdout
+	return cmd.Run() == nil
+}
+
+// jqStr is the hand-rolled jq string escaper the board-write bodies rely on:
+// jq escapes " \ and the short forms, control bytes become \u00xx (lowercase)
+// and every other byte passes through raw (UTF-8 intact). json.Marshal would
+// additionally escape <>& — wrong here, the oracle builds these with jq.
+func jqStr(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"':
+			b.WriteString("\\\"")
+		case c == '\\':
+			b.WriteString("\\\\")
+		case c == '\b':
+			b.WriteString("\\b")
+		case c == '\f':
+			b.WriteString("\\f")
+		case c == '\n':
+			b.WriteString("\\n")
+		case c == '\r':
+			b.WriteString("\\r")
+		case c == '\t':
+			b.WriteString("\\t")
+		case c < 0x20:
+			b.WriteString(fmt.Sprintf("\\u%04x", c))
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// autoparkCommentBody mirrors autopark_comment_body(): the BlockNote content
+// array the comments endpoint stores — one paragraph element per line, each
+// with a fresh block UUID (the kernel's; a sha256-derived fallback when
+// /proc/sys/kernel/random/uuid is unreadable). A jq failure in the oracle
+// yields an empty body — jqStr cannot fail, so the Go path always produces
+// the array.
+func autoparkCommentBody(lines ...string) string {
+	var els []string
+	for _, line := range lines {
+		uid := readProcUUID()
+		if uid == "" {
+			uid = fallbackUUID(line)
+		}
+		els = append(els, fmt.Sprintf(
+			`{"id":%s,"type":"paragraph","props":{"textColor":"default","textAlignment":"left","backgroundColor":"default"},"content":[{"type":"text","text":%s,"styles":{}}],"children":[]}`,
+			jqStr(uid), jqStr(line)))
+	}
+	return "[" + strings.Join(els, ",") + "]"
+}
+
+func readProcUUID() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/uuid")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// fallbackUUID derives a v4-shaped UUID from the line plus two random bytes —
+// the oracle's `$RANDOM | sha256sum` fallback, mirrored.
+func fallbackUUID(line string) string {
+	b := make([]byte, 2)
+	cryptorand.Read(b)
+	n := (int(b[0])<<8 | int(b[1])) & 0x7fff
+	sum := sha256.Sum256([]byte(line + strconv.Itoa(n)))
+	h := hex.EncodeToString(sum[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// decodeBoardItems mirrors the autopark valve's jq read
+// (`[.data.items[]? | select(.category == "todo") | .id] | .[0] // empty`
+// with 2>/dev/null and NO .success check): items decode whenever the JSON
+// parses; a broken body yields nothing, which the caller reads as "no Todo
+// lane" — never as an API error.
+func decodeBoardItems(body string) ([]boardItem, bool) {
+	var r boardResp
+	dec := json.NewDecoder(strings.NewReader(body))
+	if err := dec.Decode(&r); err != nil {
+		return nil, false
+	}
+	return r.Data.Items, true
 }

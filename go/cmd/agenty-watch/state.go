@@ -200,7 +200,7 @@ func jqSetString(input, field, value string) (string, bool) {
 }
 
 type jqVal struct {
-	kind  byte // 's' string, 'n' number, 'b' bool, 'z' null, 'a' array, 'o' object
+	kind  byte   // 's' string, 'n' number, 'b' bool, 'z' null, 'a' array, 'o' object
 	s     string // string content (decoded), number literal, or "true"/"false"
 	items []*jqVal
 	keys  []string
@@ -547,11 +547,6 @@ func (p *jqParser) array() (*jqVal, bool) {
 		}
 		return nil, false
 	}
-}
-
-func (w *watcher) phase0(what string) {
-	fmt.Fprintf(os.Stderr, "agenty watch: error: %s is a Phase 1+ action (this is the read-only Phase 0 port)\n", what)
-	os.Exit(1)
 }
 
 // ---------------------------------------------------------------------------

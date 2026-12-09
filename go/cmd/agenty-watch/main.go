@@ -1,25 +1,26 @@
-// Command agenty-watch is the Phase 0 Go port of the task-rotation
-// watcher's read-only `--status` view (LOCA-24).
+// Command agenty-watch — the Go port of the task-rotation watcher (LOCA-24).
 //
-// Phase 0 scope: `agenty-watch --status` renders the same decision table as
-// the bash oracle (watchers/task-rotation/watch.sh --status) on identical
-// fixtures — verified byte-for-byte (after timestamp normalization) by
-// tests/go-status-parity.sh — and reproduces its side effects exactly:
-// ensure_state creates the per-project state file in the same format, nothing
-// else is written, nothing spawns.
-//
-// The write paths (rotation actions, spawns, board PATCHes, the daemon loop,
-// --once) are Phase 1+ and deliberately NOT implemented here: this binary
-// accepts --status only. Wire compatibility (same CLI surface, marker files,
-// state JSON schema, WATCH_* config, session naming) is preserved by the
-// decision machine mirroring watch.sh function for function.
+// Phase 1 scope: the full CLI surface (--status / --once / --pause / --resume
+// / the daemon), the write paths (rotation actions, spawns through
+// $AGENTY_BIN, the board PATCHes and the autopark churn guard) and the
+// daemon loop with flock + signal handling. The contract is wire
+// compatibility with the bash oracle (watchers/task-rotation/watch.sh):
+// same CLI, same marker files, same jq-format state, same WATCH_* config
+// precedence, same log lines — verified byte-for-byte by
+// tests/go-status-parity.sh. The Phase 0 read-only --status parity stands;
+// this pass adds the write paths without breaking it.
 package main
 
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 func die(msg string) {
@@ -28,73 +29,225 @@ func die(msg string) {
 }
 
 func main() {
-	// Flag surface (watch.sh main()): --status is the only Phase 0 mode.
-	// Everything else belongs to Phase 1+ (daemon, --once, --pause/--resume
-	// write the pause marker; --dry-run still writes state). Refuse loudly
-	// rather than fake a decision the binary cannot act on.
-	status := false
-	dryFlag := false
-	project := ""
-	for i := 1; i < len(os.Args); i++ {
-		a := os.Args[i]
-		switch a {
+	// Flag surface (watch.sh 232–244): accepted no-ops, value flags that die
+	// on a missing value, -h printing the oracle's usage text verbatim.
+	once, dryFlag, status := false, false, false
+	project, pauseTarget, resumeTarget := "", "", ""
+	args := os.Args[1:]
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
 		case "watch", "--watch":
 			// accepted no-ops, same as the oracle
-		case "--status":
-			status = true
+		case "--once":
+			once = true
 		case "--dry-run":
 			dryFlag = true // sets DRY=1 before the status branch captures DRY_EFFECTIVE
+		case "--status":
+			status = true
 		case "--project":
-			if i+1 >= len(os.Args) {
+			if i+1 >= len(args) {
 				die("--project requires a value")
 			}
 			i++
-			project = os.Args[i]
-		case "--once", "--pause", "--resume":
-			fmt.Fprintf(os.Stderr, "agenty watch: error: '%s' is a Phase 1+ action (this is the read-only Phase 0 port)\n", a)
-			os.Exit(1)
+			project = args[i]
+		case "--pause":
+			if i+1 >= len(args) {
+				die("--pause requires a value")
+			}
+			i++
+			pauseTarget = args[i]
+		case "--resume":
+			if i+1 >= len(args) {
+				die("--resume requires a value")
+			}
+			i++
+			resumeTarget = args[i]
 		case "-h", "--help":
-			fmt.Println("agenty watch (Go port, Phase 0) — usage: agenty-watch --status [--project <dir>] [--dry-run]")
-			fmt.Println("Phase 0 implements the read-only decision table only; --once and the")
-			fmt.Println("daemon belong to Phase 1+ (LOCA-24). The bash watcher remains the")
-			fmt.Println("deployed daemon until the full port lands.")
+			fmt.Print(usageText)
 			os.Exit(0)
 		default:
 			die("unknown option '" + a + "' (see --help)")
 		}
 	}
-	if !status {
-		fmt.Fprintln(os.Stderr, "agenty watch: error: phase 0 (Go port) implements --status only")
+
+	cfg := loadCfg()
+	cfg.ProjectFilter = project
+	w := newWatcher(cfg)
+	w.simState = 1 // the oracle's SIM_STATE defaults to 1 at source time; --status forces 0
+
+	// watch.sh main() line 2339: mkdir -p "$WATCH_STATE_DIR" before anything.
+	if err := os.MkdirAll(cfg.WatchStateDir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "agenty watch: error: cannot create state dir: %v\n", err)
 		os.Exit(1)
 	}
-	// The oracle validates the filter dir before the status branch (line 2366).
+
+	// Prompt files (watch.sh main() 2341–2349): the configured dir wins; a
+	// missing file falls back to a temp file holding the builtin prompt — a
+	// spawn must never send an empty prompt.
+	w.cfg.PromptContinueFile = resolvePromptFile(filepath.Join(w.cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt)
+	w.cfg.PromptPullFile = resolvePromptFile(filepath.Join(w.cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt)
+
+	if pauseTarget != "" {
+		if st, err := os.Stat(pauseTarget); err != nil || !st.IsDir() {
+			die("not a directory: " + pauseTarget)
+		}
+		// touch — always the new-name marker (the oracle touches it directly).
+		if f, err := os.OpenFile(filepath.Join(pauseTarget, ".agenty-watch-pause"), os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			f.Close()
+		}
+		fmt.Printf("watcher will skip %s — resume with: agenty watch --resume %s\n", pauseTarget, pauseTarget)
+		os.Exit(0)
+	}
+	if resumeTarget != "" {
+		if st, err := os.Stat(resumeTarget); err != nil || !st.IsDir() {
+			die("not a directory: " + resumeTarget)
+		}
+		// LOCA-14 transitional: clear whichever pause marker exists (a
+		// pre-rename session may still have written the old-name one).
+		if pf := w.markerPath(resumeTarget, "watch-pause"); pf != "" {
+			os.Remove(pf)
+		}
+		fmt.Printf("watcher will manage %s again\n", resumeTarget)
+		os.Exit(0)
+	}
 	if project != "" {
 		if st, err := os.Stat(project); err != nil || !st.IsDir() {
 			die("project dir not found: " + project)
 		}
 	}
 
-	w := newWatcher(loadCfg())
-	w.cfg.ProjectFilter = project
-	// watch.sh main(): mkdir -p "$WATCH_STATE_DIR" before anything else.
-	if err := os.MkdirAll(w.cfg.WatchStateDir, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "agenty watch: error: cannot create state dir: %v\n", err)
-		os.Exit(1)
+	// TTY_OUT (watch.sh 247): echo log lines to stdout when it is a terminal.
+	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		w.ttyOut = 1
 	}
 
-	// watch.sh main() STATUS branch: DRY_EFFECTIVE captures the CONFIGURED
-	// dry-run flag (the `live=` header field), then the view forces the
-	// simulation: QUIET=1, DRY=1, SIM_STATE=0 (read-only — st_set is gated).
-	w.dryEffective = w.cfg.DryRun
+	// DRY_EFFECTIVE captures the CONFIGURED dry-run flag (the header's live=
+	// field) in every mode; --dry-run forces the flag itself. The gates read
+	// w.dry (any non-zero counts, like the oracle's (( DRY ))).
+	dryRaw := w.cfg.DryRun
 	if dryFlag {
-		w.dryEffective = 1
+		dryRaw = 1
 	}
-	w.dry = 1
-	w.simState = 0
+	w.dryEffective = dryRaw
+	// The daemon branch must carry the CONFIGURED dry flag too — without this
+	// it would run live writes under WATCH_DRY_RUN=1/--dry-run (the oracle's
+	// DRY is a source-time global, set by the flag parsing for every mode).
+	w.dry = dryRaw
 
-	w.onePass()
-	w.printStatus()
-	os.Exit(0)
+	if status {
+		// watch.sh STATUS branch: the read-only view.
+		w.quiet = 1
+		w.dry = 1
+		w.simState = 0
+		w.onePass()
+		w.printStatus()
+		os.Exit(0)
+	}
+	if once {
+		// watch.sh ONCE branch: one full pass with the CONFIGURED dry flag
+		// and SIM_STATE=1 — the write paths run for real against the state.
+		w.dry = dryRaw
+		w.simState = 1
+		w.onePass()
+		w.printStatus()
+		os.Exit(0)
+	}
+	runDaemon(w)
+}
+
+// resolvePromptFile mirrors the oracle's mktemp fallback: a missing (or
+// non-regular) prompt file is replaced by a temp file holding the builtin
+// prompt + newline, so the spawn still sends real text and `basename` shows
+// a tmp.* name.
+func resolvePromptFile(path, builtin string) string {
+	if isRegularFile(path) {
+		return path
+	}
+	f, err := os.CreateTemp("", "tmp.")
+	if err != nil {
+		return path // the spawn fails on the missing file — same as the oracle
+	}
+	f.WriteString(builtin + "\n")
+	f.Close()
+	return f.Name()
+}
+
+// runDaemon is the oracle's daemon tail (watch.sh 2383–2408): flock the lock
+// file, list the holders when another watcher owns it, trap TERM/INT, probe
+// the engine ceiling once, log the startup line and loop one_pass.
+func runDaemon(w *watcher) {
+	// exec 9>"$LOCK_FILE"; flock -n 9. Go's os.OpenFile sets FD_CLOEXEC, so
+	// spawned children never inherit the lock (the oracle needs 9>&- for the
+	// same reason — the VODO-130 fix).
+	lock, err := os.OpenFile(w.cfg.LockFile, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	if err != nil {
+		die("cannot open lock file: " + w.cfg.LockFile)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		// Distinguish a real second daemon from an orphaned lock holder (e.g. a
+		// tmux server that inherited the lock fd from a previous daemon
+		// generation): the latter keeps the flock alive after its daemon is
+		// gone and blocks every restart. List the holders so the operator can
+		// close fd 9 in them (gdb 'call (int)close(9)') or kill the holder.
+		var holders strings.Builder
+		dirs, _ := filepath.Glob("/proc/[0-9]*/fd")
+		sort.Strings(dirs)
+		for _, d := range dirs {
+			ents, err := os.ReadDir(d)
+			if err != nil {
+				continue // [[ -r "$d" ]] || continue
+			}
+			hit := false
+			for _, e := range ents {
+				if tgt, err := os.Readlink(filepath.Join(d, e.Name())); err == nil && strings.Contains(tgt, "watch.lock") {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+			hpid := strings.TrimSuffix(strings.TrimPrefix(d, "/proc/"), "/fd")
+			cl, _ := os.ReadFile("/proc/" + hpid + "/cmdline")
+			s := strings.ReplaceAll(string(cl), "\x00", " ")
+			if len(s) > 60 {
+				s = s[:60] // head -c 60
+			}
+			holders.WriteString(fmt.Sprintf("pid %s (%s), ", hpid, s))
+		}
+		hs := holders.String()
+		if hs == "" {
+			hs = "none scannable; held by a process outside /proc access"
+		}
+		die(fmt.Sprintf("another watcher is already running (lock: %s) — lock holders: %s", w.cfg.LockFile, hs))
+	}
+
+	// trap 'log "*" "watcher stopping (signal)"; exit 0' TERM INT
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sig
+		w.log("*", "watcher stopping (signal)")
+		os.Exit(0)
+	}()
+
+	w.computeSessCap() // so the startup line reports the live ceiling
+	mode := w.cfg.NewSessionMode
+	if mode == "" {
+		mode = "interactive"
+	}
+	kv := w.vllmMaxConc
+	if kv == "" {
+		kv = "?"
+	}
+	w.log("*", fmt.Sprintf("watcher started (poll=%ds dry=%d mode=%s concurrency cap=%d [vllm kv_cache_max_concurrency=%s])",
+		w.cfg.Poll, w.dry, mode, w.sessCap, kv))
+	for {
+		w.onePass()
+		if w.cfg.Poll > 0 {
+			time.Sleep(time.Duration(w.cfg.Poll) * time.Second)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -107,13 +260,21 @@ func main() {
 
 type cfg struct {
 	// paths
-	LCState       string // $HOME/.local/state/agenty
+	LCState       string // $HOME/.local/state/agenty (watch.sh 73 — fixed, no env override)
 	WatchStateDir string // $LCState/watch
 	BoardMCPCfg   string
 	BoardMap      string
 	VLLMURL       string
 	ScanDirs      string
 	HandoffName   string
+	AgentyBin     string // AGENTY_BIN (71) — the wrapper a spawn execs
+	PromptDir     string // AGENTY_CONFIG_DIR (75) — prompt-continue/pull live here
+	LogFile       string // $LCState/watch.log (77)
+	LockFile      string // $LCState/watch.lock.gen2 (88)
+
+	// resolved in main() from PromptDir (or the builtin-prompt temp fallback)
+	PromptContinueFile string
+	PromptPullFile     string
 
 	// --project <dir> filter (a CLI flag, not an env var — watch.sh line 238)
 	ProjectFilter string
@@ -140,6 +301,8 @@ type cfg struct {
 	AutoparkRetryMax   int
 	Preempt            int
 	MinFreeMemKB       int
+	VerifyFreshWindow  int // WATCH_VERIFY_FRESH_WINDOW (inline default 120, watch.sh 1321)
+	SendChunk          int // LC_SEND_CHUNK clamped to [64,12000] (1086–1091)
 
 	// string knobs
 	DryRun              int // WATCH_DRY_RUN, used as 0/1
@@ -151,7 +314,7 @@ type cfg struct {
 	MaxSessionsFallback string
 	BoardAPI            string
 
-	BoardAPIOverridden bool // env/conf set WATCH_BOARD_API (board_work only fills it from the MCP cfg when empty)
+	sendChunkRaw string // LC_SEND_CHUNK before the clamp
 }
 
 func envInt(key string, def int) int {
@@ -206,6 +369,8 @@ func loadCfg() cfg {
 		VLLMURL:             envStr("AGENTY_VLLM_URL", "http://localhost:8000"),
 		ScanDirs:            envStr("WATCH_SCAN_DIRS", filepath.Join(home, "work")),
 		HandoffName:         envStr("WATCH_HANDOFF_NAME", "HANDOFF.md"),
+		AgentyBin:           envStr("AGENTY_BIN", filepath.Join(home, ".local", "bin", "agenty")),
+		PromptDir:           envStr("AGENTY_CONFIG_DIR", filepath.Join(home, ".config", "agenty")),
 		Poll:                envInt("WATCH_POLL", 20),
 		RotateCooldown:      envInt("WATCH_ROTATE_COOLDOWN", 60),
 		RotateGrace:         envInt("WATCH_ROTATE_GRACE", 180),
@@ -225,6 +390,7 @@ func loadCfg() cfg {
 		AutoparkRetryMax:    envInt("WATCH_AUTOPARK_RETRY_MAX", 86400),
 		Preempt:             envInt("WATCH_PREEMPT", 1),
 		MinFreeMemKB:        envInt("WATCH_MIN_FREE_MEM_KB", 8000000),
+		VerifyFreshWindow:   envInt("WATCH_VERIFY_FRESH_WINDOW", 120),
 		DryRun:              envInt("WATCH_DRY_RUN", 0),
 		NewSessionMode:      envStr("WATCH_NEW_SESSION_MODE", ""),
 		AllowAttached:       envInt("WATCH_ALLOW_ATTACHED_ROTATION", 0),
@@ -233,16 +399,35 @@ func loadCfg() cfg {
 		MaxSessions:         envStr("WATCH_MAX_SESSIONS", "auto"),
 		MaxSessionsFallback: envStr("WATCH_MAX_SESSIONS_FALLBACK", "3"),
 		BoardAPI:            envStr("WATCH_BOARD_API", ""),
+		sendChunkRaw:        "6000",
 	}
 	c.WatchStateDir = filepath.Join(c.LCState, "watch")
-	if _, ok := os.LookupEnv("WATCH_BOARD_API"); ok && c.BoardAPI != "" {
-		c.BoardAPIOverridden = true
+	c.LogFile = filepath.Join(c.LCState, "watch.log")
+	c.LockFile = filepath.Join(c.LCState, "watch.lock.gen2")
+	if v, ok := os.LookupEnv("LC_SEND_CHUNK"); ok && v != "" {
+		c.sendChunkRaw = v
 	}
 
 	// conf file (sourced last in the oracle → wins over env and defaults)
 	confPath := envStr("AGENTY_CONFIG", filepath.Join(home, ".config", "agenty", "watch.conf"))
 	if b, err := os.ReadFile(confPath); err == nil {
 		applyConf(&c, string(b))
+	}
+
+	// LC_SEND_CHUNK clamp (watch.sh 1086–1091 — runs after the conf is
+	// sourced, so the conf value clamps too): non-numeric or < 64 → 64,
+	// > 12000 → 12000.
+	if !isNonNegInt(c.sendChunkRaw) {
+		c.SendChunk = 64
+	} else {
+		n, _ := strconv.Atoi(c.sendChunkRaw)
+		if n < 64 {
+			n = 64
+		}
+		if n > 12000 {
+			n = 12000
+		}
+		c.SendChunk = n
 	}
 	return c
 }
@@ -269,6 +454,9 @@ func applyConf(c *cfg, text string) {
 		vals[key] = confValue(strings.TrimSpace(line[eq+1:]))
 	}
 	setStrConf(c, vals)
+	if v, ok := vals["LC_SEND_CHUNK"]; ok {
+		c.sendChunkRaw = v
+	}
 }
 
 func setStrConf(c *cfg, vals map[string]string) {
@@ -315,6 +503,7 @@ func setStrConf(c *cfg, vals map[string]string) {
 	i("WATCH_PREEMPT", &c.Preempt)
 	i("WATCH_MIN_FREE_MEM_KB", &c.MinFreeMemKB)
 	i("WATCH_ALLOW_ATTACHED_ROTATION", &c.AllowAttached)
+	i("WATCH_VERIFY_FRESH_WINDOW", &c.VerifyFreshWindow)
 	if v, ok := vals["WATCH_DRY_RUN"]; ok {
 		if n, err := atoiSafe(v); err == nil {
 			c.DryRun = n

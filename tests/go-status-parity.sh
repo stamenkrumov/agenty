@@ -20,6 +20,11 @@
 #       session detection, handoff trigger, the DRY C-c decision, the
 #       `parked=<task>(next=N)` status suffix. The oracle runs first, then a
 #       sandbox snapshot proves the Go run changed nothing.
+#   C — plain project + marker, run with `--once` under WATCH_DRY_RUN=1
+#       (SIM_STATE=1): the WRITE paths. Spawn-state tail, gentle_at mirror,
+#       watch.log lines and post-pass print_status are compared against the
+#       oracle after epoch/timestamp normalization; both runs start from the
+#       same restored baseline sandbox.
 #
 # Hermetic: throwaway HOME, private tmux server, stub board+metrics HTTP
 # server, stub agenty wrapper (records spawns). SKIPs cleanly (exit 0) when
@@ -433,6 +438,109 @@ v="$(state_get "$projA" last_spawn_at)"
 v="$(state_get "$projB" last_spawn_at)"
 [[ -z "$v" ]] && ok "--status never writes spawn state (fixture B)" \
   || bad "--status wrote last_spawn_at='$v' (fixture B)"
+
+# ------------------------------------------- fixture C: --once DRY write paths
+# `--once` runs a full pass with the CONFIGURED dry flag and SIM_STATE=1 —
+# unlike --status (SIM_STATE=0), the write paths are live against the state:
+# the DRY PULL decision lands do_spawn's state tail (last_spawn_at/spawned_at/
+# hash_at_spawn/git_base), beta's rotation gentle stage mirrors gentle_at,
+# print_status renders after the pass, and watch.log takes any log lines.
+# The oracle runs first from a restored baseline sandbox, then the Go binary
+# from the SAME baseline; stdout (normalized sorted rows), every state file
+# (10-digit epoch values normalized) and watch.log must all match. The cap is
+# raised for this scenario only (WATCH_MAX_SESSIONS=4) so the pull gate is
+# open and the spawn-state tail is actually exercised.
+projC="$SB/projects/gamma"
+mkdir -p "$projC"
+nowC=$(date +%s)
+write_marker "$projC" $((nowC - 600))
+write_metrics 0 0
+
+STATE_DIR="$SB/home/.local/state/agenty/watch"
+# watch.log sits BESIDE the state dir (watch.sh 77: LOG_FILE=$LC_STATE/watch.log),
+# not inside it — the DRY spawn lines land here.
+LOG_PATH="$SB/home/.local/state/agenty/watch.log"
+oracle_once() { run_status WATCH_DRY_RUN=1 WATCH_MAX_SESSIONS=4 bash "$WATCH_SH" --once; }
+go_once()     { run_status WATCH_DRY_RUN=1 WATCH_MAX_SESSIONS=4 "$GO_BIN" --once; }
+
+# Baseline = whatever the fixture A/B sections left behind (alpha's bare
+# ensure_state file, beta's seeded state). reset_c restores exactly that.
+cp -a "$STATE_DIR" "$SUITE/c-base"
+reset_c() {
+  rm -f "$STATE_DIR"/*.json "$STATE_DIR"/.tmp.* "$LOG_PATH"
+  cp -a "$SUITE/c-base/." "$STATE_DIR/"
+}
+
+# Log normalization: timestamps, and the per-run mktemp prompt basename
+# (do_spawn's DRY line logs `prompt=tmp.XXXXXXXXXX` — a fresh random name in
+# every run). Everything else must be byte-identical.
+norm_log() {
+  sed -E \
+    -e 's/^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\]/[TS]/' \
+    -e 's/prompt=tmp\.[A-Za-z0-9]+/prompt=TMP/g'
+}
+norm_state() { sed -E 's/"[0-9]{10}"/"TS"/g'; }   # epoch-string values → TS
+
+snapshot_state() { # $1=out-file — every state file's name + normalized content
+  : > "$1"
+  local f
+  for f in "$STATE_DIR"/*.json; do
+    [[ -f "$f" ]] || continue
+    printf '== %s\n' "$(basename "$f")" >> "$1"
+    norm_state < "$f" >> "$1"
+  done
+}
+dump_log() { # $1=out-file — normalized watch.log (empty when never written)
+  : > "$1"
+  [[ -f "$LOG_PATH" ]] && norm_log < "$LOG_PATH" >> "$1"
+  return 0
+}
+
+keep_before="$(wc -c < "$KEEP_LOG")"
+
+reset_c
+rc=0; oracle_once > "$SUITE/out-c-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture C: oracle --once exited 0" || bad "fixture C: oracle exited $rc"
+snapshot_state "$SUITE/state-c-oracle.txt"
+dump_log "$SUITE/log-c-oracle.txt"
+# Non-vacuity: the oracle's own run must have written spawn state (the write
+# paths actually executed) — checked before reset_c wipes it.
+v="$(state_get "$projA" last_spawn_at)"
+[[ -n "$v" ]] && ok "fixture C: oracle --once wrote spawn state (write paths exercised)" \
+  || bad "fixture C: no spawn state after oracle --once (scenario would be vacuous)"
+
+reset_c
+rc=0; go_once > "$SUITE/out-c-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture C: go --once exited 0" || bad "fixture C: go exited $rc"
+snapshot_state "$SUITE/state-c-go.txt"
+dump_log "$SUITE/log-c-go.txt"
+
+# stdout — same normalized sorted-row comparison as fixtures A/B.
+if diff -u <(norm < "$SUITE/out-c-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-c-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-c-out.txt"; then
+  ok "fixture C: go --once output matches the oracle (row set)"
+else
+  bad "fixture C stdout differs:$(sed -n '1,20p' "$SUITE/diff-c-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+# State files — under SIM_STATE=1 the writes must be byte-identical after
+# epoch normalization (do_spawn's DRY tail, idle counters, gentle_at mirror).
+if diff -u "$SUITE/state-c-oracle.txt" "$SUITE/state-c-go.txt" > "$SUITE/diff-c-state.txt"; then
+  ok "fixture C: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture C state drift:$(sed -n '1,20p' "$SUITE/diff-c-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+# Log lines — the DRY branches log exactly what the oracle logs (or nothing).
+if diff -u "$SUITE/log-c-oracle.txt" "$SUITE/log-c-go.txt" > "$SUITE/diff-c-log.txt"; then
+  ok "fixture C: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture C watch.log differs:$(sed -n '1,20p' "$SUITE/diff-c-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+grep -q "agenty watch —" "$SUITE/out-c-go.txt" \
+  && ok "fixture C: decision table rendered after --once" || bad "fixture C: header missing"
+keep_after="$(wc -c < "$KEEP_LOG")"
+[[ "$keep_before" == "$keep_after" ]] \
+  && ok "fixture C: --once DRY spawned nothing" \
+  || bad "fixture C: --once DRY spawned something (KEEP_LOG grew)"
 
 result
 (( FAIL == 0 )) || exit 1

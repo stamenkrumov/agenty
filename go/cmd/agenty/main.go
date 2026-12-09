@@ -45,9 +45,101 @@ func main() {
 	wrapperMain(args)
 }
 
+// initDaemonEnv mirrors watch.sh's source-time PATH block (watch.sh 62–70):
+// the daemon runs under a minimal systemd env, so make sure the framework
+// bin dir resolves for the daemon itself AND put the newest nvm node dir
+// ahead of everything — nvm-managed node is only on the PATH of interactive
+// shells, and the daemon's PATH flows into the tmux server and the panes it
+// spawns, whose npx-based MCP servers (paca, playwright) need node. The
+// oracle self-heals across nvm upgrades instead of relying on the unit
+// file's version pin; the port mirrors that — a cutover without this block
+// would silently downgrade every spawned pane's PATH to the unit pin.
+// Prepend order matches the oracle exactly: nvm-bin : ~/.local/bin : PATH.
+func initDaemonEnv() {
+	home := os.Getenv("HOME")
+	path := os.Getenv("PATH")
+	if path == "" {
+		// ${PATH:-/usr/local/sbin:...} — the oracle's fallback for an empty PATH
+		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	newPath := filepath.Join(home, ".local", "bin") + ":" + path
+	if nvmBin := newestNVMNodeBin(home); nvmBin != "" {
+		newPath = nvmBin + ":" + newPath
+	}
+	os.Setenv("PATH", newPath)
+}
+
+// newestNVMNodeBin returns the newest ~/.nvm/versions/node/<v>/bin directory
+// or "". It mirrors the oracle's
+//
+//	_nvm_node_dir="$HOME/.nvm/versions/node/$(ls ... 2>/dev/null | sort -V | tail -n 1)/bin"
+//	[[ -d "$_nvm_node_dir" ]] && export PATH="$_nvm_node_dir:$PATH"
+//
+// ONE candidate — the sort -V maximum among ALL entries, files included —
+// used only when its bin/ is a real directory. The oracle does not fall
+// back to the next-newest version when the newest candidate's bin is
+// missing; neither does this.
+func newestNVMNodeBin(home string) string {
+	root := filepath.Join(home, ".nvm", "versions", "node")
+	ents, err := os.ReadDir(root)
+	if err != nil || len(ents) == 0 {
+		return ""
+	}
+	newest := ""
+	for _, e := range ents {
+		// keep the MAXIMUM (sort -V tail): replace when the candidate sorts
+		// after what we have — verLess(newest, candidate).
+		if newest == "" || verLess(newest, e.Name()) {
+			newest = e.Name()
+		}
+	}
+	binDir := filepath.Join(root, newest, "bin")
+	if st, err := os.Stat(binDir); err == nil && st.IsDir() {
+		return binDir
+	}
+	return ""
+}
+
+// verLess is a pragmatic `sort -V` for nvm version dir names (vX.Y.Z): a
+// leading 'v' is stripped, dot-separated components compare numerically
+// when both sides are numbers and otherwise as strings, and a shorter name
+// sorts before its longer extension (v1.0 < v1.0.0). sort -V's full
+// semantics (alphabetic suffixes, tildes) do not occur in nvm's version
+// dirs; this mirror covers the shapes that do.
+func verLess(a, b string) bool {
+	a = strings.TrimPrefix(a, "v")
+	b = strings.TrimPrefix(b, "v")
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(as) || i < len(bs); i++ {
+		av, bv := "", ""
+		if i < len(as) {
+			av = as[i]
+		}
+		if i < len(bs) {
+			bv = bs[i]
+		}
+		ai, aErr := strconv.Atoi(av)
+		bi, bErr := strconv.Atoi(bv)
+		if aErr == nil && bErr == nil {
+			if ai != bi {
+				return ai < bi
+			}
+			continue
+		}
+		if av != bv {
+			return av < bv
+		}
+	}
+	return false
+}
+
 // watchMain is the watcher's CLI (formerly cmd/agenty-watch main): flag
 // surface, pause/resume markers, --status/--once/daemon branches.
 func watchMain(args []string) {
+	// watch.sh's PATH block runs at SOURCE time (watch.sh 62–70) — before
+	// any flag parsing, in every mode including --status. Mirror that placement.
+	initDaemonEnv()
+
 	// Flag surface (watch.sh 232–244): accepted no-ops, value flags that die
 	// on a missing value, -h printing the oracle's usage text verbatim.
 	once, dryFlag, status := false, false, false

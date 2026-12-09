@@ -841,7 +841,6 @@ func epochToHuman(epoch string) string {
 	return time.Unix(sec, 0).Local().Format("2006-01-02 15:04")
 }
 
-
 // ---------------------------------------------------------------- lean MCP
 
 // disallowedToolsCSV is the lean-mode deny list (bin/agenty:442) — verbatim.

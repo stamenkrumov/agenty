@@ -5,9 +5,14 @@
 # The repo is the source of truth; this script puts the runnable pieces where
 # the live system expects them:
 #
-#   bin/agenty                     -> ~/.local/bin/agenty
+#   go/ (Go build; bin/agenty bash script only as the no-toolchain fallback)
+#                                 -> ~/.local/bin/agenty
+#                                   (LOCA-24: the single Go binary carries the
+#                                   wrapper CLI AND the watcher — `agenty watch`)
 #   bin/mcp-doctor                -> ~/.local/bin/mcp-doctor
-#   watchers/task-rotation/watch.sh      -> ~/.local/share/agenty/watch.sh
+#   watchers/task-rotation/watch.sh      -> retired in Go mode (LOCA-24): a
+#                                   pre-cutover deployed copy is backed up and
+#                                   removed; the bash fallback still deploys it
 #   watchers/maintenance/maintenance.sh  -> ~/.local/share/agenty/maintenance.sh
 #   docs/DESIGN.md                       -> ~/.local/share/agenty/DESIGN.md
 #   templates/prompt-continue.md          -> ~/.config/agenty/ (seed if missing)
@@ -301,11 +306,146 @@ migrate_old_layout
 
 # ----------------------------------------------------------------------- code
 step "Code"
-deploy_code "$REPO/bin/agenty"                 "$BIN_DIR/agenty"
+
+# LOCA-24 (cutover 2026-12-09): the framework's runtime is a single Go binary
+# — `agenty` dispatches a leading watch/--watch to the watcher daemon and
+# everything else to the wrapper CLI, so ~/.local/bin/agenty replaces BOTH
+# the bash wrapper and the deployed watch.sh (the binary carries the
+# watcher). Toolchain detection order: $AGENTY_GO (override/test hook),
+# `go` on PATH, ~/.local/go/bin/go, /usr/local/go/bin/go. Without a
+# toolchain the installer falls back to the pre-Go deployment (bash wrapper
+# + watch.sh) with a warning — install.sh stays re-runnable on any host.
+GO_BIN=""
+if [[ -n "${AGENTY_GO:-}" ]]; then
+  if [[ -x "$AGENTY_GO" ]]; then GO_BIN="$AGENTY_GO"
+  else note "warning: AGENTY_GO='$AGENTY_GO' is not executable — ignoring it"
+  fi
+fi
+if [[ -z "$GO_BIN" ]] && command -v go >/dev/null 2>&1; then
+  GO_BIN="$(command -v go)"
+elif [[ -z "$GO_BIN" && -x "$HOME/.local/go/bin/go" ]]; then
+  GO_BIN="$HOME/.local/go/bin/go"
+elif [[ -z "$GO_BIN" && -x /usr/local/go/bin/go ]]; then
+  GO_BIN="/usr/local/go/bin/go"
+fi
+GO_MODE=0
+if [[ -n "$GO_BIN" ]]; then
+  GO_MODE=1
+  note "Go toolchain: $GO_BIN — deploying the single binary (wrapper + watcher)"
+else
+  note "warning: no Go toolchain found (tried AGENTY_GO, PATH, ~/.local/go/bin/go, /usr/local/go/bin/go)"
+  note "         falling back to the BASH deployment: wrapper script + watch.sh."
+  note "         Set AGENTY_GO=/path/to/go or install Go, then re-run for the single binary."
+fi
+
+# build_agenty OUT — build the single binary from the repo's go/ tree.
+#   GOPROXY=off   the module is stdlib-only; the build must never touch the
+#                 network (a build that needs one is a bug, not a flake)
+#   CGO_ENABLED=0 static binary (operator sign-off, LOCA-24 §7)
+#   -trimpath     byte-deterministic output across checkouts and cache
+#                 states — determinism is what makes the cmp-based
+#                 idempotence in deploy_agenty_copy exact.
+build_agenty() {
+  ( cd "$REPO/go" && GOPROXY=off CGO_ENABLED=0 "$GO_BIN" build -trimpath -o "$1" ./cmd/agenty )
+}
+
+# deploy_agenty_copy DST — copy mode: build to a temp file and install only
+# when it differs from what is deployed (make-like). A matching binary is
+# left alone with NO backup; a differing one is backed up first.
+deploy_agenty_copy() {
+  local dst="$1" tmp
+  if [[ $DRY -eq 1 ]]; then
+    if [[ -e "$dst" || -L "$dst" ]]; then note "would rebuild and replace $dst (backup kept)"
+    else note "would build and install $dst"; fi
+    return 0
+  fi
+  tmp="$(mktemp "${TMPDIR:-/tmp}/agenty-build.XXXXXX")"
+  if ! build_agenty "$tmp"; then
+    rm -f "$tmp"
+    echo "install.sh: go build failed — aborting (nothing deployed). Fix the build, or remove the toolchain to install the bash fallback." >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$dst")"
+  if [[ -f "$dst" && ! -L "$dst" ]] && cmp -s "$tmp" "$dst"; then
+    rm -f "$tmp"
+    note "ok (identical): $dst"
+    return 0
+  fi
+  if [[ -e "$dst" || -L "$dst" ]]; then
+    cp -a "$dst" "$dst.bak-pre-repo-$TS"
+    note "backed up old file as $(basename "$dst").bak-pre-repo-$TS"
+    rm -rf "$dst"
+  fi
+  install -m 755 "$tmp" "$dst"
+  rm -f "$tmp"
+  note "built and installed $dst"
+}
+
+# deploy_agenty_link DST — link mode: a compiled binary cannot be symlinked
+# to source, so the artifact is built into the repo tree (go/agenty —
+# git-ignored) and the live path links at it; uninstall's "remove repo
+# links" rule keeps working. Go-source edits go live on the NEXT
+# ./install.sh --link (a rebuild), not on save: compiled code cannot be
+# live-edited like bash.
+deploy_agenty_link() {
+  local dst="$1" built="$REPO/go/agenty" stale=1
+  if [[ $DRY -eq 1 ]]; then
+    note "would build $(rel "$built") (when stale) and link $dst at it"
+    return 0
+  fi
+  if [[ -f "$built" ]] \
+     && [[ -z "$(find "$REPO/go" \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) -newer "$built" -print -quit 2>/dev/null)" ]]; then
+    stale=0
+  fi
+  if (( stale )); then
+    if ! build_agenty "$built"; then
+      echo "install.sh: go build failed — aborting (nothing deployed)" >&2
+      exit 1
+    fi
+    note "built $(rel "$built") from go/ (artifact missing or sources newer)"
+  else
+    note "ok (up to date): $(rel "$built")"
+  fi
+  if [[ -L "$dst" ]] && [[ "$(readlink -f "$dst")" == "$built" ]]; then
+    note "ok (already linked): $dst -> go/agenty"
+    return 0
+  fi
+  if [[ -e "$dst" || -L "$dst" ]]; then
+    cp -a "$dst" "$dst.bak-pre-repo-$TS"
+    note "backed up old file as $(basename "$dst").bak-pre-repo-$TS"
+    rm -rf "$dst"
+  fi
+  mkdir -p "$(dirname "$dst")"
+  ln -s "$built" "$dst"
+  note "linked $dst -> go/agenty (re-run ./install.sh --link after Go edits)"
+}
+
+# retire_watch_sh — Go mode replaces the deployed rotation watcher with the
+# binary: back the pre-cutover copy up and remove it so the live system has
+# exactly one watcher implementation. Idempotent: nothing to do once gone.
+retire_watch_sh() {
+  local d="$SHARE_DIR/watch.sh"
+  [[ -e "$d" || -L "$d" ]] || return 0
+  if [[ $DRY -eq 1 ]]; then note "would retire $d (backup kept)"; return 0; fi
+  cp -a "$d" "$d.bak-pre-repo-$TS"
+  rm -rf "$d"
+  note "retired the pre-cutover watch.sh (backup: $(basename "$d").bak-pre-repo-$TS)"
+}
+
+if (( GO_MODE )); then
+  if [[ $LINK -eq 1 ]]; then
+    deploy_agenty_link "$BIN_DIR/agenty"
+  else
+    deploy_agenty_copy "$BIN_DIR/agenty"
+  fi
+  retire_watch_sh
+else
+  deploy_code "$REPO/bin/agenty"                 "$BIN_DIR/agenty"
+  deploy_code "$REPO/watchers/task-rotation/watch.sh"  "$SHARE_DIR/watch.sh"
+fi
 # LOCA-16: mcp-doctor joins the deployed entry points — it used to be a
 # hand-maintained live file the rename had to edit by hand (LOCA-14).
 deploy_code "$REPO/bin/mcp-doctor"              "$BIN_DIR/mcp-doctor"
-deploy_code "$REPO/watchers/task-rotation/watch.sh"  "$SHARE_DIR/watch.sh"
 deploy_code "$REPO/watchers/maintenance/maintenance.sh" "$SHARE_DIR/maintenance.sh"
 deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
 
@@ -424,6 +564,9 @@ if [[ -f "$REPO/VERSION" ]]; then
 fi
 if [[ $LINK -eq 1 ]]; then
   mode_note="link mode — repo edits go live immediately; verify with 'agenty watch --status' after changes"
+  if (( GO_MODE )); then
+    mode_note="$mode_note (EXCEPT Go sources: re-run ./install.sh --link to rebuild go/agenty)"
+  fi
 else
   mode_note="copy mode — re-run ./install.sh after editing the repo"
 fi

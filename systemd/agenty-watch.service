@@ -10,8 +10,9 @@ MemoryMax=60G
 # %h = this user's home (systemd user-unit specifier) — keeps the unit portable
 # across machines. The nvm node bin is version-pinned so panes spawned by the
 # daemon (e.g. after a tmux-server restart) find node for the MCP servers even
-# when no interactive shell is around; watch.sh itself resolves the newest
-# node dir at runtime. Bump the version here after an nvm upgrade.
+# when no interactive shell is around; the deployed binary additionally
+# resolves the newest nvm node dir at startup (mirroring watch.sh), so this
+# pin is a floor, not the only source. Bump the version after an nvm upgrade.
 Environment=PATH=%h/.nvm/versions/node/v24.15.0/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Type=simple
 ExecStart=%h/.local/bin/agenty watch

@@ -263,6 +263,39 @@ fi
 [[ ! -e "$TMPHOME/.config/agenty/mcp-keep.json" ]] \
   && ok "copy mode: secret file NOT seeded" || bad "copy mode: installer seeded mcp-keep.json"
 
+# LOCA-34: the copy-mode deploy stamps the framework version (VERSION file)
+# into the binary — install.sh injects `-ldflags -X main.frameworkVersion`,
+# and the panel's shell reports it on <body data-fwversion>. Behavioral proof
+# (not a grep): launch the DEPLOYED binary as a panel and read the attribute.
+# Gated behind the watcher-suite flag so the pre-commit fast path stays fast —
+# the full task-end gate runs it, exactly like the panel/parity suites.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" != "1" && -n "$SMOKE_GO" ]] && command -v python3 >/dev/null 2>&1; then
+  REPO_VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+  STAMP_PORT="$(python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()')"
+  # GET / serves the shell unauthenticated — no login, so no sudo/PAM needed.
+  env -i HOME="$TMPHOME" PATH="/usr/bin:/bin" PANEL_PORT="$STAMP_PORT" PANEL_BIND=127.0.0.1 \
+    "$TMPHOME/.local/bin/agenty" panel > "$TMPHOME/stamp.log" 2>&1 &
+  DEPLOYED_STAMP_PID=$!
+  deployed_stamp_ready=0
+  for i in $(seq 1 50); do
+    kill -0 "$DEPLOYED_STAMP_PID" 2>/dev/null || break
+    dcode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$STAMP_PORT/api/health" 2>/dev/null)"
+    [[ "$dcode" == "200" ]] && { deployed_stamp_ready=1; break; }
+    sleep 0.1
+  done
+  deployed_shell="$(curl -s --max-time 5 "http://127.0.0.1:$STAMP_PORT/" 2>/dev/null)"
+  kill "$DEPLOYED_STAMP_PID" 2>/dev/null; wait "$DEPLOYED_STAMP_PID" 2>/dev/null
+  if [[ "$deployed_stamp_ready" == "1" && "$deployed_shell" == *"data-fwversion=\"$REPO_VER\""* ]]; then
+    ok "copy mode: deployed binary is stamped with the framework version ($REPO_VER)"
+  else
+    bad "copy mode: deployed binary not stamped with VERSION=$REPO_VER (ready=$deployed_stamp_ready; log: $(sed -n '1,3p' "$TMPHOME/stamp.log" 2>/dev/null | tr '\n' ';'))"
+  fi
+fi
+
 # Before/after backup counting: the FIRST run may legitimately create a
 # backup (the staged watch.sh retirement/redeploy above); what must never
 # happen is a LATER run creating one — that is the idempotence contract.

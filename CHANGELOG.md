@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.12.1 — 2026-12-09
+
+- **The panel now shows the framework version it is actually running**
+  (LOCA-34): `install.sh` stamps the `VERSION` file's value into the binary at
+  build time (`-ldflags -X main.frameworkVersion`), and the About card on the
+  General screen renders it beside the git build revision — so an operator can
+  see from the browser which framework version the running panel carries,
+  without SSHing in to read `VERSION`. The stamp is stable per checkout, so the
+  cmp-based install idempotence is unaffected (a version bump changes the
+  binary and triggers exactly one reinstall). Builds made outside the repo's
+  install path — a plain `go build`, the test suites — carry no stamp and keep
+  the honest `dev` fallback. Pinned hermetically: the panel suite proves a
+  default build reports `dev`, a stamped build reports the injected value, and
+  the About card reads it off the shell; the installer suite proves the deployed
+  copy-mode binary is stamped with the repo's `VERSION`.
+
 ## 0.12.0 — 2026-12-09
 
 - **The settings panel can run as a systemd user service — off by default**

@@ -1565,6 +1565,109 @@ else
   bad "fixture H stdout differs: $(sed -n '1,10p' "$SUITE/diff-h-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
 fi
 
+# ----------------- fixture I: LOCA-27 opt-in gating (unregistered ignored)
+# A project OUTSIDE WATCH_SCAN_DIRS with a live, correctly-named session and
+# NO marker (the doop shape, at its worst): both runners must ignore it on
+# every discovery path — no adoption, no orphan-marker restoration, no state,
+# no decision row. Pointing WATCH_SCAN_DIRS at the folder instead makes it
+# fully managed: the opt-in gate, compared on both sides.
+projI="$SB/outside/epsilon"
+mkdir -p "$projI"
+sessI="ag-$(basename "$projI" | tr -cd 'A-Za-z0-9_-')-$(printf '%s' "$projI" | md5sum | cut -c1-8)"
+tmux_iso new-session -d -s "$sessI" -c "$projI" "trap '' INT; exec $SUITE/bin-claude 600"
+for _ in $(seq 1 30); do
+  tmux_iso list-panes -t "$sessI" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+  sleep 0.2
+done
+jq -c --arg a "$projI" '. + {($a):"pid-test"}' "$SB/boardmap.json" > "$SUITE/boardmap-i.tmp" \
+  && mv "$SUITE/boardmap-i.tmp" "$SB/boardmap.json"
+# --once under DRY: the write paths run (ensure_state, spawn-state tail) but
+# no session is acted on — so the state-file assertion is meaningful.
+run_status WATCH_DRY_RUN=1 bash "$WATCH_SH" --once > "$SUITE/out-i-oracle.txt" 2>&1
+grep -q "epsilon" "$SUITE/out-i-oracle.txt" \
+  && bad "fixture I: oracle adopted the unregistered session" \
+  || ok "fixture I: oracle ignores the unregistered session"
+[[ ! -f "$(state_file "$projI")" ]] \
+  && ok "fixture I: oracle created no state for the unregistered project" \
+  || bad "fixture I: oracle created a state file for an unregistered project"
+run_status WATCH_DRY_RUN=1 "$GO_BIN" watch --once > "$SUITE/out-i-go.txt" 2>&1
+grep -q "epsilon" "$SUITE/out-i-go.txt" \
+  && bad "fixture I: Go adopted the unregistered session" \
+  || ok "fixture I: Go ignores the unregistered session"
+[[ ! -f "$(state_file "$projI")" ]] \
+  && ok "fixture I: Go created no state for the unregistered project" \
+  || bad "fixture I: Go created a state file for an unregistered project"
+# Orphan-recovery gate: the markerless session must NOT get a restored marker.
+[[ ! -f "$projI/.agenty-session" ]] \
+  && ok "fixture I: no orphan marker restored for the unregistered project (both runners)" \
+  || bad "fixture I: orphan marker restored for an unregistered project"
+# Registered (env override) → managed on both sides.
+run_status WATCH_SCAN_DIRS="$SB/projects $SB/outside" bash "$WATCH_SH" --status > "$SUITE/out-i2-oracle.txt" 2>&1
+grep -q "epsilon" "$SUITE/out-i2-oracle.txt" \
+  && ok "fixture I: oracle manages the registered project" \
+  || bad "fixture I: oracle missed the registered project"
+run_status WATCH_SCAN_DIRS="$SB/projects $SB/outside" "$GO_BIN" watch --status > "$SUITE/out-i2-go.txt" 2>&1
+grep -q "epsilon" "$SUITE/out-i2-go.txt" \
+  && ok "fixture I: Go manages the registered project" \
+  || bad "fixture I: Go missed the registered project"
+tmux_iso kill-session -t "$sessI" 2>/dev/null || true
+rm -rf "$SB/outside"
+
+# ----------------- CLI parity: `agenty watch <folder>` registration (LOCA-27)
+# Both binaries must register identically: same exit codes, same stdout, same
+# conf bytes (append + comment preservation), same die message. The conf goes
+# to a scratch AGENTY_CONFIG file so the sandbox fixtures stay untouched.
+regdir="$SUITE/regcli"; mkdir -p "$regdir/alpha" "$regdir/beta"
+rm -f "$SUITE/rc-conf" "$SUITE/rc-conf2" "$SUITE/rc-conf3"
+run_status AGENTY_CONFIG="$SUITE/rc-conf" bash "$WATCH_SH" watch "$regdir/alpha" "$regdir/beta/" \
+  > "$SUITE/rc-oracle.txt" 2>&1
+rc_oracle=$?
+cp "$SUITE/rc-conf" "$SUITE/rc-conf-oracle" 2>/dev/null
+rm -f "$SUITE/rc-conf"
+run_status AGENTY_CONFIG="$SUITE/rc-conf" "$GO_BIN" watch "$regdir/alpha" "$regdir/beta/" \
+  > "$SUITE/rc-go.txt" 2>&1
+rc_go=$?
+if (( rc_oracle == 0 && rc_go == 0 )); then
+  ok "CLI registration: both runners exit 0"
+else
+  bad "CLI registration: exit codes differ (oracle=$rc_oracle go=$rc_go)"
+fi
+if cmp -s "$SUITE/rc-conf-oracle" "$SUITE/rc-conf" 2>/dev/null; then
+  ok "CLI registration: conf byte-identical (oracle vs Go)"
+else
+  bad "CLI registration: conf differs — oracle: $(cat "$SUITE/rc-conf-oracle" 2>/dev/null | tr '\n' ';') go: $(cat "$SUITE/rc-conf" 2>/dev/null | tr '\n' ';')"
+fi
+if diff -u "$SUITE/rc-oracle.txt" "$SUITE/rc-go.txt" > "$SUITE/diff-rc-out.txt"; then
+  ok "CLI registration: stdout matches the oracle"
+else
+  bad "CLI registration stdout differs: $(sed -n '1,6p' "$SUITE/diff-rc-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+grep -q "alpha" "$SUITE/rc-conf" 2>/dev/null && grep -q "beta" "$SUITE/rc-conf" 2>/dev/null \
+  && ok "CLI registration: both folders + trailing-slash normalization recorded" \
+  || bad "CLI registration: folders missing from conf"
+# Die parity: a missing folder fails identically on both sides.
+run_status AGENTY_CONFIG="$SUITE/rc-conf2" bash "$WATCH_SH" watch /nonexistent-xyz \
+  > "$SUITE/rc-die-o.txt" 2>&1; rc_do=$?
+run_status AGENTY_CONFIG="$SUITE/rc-conf2" "$GO_BIN" watch /nonexistent-xyz \
+  > "$SUITE/rc-die-g.txt" 2>&1; rc_dg=$?
+if (( rc_do != 0 && rc_do == rc_dg )) && diff -u "$SUITE/rc-die-o.txt" "$SUITE/rc-die-g.txt" > /dev/null; then
+  ok "CLI registration: die message + exit code match the oracle"
+else
+  bad "CLI registration die path differs (oracle=$rc_do go=$rc_dg): $(cat "$SUITE/rc-die-o.txt" 2>/dev/null | tr '\n' ';') vs $(cat "$SUITE/rc-die-g.txt" 2>/dev/null | tr '\n' ';')"
+fi
+# Relative-path parity: resolved against the cwd, identically on both sides.
+( cd "$regdir" && run_status AGENTY_CONFIG="$SUITE/rc-conf3" bash "$WATCH_SH" watch alpha ) \
+  > "$SUITE/rc-rel-o.txt" 2>&1
+cp "$SUITE/rc-conf3" "$SUITE/rc-conf3-oracle" 2>/dev/null; rm -f "$SUITE/rc-conf3"
+( cd "$regdir" && run_status AGENTY_CONFIG="$SUITE/rc-conf3" "$GO_BIN" watch alpha ) \
+  > "$SUITE/rc-rel-g.txt" 2>&1
+if cmp -s "$SUITE/rc-conf3-oracle" "$SUITE/rc-conf3" 2>/dev/null \
+   && grep -qF "$regdir/alpha" "$SUITE/rc-conf3" 2>/dev/null; then
+  ok "CLI registration: relative path resolves identically (stored absolute)"
+else
+  bad "CLI registration: relative-path conf differs — oracle: $(cat "$SUITE/rc-conf3-oracle" 2>/dev/null | tr '\n' ';') go: $(cat "$SUITE/rc-conf3" 2>/dev/null | tr '\n' ';')"
+fi
+
 result
 (( FAIL == 0 )) || exit 1
 exit 0

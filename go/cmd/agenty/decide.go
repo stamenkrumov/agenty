@@ -366,6 +366,30 @@ func (w *watcher) preemptOrder() []string {
 // discovery (watch.sh 917–982)
 // ---------------------------------------------------------------------------
 
+// isRegistered mirrors the oracle's is_registered() (LOCA-27): a project is
+// watcher-managed only when it sits under a registered scan dir
+// (WATCH_SCAN_DIRS — the list `agenty watch <folder>` writes). Applied at
+// BOTH discovery choke points — the marker loop in onePass (covers the find
+// sweep AND the tmux adoption path) and adoptOrphanSessions (a lost marker is
+// never restored for an unregistered folder). Registered folders keep the
+// full management, orphan recovery included.
+func (w *watcher) isRegistered(proj string) bool {
+	p := strings.TrimSuffix(proj, "/")
+	if p == "" {
+		p = "/"
+	}
+	for _, d := range strings.Fields(w.cfg.ScanDirs) {
+		d = strings.TrimSuffix(d, "/")
+		if d == "" {
+			d = "/"
+		}
+		if p == d || strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *watcher) discoverMarkers() []string {
 	var out []string
 	for _, d := range strings.Fields(w.cfg.ScanDirs) {
@@ -436,6 +460,12 @@ func (w *watcher) adoptOrphanSessions() {
 		}
 		p := strings.TrimSuffix(cwd, " (deleted)")
 		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			continue
+		}
+		// LOCA-27 opt-in gate: never restore a marker for an unregistered
+		// folder (the doop-incident path — recovery must not pull in folders
+		// nobody opted in). Registered folders keep the full recovery.
+		if !w.isRegistered(p) {
 			continue
 		}
 		if seenp[p] {
@@ -1253,6 +1283,11 @@ func (w *watcher) onePass() {
 			proj = filepath.Dir(marker)
 		}
 		if st, err := os.Stat(proj); err != nil || !st.IsDir() {
+			continue
+		}
+		// LOCA-27 opt-in gate: only registered folders are managed — a marker
+		// (or a tmux-adopted session) for an unregistered project is invisible.
+		if !w.isRegistered(proj) {
 			continue
 		}
 		if seen[proj] {

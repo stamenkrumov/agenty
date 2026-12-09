@@ -98,6 +98,9 @@ contending for the single local model.
         │   discovery:  find $WATCH_SCAN_DIRS (default $HOME/work, depth <= 3)
         │               for .agenty-session markers  +  live tmux sessions
         │               named ag-* / lc-* (transition)   (each unique project root → one state machine)
+        │               OPT-IN GATE (LOCA-27): a project is managed only when
+        │               it sits under a registered scan dir — folders enter
+        │               the watched set only via `agenty watch <folder>`
         │   (per project, independent state machine, state in
         │    ~/.local/state/agenty/watch/<sha8(project)>.json )
         │
@@ -532,7 +535,7 @@ zasmeni    NONE     —                     attached:-  handoff:-  idle:12/10 �
 | `WATCH_SPAWN_COOLDOWN` | 300s | min time between spawns of one project |
 | `WATCH_SPAWN_BACKOFF_MAX` | 1800s | cap of the ×2 backoff after no-op checks |
 | `WATCH_IDLE_SAMPLES` | 10 | consecutive all-zero vLLM samples needed for "idle" |
-| `WATCH_SCAN_DIRS` | `$HOME/work` | where to `find` markers (depth ≤ 3) |
+| `WATCH_SCAN_DIRS` | `$HOME/work` | where to `find` markers (depth ≤ 3) — **also the opt-in registration** (LOCA-27): a project is watcher-managed only when it sits under one of these dirs; `agenty watch <folder>` appends to this list |
 | `WATCH_HANDOFF_NAME` | `HANDOFF.md` | handoff filename |
 | `WATCH_NEW_SESSION_MODE` | `""` | `""` = interactive REPL (live default), `-p` = headless print mode |
 | `WATCH_ALLOW_ATTACHED_ROTATION` | 0 | 1 = rotate even if a human is attached |
@@ -787,3 +790,47 @@ No human step.
   spawn) ran alongside without interference.
 * DRY mode: detection runs and the table shows `RECOVERING` with a
   "would RECOVER …" action, but no handoff is written and nothing is killed.
+
+## 15. Opt-in watching — `agenty watch <folder>` (added 2026-12-09, LOCA-27)
+
+### Context
+Starting a project with `agenty` used to make the watcher daemon manage it:
+discovery adopted ANY live `ag-*`/`lc-*` tmux session by its project path, and
+orphan-marker recovery restored markers for sessions whose `.agenty-session`
+had been lost — whether or not anyone ever asked for that folder to be
+watched. The 2026-12-08 doop incident is the shape this task exists to kill:
+the watcher picked up `/home/i/ai-server/doop` (a folder nobody registered)
+through a live session and spawned it with the PULL prompt, although
+`agenty watch` had never been used for it.
+
+### What changed
+* **The registration IS `WATCH_SCAN_DIRS`** (the `watch.conf` list; precedence
+  conf > env > built-in). `agenty watch <folder>…` appends the folder to that
+  list — existing entries and trailing comments survive, relative paths
+  resolve against the cwd, trailing slashes are stripped, a missing folder
+  dies before any write, and re-registering an already-watched folder is a
+  no-op that reports `already watched` (idempotence is a hard repo
+  requirement). The conf is only rewritten when something was added.
+* **Every discovery path is gated** against the registered set: the marker
+  loop in one pass (covers the `find` sweep AND the tmux adoption path) and
+  `adopt_orphan_sessions` (a lost marker is never restored for an unregistered
+  folder). A project outside the scan dirs is invisible: no adoption, no
+  recovery, no state file, no decision row, no spawn.
+* **Starting a project with `agenty` registers nothing** — a new project runs
+  as an ordinary agenty session until someone opts it in. The pause valve
+  (`.agenty-watch-pause`) stays as the operator-level override on top.
+* Both implementations carry the same surface byte-for-byte: the bash oracle
+  (`watchers/task-rotation/watch.sh`) and the Go binary (`go/cmd/agenty`)
+  produce identical exit codes, stdout and conf bytes — pinned by the
+  CLI-parity block and fixture I in `tests/go-status-parity.sh`, and by
+  scenarios S24–S26 in `tests/watcher.sh` (unregistered ignored, registered
+  fully managed, registration CLI).
+
+### Resulting behavior
+* The already-managed projects stay managed without re-registration: they are
+  already listed in the live `watch.conf` `WATCH_SCAN_DIRS` — the conf *is*
+  the registration, so grandfathering is the default, not a migration step.
+* A folder enters the watched set only after `agenty watch <folder>`;
+  `agenty watch --status` lists exactly those folders.
+* Orphan recovery still works for registered folders whose session or marker
+  was lost (the S25 guard against the gate over-blocking recovery).

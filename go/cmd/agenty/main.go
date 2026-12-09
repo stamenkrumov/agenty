@@ -144,6 +144,8 @@ func watchMain(args []string) {
 	// on a missing value, -h printing the oracle's usage text verbatim.
 	once, dryFlag, status := false, false, false
 	project, pauseTarget, resumeTarget := "", "", ""
+	// LOCA-27: positional args are folders to register (`agenty watch <folder>…`).
+	var regFolders []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
 		case "watch", "--watch":
@@ -176,7 +178,12 @@ func watchMain(args []string) {
 			fmt.Print(usageText)
 			os.Exit(0)
 		default:
-			die("unknown option '" + a + "' (see --help)")
+			// LOCA-27: a positional is a folder to register; anything else
+			// starting with - is an unknown option (same message as the oracle).
+			if strings.HasPrefix(a, "-") {
+				die("unknown option '" + a + "' (see --help)")
+			}
+			regFolders = append(regFolders, a)
 		}
 	}
 
@@ -226,6 +233,14 @@ func watchMain(args []string) {
 		}
 	}
 
+	// LOCA-27: `agenty watch <folder>…` registers folders for watching and
+	// exits — it never runs a pass (the registration takes effect from the
+	// next daemon pass / --status on).
+	if len(regFolders) > 0 {
+		registerFolders(regFolders)
+		os.Exit(0)
+	}
+
 	// TTY_OUT (watch.sh 247): echo log lines to stdout when it is a terminal.
 	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
 		w.ttyOut = 1
@@ -263,6 +278,120 @@ func watchMain(args []string) {
 		os.Exit(0)
 	}
 	runDaemon(w)
+}
+
+// registerFolders is the LOCA-27 opt-in registration: `agenty watch <folder>…`
+// appends the folder to WATCH_SCAN_DIRS in the conf — the registration IS the
+// scan-dir list, so a folder nobody registered is invisible to every
+// discovery path (the 2026-12-08 doop incident). Append semantics: existing
+// entries and trailing comments survive; re-registering an already-watched
+// folder is a no-op ("already watched"); the conf is only rewritten when
+// something was actually added. Byte-for-byte identical to the oracle's
+// register_folders() (watch.sh) — the CLI-parity block in
+// tests/go-status-parity.sh pins exit codes, stdout and conf bytes: relative
+// paths resolve against the cwd, trailing slashes are stripped, a missing
+// folder dies BEFORE any write, and the value stays double-quoted with the
+// original trailing comment preserved.
+func registerFolders(folders []string) {
+	home := os.Getenv("HOME")
+	confPath := envStr("AGENTY_CONFIG", filepath.Join(home, ".config", "agenty", "watch.conf"))
+	norm := make([]string, 0, len(folders))
+	for _, f := range folders {
+		p := f
+		if !strings.HasPrefix(p, "/") {
+			wd, err := os.Getwd()
+			if err != nil {
+				die("not a directory: " + f)
+			}
+			p = wd + "/" + p
+		}
+		for len(p) > 1 && strings.HasSuffix(p, "/") {
+			p = p[:len(p)-1]
+		}
+		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			die("not a directory: " + f)
+		}
+		norm = append(norm, p)
+	}
+	var lines []string
+	if b, err := os.ReadFile(confPath); err == nil {
+		// mapfile semantics: a trailing newline does not add an empty line.
+		lines = strings.Split(string(b), "\n")
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+	}
+	idx := -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, "WATCH_SCAN_DIRS=") {
+			idx = i
+			break
+		}
+	}
+	changed := false
+	for _, p := range norm {
+		if idx >= 0 {
+			line := lines[idx]
+			tail := line[len("WATCH_SCAN_DIRS="):]
+			var value, rest string
+			if strings.HasPrefix(tail, `"`) {
+				v := tail[1:]
+				if j := strings.Index(v, `"`); j >= 0 {
+					value = v[:j]
+					rest = tail[1+j+1:] // everything after the closing quote
+				} else {
+					value = v // unclosed quote — the whole tail is the value
+					rest = ""
+				}
+			} else if j := strings.Index(tail, " "); j >= 0 {
+				value = tail[:j]
+				rest = tail[j:]
+			} else {
+				value = tail
+				rest = ""
+			}
+			dup := false
+			for _, d := range strings.Fields(value) {
+				if d == p {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				fmt.Printf("already watched: %s\n", p)
+				continue
+			}
+			if value != "" {
+				value += " " + p
+			} else {
+				value = p
+			}
+			lines[idx] = `WATCH_SCAN_DIRS="` + value + `"` + rest
+			changed = true
+			fmt.Printf("watching %s\n", p)
+		} else {
+			// no WATCH_SCAN_DIRS line yet — create one (the first folder wins)
+			lines = append(lines, `WATCH_SCAN_DIRS="`+p+`"`)
+			idx = len(lines) - 1
+			changed = true
+			fmt.Printf("watching %s\n", p)
+		}
+	}
+	if changed {
+		tmp := confPath + ".tmp." + strconv.Itoa(os.Getpid())
+		var buf strings.Builder
+		for _, l := range lines {
+			buf.WriteString(l)
+			buf.WriteString("\n")
+		}
+		if err := os.WriteFile(tmp, []byte(buf.String()), 0o644); err != nil {
+			die("cannot write conf: " + err.Error())
+		}
+		if err := os.Rename(tmp, confPath); err != nil {
+			os.Remove(tmp)
+			die("cannot write conf: " + err.Error())
+		}
+	}
 }
 
 // resolvePromptFile mirrors the oracle's mktemp fallback: a missing (or

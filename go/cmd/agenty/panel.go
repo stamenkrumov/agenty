@@ -1,22 +1,28 @@
 package main
 
-// `agenty panel` — the settings-panel backend (LOCA-30).
+// `agenty panel` — the settings-panel backend (LOCA-30) + the designed UI
+// (LOCA-31).
 //
 // A localhost-first HTTP server over the framework's config surface: the
-// PAM login (panel_auth.go), the config read/write API (panel_config.go) and
-// the minimal login screen unauthenticated requests land on. The designed
-// six-screen UI (Doop canvas MgQy45lKWS) ships as LOCA-31 against this API;
-// the panel keeps its own knobs (port / bind / session TTL) in
-// ~/.config/agenty/panel.conf with the same precedence the watcher gives
+// PAM login (panel_auth.go), the config read/write API (panel_config.go),
+// the read-only status surface and watcher registry ops (panel_status.go)
+// and the embedded six-screen UI (panel_ui.go + webui/, Doop canvas
+// MgQy45lKWS). The panel keeps its own knobs (port / bind / session TTL)
+// in ~/.config/agenty/panel.conf with the same precedence the watcher gives
 // watch.conf: panel.conf > environment > built-in defaults.
 //
-// Surface (all JSON except the two pages):
+// Surface (all JSON except the shell document and its two assets):
 //
-//	GET  /                 login screen (unauthenticated) / status placeholder
+//	GET  /                 the shell (login card until /api/session says yes)
+//	GET  /ui/<screen>      overview | general | prompts | watcher | mcp
+//	GET  /ui/app.css, .js   the embedded design system + app logic
 //	GET  /api/health        liveness, unauthenticated
 //	POST /api/login         {username,password} → {token,expires_at} + cookie
 //	POST /api/logout        kills the session token
 //	GET  /api/session       who am I
+//	GET  /api/status        the read-only --status pass, serialized (LOCA-31)
+//	POST /api/watcher/pause|resume|register   {folder} (LOCA-31)
+//	POST /api/prompts/restore                 {file:pull|continue} (LOCA-31)
 //	GET/PUT /api/config/watch     watch.conf knobs (line-preserving edits)
 //	GET/PUT /api/config/prompts  prompt-pull.md / prompt-continue.md
 //	GET/PUT /api/config/mcp       mcp-keep.json allowlist (secrets masked)
@@ -33,8 +39,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
-	"html/template"
 	"io"
 	"log"
 	"net"
@@ -55,8 +59,9 @@ const panelUsage = `agenty panel — settings-panel backend (LOCA-30)
 
 Serves the framework's settings over localhost HTTP: PAM login (machine
 user + password, verified through the system PAM stack via setuid sudo),
-and a read/write API over watch.conf, the two prompt files, the MCP
-allowlist and the panel's own knobs. The designed UI ships with LOCA-31.
+a read/write API over watch.conf, the two prompt files, the MCP
+allowlist and the panel's own knobs, and the designed UI — embedded in
+the binary at /ui/ (no network fetches, no external assets).
 
 usage: agenty panel [-h]
 
@@ -80,13 +85,15 @@ type panelSettings struct {
 
 // panel is the server state.
 type panel struct {
-	confDir string
-	store   *sessionStore
-	ttl     time.Duration
-	user    string     // the machine user (login prefill + verification target)
-	port    int        // the resolved effective settings — GET /api/config/panel reports these
-	bind    string     // (the file may have been edited since; those changes need a restart)
-	wmu     sync.Mutex // serializes config writes (one operator, cheap insurance)
+	confDir  string
+	store    *sessionStore
+	ttl      time.Duration
+	user     string     // the machine user (login prefill + verification target)
+	port     int        // the resolved effective settings — GET /api/config/panel reports these
+	bind     string     // (the file may have been edited since; those changes need a restart)
+	started  time.Time  // process start — the About card and /api/status report it
+	wmu      sync.Mutex // serializes config writes (one operator, cheap insurance)
+	statusMu sync.Mutex // serializes status passes (one probe burst at a time)
 }
 
 func panelMain(args []string) {
@@ -130,6 +137,7 @@ func panelMain(args []string) {
 		user:    user,
 		port:    sett.port,
 		bind:    sett.bind,
+		started: time.Now(),
 	}
 
 	sudoPath, sudoErr := exec.LookPath("sudo")
@@ -284,6 +292,12 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("PUT /api/config/mcp", p.requireAuth(p.jsonGuard(p.handleMcpPut)))
 	mux.HandleFunc("GET /api/config/panel", p.requireAuth(p.handlePanelGet))
 	mux.HandleFunc("PUT /api/config/panel", p.requireAuth(p.jsonGuard(p.handlePanelPut)))
+	mux.HandleFunc("GET /api/status", p.requireAuth(p.handleStatus))
+	mux.HandleFunc("POST /api/watcher/pause", p.requireAuth(p.jsonGuard(p.handleWatcherPause)))
+	mux.HandleFunc("POST /api/watcher/resume", p.requireAuth(p.jsonGuard(p.handleWatcherResume)))
+	mux.HandleFunc("POST /api/watcher/register", p.requireAuth(p.jsonGuard(p.handleWatcherRegister)))
+	mux.HandleFunc("POST /api/prompts/restore", p.requireAuth(p.jsonGuard(p.handlePromptsRestore)))
+	mux.HandleFunc("/ui/", p.handleUI)
 	mux.HandleFunc("/", p.handleRoot)
 	return logging(mux)
 }
@@ -420,6 +434,11 @@ func (p *panel) handleSession(w http.ResponseWriter, r *http.Request) {
 // pages
 // ---------------------------------------------------------------------------
 
+// handleRoot serves the shell document for `/`. The shell is the same for
+// authenticated and unauthenticated visitors — its JS probes /api/session
+// and shows the login card or the app scaffold accordingly (see the
+// contract note in panel_ui.go). The login form is always in the served
+// HTML, which is what the hermetic suite pins for `GET /`.
 func (p *panel) handleRoot(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		jsonError(w, http.StatusNotFound, "no such endpoint")
@@ -429,117 +448,7 @@ func (p *panel) handleRoot(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if p.store.valid(p.sessionToken(r)) {
-		fmt.Fprint(w, p.placeholderPage())
-		return
-	}
-	fmt.Fprint(w, p.loginPage())
-}
-
-var loginPageTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agenty panel — sign in</title>
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-         background: #0b0e14; color: #d7dde8;
-         font: 14px/1.5 "IBM Plex Mono", ui-monospace, monospace; }
-  .card { width: min(26rem, 92vw); background: #11151f; border: 1px solid #232a38;
-          border-radius: 8px; padding: 1.75rem 1.75rem 1.5rem; }
-  h1 { margin: 0 0 .25rem; font-size: 1rem; letter-spacing: .02em; color: #e8edf5; }
-  .sub { margin: 0 0 1.25rem; color: #8492a6; font-size: .8rem; }
-  label { display: block; margin: .75rem 0 .3rem; color: #9aa7b8; font-size: .78rem; }
-  input { width: 100%; padding: .5rem .6rem; background: #0b0e14; color: #e8edf5;
-          border: 1px solid #2a3242; border-radius: 5px; font: inherit; }
-  input:focus { outline: 1px solid #4c8dff; border-color: #4c8dff; }
-  button { margin-top: 1.25rem; width: 100%; padding: .55rem; cursor: pointer;
-           background: #1d4ed8; color: #fff; border: 0; border-radius: 5px;
-           font: 600 .85rem "IBM Plex Mono", ui-monospace, monospace; }
-  button:hover { background: #2563eb; }
-  .err { margin-top: .9rem; color: #f87171; font-size: .8rem; min-height: 1.2em; }
-  .footnote { margin-top: 1.1rem; color: #64748b; font-size: .72rem; }
-</style>
-</head>
-<body>
-<form class="card" id="f" autocomplete="off">
-  <h1>agenty panel</h1>
-  <p class="sub">settings for the agenty framework on this machine</p>
-  <label for="u">username</label>
-  <input id="u" name="username" value="{{.User}}" autocomplete="username">
-  <label for="p">password</label>
-  <input id="p" name="password" type="password" autocomplete="current-password">
-  <button type="submit">Sign in</button>
-  <div class="err" id="e"></div>
-  <p class="footnote">Signed in via PAM — the machine account and its password;
-  the panel never stores them.</p>
-</form>
-<script>
-document.getElementById('f').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const e = document.getElementById('e');
-  e.textContent = '';
-  try {
-    const res = await fetch('/api/login', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        username: document.getElementById('u').value,
-        password: document.getElementById('p').value
-      })
-    });
-    const body = await res.json();
-    if (res.ok && body.ok) { location.reload(); return; }
-    e.textContent = body.error || ('sign-in failed (' + res.status + ')');
-  } catch (err) {
-    e.textContent = 'sign-in failed: ' + err;
-  }
-});
-</script>
-</body>
-</html>
-`))
-
-func (p *panel) loginPage() string {
-	var sb strings.Builder
-	if err := loginPageTmpl.Execute(&sb, map[string]string{"User": html.EscapeString(p.user)}); err != nil {
-		return "<h1>agenty panel</h1><p>template error</p>"
-	}
-	return sb.String()
-}
-
-func (p *panel) placeholderPage() string {
-	return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>agenty panel</title>
-<style>
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-         background: #0b0e14; color: #d7dde8;
-         font: 14px/1.6 "IBM Plex Mono", ui-monospace, monospace; }
-  .card { width: min(34rem, 92vw); background: #11151f; border: 1px solid #232a38;
-          border-radius: 8px; padding: 1.5rem; }
-  code { color: #7dd3a0; }
-  a { color: #6ea8fe; }
-  button { margin-top: 1rem; padding: .4rem .8rem; cursor: pointer; background: #1f2937;
-           color: #e8edf5; border: 1px solid #2a3242; border-radius: 5px; font: inherit; }
-</style></head>
-<body>
-<div class="card">
-  <h1 style="font-size:1rem;margin:0 0 .5rem">agenty panel — backend running</h1>
-  <p style="color:#8492a6">Signed in as <code>` + html.EscapeString(p.user) + `</code>.
-  The six designed screens ship with LOCA-31 against this API.</p>
-  <p>Config surface: <a href="/api/config/watch">watch</a> ·
-  <a href="/api/config/prompts">prompts</a> ·
-  <a href="/api/config/mcp">mcp</a> ·
-  <a href="/api/config/panel">panel</a></p>
-  <button onclick="fetch('/api/logout',{method:'POST'}).then(()=>location.reload())">Sign out</button>
-</div>
-</body>
-</html>`
+	p.renderShell(w, "")
 }
 
 // ---------------------------------------------------------------------------

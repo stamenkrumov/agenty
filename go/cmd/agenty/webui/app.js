@@ -1,0 +1,767 @@
+// agenty panel — app logic (LOCA-31).
+//
+// Plain ES2020, zero dependencies, zero network fetches beyond this
+// origin's own API. The shell document (index.html) carries the login
+// card and the app scaffold; this file picks one against /api/session and
+// renders the five screens into <main id="view">. Every control round-trips
+// through the panel API — nothing is saved locally, nothing is faked:
+// what a screen shows is what the server answered, and a save that the
+// server says needs a restart says so.
+
+(() => {
+'use strict';
+
+// ---------------------------------------------------------------- DOM kit
+const $ = (sel, el) => (el || document).querySelector(sel);
+
+const h = (html) => {
+  const t = document.createElement('template');
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+};
+
+const esc = (s) => String(s === undefined || s === null ? '' : s)
+  .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// --------------------------------------------------------------- API call
+async function api(path, opts) {
+  opts = opts || {};
+  const init = { method: opts.method || 'GET', credentials: 'same-origin' };
+  if (opts.body !== undefined) {
+    init.headers = { 'Content-Type': 'application/json' };
+    init.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(path, init);
+  let body = null;
+  try { body = await res.json(); } catch (e) { body = null; }
+  if (res.status === 401 && path !== '/api/session' && path !== '/api/login') {
+    showLogin('session expired — sign in again');
+    throw new Error('unauthenticated');
+  }
+  return { ok: res.ok, status: res.status, body: body || {} };
+}
+
+// ----------------------------------------------------------------- views
+function showLogin(msg) {
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  document.body.dataset.screen = '';
+  if (msg) $('#login-err').textContent = msg;
+}
+
+function showApp() {
+  $('#login').hidden = true;
+  $('#app').hidden = false;
+}
+
+async function go(screen) {
+  document.body.dataset.screen = screen;
+  const v = $('#view');
+  v.innerHTML = '';
+  v.appendChild(h('<div class="loading">loading…</div>'));
+  try {
+    await renderers[screen](v);
+  } catch (e) {
+    if (e && e.message === 'unauthenticated') return; // login view is up
+    v.innerHTML = '';
+    v.appendChild(h(`<section class="card"><div class="card-body">
+      <p class="err-text">Could not load this screen: ${esc(e && e.message ? e.message : e)}</p>
+    </div></section>`));
+  }
+}
+
+// ------------------------------------------------------- shared builders
+const badge = (tone, text) => `<span class="badge badge-${tone}">${esc(text)}</span>`;
+
+const statCard = (tone, label, value, note) =>
+  `<div class="statcard statcard-${tone}">
+     <div class="stat-label">${esc(label)}</div>
+     <div class="stat-value">${esc(value)}</div>
+     <div class="stat-note">${esc(note)}</div>
+   </div>`;
+
+function screenHeader(title, sub, actionsHtml) {
+  return h(`<header class="screen-head">
+    <div>
+      <h1 class="screen-title">${esc(title)}</h1>
+      <p class="screen-sub">${sub}</p>
+    </div>
+    <div class="screen-actions">${actionsHtml || ''}</div>
+  </header>`);
+}
+
+function card(title, desc, bodyHtml, opts) {
+  opts = opts || {};
+  return h(`<section class="card">
+    <header class="card-head">
+      <div><h2>${esc(title)}</h2>${desc ? `<p>${desc}</p>` : ''}</div>
+      ${opts.actions ? `<div class="card-actions">${opts.actions}</div>` : ''}
+    </header>
+    <div class="card-body ${opts.tight ? 'tight' : ''}">${bodyHtml}</div>
+    ${opts.foot ? `<div class="card-foot">${opts.foot}</div>` : ''}
+  </section>`);
+}
+
+function settingRow(label, desc, controlHtml) {
+  return `<div class="setting-row">
+    <div><div class="setting-label">${esc(label)}</div>
+         ${desc ? `<div class="setting-desc">${desc}</div>` : ''}</div>
+    <div class="setting-control">${controlHtml}</div>
+  </div>`;
+}
+
+const fieldInput = (id, label, value, hint, type) =>
+  `<label class="field" for="${esc(id)}">
+     <span class="field-label">${esc(label)}</span>
+     <input class="input" id="${esc(id)}" type="${esc(type || 'text')}"
+            value="${esc(value)}" spellcheck="false" autocomplete="off">
+     ${hint ? `<span class="field-hint">${hint}</span>` : ''}
+   </label>`;
+
+function toggleRow(id, label, desc, on) {
+  return `<label class="toggle" for="${esc(id)}">
+    <input type="checkbox" id="${esc(id)}"${on ? ' checked' : ''}>
+    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+    <span class="toggle-text">
+      <span class="toggle-label">${esc(label)}</span>
+      ${desc ? `<span class="toggle-desc">${esc(desc)}</span>` : ''}
+    </span>
+  </label>`;
+}
+
+const stateBadge = (state) => {
+  if (state === 'RUNNING') return badge('ok', 'RUNNING');
+  if (!state || state === '?') return badge('neutral', '—');
+  return badge('info', state);
+};
+
+const fmtUptime = (secs) => {
+  if (!secs || secs <= 0) return '—';
+  const d = Math.floor(secs / 86400), hh = Math.floor((secs % 86400) / 3600),
+        mm = Math.floor((secs % 3600) / 60);
+  if (d > 0) return `${d}d ${hh}h`;
+  if (hh > 0) return `${hh}h ${mm}m`;
+  return `${mm}m`;
+};
+
+const fmtAgo = (iso) => {
+  if (!iso) return '';
+  const t = new Date(iso);
+  return isNaN(t.getTime()) ? '' : `paused ${t.toLocaleString()}`;
+};
+
+// statusLine writes the inline save result inside a card.
+function statusLine(cardEl, msg, good) {
+  let el = cardEl.querySelector('.save-note');
+  if (!el) {
+    el = h('<p class="save-note"></p>');
+    $('.card-body', cardEl).appendChild(el);
+  }
+  el.className = 'save-note ' + (good ? 'ok-text' : 'err-text');
+  el.textContent = msg;
+}
+
+async function mustStatus() {
+  const r = await api('/api/status');
+  if (!r.ok || !r.body.ok) throw new Error((r.body && r.body.error) || `status failed (${r.status})`);
+  return r.body;
+}
+
+function logTailCard(st) {
+  const lines = (st.last_log || []).filter(Boolean);
+  return card('Watcher — last pass', 'the tail of watch.log, exactly as the daemon writes it',
+    lines.length
+      ? `<pre class="logtail">${esc(lines.join('\n'))}</pre>`
+      : '<p class="empty">No log lines yet — the watcher has not written to watch.log.</p>');
+}
+
+// ---------------------------------------------------------------- overview
+async function renderOverview(v) {
+  const st = await mustStatus();
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Overview',
+    `${esc(st.machine.hostname)} · engine ${st.engine.up ? 'reachable' : 'DOWN'} · refreshed ${esc(new Date().toLocaleTimeString())}`,
+    '<button class="btn btn-secondary btn-sm" id="ov-refresh" type="button">Refresh</button>'));
+
+  const running = st.projects.filter((p) => p.state === 'RUNNING').length;
+  v.appendChild(h(`<div class="stat-grid">
+    ${statCard(st.engine.up ? 'ok' : 'danger', 'Engine', st.engine.up ? 'reachable' : 'down',
+               st.engine.model || st.engine.url)}
+    ${statCard(running ? 'accent' : 'ink', 'Sessions', String(running),
+               `cap ${st.engine.cap} · free ${st.engine.free_slot}`)}
+    ${statCard(st.watcher.live ? 'ok' : 'info', 'Watcher', st.watcher.live ? 'live' : 'dry-run',
+               `${esc(st.watcher.mode)} · poll ${st.watcher.poll}s`)}
+    ${statCard('ink', 'Projects', String(st.projects.length),
+               `${st.watcher.scan_dirs.length} registered folder(s)`)}
+  </div>`));
+
+  const rows = st.projects.length
+    ? st.projects.map((p) => {
+        const chips = [];
+        if (p.paused) chips.push(badge('info', 'paused'));
+        if (p.attached) chips.push(badge('neutral', 'attached'));
+        if (p.external) chips.push(badge('neutral', 'external'));
+        return `<tr>
+          <td class="num">${esc(p.base)} ${chips.join(' ')}</td>
+          <td class="num">${esc(p.prio)}</td>
+          <td>${stateBadge(p.state)}</td>
+          <td class="num dim">${esc(p.session) || '—'}</td>
+          <td class="dim">${esc(p.next) || '—'}</td>
+        </tr>`;
+      }).join('')
+    : '';
+  const projCard = card('Projects', 'registered folders and the watcher\'s view of each',
+    st.projects.length
+      ? `<div class="table-wrap"><table class="table">
+           <thead><tr><th>Project</th><th>Prio</th><th>State</th><th>Session</th><th>Next action</th></tr></thead>
+           <tbody>${rows}</tbody>
+         </table></div>`
+      : `<p class="empty">No projects discovered — scanning: ${esc(st.watcher.scan_dirs.join(' ') || '(nothing registered)')}.</p>`,
+    { foot: 'Full path per row lives in the Watcher screen.' });
+  v.appendChild(projCard);
+
+  v.appendChild(card('Engine', 'the vLLM endpoint the sessions talk to',
+    settingRow('URL', 'from the watcher environment (AGENTY_VLLM_URL)',
+                `<span class="mono dim">${esc(st.engine.url)}</span>`) +
+    settingRow('State', 'liveness probe of the endpoint',
+                st.engine.up ? badge('ok', 'reachable') : badge('danger', 'down')) +
+    settingRow('Served model', 'what /v1/models answers with',
+                `<span class="mono dim">${esc(st.engine.model) || '—'}</span>`) +
+    settingRow('KV cache concurrency', 'live engine metric (kv_cache_max_concurrency)',
+                `<span class="mono dim">${esc(st.engine.kv_max) || '?'}</span>`) +
+    settingRow('Max sequences', 'engine cap (--max-num-seqs)',
+                `<span class="mono dim">${esc(st.engine.kv_seqs) || '?'}</span>`),
+    { foot: 'Engine settings are environment-only — the panel shows them read-only; the watcher owns them.' }));
+
+  v.appendChild(logTailCard(st));
+  $('#ov-refresh').addEventListener('click', () => go('overview'));
+}
+
+// ----------------------------------------------------------------- general
+async function renderGeneral(v) {
+  const [cfgRes, st] = await Promise.all([api('/api/config/panel'), mustStatus()]);
+  if (!cfgRes.ok) throw new Error((cfgRes.body && cfgRes.body.error) || 'panel config failed');
+  const keys = cfgRes.body.keys || {};
+  const val = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
+
+  v.innerHTML = '';
+  v.appendChild(screenHeader('General', 'panel settings, engine view, notifications and build info'));
+
+  // --- panel knobs (editable; port/bind changes need a restart)
+  const panelCard = card('Panel', `the settings server itself — currently listening on ${esc(cfgRes.body.listen)}`,
+    settingRow('Port', 'where the panel listens', fieldInput('g-port', 'port', val('PANEL_PORT', '8420'), 'A second panel on a taken port refuses to start.', 'number')) +
+    settingRow('Bind', 'which interface accepts connections',
+      `<label class="field"><span class="field-label">bind</span>
+         <select class="input" id="g-bind">
+           <option value="127.0.0.1"${val('PANEL_BIND', '127.0.0.1') === '127.0.0.1' ? ' selected' : ''}>127.0.0.1 — this machine only</option>
+           <option value="0.0.0.0"${val('PANEL_BIND', '127.0.0.1') === '0.0.0.0' ? ' selected' : ''}>0.0.0.0 — every interface</option>
+         </select>
+         <span class="field-hint">Binding beyond loopback exposes the login to the network — keep 127.0.0.1 unless you have a reason.</span>
+       </label>`) +
+    settingRow('Session lifetime', 'how long a signed-in session stays valid',
+      fieldInput('g-ttl', 'minutes', val('PANEL_SESSION_MINUTES', '480'), '1 minute to 43200 (30 days).', 'number')),
+    { actions: '<button class="btn btn-primary btn-sm" id="g-save" type="button">Save</button>',
+      foot: esc((cfgRes.body.note) || 'changes apply on the next panel start') });
+  v.appendChild(panelCard);
+
+  // --- engine (read-only: environment-only config)
+  v.appendChild(card('Engine', 'read-only — engine settings live in the watcher\'s environment',
+    settingRow('URL', 'AGENTY_VLLM_URL in the watcher environment',
+                `<span class="mono dim">${esc(st.engine.url)}</span>`) +
+    settingRow('Served model', 'best-effort read of /v1/models',
+                `<span class="mono dim">${esc(st.engine.model) || '—'}</span>`) +
+    settingRow('State', null,
+                st.engine.up ? badge('ok', 'reachable') : badge('danger', 'down')),
+    { foot: 'To change the engine, set AGENTY_VLLM_URL / AGENTY_MODEL in the watcher\'s environment and restart the watcher — there is no engine config file for the panel to write.' }));
+
+  // --- notifications (honest read-only: one fixed recipient, no file to own)
+  v.appendChild(card('Notifications', 'the framework\'s mail path',
+    settingRow('Recipient', 'one fixed recipient, set by the operator',
+                badge('info', 'fixed')) +
+    settingRow('Delivery', 'spark-mail notify.sh (TLS SMTP)',
+                '<span class="mono dim">~/.config/spark-mail</span>'),
+    { foot: 'Notifications go through notify.sh to a single recipient configured outside the panel — there is no notification config file here to toggle, so this card shows none.' }));
+
+  // --- about
+  v.appendChild(card('About', 'what is running',
+    settingRow('Build', 'git revision stamped at build time', `<span class="mono dim">${esc(document.body.dataset.buildrev || '') || '—'}</span>`) +
+    settingRow('Go runtime', 'the toolchain that built this binary', `<span class="mono dim">${esc(document.body.dataset.goversion || '') || '—'}</span>`) +
+    settingRow('Config dir', 'watch.conf, prompts, allowlist, panel.conf', `<span class="mono dim">${esc(document.body.dataset.confdir || '') || '—'}</span>`) +
+    settingRow('Panel uptime', 'since this process started', `<span class="mono dim">${fmtUptime(st.panel.uptime_s)}</span>`),
+    { foot: 'Settings are stored under the config dir above; every panel write leaves a *.bak-pre-panel-* backup beside the file it changed.' }));
+
+  // --- wiring
+  const portIn = $('#g-port'), bindIn = $('#g-bind'), ttlIn = $('#g-ttl');
+  $('#g-save').addEventListener('click', async () => {
+    const btn = $('#g-save');
+    btn.disabled = true;
+    const r = await api('/api/config/panel', {
+      method: 'PUT',
+      body: {
+        PANEL_PORT: portIn.value.trim(),
+        PANEL_BIND: bindIn.value,
+        PANEL_SESSION_MINUTES: ttlIn.value.trim(),
+      },
+    });
+    btn.disabled = false;
+    if (!r.ok) { statusLine(panelCard, (r.body && r.body.error) || `save failed (${r.status})`, false); return; }
+    let msg = r.body.changed && r.body.changed.length
+      ? `saved: ${r.body.changed.join(', ')}`
+      : 'no changes — the file is untouched';
+    if (r.body.restart_required) msg += ' — restart the panel for port/bind changes to take effect';
+    statusLine(panelCard, msg, true);
+    // reflect the new effective values in the header line
+    const p = $('.card-head p', panelCard);
+    if (p && r.body.listen) p.innerHTML = esc(`the settings server itself — currently listening on ${r.body.listen} (restart for changes to apply)`);
+  });
+}
+
+// ---------------------------------------------------------------- prompts
+async function renderPrompts(v) {
+  const [pr, wk] = await Promise.all([api('/api/config/prompts'), api('/api/config/watch')]);
+  if (!pr.ok) throw new Error((pr.body && pr.body.error) || 'prompts failed');
+  if (!wk.ok) throw new Error((wk.body && wk.body.error) || 'watch knobs failed');
+  const files = pr.body;
+
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Agent & Prompts',
+    'the two prompt files the watcher feeds fresh sessions, and the rotation policy', ''));
+
+  const promptCard = (name, title, desc) => {
+    const f = files[name] || {};
+    const c = card(title, desc,
+      `<label class="field"><span class="field-label">${esc(name)} prompt</span>
+         <textarea class="textarea mono" id="ta-${name}" spellcheck="false">${esc(f.content || '')}</textarea>
+         <span class="field-hint">${f.exists ? esc(f.path) : badge('danger', 'missing') + ' — saving creates it'}</span>
+       </label>
+       <div class="mcp-editor-actions">
+         <button class="btn btn-danger btn-sm" id="restore-${name}" type="button">Restore stock prompt</button>
+       </div>`,
+      { actions: `<button class="btn btn-primary btn-sm" id="save-${name}" type="button">Save ${esc(name)}</button>`,
+        foot: 'Restore replaces the file with the prompt built into this binary; the previous content is backed up first.' });
+    return c;
+  };
+  const pullCard = promptCard('pull', 'Pull prompt', 'sent when the watcher spawns a session for a prepared task');
+  const contCard = promptCard('continue', 'Continue prompt', 'sent when the watcher rotates a session at a task boundary');
+  const grid = h('<div class="card-grid"></div>');
+  grid.appendChild(pullCard);
+  grid.appendChild(contCard);
+  v.appendChild(grid);
+
+  // rotation policy — the two real knobs plus the always-on behaviors stated plainly
+  const keys = wk.body.keys || {};
+  const kv = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
+  const policyCard = card('Rotation policy', 'how the watcher moves sessions around',
+    toggleRow('t-attached', 'Rotate while attached',
+      'WATCH_ALLOW_ATTACHED_ROTATION — also rotate a session someone is looking at in tmux (off by default)',
+      kv('WATCH_ALLOW_ATTACHED_ROTATION', '0') === '1') +
+    toggleRow('t-dry', 'Headless mode',
+      'WATCH_DRY_RUN — compute every decision, act on nothing',
+      kv('WATCH_DRY_RUN', '0') === '1') +
+    '<div class="setting-row"><div><div class="setting-label">Rotate at task boundaries</div>' +
+    '<div class="setting-desc">always on — a session whose task reached Done hands over and is replaced</div></div>' +
+    '<div class="setting-control">' + badge('ok', 'always on') + '</div></div>' +
+    '<div class="setting-row"><div><div class="setting-label">Recover orphaned panes</div>' +
+    '<div class="setting-desc">always on — a live tmux session without a marker is adopted, never duplicated</div></div>' +
+    '<div class="setting-control">' + badge('ok', 'always on') + '</div></div>',
+    { actions: '<button class="btn btn-primary btn-sm" id="save-policy" type="button">Save</button>',
+      foot: 'These write straight to watch.conf — the running watcher picks them up on its next pass.' });
+  v.appendChild(policyCard);
+
+  // --- wiring
+  const savePrompt = async (name) => {
+    const btn = $(`#save-${name}`);
+    btn.disabled = true;
+    const body = {};
+    body[name] = $(`#ta-${name}`).value;
+    const r = await api('/api/config/prompts', { method: 'PUT', body });
+    btn.disabled = false;
+    const target = name === 'pull' ? pullCard : contCard;
+    statusLine(target, r.ok
+      ? (r.body.changed && r.body.changed.length ? `saved ${name}` : 'no changes — the file is untouched')
+      : (r.body.error || `save failed (${r.status})`), r.ok);
+  };
+  $('#save-pull').addEventListener('click', () => savePrompt('pull'));
+  $('#save-continue').addEventListener('click', () => savePrompt('continue'));
+
+  const restore = async (name) => {
+    if (!confirm(`Replace the ${name} prompt with the stock prompt built into this binary? The current file is backed up.`)) return;
+    const btn = $(`#restore-${name}`);
+    btn.disabled = true;
+    const r = await api('/api/prompts/restore', { method: 'POST', body: { file: name } });
+    btn.disabled = false;
+    const target = name === 'pull' ? pullCard : contCard;
+    if (!r.ok) { statusLine(target, r.body.error || `restore failed (${r.status})`, false); return; }
+    statusLine(target, r.body.changed ? 'restored the stock prompt' : 'already stock', true);
+    if (r.body.changed) go('prompts'); // re-render with the real restored content
+  };
+  $('#restore-pull').addEventListener('click', () => restore('pull'));
+  $('#restore-continue').addEventListener('click', () => restore('continue'));
+
+  $('#save-policy').addEventListener('click', async () => {
+    const btn = $('#save-policy');
+    btn.disabled = true;
+    const r = await api('/api/config/watch', {
+      method: 'PUT',
+      body: {
+        WATCH_ALLOW_ATTACHED_ROTATION: $('#t-attached').checked ? '1' : '0',
+        WATCH_DRY_RUN: $('#t-dry').checked ? '1' : '0',
+      },
+    });
+    btn.disabled = false;
+    statusLine(policyCard, r.ok
+      ? (r.body.changed && r.body.changed.length ? `saved: ${r.body.changed.join(', ')}` : 'no changes')
+      : (r.body.error || `save failed (${r.status})`), r.ok);
+  });
+}
+
+// ---------------------------------------------------------------- watcher
+async function renderWatcher(v) {
+  const [st, wk] = await Promise.all([mustStatus(), api('/api/config/watch')]);
+  if (!wk.ok) throw new Error((wk.body && wk.body.error) || 'watch knobs failed');
+
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Watcher',
+    `${st.watcher.live ? 'live' : 'dry-run'} · ${esc(st.watcher.mode)} mode · ${st.projects.length} project(s) discovered`,
+    '<button class="btn btn-secondary btn-sm" id="wa-refresh" type="button">Refresh</button>'));
+
+  // --- registry: registered folders, their live state, the pause valve
+  const regRows = st.watcher.scan_dirs.length
+    ? st.watcher.scan_dirs.map((d) => {
+        const p = st.projects.find((x) => x.project === d || x.project.startsWith(d.replace(/\/$/, '') + '/'));
+        const paused = p ? p.paused : false;
+        return `<tr>
+          <td class="num">${esc(d)}<div class="faint">${p ? esc(p.base) : 'no marker yet'}</div></td>
+          <td class="num">${p ? esc(p.prio) : '—'}</td>
+          <td>${p ? stateBadge(p.state) : badge('neutral', 'idle')}</td>
+          <td>${paused ? badge('info', 'paused') : badge('ok', 'watched')}</td>
+          <td>${p ? (paused
+                ? `<button class="btn btn-secondary btn-sm" data-resume="${esc(d)}" type="button">Resume</button>`
+                : `<button class="btn btn-danger btn-sm" data-pause="${esc(d)}" type="button">Pause</button>`)
+              : '<span class="faint">—</span>'}</td>
+        </tr>`;
+      }).join('')
+    : `<tr><td colspan="5" class="empty">Nothing registered — the watcher manages only folders added here (LOCA-27 opt-in).</td></tr>`;
+  const regCard = card('Registry', 'the WATCH_SCAN_DIRS folders the watcher manages',
+    `<div class="table-wrap"><table class="table">
+       <thead><tr><th>Folder</th><th>Prio</th><th>State</th><th>Valve</th><th></th></tr></thead>
+       <tbody>${regRows}</tbody>
+     </table></div>`,
+    { foot: 'Pause writes .agenty-watch-pause in the folder; resume removes it — the same markers `agenty watch --pause/--resume` touch.' });
+  v.appendChild(regCard);
+
+  // --- register a new folder
+  const regForm = card('Register a folder', 'same effect as running <span class="mono">agenty watch &lt;folder&gt;</span> in a terminal',
+    fieldInput('wa-folder', 'folder', '', 'An existing directory the watcher should manage. It is appended to WATCH_SCAN_DIRS.', 'text'),
+    { actions: '<button class="btn btn-primary btn-sm" id="wa-register" type="button">Register</button>' });
+  v.appendChild(regForm);
+
+  // --- thresholds
+  const keys = wk.body.keys || {};
+  const kv = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
+  const thCard = card('Thresholds', 'the timing knobs in watch.conf',
+    settingRow('Poll interval', 'seconds between watcher passes', fieldInput('w-poll', 'WATCH_POLL', kv('WATCH_POLL', '20'), '', 'number')) +
+    settingRow('Rotate cooldown', 'seconds before a rotated session may be replaced again', fieldInput('w-rot', 'WATCH_ROTATE_COOLDOWN', kv('WATCH_ROTATE_COOLDOWN', '60'), '', 'number')) +
+    settingRow('Spawn cooldown', 'seconds between spawns into the same project', fieldInput('w-spawn', 'WATCH_SPAWN_COOLDOWN', kv('WATCH_SPAWN_COOLDOWN', '300'), '', 'number')) +
+    settingRow('Stuck threshold', 'minutes without progress before a session counts as stuck', fieldInput('w-stuck', 'WATCH_STUCK_MIN', kv('WATCH_STUCK_MIN', '10'), '', 'number')) +
+    settingRow('Stall threshold', 'minutes of engine silence before reclamation', fieldInput('w-stall', 'WATCH_STALL_MIN', kv('WATCH_STALL_MIN', '120'), '', 'number')) +
+    settingRow('Max sessions', '"auto" derives the cap from the engine; an integer pins it', fieldInput('w-cap', 'WATCH_MAX_SESSIONS', kv('WATCH_MAX_SESSIONS', 'auto'), '"auto" or an integer', 'text')) +
+    settingRow('Preemption', 'WATCH_PREEMPT — let the top-priority project take a free slot first',
+      `<div style="text-align:right">${badge(kv('WATCH_PREEMPT', '1') === '1' ? 'ok' : 'neutral', kv('WATCH_PREEMPT', '1') === '1' ? 'on' : 'off')}</div>`),
+    { actions: '<button class="btn btn-primary btn-sm" id="wa-save" type="button">Save</button>',
+      foot: 'Saves are line-preserving edits of watch.conf — comments and quoting stay as they are; a *.bak-pre-panel-* backup is left beside the file.' });
+  v.appendChild(thCard);
+
+  // --- pause valve summary + last pass
+  const paused = st.projects.filter((p) => p.paused);
+  v.appendChild(card('Pause valve', 'folders the watcher will not rotate',
+    paused.length
+      ? paused.map((p) => `<div class="setting-row"><div><div class="setting-label">${esc(p.base)}</div>` +
+          `<div class="setting-desc mono dim">${esc(p.project)}</div></div>` +
+          `<div class="setting-control"><div class="faint">${esc(fmtAgo(p.paused_since))}</div>` +
+          `<button class="btn btn-secondary btn-sm" data-resume="${esc(p.project)}" type="button">Resume</button></div></div>`).join('')
+      : '<p class="empty">Nothing paused — the watcher rotates freely.</p>',
+    { tight: true }));
+  v.appendChild(logTailCard(st));
+
+  // --- wiring
+  $('#wa-refresh').addEventListener('click', () => go('watcher'));
+
+  const folderOp = async (op, folder) => {
+    const r = await api(`/api/watcher/${op}`, { method: 'POST', body: { folder } });
+    return r;
+  };
+  v.querySelectorAll('[data-pause]').forEach((btn) => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    await folderOp('pause', btn.dataset.pause);
+    go('watcher');
+  }));
+  v.querySelectorAll('[data-resume]').forEach((btn) => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    await folderOp('resume', btn.dataset.resume);
+    go('watcher');
+  }));
+
+  $('#wa-register').addEventListener('click', async () => {
+    const btn = $('#wa-register');
+    const folder = $('#wa-folder').value.trim();
+    if (!folder) { statusLine(regForm, 'a folder path is required', false); return; }
+    btn.disabled = true;
+    const r = await folderOp('register', folder);
+    btn.disabled = false;
+    if (!r.ok) { statusLine(regForm, r.body.error || `register failed (${r.status})`, false); return; }
+    if (r.body.already) { statusLine(regForm, 'already watched — the conf is untouched', true); return; }
+    $('#wa-folder').value = '';
+    go('watcher');
+  });
+
+  $('#wa-save').addEventListener('click', async () => {
+    const btn = $('#wa-save');
+    btn.disabled = true;
+    const r = await api('/api/config/watch', {
+      method: 'PUT',
+      body: {
+        WATCH_POLL: $('#w-poll').value.trim(),
+        WATCH_ROTATE_COOLDOWN: $('#w-rot').value.trim(),
+        WATCH_SPAWN_COOLDOWN: $('#w-spawn').value.trim(),
+        WATCH_STUCK_MIN: $('#w-stuck').value.trim(),
+        WATCH_STALL_MIN: $('#w-stall').value.trim(),
+        WATCH_MAX_SESSIONS: $('#w-cap').value.trim(),
+      },
+    });
+    btn.disabled = false;
+    statusLine(thCard, r.ok
+      ? (r.body.changed && r.body.changed.length ? `saved: ${r.body.changed.join(', ')}` : 'no changes — the file is untouched')
+      : (r.body.error || `save failed (${r.status})`), r.ok);
+  });
+}
+
+// -------------------------------------------------------------------- mcp
+async function renderMcp(v) {
+  const r = await api('/api/config/mcp');
+  if (!r.ok) throw new Error((r.body && r.body.error) || 'mcp failed');
+  const servers = r.body.servers || {};
+  const names = Object.keys(servers).sort();
+
+  v.innerHTML = '';
+  v.appendChild(screenHeader('MCP Servers',
+    'the mcp-keep.json allowlist — which MCP servers sessions may reach', ''));
+
+  const maskedFor = (name) => (r.body.masked_paths || []).filter((p) => p.startsWith(name + '.')).length;
+  const typeOf = (srv) => (srv.url || srv.type === 'http' ? 'http' : 'stdio');
+  const targetOf = (srv) => {
+    if (srv.url) return srv.url;
+    if (srv.command) return [srv.command].concat(srv.args || []).join(' ');
+    return '—';
+  };
+
+  const rows = names.length
+    ? names.map((name) => {
+        const srv = servers[name] || {};
+        const mc = maskedFor(name);
+        return `<tr data-mcp-row="${esc(name)}">
+          <td class="num">${esc(name)}</td>
+          <td>${badge(srv.type === 'http' || srv.url ? 'info' : 'neutral', typeOf(srv))}</td>
+          <td class="num dim" style="max-width:340px;word-break:break-all">${esc(targetOf(srv))}</td>
+          <td>${mc ? badge('info', mc + ' masked') : '<span class="faint">—</span>'}</td>
+          <td><button class="btn btn-ghost btn-sm" data-mcp-edit="${esc(name)}" type="button">Edit</button>
+              <button class="btn btn-ghost btn-sm" data-mcp-remove="${esc(name)}" type="button" style="color:var(--color-danger)">Remove</button></td>
+        </tr>`;
+      }).join('')
+    : `<tr><td colspan="5" class="empty">No servers in the allowlist — sessions start without MCP access.</td></tr>`;
+
+  const listCard = card('Allowlist', 'every server a session may be handed',
+    `<div class="table-wrap"><table class="table">
+       <thead><tr><th>Name</th><th>Type</th><th>Target</th><th>Secrets</th><th></th></tr></thead>
+       <tbody>${rows}</tbody>
+     </table></div>
+     <div id="mcp-editor-slot"></div>`,
+    { actions: '<button class="btn btn-primary btn-sm" id="mcp-add" type="button">Add server</button>',
+      foot: 'Secrets are masked everywhere. Sending ******** back keeps the stored value; a new value rotates it and is never echoed. The watcher spawns these servers inside sessions — the panel stores the allowlist, it does not health-check it.' });
+  v.appendChild(listCard);
+
+  // --- the editor (one server at a time; full-document PUT on save)
+  const slot = $('#mcp-editor-slot');
+  const closeEditor = () => { slot.innerHTML = ''; };
+
+  const openEditor = (name) => {
+    const isNew = !name;
+    const srv = isNew ? {} : (servers[name] || {});
+    const envPairs = (obj) => Object.keys(obj || {}).sort().map((k) => `${k}=${obj[k]}`).join('\n');
+    slot.innerHTML = '';
+    const ed = h(`<div class="mcp-editor">
+      <div class="field-label" style="margin-bottom:8px">${isNew ? 'new server' : `editing ${esc(name)}`}</div>
+      ${isNew ? fieldInput('mcp-name', 'name', '', 'the key this server is stored under', 'text') : ''}
+      <label class="field"><span class="field-label">type</span>
+        <select class="input" id="mcp-type">
+          <option value="stdio"${typeOf(srv) === 'stdio' ? ' selected' : ''}>stdio — a command</option>
+          <option value="http"${typeOf(srv) === 'http' ? ' selected' : ''}>http — a url</option>
+        </select>
+      </label>
+      <div id="mcp-cmd-wrap">${fieldInput('mcp-command', 'command', srv.command || '', 'executable the session runs', 'text')}</div>
+      <div id="mcp-args-wrap">${fieldInput('mcp-args', 'args', (srv.args || []).join(' '), 'space-separated arguments', 'text')}</div>
+      <div id="mcp-url-wrap" hidden>${fieldInput('mcp-url', 'url', srv.url || '', 'endpoint the session connects to', 'text')}</div>
+      <label class="field"><span class="field-label">env (KEY=VALUE per line)</span>
+        <textarea class="textarea" id="mcp-env" spellcheck="false" style="min-height:90px">${esc(envPairs(srv.env))}</textarea>
+        <span class="field-hint">a value of ******** keeps the stored secret; replace it to rotate.</span>
+      </label>
+      <div id="mcp-headers-wrap" hidden>
+        <label class="field"><span class="field-label">headers (KEY=VALUE per line)</span>
+          <textarea class="textarea" id="mcp-headers" spellcheck="false" style="min-height:70px">${esc(envPairs(srv.headers))}</textarea>
+          <span class="field-hint">http servers only — same sentinel rules as env.</span>
+        </label>
+      </div>
+      <div class="mcp-editor-actions">
+        <button class="btn btn-primary btn-sm" id="mcp-save" type="button">${isNew ? 'Add server' : 'Save'}</button>
+        <button class="btn btn-ghost btn-sm" id="mcp-cancel" type="button">Cancel</button>
+      </div>
+    </div>`);
+    slot.appendChild(ed);
+    const typeSel = $('#mcp-type');
+    const syncType = () => {
+      const http = typeSel.value === 'http';
+      $('#mcp-cmd-wrap').hidden = http;
+      $('#mcp-args-wrap').hidden = http;
+      $('#mcp-url-wrap').hidden = !http;
+      $('#mcp-headers-wrap').hidden = !http;
+    };
+    typeSel.addEventListener('change', syncType);
+    syncType();
+    $('#mcp-cancel').addEventListener('click', closeEditor);
+    $('#mcp-save').addEventListener('click', async () => {
+      const target = isNew ? ($('#mcp-name').value.trim() || '').replace(/\s+/g, '') : name;
+      if (!target) { statusLine(listCard, 'a server name is required', false); return; }
+      if (!isNew && target !== name && servers[target]) {
+        statusLine(listCard, `"${target}" already exists — cancel and edit it instead`, false); return;
+      }
+      // KEY=VALUE-per-line parser; a bad line names its shape, never the
+      // whole pasted blob (the value could be a secret the operator
+      // mis-pasted — same principle the server's error bodies follow).
+      const parsePairs = (elId) => {
+        const out = {};
+        for (const line of $(elId).value.split('\n')) {
+          const t = line.trim();
+          if (!t || t.startsWith('#')) continue;
+          const eq = t.indexOf('=');
+          if (eq <= 0) return { err: `${elId === '#mcp-env' ? 'env' : 'headers'} line is not KEY=VALUE (line ${Object.keys(out).length + 1})` };
+          out[t.slice(0, eq).trim()] = t.slice(eq + 1);
+        }
+        return { out };
+      };
+      const envR = parsePairs('#mcp-env');
+      if (envR.err) { statusLine(listCard, envR.err, false); return; }
+      const entry = {};
+      if ($('#mcp-type').value === 'http') {
+        entry.type = 'http';
+        entry.url = $('#mcp-url').value.trim();
+        if (!entry.url) { statusLine(listCard, 'a url is required for http servers', false); return; }
+        const hdrR = parsePairs('#mcp-headers');
+        if (hdrR.err) { statusLine(listCard, hdrR.err, false); return; }
+        if (Object.keys(hdrR.out).length) entry.headers = hdrR.out;
+      } else {
+        entry.command = $('#mcp-command').value.trim();
+        if (!entry.command) { statusLine(listCard, 'a command is required for stdio servers', false); return; }
+        const args = $('#mcp-args').value.trim();
+        if (args) entry.args = args.split(/\s+/);
+      }
+      if (Object.keys(envR.out).length) entry.env = envR.out;
+      // full-document semantics: the submission IS the new allowlist —
+      // edit the in-memory copy, send every server, drop the removed one.
+      const next = {};
+      for (const n of names) if (n !== target || isNew) next[n] = servers[n];
+      next[target] = entry;
+      const saveBtn = $('#mcp-save');
+      saveBtn.disabled = true;
+      const put = await api('/api/config/mcp', { method: 'PUT', body: { servers: next } });
+      saveBtn.disabled = false;
+      if (!put.ok) { statusLine(listCard, put.body.error || `save failed (${put.status})`, false); return; }
+      closeEditor();
+      go('mcp'); // re-render from the server's masked answer — never from local state
+    });
+  };
+
+  v.querySelectorAll('[data-mcp-edit]').forEach((btn) =>
+    btn.addEventListener('click', () => openEditor(btn.dataset.mcpEdit)));
+  v.querySelectorAll('[data-mcp-remove]').forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.mcpRemove;
+      if (!confirm(`Remove "${name}" from the allowlist? Sessions will no longer be handed this server.`)) return;
+      btn.disabled = true;
+      const next = {};
+      for (const n of names) if (n !== name) next[n] = servers[n];
+      const put = await api('/api/config/mcp', { method: 'PUT', body: { servers: next } });
+      if (!put.ok) {
+        btn.disabled = false;
+        statusLine(listCard, put.body.error || `remove failed (${put.status})`, false);
+        return;
+      }
+      go('mcp');
+    }));
+  $('#mcp-add').addEventListener('click', () => openEditor(''));
+}
+
+// --------------------------------------------------------------- renderers
+const renderers = {
+  overview: renderOverview,
+  general: renderGeneral,
+  prompts: renderPrompts,
+  watcher: renderWatcher,
+  mcp: renderMcp,
+};
+
+// ------------------------------------------------------------------- boot
+async function boot() {
+  const screen = document.body.dataset.screen || '';
+  let sess = null;
+  try {
+    const r = await fetch('/api/session', { credentials: 'same-origin' });
+    if (r.ok) sess = await r.json();
+  } catch (e) { /* offline to ourselves: fall through to login */ }
+  if (!sess || !sess.ok) {
+    if (screen) {
+      try { sessionStorage.setItem('agenty.pending', '/ui/' + screen); } catch (e) {}
+    }
+    showLogin('');
+    return;
+  }
+  showApp();
+  await go(renderers[screen] ? screen : 'overview');
+}
+
+// login + sign-out wiring (the shell is static; these listeners are global)
+$('#login-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const errEl = $('#login-err');
+  errEl.textContent = '';
+  const btn = $('#login-btn');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/login', {
+      method: 'POST',
+      body: { username: $('#login-user').value, password: $('#login-pass').value },
+    });
+    if (res.ok && res.body.ok) {
+      let pending = '/ui/overview';
+      try {
+        pending = sessionStorage.getItem('agenty.pending') || pending;
+        sessionStorage.removeItem('agenty.pending');
+      } catch (e) {}
+      location.href = pending;
+      return;
+    }
+    errEl.textContent = (res.body && res.body.error) || `sign-in failed (${res.status})`;
+  } catch (e) {
+    errEl.textContent = 'sign-in failed — ' + (e && e.message ? e.message : e);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('#signout').addEventListener('click', async () => {
+  try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
+  try { sessionStorage.removeItem('agenty.pending'); } catch (e) {}
+  location.href = '/';
+});
+
+boot();
+})();

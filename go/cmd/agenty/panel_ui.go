@@ -1,0 +1,160 @@
+package main
+
+// LOCA-31 — the designed UI, embedded.
+//
+// The six screens (Doop canvas MgQy45lKWS) ship as three static assets in
+// the binary: one shell document — served for `/` and every `/ui/<screen>`
+// route through html/template, which injects the machine user, session
+// TTL label, listen address and build revision — plus app.css and app.js
+// from the same embed FS. There are no network fetches beyond these three
+// files: the panel must render on a machine that may have no internet at
+// all, and the login card never changes with the screens behind it.
+//
+// The shell is served to ANYONE (the login form is always in the
+// document); the JS decides between the login card and the app scaffold
+// by probing /api/session, which the server answers 401 to. That keeps
+// the unauthenticated `GET /` contract — 200 with the login form —
+// stable, and deep links work: an unauthenticated visit to /ui/watcher
+// stashes the target and returns there after sign-in. Screens are
+// server-marked via <body data-screen="…"> so a route is auditable from
+// the served HTML alone (the smoke suite pins exactly that).
+
+import (
+	"embed"
+	"html/template"
+	"net/http"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"strings"
+)
+
+//go:embed webui
+var webUI embed.FS
+
+// shellTmpl parses the embedded shell into the ROOT template. (Deliberately
+// not ParseFS: Template.ParseFS files the content under an associated
+// template named after the file base and leaves a New("shell") root empty —
+// a trap that compiles, starts and then serves nothing.) Built in init():
+// a var initializer that calls a function does not order webUI first, and
+// init() runs after every package var exists.
+var shellTmpl *template.Template
+
+func init() {
+	shellTmpl = template.Must(template.New("shell").Parse(mustWebAsset("webui/index.html")))
+}
+
+// mustWebAsset reads one embedded asset; //go:embed fails the build when the
+// directory is missing, so a read failure here means an impossible state —
+// panic at init beats serving a half-built UI.
+func mustWebAsset(path string) string {
+	b, err := webUI.ReadFile(path)
+	if err != nil {
+		panic("agenty panel: web asset missing: " + path)
+	}
+	return string(b)
+}
+
+// uiScreens is the route allowlist — anything else under /ui/ is a 404.
+var uiScreens = map[string]bool{
+	"overview": true,
+	"general":  true,
+	"prompts":  true,
+	"watcher":  true,
+	"mcp":      true,
+}
+
+// buildRevision is the stamped git short SHA (install.sh builds from a
+// checkout, so vcs.revision is there); "dev" for any other build.
+func buildRevision() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "vcs.revision" && s.Value != "" {
+			if len(s.Value) > 8 {
+				return s.Value[:8]
+			}
+			return s.Value
+		}
+	}
+	return "dev"
+}
+
+// ttlLabel renders the session lifetime the way the login card reads it.
+func (p *panel) ttlLabel() string {
+	min := int(p.ttl.Minutes())
+	switch {
+	case min%60 == 0 && min/60 == 1:
+		return "1 hour"
+	case min%60 == 0:
+		return strconv.Itoa(min/60) + " hours"
+	case min == 1:
+		return "1 minute"
+	default:
+		return strconv.Itoa(min) + " minutes"
+	}
+}
+
+// handleUI serves the embedded assets and the five screens.
+func (p *panel) handleUI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		jsonError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/ui/"), "/")
+	switch name {
+	case "app.css":
+		p.serveAsset(w, "webui/app.css", "text/css; charset=utf-8")
+	case "app.js":
+		p.serveAsset(w, "webui/app.js", "application/javascript; charset=utf-8")
+	default:
+		if uiScreens[name] {
+			p.renderShell(w, name)
+			return
+		}
+		jsonError(w, http.StatusNotFound, "no such screen")
+	}
+}
+
+func (p *panel) serveAsset(w http.ResponseWriter, fsPath, ctype string) {
+	b, err := webUI.ReadFile(fsPath)
+	if err != nil {
+		// unreachable: //go:embed fails the build when an asset is missing
+		http.Error(w, "asset not embedded", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Cache-Control", "no-store") // settings UI: always current
+	_, _ = w.Write(b)
+}
+
+// renderShell executes the single shell document for a route. screen is
+// "" on `/` and one of the five names on /ui/<screen>; the JS reads it
+// back from <body data-screen>.
+func (p *panel) renderShell(w http.ResponseWriter, screen string) {
+	host, _ := os.Hostname()
+	init := ""
+	if p.user != "" {
+		init = strings.ToUpper(p.user[:1])
+	}
+	data := map[string]string{
+		"User":      p.user,
+		"UserInit":  init,
+		"Hostname":  host,
+		"TTLLabel":  p.ttlLabel(),
+		"Bind":      p.bind,
+		"Port":      strconv.Itoa(p.port),
+		"BuildRev":  buildRevision(),
+		"GoVersion": runtime.Version(),
+		"ConfDir":   p.confDir,
+		"Screen":    screen,
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := shellTmpl.Execute(w, data); err != nil {
+		logf("ERROR: shell template: %v", err)
+	}
+}

@@ -15,6 +15,8 @@ __pycache__/
 # Real MCP allowlists hold API keys and live only in ~/.config/agenty/
 config/mcp-keep.json
 config/mcp-keep.lean.json
-# Go build artifacts (tests/go-status-parity.sh builds into its own sandbox;
-# this guards against a stray `go build` in go/ landing the binary in git)
-/go/agenty-watch
+# Go build artifacts (tests/go-status-parity.sh and tests/go-wrapper-parity.sh
+# build into their own sandboxes; this guards against a stray `go build` in
+# go/ landing the binary in git). The old /go/agenty-watch guard is gone:
+# that directory no longer exists — the watcher sources live in go/cmd/agenty/.
+/go/agenty

@@ -1,14 +1,17 @@
-// Command agenty-watch — the Go port of the task-rotation watcher (LOCA-24).
+// Command agenty — the Go port of the agenty framework (LOCA-24): ONE static
+// binary carrying the wrapper CLI (the default path: model select, tmux
+// session management, marker files) and the task-rotation watcher (the
+// `watch` subcommand). The operator's distribution decision (2026-12-08,
+// LOCA-24 sign-off): a single binary.
 //
-// Phase 1 scope: the full CLI surface (--status / --once / --pause / --resume
-// / the daemon), the write paths (rotation actions, spawns through
-// $AGENTY_BIN, the board PATCHes and the autopark churn guard) and the
-// daemon loop with flock + signal handling. The contract is wire
-// compatibility with the bash oracle (watchers/task-rotation/watch.sh):
-// same CLI, same marker files, same jq-format state, same WATCH_* config
-// precedence, same log lines — verified byte-for-byte by
-// tests/go-status-parity.sh. The Phase 0 read-only --status parity stands;
-// this pass adds the write paths without breaking it.
+// The watcher half mirrors watch.sh function for function — same CLI, same
+// marker files, same jq-format state, same WATCH_* config precedence, same
+// log lines — verified byte-for-byte by tests/go-status-parity.sh. The
+// wrapper half mirrors bin/agenty — same flags, same env exports, same
+// claude argv, same marker format — verified by tests/go-wrapper-parity.sh.
+// Wire compatibility throughout: the deployed `agenty watch` entry point
+// (systemd agenty-watch.service) and the AGENTY_BIN spawn path keep working
+// across the cut-over.
 package main
 
 import (
@@ -28,12 +31,27 @@ func die(msg string) {
 	os.Exit(1)
 }
 
+// main dispatches the two halves of the single binary, mirroring the bash
+// wrapper's line-81 rule: a leading `watch`/`--watch` argument runs the
+// watcher (the oracle receives the same leading word as a no-op flag), any
+// other argv is the wrapper CLI. The watcher keeps parsing its own args
+// including the leading word, so `agenty watch --status` reaches it
+// identically to how `agenty watch …` execs `watch.sh watch …` today.
 func main() {
+	args := os.Args[1:]
+	if len(args) > 0 && (args[0] == "watch" || args[0] == "--watch") {
+		watchMain(args)
+	}
+	wrapperMain(args)
+}
+
+// watchMain is the watcher's CLI (formerly cmd/agenty-watch main): flag
+// surface, pause/resume markers, --status/--once/daemon branches.
+func watchMain(args []string) {
 	// Flag surface (watch.sh 232–244): accepted no-ops, value flags that die
 	// on a missing value, -h printing the oracle's usage text verbatim.
 	once, dryFlag, status := false, false, false
 	project, pauseTarget, resumeTarget := "", "", ""
-	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
 		case "watch", "--watch":

@@ -480,6 +480,27 @@ else
   fi
 fi
 
+echo "== go wrapper parity (tests/go-wrapper-parity.sh) =="
+# LOCA-24: the Go port of the `agenty` wrapper CLI must behave like the bash
+# oracle bin/agenty on identical fixtures — byte-identical stdout/stderr/rc
+# plus artifact snapshots (session marker, claude argv recording, lean MCP
+# rewrite): env/arg surface (D), --list rendering (L), spawn paths (S) and
+# reattach paths (R), under env -i sandboxes with a stub vLLM HTTP server, a
+# stub claude and a private tmux server. Mirrored shell quirks are pinned,
+# not fixed (the jq -e last-output model check, bash's identity ~
+# substitution in --list). Same gate block as the watcher parity — a behavior
+# check with a toolchain build step, so the pre-commit hook keeps the fast
+# suite only; the check SKIPs cleanly without the toolchain or tmux.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "go wrapper parity" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/go-wrapper-parity.sh; then
+    ok "go wrapper parity green"
+  else
+    bad "go wrapper parity failed (its output is above)"
+  fi
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

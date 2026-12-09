@@ -372,7 +372,7 @@ run_status() { # $1=command... — runs under env -i with the watcher's env
     "$@"
 }
 oracle_status() { run_status bash "$WATCH_SH" --status; }
-go_status()     { run_status "$GO_BIN" --status; }
+go_status()     { run_status "$GO_BIN" watch --status; }
 
 snapshot() { # $1=out-file — content hash of every sandbox state/marker file
   find "$SB/home/.local/state" "$SB/projects" -type f 2>/dev/null | sort \
@@ -398,7 +398,7 @@ fi
 GO_BIN="$SUITE/agenty-watch-go"
 build_log="$SUITE/go-build.log"
 if ! (cd "$GO_MOD" && PATH="$(dirname "$GO"):$PATH" GOPROXY=off CGO_ENABLED=0 \
-      "$GO" build -o "$GO_BIN" ./cmd/agenty-watch) > "$build_log" 2>&1; then
+      "$GO" build -o "$GO_BIN" ./cmd/agenty) > "$build_log" 2>&1; then
   bad "go build failed:$(sed -n '1,5p' "$build_log" | sed 's/^/ | /' | tr '\n' ';')"
   result; exit 1
 fi
@@ -519,7 +519,7 @@ STATE_DIR="$SB/home/.local/state/agenty/watch"
 # not inside it — the DRY spawn lines land here.
 LOG_PATH="$SB/home/.local/state/agenty/watch.log"
 oracle_once() { run_status WATCH_DRY_RUN=1 WATCH_MAX_SESSIONS=4 bash "$WATCH_SH" --once; }
-go_once()     { run_status WATCH_DRY_RUN=1 WATCH_MAX_SESSIONS=4 "$GO_BIN" --once; }
+go_once()     { run_status WATCH_DRY_RUN=1 WATCH_MAX_SESSIONS=4 "$GO_BIN" watch --once; }
 
 # Baseline = whatever the fixture A/B sections left behind (alpha's bare
 # ensure_state file, beta's seeded state). reset_c restores exactly that.
@@ -729,7 +729,7 @@ else
 fi
 
 reset_d
-rc=0; run_d "$GO_BIN" --once > "$SUITE/out-d-go.txt" 2>&1 || rc=$?
+rc=0; run_d "$GO_BIN" watch --once > "$SUITE/out-d-go.txt" 2>&1 || rc=$?
 (( rc == 0 )) && ok "fixture D: go --once exited 0" || bad "fixture D: go exited $rc"
 [[ -f "$REQ_LOG" ]] && norm_req < "$REQ_LOG" > "$SUITE/req-d-go.txt" || : > "$SUITE/req-d-go.txt"
 snapshot_state "$SUITE/state-d-go.txt"
@@ -850,7 +850,7 @@ v="$(state_get "$projE" rotated_at)"
 [[ -n "$v" ]] && ok "fixture E1: oracle wrote rotated_at" || bad "fixture E1: rotated_at missing after oracle run"
 
 reset_e "$startedE1"
-rc=0; run_e "$GO_BIN" --once > "$SUITE/out-e1-go.txt" 2>&1 || rc=$?
+rc=0; run_e "$GO_BIN" watch --once > "$SUITE/out-e1-go.txt" 2>&1 || rc=$?
 (( rc == 0 )) && ok "fixture E1: go --once exited 0" || bad "fixture E1: go exited $rc"
 snapshot_state "$SUITE/state-e1-go.txt"
 dump_log "$SUITE/log-e1-go.txt"
@@ -895,7 +895,7 @@ v="$(state_get "$projE" rotated_at)"
 [[ -n "$v" ]] && ok "fixture E2: oracle wrote rotated_at" || bad "fixture E2: rotated_at missing after oracle run"
 
 reset_e "$startedE2"
-rc=0; run_e WATCH_STUCK_MIN=200 "$GO_BIN" --once > "$SUITE/out-e2-go.txt" 2>&1 || rc=$?
+rc=0; run_e WATCH_STUCK_MIN=200 "$GO_BIN" watch --once > "$SUITE/out-e2-go.txt" 2>&1 || rc=$?
 (( rc == 0 )) && ok "fixture E2: go --once exited 0" || bad "fixture E2: go exited $rc"
 snapshot_state "$SUITE/state-e2-go.txt"
 dump_log "$SUITE/log-e2-go.txt"
@@ -1066,7 +1066,7 @@ norm_recovery() {
 # in RED on 2026-12-09: the Go port stripped trailing newlines from the
 # whole capture BEFORE windowing, read the top content as an idle window
 # and recovered a session the oracle leaves alone — see the paneIdle
-# incident comment in go/cmd/agenty-watch/probe.go.
+# incident comment in go/cmd/agenty/probe.go.
 reset_f top
 rc=0; run_f bash "$WATCH_SH" --once > "$SUITE/out-f0-oracle.txt" 2>&1 || rc=$?
 (( rc == 0 )) && ok "fixture F0: oracle --once exited 0" || bad "fixture F0: oracle exited $rc"
@@ -1080,7 +1080,7 @@ snapshot_state "$SUITE/state-f0-oracle.txt"
 dump_log "$SUITE/log-f0-oracle.txt"
 
 reset_f top
-rc=0; run_f "$GO_BIN" --once > "$SUITE/out-f0-go.txt" 2>&1 || rc=$?
+rc=0; run_f "$GO_BIN" watch --once > "$SUITE/out-f0-go.txt" 2>&1 || rc=$?
 (( rc == 0 )) && ok "fixture F0: go --once exited 0" || bad "fixture F0: go exited $rc"
 tmux_iso has-session -t "$sessF" 2>/dev/null \
   && ok "fixture F0: go left the session alone (empty window ≠ idle)" \
@@ -1152,7 +1152,7 @@ else
 fi
 
 reset_f bottom
-rc=0; run_f "$GO_BIN" --once > "$SUITE/out-f-go.txt" 2>&1 || rc=$?
+rc=0; run_f "$GO_BIN" watch --once > "$SUITE/out-f-go.txt" 2>&1 || rc=$?
 (( rc == 0 )) && ok "fixture F: go --once exited 0" || bad "fixture F: go exited $rc"
 if [[ -f "$projF/HANDOFF.md" ]] && grep -qF '# HANDOFF — recovery after interrupted session' "$projF/HANDOFF.md"; then
   ok "fixture F: go wrote the recovery HANDOFF.md"
@@ -1405,7 +1405,7 @@ snapshot_state "$SUITE/state-g-oracle.txt"
 dump_log "$SUITE/log-g-oracle.txt"
 
 reset_g
-rc=0; run_g "$GO_BIN" --once > "$SUITE/out-g-go.txt" 2>&1 || rc=$?
+rc=0; run_g "$GO_BIN" watch --once > "$SUITE/out-g-go.txt" 2>&1 || rc=$?
 (( rc == 0 )) && ok "fixture G: go --once exited 0" || bad "fixture G: go exited $rc"
 kn="$(wc -l < "$KEEP_LOG")"
 (( kn == keep_before_g + 2 )) \

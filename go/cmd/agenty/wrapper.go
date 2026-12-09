@@ -1,0 +1,1163 @@
+// wrapper.go — the `agenty` wrapper CLI, ported from bin/agenty (LOCA-24
+// Phase 2). This is the default path of the single binary: model select
+// against the vLLM OpenAI-compatible endpoint, one tmux session per project,
+// the .agenty-session marker, and the claude argv construction. The contract
+// is wire compatibility with the bash oracle (bin/agenty): same flags, same
+// env exports and clamps, same claude argv order, same marker format, same
+// session naming (lc-<base>-<md5(path)[0:8]>) — verified by
+// tests/go-wrapper-parity.sh.
+//
+// Line references below are to bin/agenty as it stood at the port.
+package main
+
+import (
+	"bufio"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+)
+
+// ------------------------------------------------------------------ helpers
+
+// wEnvStrC is bash ${VAR:-def}: unset OR empty falls back to def.
+func wEnvStrC(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// wEnvStrS is bash ${VAR-def} (no colon): only an UNSET variable falls back.
+// An explicit empty value is preserved (bin/agenty:129 relies on it — an
+// explicit AGENTY_TOOLS="" means "pass no --tools at all").
+func wEnvStrS(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
+
+// wFlag1 mirrors bash [[ $VAR -eq 1 ]]: "1" (or an expression evaluating to
+// 1, e.g. "01") is true. A non-numeric string is false here — bash would do
+// an arithmetic variable lookup (almost always 0); operator-set knobs never
+// carry garbage, and the divergence is documented rather than emulated.
+func wFlag1(key, def string) bool {
+	n, err := strconv.Atoi(wEnvStrC(key, def))
+	return err == nil && n == 1
+}
+
+func wDie(msg string) {
+	fmt.Fprintf(os.Stderr, "agenty: error: %s\n", msg)
+	os.Exit(1)
+}
+
+func wWarn(msg string) {
+	fmt.Fprintf(os.Stderr, "agenty: %s\n", msg)
+}
+
+// wTTY is bash [[ -t N ]].
+func wTTY(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// wBold is bin/agenty:142 bold() — ANSI [1m when stdout is a TTY.
+func wBold(s string) string {
+	if wTTY(os.Stdout) {
+		return "\033[1m" + s + "\033[0m"
+	}
+	return s
+}
+
+// bashQuoted quotes one word the way bash's printf %q does — enough for sh
+// -c to reparse it into the same argv. Every byte outside the safe set is
+// backslash-escaped (bash yields the byte literally after a backslash, so
+// over-escaping is safe; under-escaping would corrupt the word). Control
+// characters take the $'…' form. bin/agenty:555 uses this for the pane's
+// inner command.
+func bashQuoted(s string) string {
+	if s == "" {
+		return "''"
+	}
+	hasCtrl := false
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			hasCtrl = true
+			break
+		}
+	}
+	if hasCtrl {
+		var b strings.Builder
+		b.WriteString("$'")
+		for _, r := range s {
+			switch r {
+			case '\n':
+				b.WriteString("\\n")
+			case '\t':
+				b.WriteString("\\t")
+			case '\r':
+				b.WriteString("\\r")
+			case '\'':
+				b.WriteString("\\'")
+			case '\\':
+				b.WriteString("\\\\")
+			default:
+				if r < 0x20 || r == 0x7f {
+					b.WriteString(fmt.Sprintf("\\%03o", r))
+				} else {
+					b.WriteRune(r)
+				}
+			}
+		}
+		b.WriteString("'")
+		return b.String()
+	}
+	const safe = "-_.:,/=@%+~"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.ContainsRune(safe, rune(c)) {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// md5Hex8 is `printf '%s' "$s" | md5sum | cut -c1-8` (bin/agenty:500).
+func md5Hex8(s string) string {
+	sum := md5.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// markerGet reads the first `key=` line of a marker file (bin/agenty uses
+// `sed -n 's/^key=//p' | head -n 1`). Missing file or key → "".
+func markerGet(path, key string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, key+"=") {
+			return strings.TrimPrefix(line, key+"=")
+		}
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------- vLLM
+
+type vllmModel struct {
+	ID          string `json:"id"`
+	MaxModelLen *int   `json:"max_model_len"`
+}
+
+// fetchModelsJSON is bin/agenty:192 fetch_models_json — curl -fsS --max-time 5
+// against $VLLM_URL/v1/models; ANY failure (network, non-2xx) yields "" and
+// the caller decides what that means. A 200 with an unparseable body is
+// returned as-is: the bash oracle dies later in jq, and so does this port
+// (with its own message) where the body cannot be understood.
+func fetchModelsJSON(vllmURL string) string {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(vllmURL + "/v1/models")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// parseModels decodes the /v1/models envelope. A body that is not a JSON
+// object with a data array is an error (the oracle's jq dies on it too).
+func parseModels(body string) ([]vllmModel, error) {
+	var env struct {
+		Data []vllmModel `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		return nil, fmt.Errorf("vLLM model list is not valid JSON")
+	}
+	if env.Data == nil {
+		// jq `.data | to_entries[]` on null dies in the oracle; both ports
+		// treat a missing data array as a dead end rather than an empty list.
+		return nil, fmt.Errorf("vLLM model list has no data array")
+	}
+	return env.Data, nil
+}
+
+// defaultModelID is bin/agenty:149 default_model_id — the served model with
+// the largest max_model_len (first one wins ties). A null/absent
+// max_model_len counts as 0. NOTE (mirrored, not fixed): --list-models tags
+// the FIRST entry "(default)" regardless of this function (bin/agenty:202) —
+// the two agree whenever vLLM serves one model, which is the production
+// shape; the divergence is the oracle's, and wire compatibility keeps it.
+func defaultModelID(models []vllmModel) string {
+	best, bestLen, found := "", 0, false
+	for _, m := range models {
+		l := 0
+		if m.MaxModelLen != nil {
+			l = *m.MaxModelLen
+		}
+		if !found || l > bestLen {
+			best, bestLen, found = m.ID, l, true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return best
+}
+
+// ---------------------------------------------------------------- env plumbing
+
+// setEnv replaces-or-appends one KEY=VALUE in an environ slice.
+func setEnv(envv []string, k, v string) []string {
+	prefix := k + "="
+	for i, e := range envv {
+		if strings.HasPrefix(e, prefix) {
+			envv[i] = prefix + v
+			return envv
+		}
+	}
+	return append(envv, prefix+v)
+}
+
+func unsetEnv(envv []string, k string) []string {
+	out := envv[:0]
+	prefix := k + "="
+	for _, e := range envv {
+		if !strings.HasPrefix(e, prefix) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- tmux
+
+func tmuxRun(args ...string) error {
+	cmd := exec.Command("tmux", args...)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Run()
+}
+
+func tmuxOutput(args ...string) (string, error) {
+	out, err := exec.Command("tmux", args...).Output()
+	return strings.TrimRight(string(out), "\n"), err
+}
+
+func sessionAlive(name string) bool {
+	return tmuxRun("has-session", "-t", name) == nil
+}
+
+// attachSession is bin/agenty:158 attach_session — switch the current tmux
+// client if possible, otherwise attach when a TTY is available, otherwise
+// report how to attach later. Never returns: every path exits or execs.
+func attachSession(s string) {
+	if os.Getenv("TMUX") != "" && tmuxRun("switch-client", "-t", s) == nil {
+		os.Exit(0)
+	}
+	if wTTY(os.Stdout) {
+		bin, err := exec.LookPath("tmux")
+		if err != nil {
+			wDie("tmux not found in PATH")
+		}
+		syscall.Exec(bin, []string{"tmux", "attach-session", "-t", s}, os.Environ())
+	}
+	fmt.Printf("No TTY to attach to (or no tmux client to switch). Attach later with:  tmux attach -t %s\n", s)
+	os.Exit(0)
+}
+
+// ---------------------------------------------------------------- main
+
+// wrapperMain is the `agenty` CLI (bin/agenty:86 onward). args is os.Args[1:]
+// with NO subcommand stripped.
+func wrapperMain(args []string) {
+	// ---- env knobs (bin/agenty:88–136)
+	vllmURL := wEnvStrC("AGENTY_VLLM_URL", "http://localhost:8000")
+	skipPerms := wFlag1("AGENTY_SKIP_PERMISSIONS", "1")
+	bare := wFlag1("AGENTY_BARE", "0")
+	normal := wFlag1("AGENTY_NORMAL", "0")
+	excludeDyn := wFlag1("AGENTY_EXCLUDE_DYNAMIC_PROMPT", "1")
+	noSkills := wFlag1("AGENTY_NO_SKILLS", "0")
+	maxSubagents := wEnvStrC("AGENTY_MAX_SUBAGENTS", "2")
+	markerName := wEnvStrC("AGENTY_MARKER", ".agenty-session")
+	// ${AGENTY_TOOLS-$DEFAULT_TOOLS} — NO colon: an explicit empty value is
+	// preserved and means "pass no --tools at all" (bin/agenty:126-129).
+	const defaultTools = "Bash,Edit,Read,Write,Glob,Grep,Task,TaskCreate,TaskUpdate,TaskList,NotebookEdit,WebFetch,LSP,Skill"
+	tools := wEnvStrS("AGENTY_TOOLS", defaultTools)
+	mcpMode := wEnvStrC("AGENTY_MCP", "on")
+
+	// ---- flag parse (bin/agenty:178–189): everything else goes to claude.
+	inSession, forceNew, listModels, listSessions := false, false, false, false
+	sessionOverride := ""
+	var claudeArgs []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--in-session":
+			inSession = true
+		case "--new":
+			forceNew = true
+		case "--list-models":
+			listModels = true
+		case "--list":
+			listSessions = true
+		case "--session":
+			if i+1 >= len(args) {
+				wDie("--session requires a value")
+			}
+			i++
+			sessionOverride = args[i]
+		default:
+			claudeArgs = append(claudeArgs, a)
+		}
+	}
+
+	// ---- --list-models (bin/agenty:196–206)
+	if listModels {
+		body := fetchModelsJSON(vllmURL)
+		if body == "" {
+			wDie("cannot reach vLLM at " + vllmURL)
+		}
+		models, err := parseModels(body)
+		if err != nil {
+			wDie(err.Error())
+		}
+		fmt.Printf("Models served by vLLM at %s (the first one is the default):\n", vllmURL)
+		for i, m := range models {
+			line := fmt.Sprintf("  [%d]  %s", i, wBold(m.ID))
+			if i == 0 {
+				line += "   (default)"
+			}
+			fmt.Println(line)
+		}
+		fmt.Println()
+		fmt.Println("Pick one:  AGENTY_MODEL=<id> agenty     (or:  agenty --model <id>)")
+		os.Exit(0)
+	}
+
+	// ---- --list: tmux session list, interactive pick on a TTY (bin/agenty:210–285)
+	if listSessions {
+		if len(claudeArgs) > 0 {
+			wWarn("claude args are ignored with --list: " + strings.Join(claudeArgs, " "))
+		}
+		listTmuxSessions(vllmURL)
+		os.Exit(0)
+	}
+
+	// ---- model selection (bin/agenty:287–304)
+	model := wEnvStrC("AGENTY_MODEL", "")
+	body := fetchModelsJSON(vllmURL)
+	var models []vllmModel
+	if body != "" {
+		if ms, err := parseModels(body); err == nil {
+			models = ms
+		}
+	}
+	if model != "" {
+		if body != "" {
+			// MIRRORED QUIRK (bin/agenty:292): the oracle validates with
+			// `jq -e --arg m "$MODEL" '.data[].id == $m'`, and jq -e follows
+			// its LAST output — with several served models, only the LAST one
+			// validates; AGENTY_MODEL=<a valid but not the last id> dies
+			// "not served". Production vLLM here serves a single model, so the
+			// quirk is unobservable in practice; a real fix would diverge
+			// mid-port and is the operator's call (tracked on LOCA-24). The
+			// port's contract is byte parity: mirror it.
+			served := len(models) > 0 && models[len(models)-1].ID == model
+			if !served {
+				wWarn("'" + model + "' is not served by vLLM. Available models:")
+				for _, m := range models {
+					fmt.Fprintf(os.Stderr, "  - %s\n", m.ID)
+				}
+				wDie("set AGENTY_MODEL to one of the above (or drop it to use the default)")
+			}
+		} else {
+			wWarn("vLLM at " + vllmURL + " unreachable - using AGENTY_MODEL='" + model + "' without validation")
+		}
+	} else {
+		if body == "" {
+			wDie("cannot reach vLLM at " + vllmURL + " - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)")
+		}
+		model = defaultModelID(models)
+		if model == "" {
+			wDie("vLLM at " + vllmURL + " reports no models")
+		}
+	}
+
+	// ---- model + timeout exports (bin/agenty:309–340). These ride into the
+	// claude exec env below; the tmux path passes the subset the pane needs
+	// explicitly with -e (a pane inherits the SERVER's environment, VODO-99).
+	envv := os.Environ()
+	envv = setEnv(envv, "ANTHROPIC_BASE_URL", wEnvStrC("ANTHROPIC_BASE_URL", vllmURL))
+	envv = setEnv(envv, "ANTHROPIC_API_KEY", wEnvStrC("ANTHROPIC_API_KEY", "vllm"))
+	envv = setEnv(envv, "ANTHROPIC_MODEL", model)
+	envv = setEnv(envv, "ANTHROPIC_DEFAULT_SONNET_MODEL", model)
+	envv = setEnv(envv, "ANTHROPIC_DEFAULT_OPUS_MODEL", model)
+	envv = setEnv(envv, "ANTHROPIC_DEFAULT_HAIKU_MODEL", model)
+	mcpTimeout := wEnvStrC("MCP_TIMEOUT", "120000")
+	apiTimeoutMS := wEnvStrC("API_TIMEOUT_MS", "1200000")
+	envv = setEnv(envv, "MCP_TIMEOUT", mcpTimeout)
+	envv = setEnv(envv, "API_TIMEOUT_MS", apiTimeoutMS)
+
+	// ---- context window caps (bin/agenty:359–379): authoritative against
+	// the model's max_model_len. An exported value above the model's limit is
+	// inherited staleness, not intent — clamp it and warn (the deliberate
+	// lowering below the limit is respected).
+	mml := 0
+	for _, m := range models {
+		if m.ID == model && m.MaxModelLen != nil && *m.MaxModelLen > mml {
+			mml = *m.MaxModelLen
+		}
+	}
+	clampTo := func(name, def string) string {
+		cur := os.Getenv(name)
+		if cur == "" {
+			return def
+		}
+		if mml > 0 {
+			if n, err := strconv.Atoi(cur); err == nil && n > mml {
+				wWarn(name + "=" + cur + " exceeds max_model_len=" + strconv.Itoa(mml) + " for " + model + "; clamping to " + def)
+				return def
+			}
+		}
+		return cur
+	}
+	autoCompact := clampTo("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "230000")
+	maxCtxDef := "230000"
+	if mml > 0 {
+		maxCtxDef = strconv.Itoa(mml - mml/8)
+	}
+	maxCtx := clampTo("CLAUDE_CODE_MAX_CONTEXT_TOKENS", maxCtxDef)
+	envv = setEnv(envv, "CLAUDE_CODE_AUTO_COMPACT_WINDOW", autoCompact)
+	envv = setEnv(envv, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", maxCtx)
+	// Harmless under --bare (no Task tool there), so exported unconditionally.
+	envv = setEnv(envv, "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", maxSubagents)
+
+	// ---- project root + MCP config (bin/agenty:387–398). The bash oracle
+	// resolves `git rev-parse --show-toplevel` twice (here and in the tmux
+	// section); the value cannot change between the two calls, so compute
+	// once.
+	projectRoot := gitTopLevel()
+	mcpConfig := ""
+	if !bare && !normal && mcpMode != "off" {
+		switch {
+		case os.Getenv("AGENTY_MCP_CONFIG") != "":
+			mcpConfig = os.Getenv("AGENTY_MCP_CONFIG")
+		case fileExists(filepath.Join(projectRoot, ".agenty-mcp.json")):
+			mcpConfig = filepath.Join(projectRoot, ".agenty-mcp.json")
+		default:
+			cfgHome := wEnvStrC("AGENTY_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config", "agenty"))
+			global := filepath.Join(cfgHome, "mcp-keep.json")
+			if fileExists(global) {
+				mcpConfig = global
+			}
+		}
+		// The oracle's readability check (bin/agenty:397) runs UNCONDITIONALLY
+		// inside the gate: when no config resolves anywhere, MCP_CONFIG is the
+		// empty string and `[[ -r "" ]]` is false → die. bash -r is access(2)
+		// semantics (real-uid aware, ACL aware), not a stat-perm test, and the
+		// empty path fails access too — mirror both. R_OK is the literal 4:
+		// the syscall package does not export the access constants on every
+		// platform (VODO: syscall.W_OK was undefined on linux/arm64).
+		if mcpConfig == "" || syscall.Access(mcpConfig, 4) != nil {
+			wDie("MCP config '" + mcpConfig + "' is not readable (or set AGENTY_MCP=off)")
+		}
+	}
+
+	// ---- lean tool trim (bin/agenty:400–443)
+	disallowCSV := ""
+	if !bare && !normal && wEnvStrC("AGENTY_NO_TRIM", "0") != "1" {
+		if mcpConfig != "" {
+			lean := filepath.Join(wEnvStrC("AGENTY_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config", "agenty")), "mcp-keep.lean.json")
+			srcNewer := true
+			if fi, err := os.Stat(lean); err == nil {
+				if si, err2 := os.Stat(mcpConfig); err2 == nil {
+					srcNewer = si.ModTime().After(fi.ModTime())
+				}
+			} else {
+				srcNewer = true
+			}
+			if srcNewer {
+				if err := writeLeanMCP(mcpConfig, lean); err != nil {
+					wDie("cannot write lean MCP config " + lean + ": " + err.Error())
+				}
+			}
+			mcpConfig = lean
+		}
+		tools = strings.ReplaceAll(tools, "NotebookEdit,", "")
+		disallowCSV = disallowedToolsCSV
+	}
+
+	// ---- claude argv (bin/agenty:445–487). Ordering NOTE carried over:
+	// --mcp-config and --tools are VARIADIC in Claude Code, so each must be
+	// followed by another --flag, never sit directly before the user's args.
+	claudeBin, err := exec.LookPath("claude")
+	if err != nil {
+		wDie("claude not found in PATH")
+	}
+	// Never let an inherited env var decide the mode (bin/agenty:446–449,
+	// VODO-99 class): CLAUDE_CODE_SIMPLE is the env form of --bare.
+	for _, k := range []string{"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT"} {
+		envv = unsetEnv(envv, k)
+	}
+	cmd := []string{claudeBin}
+	if bare {
+		cmd = append(cmd, "--bare")
+	} else {
+		if mcpConfig != "" {
+			cmd = append(cmd, "--strict-mcp-config", "--mcp-config", mcpConfig)
+		}
+		if !normal && tools != "" {
+			cmd = append(cmd, "--tools", tools)
+		}
+		if disallowCSV != "" {
+			cmd = append(cmd, "--disallowedTools", disallowCSV)
+		}
+	}
+	if noSkills {
+		cmd = append(cmd, "--disable-slash-commands")
+	}
+	if excludeDyn {
+		cmd = append(cmd, "--exclude-dynamic-system-prompt-sections")
+	}
+	if skipPerms {
+		cmd = append(cmd, "--dangerously-skip-permissions")
+	}
+	cmd = append(cmd, claudeArgs...)
+
+	// ---- direct execution inside the managed pane (bin/agenty:490–492)
+	if inSession {
+		syscall.Exec(claudeBin, cmd, envv)
+		wDie("could not exec claude")
+	}
+
+	// ---- tmux session management (bin/agenty:495–602)
+	base := stripUnsafe(projectRoot)
+	if base == "" {
+		base = "root"
+	}
+	pathHash := md5Hex8(projectRoot)
+	derivedName := "lc-" + base + "-" + pathHash
+	session := sessionOverride
+	if session == "" {
+		session = derivedName
+	}
+
+	marker := ""
+	if isWritableDir(projectRoot) {
+		marker = filepath.Join(projectRoot, markerName)
+	} else {
+		// read-only project root: the marker lives in the state dir instead
+		stateDir := filepath.Join(os.Getenv("HOME"), ".local", "state", "agenty")
+		os.MkdirAll(stateDir, 0o755)
+		marker = filepath.Join(stateDir, pathHash+".marker")
+	}
+
+	markerSession := markerGet(marker, "session")
+
+	// 1) marker points at a live session?  2) derived name live?  3) override name live?
+	if !forceNew {
+		for _, cand := range []string{markerSession, derivedName, sessionOverride} {
+			if cand == "" {
+				continue
+			}
+			if sessionAlive(cand) {
+				attachOrReport(cand, marker, projectRoot, vllmURL, claudeArgs)
+			}
+		}
+	}
+
+	if forceNew && sessionAlive(session) {
+		wDie("session '" + session + "' already exists (drop --new, or pass --session <other>)")
+	}
+
+	// Inner command for the new pane: re-run the wrapper with --in-session so
+	// the pane re-does model select and exports in ITS OWN environment (a pane
+	// inherits the tmux SERVER's env, not this process's). Then report the
+	// exit code and hold the pane open (bin/agenty:553–565). $HOME expands
+	// here (the oracle's double-quoted string does the same); $PATH stays
+	// literal for the pane's shell.
+	inner := "agenty --in-session"
+	if len(claudeArgs) > 0 {
+		quoted := ""
+		for _, a := range claudeArgs {
+			quoted += bashQuoted(a) + " "
+		}
+		inner += " " + quoted
+	}
+	inner += "; rc=$?; printf '\\n[agenty] claude exited with code %s\\n' \"$rc\"; read -rp '[agenty] press Enter to close the pane...' _"
+	inner = "unset CLAUDE_CODE_SIMPLE CLAUDE_CODE_CHILD_SESSION CLAUDECODE CLAUDE_CODE_ENTRYPOINT; " +
+		"export PATH=\"" + os.Getenv("HOME") + "/.local/bin:$PATH\"; " + inner
+
+	// A tmux pane inherits the tmux SERVER's environment, not this process's
+	// exports; -e passes what the pane needs explicitly (VODO-99,
+	// bin/agenty:567–578).
+	newArgs := []string{"new-session", "-d", "-s", session,
+		"-e", "MCP_TIMEOUT=" + mcpTimeout,
+		"-e", "API_TIMEOUT_MS=" + apiTimeoutMS,
+		"-e", "LC_WORKER=" + wEnvStrC("LC_WORKER", "0"),
+		"-e", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=" + maxCtx,
+		"-e", "CLAUDE_CODE_AUTO_COMPACT_WINDOW=" + autoCompact,
+		"-e", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=" + maxSubagents,
+		"-c", projectRoot, inner}
+	if err := tmuxRun(newArgs...); err != nil {
+		wDie("could not create tmux session '" + session + "' (is the tmux server running?)")
+	}
+	tmuxRun("set-option", "-t", session, "mode-keys", "vi") // best effort (bin/agenty:579)
+
+	// Which profile this session actually got, so "the tools silently were not
+	// loaded" is visible at a glance (bin/agenty:583–589).
+	mode := "lean"
+	if bare {
+		mode = "bare"
+	}
+	if normal {
+		mode = "normal"
+	}
+	mcpTag := "all"
+	if !bare && !normal {
+		if mcpConfig != "" {
+			mcpTag = "allowlist(" + filepath.Base(mcpConfig) + ")"
+		} else {
+			mcpTag = "off"
+		}
+	}
+
+	markerBody := fmt.Sprintf("session=%s\nproject=%s\nmodel=%s\nmode=%s\nmcp=%s\nstarted=%s\n",
+		session, projectRoot, model, mode, mcpTag, time.Now().Format("2006-01-02 15:04:05"))
+	if err := os.WriteFile(marker, []byte(markerBody), 0o644); err != nil {
+		wDie("cannot write marker " + marker + ": " + err.Error())
+	}
+
+	fmt.Printf("Started tmux session '%s' in %s (model: %s, mode: %s, mcp: %s, subagents<=%s).\n",
+		session, projectRoot, wBold(model), mode, mcpTag, maxSubagents)
+	attachSession(session)
+}
+
+// gitTopLevel is `git rev-parse --show-toplevel` with the PWD fallback.
+func gitTopLevel() string {
+	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	if err == nil {
+		if root := strings.TrimRight(string(out), "\n"); root != "" {
+			return root
+		}
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
+// stripUnsafe is `basename "$x" | tr -cd 'A-Za-z0-9_-'` (bin/agenty:498).
+func stripUnsafe(p string) string {
+	base := filepath.Base(p)
+	var b strings.Builder
+	for i := 0; i < len(base); i++ {
+		c := base[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func isWritableDir(p string) bool {
+	// 0x2 = W_OK on linux and the BSDs (the macOS second-class target).
+	return syscall.Access(p, 0x2) == nil
+}
+
+// attachOrReport is bin/agenty:518–536 — report a live session and attach.
+// Never returns (attachSession exits).
+func attachOrReport(s, marker, projectRoot, vllmURL string, claudeArgs []string) {
+	mInfo := markerGet(marker, "model")
+	sInfo := markerGet(marker, "started")
+	mDisp := ""
+	if mInfo != "" {
+		dtag := ""
+		if body := fetchModelsJSON(vllmURL); body != "" {
+			if models, err := parseModels(body); err == nil && defaultModelID(models) == mInfo {
+				dtag = " (default)"
+			}
+		}
+		mDisp = wBold(mInfo) + dtag
+	}
+	fmt.Printf("tmux session '%s' for %s is already running (model: %s, started: %s).\n",
+		s, projectRoot, orUnknown(mDisp), orUnknown(sInfo))
+	if len(claudeArgs) > 0 {
+		wWarn("reloading the live session - these claude args are ignored: " + strings.Join(claudeArgs, " "))
+	}
+	attachSession(s)
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "?"
+	}
+	return s
+}
+
+// listTmuxSessions is bin/agenty:210–285. Interactive selection only on a
+// real terminal; returns normally when there is nothing to do.
+func listTmuxSessions(vllmURL string) {
+	out, err := tmuxOutput("list-sessions", "-F", "#{session_name}\t#{session_windows}\t#{session_created}\t#{session_path}")
+	if err != nil || out == "" {
+		fmt.Println("No active tmux sessions.")
+		return
+	}
+	root := gitTopLevel()
+	base := stripUnsafe(root)
+	if base == "" {
+		base = "root"
+	}
+	derived := "lc-" + base + "-" + md5Hex8(root)
+	cur, _ := tmuxOutput("display-message", "-p", "#{session_name}")
+
+	defaultModel := ""
+	if body := fetchModelsJSON(vllmURL); body != "" {
+		if models, err := parseModels(body); err == nil {
+			defaultModel = defaultModelID(models)
+		}
+	}
+
+	lines := strings.Split(out, "\n")
+	fmt.Println("Active tmux sessions:")
+	i := 1
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		f := strings.SplitN(line, "\t", 4)
+		for len(f) < 4 {
+			f = append(f, "")
+		}
+		name, wins, created, path := f[0], f[1], f[2], f[3]
+		mark := ""
+		if name == derived {
+			mark = " [this project]"
+		}
+		if cur != "" && name == cur {
+			mark += " [current]"
+		}
+		model := ""
+		if path != "" && fileExists(filepath.Join(path, ".agenty-session")) {
+			if mSess := markerGet(filepath.Join(path, ".agenty-session"), "session"); mSess == name {
+				model = markerGet(filepath.Join(path, ".agenty-session"), "model")
+			}
+		}
+		modelDisp := model
+		if model != "" {
+			dtag := ""
+			if model == defaultModel {
+				dtag = " (default)"
+			}
+			modelDisp = wBold(model) + dtag
+		}
+		fmt.Printf("  %2d. %s%s\n", i, name, mark)
+		modelPart := ""
+		if modelDisp != "" {
+			modelPart = " | model: " + modelDisp
+		}
+		// MIRRORED QUIRK (bin/agenty:256): the oracle prints
+		// "${path/#$HOME/~}" — but bash tilde-expands the REPLACEMENT of a
+		// parameter expansion, so `~` becomes $HOME and the "substitution"
+		// (replacing $HOME with $HOME) is an identity: --list ALWAYS prints
+		// the raw absolute path, never ~/…. Verified 2026-12-09 on bash
+		// 5.2.21 (${p/#$HOME/~} returns p unchanged for a matching prefix;
+		// ~user in the replacement expands too). Making --list print a real
+		// ~ path would diverge mid-port and is the operator's call (tracked
+		// on LOCA-24); the port's contract is byte parity.
+		fmt.Printf("      %s window(s) | started %s | %s%s\n",
+			wins, epochToHuman(created), path, modelPart)
+		i++
+	}
+
+	// interactive selection only when attached to a real terminal
+	if !wTTY(os.Stdin) || !wTTY(os.Stdout) {
+		return
+	}
+	fmt.Println()
+	fmt.Print("Attach to session [1-" + strconv.Itoa(i-1) + "], Enter to cancel: ")
+	sel, rerr := bufio.NewReader(os.Stdin).ReadString('\n')
+	if rerr != nil {
+		return // EOF — bash's `read … || return 0`
+	}
+	sel = strings.TrimRight(sel, "\r\n")
+	if sel == "" || sel == "q" || sel == "Q" {
+		fmt.Println("Cancelled.")
+		return
+	}
+	n, perr := strconv.Atoi(sel)
+	if perr != nil || n < 1 || n > i-1 {
+		wWarn("invalid selection '" + sel + "'")
+		os.Exit(1)
+	}
+	// re-run the list to pick the nth session name (bash: sed -n "${sel}p")
+	out2, _ := tmuxOutput("list-sessions", "-F", "#{session_name}\t#{session_windows}\t#{session_created}\t#{session_path}")
+	selName := ""
+	j := 1
+	for _, line := range strings.Split(out2, "\n") {
+		if line == "" {
+			continue
+		}
+		if j == n {
+			selName = strings.SplitN(line, "\t", 2)[0]
+			break
+		}
+		j++
+	}
+	attachSession(selName)
+}
+
+// epochToHuman is `date -d "@$epoch" '+%Y-%m-%d %H:%M'` with the '?' fallback.
+func epochToHuman(epoch string) string {
+	sec, err := strconv.ParseInt(epoch, 10, 64)
+	if err != nil {
+		return "?"
+	}
+	return time.Unix(sec, 0).Local().Format("2006-01-02 15:04")
+}
+
+
+// ---------------------------------------------------------------- lean MCP
+
+// disallowedToolsCSV is the lean-mode deny list (bin/agenty:442) — verbatim.
+const disallowedToolsCSV = "mcp__paca__add_doc_comment,mcp__paca__add_project_member,mcp__paca__bulk_move_tasks,mcp__paca__complete_sprint,mcp__paca__create_automation,mcp__paca__create_custom_field,mcp__paca__create_project,mcp__paca__create_project_role,mcp__paca__create_sprint,mcp__paca__create_task_link,mcp__paca__create_task_status,mcp__paca__create_task_type,mcp__paca__create_view,mcp__paca__delete_automation,mcp__paca__delete_custom_field,mcp__paca__delete_doc,mcp__paca__delete_doc_comment,mcp__paca__delete_project,mcp__paca__delete_project_role,mcp__paca__delete_sprint,mcp__paca__delete_task_link,mcp__paca__delete_task_status,mcp__paca__delete_task_type,mcp__paca__delete_view,mcp__paca__get_automation,mcp__paca__get_custom_field,mcp__paca__get_my_project_permissions,mcp__paca__get_sprint,mcp__paca__get_view,mcp__paca__list_custom_fields,mcp__paca__list_doc_activities,mcp__paca__list_project_members,mcp__paca__list_project_roles,mcp__paca__list_task_links,mcp__paca__list_task_positions,mcp__paca__list_views,mcp__paca__move_doc,mcp__paca__move_task,mcp__paca__remove_project_member,mcp__paca__reorder_views,mcp__paca__set_default_task_status,mcp__paca__set_default_task_type,mcp__paca__update_automation,mcp__paca__update_custom_field,mcp__paca__update_doc_comment,mcp__paca__update_project,mcp__paca__update_project_member_role,mcp__paca__update_project_role,mcp__paca__update_sprint,mcp__paca__update_task_status,mcp__paca__update_task_type,mcp__paca__update_view,mcp__playwright__browser_drag,mcp__playwright__browser_drop,mcp__playwright__browser_file_upload,mcp__playwright__browser_navigate_back,mcp__playwright__browser_handle_dialog,mcp__playwright__browser_select_option,mcp__playwright__browser_network_request"
+
+// writeLeanMCP reproduces the oracle's python3 step (bin/agenty:430–437):
+// load the MCP config, drop the top-level "penpot" server, dump with
+// indent=2. Key order, string escaping (ensure_ascii) and number tokens are
+// preserved from the source so the lean file stays byte-faithful for
+// everything that references it. Written via a .tmp + rename, as the oracle
+// does (mv "$_wc.tmp" "$_wc").
+func writeLeanMCP(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	root, err := parseOrderedJSON(b)
+	if err != nil {
+		return err
+	}
+	if root.kind != 0 {
+		return fmt.Errorf("MCP config is not a JSON object")
+	}
+	// The oracle pops from `(d.get("mcpServers") or d)` — the mcpServers
+	// sub-object when it is a non-empty object, the top level otherwise
+	// (python: {} and null are falsy, so both fall through to d).
+	target := root.object
+	if ms, ok := lookupKey(root.object, "mcpServers"); ok && ms.kind == 0 && len(ms.object.keys) > 0 {
+		target = ms.object
+	}
+	filtered := filterKey(target, "penpot")
+	out := root
+	if target == root.object {
+		out = &oValue{kind: 0, object: filtered}
+	} else {
+		// rebuild the root with the filtered mcpServers in place
+		newRoot := &oObject{keys: append([]string{}, root.object.keys...),
+			vals: append([]*oValue{}, root.object.vals...)}
+		for i, k := range newRoot.keys {
+			if k == "mcpServers" {
+				newRoot.vals[i] = &oValue{kind: 0, object: filtered}
+			}
+		}
+		out = &oValue{kind: 0, object: newRoot}
+	}
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, []byte(serializePythonJSON(out)), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// ---- order-preserving JSON (python json.load/dump fidelity) ----
+
+type oValue struct {
+	kind   int // 0 object, 1 array, 2 string, 3 number, 4 true, 5 false, 6 null
+	str    string
+	num    string
+	object *oObject
+	array  []*oValue
+}
+
+type oObject struct {
+	keys []string
+	vals []*oValue
+}
+
+func lookupKey(o *oObject, k string) (*oValue, bool) {
+	for i, key := range o.keys {
+		if key == k {
+			return o.vals[i], true
+		}
+	}
+	return nil, false
+}
+
+// filterKey returns a copy of obj without the named key (order preserved).
+func filterKey(o *oObject, drop string) *oObject {
+	out := &oObject{}
+	for i, k := range o.keys {
+		if k == drop {
+			continue
+		}
+		out.keys = append(out.keys, k)
+		out.vals = append(out.vals, o.vals[i])
+	}
+	return out
+}
+
+func parseOrderedJSON(b []byte) (*oValue, error) {
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.UseNumber()
+	v, err := readValue(dec)
+	if err != nil {
+		return nil, err
+	}
+	// trailing garbage check
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("trailing data after JSON value")
+	}
+	return v, nil
+}
+
+// readValue consumes one value: a scalar, or a container whose body is read
+// here (json.Decoder.Token() consumes the opening delimiter, so the object
+// and array cases loop on their own bodies — no unread needed).
+func readValue(dec *json.Decoder) (*oValue, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		switch t {
+		case '{':
+			return readObjectBody(dec)
+		case '[':
+			return readArrayBody(dec)
+		}
+		return nil, fmt.Errorf("unexpected delimiter %q", t)
+	case string:
+		return &oValue{kind: 2, str: t}, nil
+	case json.Number:
+		return &oValue{kind: 3, num: t.String()}, nil
+	case bool:
+		if t {
+			return &oValue{kind: 4}, nil
+		}
+		return &oValue{kind: 5}, nil
+	case nil:
+		return &oValue{kind: 6}, nil
+	}
+	return nil, fmt.Errorf("unexpected token")
+}
+
+// readObjectBody reads "key": value pairs until the closing brace (the
+// opening brace is already consumed).
+func readObjectBody(dec *json.Decoder) (*oValue, error) {
+	obj := &oObject{}
+	for {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if d, ok := kt.(json.Delim); ok && d == '}' {
+			break
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return nil, fmt.Errorf("non-string object key")
+		}
+		val, err := readValue(dec)
+		if err != nil {
+			return nil, err
+		}
+		obj.keys = append(obj.keys, key)
+		obj.vals = append(obj.vals, val)
+	}
+	return &oValue{kind: 0, object: obj}, nil
+}
+
+// readArrayBody reads elements until the closing bracket (already consumed).
+func readArrayBody(dec *json.Decoder) (*oValue, error) {
+	var arr []*oValue
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			if d == ']' {
+				break
+			}
+			switch d {
+			case '{':
+				v, err := readObjectBody(dec)
+				if err != nil {
+					return nil, err
+				}
+				arr = append(arr, v)
+			case '[':
+				v, err := readArrayBody(dec)
+				if err != nil {
+					return nil, err
+				}
+				arr = append(arr, v)
+			default:
+				return nil, fmt.Errorf("unexpected delimiter %q in array", d)
+			}
+			continue
+		}
+		v, err := scalarValue(tok)
+		if err != nil {
+			return nil, err
+		}
+		arr = append(arr, v)
+	}
+	return &oValue{kind: 1, array: arr}, nil
+}
+
+func scalarValue(tok any) (*oValue, error) {
+	switch t := tok.(type) {
+	case string:
+		return &oValue{kind: 2, str: t}, nil
+	case json.Number:
+		return &oValue{kind: 3, num: t.String()}, nil
+	case bool:
+		if t {
+			return &oValue{kind: 4}, nil
+		}
+		return &oValue{kind: 5}, nil
+	case nil:
+		return &oValue{kind: 6}, nil
+	}
+	return nil, fmt.Errorf("unexpected token in array")
+}
+
+func serializePythonJSON(v *oValue) string {
+	var b strings.Builder
+	serializePythonValue(&b, v, 0)
+	return b.String()
+}
+
+func serializePythonValue(b *strings.Builder, v *oValue, indent int) {
+	pad := strings.Repeat(" ", indent)
+	innerPad := strings.Repeat(" ", indent+2)
+	switch v.kind {
+	case 0: // object
+		if len(v.object.keys) == 0 {
+			b.WriteString("{}")
+			return
+		}
+		b.WriteString("{\n")
+		for i, k := range v.object.keys {
+			b.WriteString(innerPad)
+			b.WriteString(pyQuoteString(k))
+			b.WriteString(": ")
+			serializePythonValue(b, v.object.vals[i], indent+2)
+			if i < len(v.object.keys)-1 {
+				b.WriteString(",")
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString(pad)
+		b.WriteString("}")
+	case 1: // array
+		if len(v.array) == 0 {
+			b.WriteString("[]")
+			return
+		}
+		b.WriteString("[\n")
+		for i, e := range v.array {
+			b.WriteString(innerPad)
+			serializePythonValue(b, e, indent+2)
+			if i < len(v.array)-1 {
+				b.WriteString(",")
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString(pad)
+		b.WriteString("]")
+	case 2:
+		b.WriteString(pyQuoteString(v.str))
+	case 3:
+		b.WriteString(v.num) // keep the source token (no floats in MCP configs)
+	case 4:
+		b.WriteString("true")
+	case 5:
+		b.WriteString("false")
+	case 6:
+		b.WriteString("null")
+	}
+}
+
+// pyQuoteString escapes like python json.dump with ensure_ascii=True: quotes
+// and backslash escaped, control chars as \uXXXX short forms, non-ASCII as
+// \uXXXX (surrogate pairs beyond the BMP).
+func pyQuoteString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == '"':
+			b.WriteString("\\\"")
+			i++
+		case c == '\\':
+			b.WriteString("\\\\")
+			i++
+		case c == '\n':
+			b.WriteString("\\n")
+			i++
+		case c == '\r':
+			b.WriteString("\\r")
+			i++
+		case c == '\t':
+			b.WriteString("\\t")
+			i++
+		case c < 0x20:
+			fmt.Fprintf(&b, "\\u%04x", c)
+			i++
+		case c < 0x80:
+			b.WriteByte(c)
+			i++
+		default:
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r > 0xFFFF {
+				r -= 0x10000
+				hi, lo := 0xD800+(r>>10), 0xDC00+(r&0x3FF)
+				fmt.Fprintf(&b, "\\u%04x\\u%04x", hi, lo)
+			} else {
+				fmt.Fprintf(&b, "\\u%04x", r)
+			}
+			i += size
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}

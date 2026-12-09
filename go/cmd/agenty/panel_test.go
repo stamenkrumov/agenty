@@ -1,0 +1,290 @@
+package main
+
+// Unit tests for the settings-panel backend (LOCA-30). Run by
+// tests/panel.sh (`go test -run Panel ./cmd/agenty/`) as part of the gate.
+//
+// The load-bearing one is TestPanelConfRoundTrip: it writes panel-edited
+// conf text through the REAL watcher parser (applyConf/confValue in
+// main.go) — that is the parse-equality proof behind the acceptance
+// criterion "agenty watch --status observes the change on its next pass"
+// (the watcher re-reads watch.conf on every run; what it reads must be
+// exactly what the panel wrote).
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPanelConfRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	seed := strings.Join([]string{
+		"# seeded watch.conf",
+		"WATCH_POLL=20                        # loop interval (seconds)",
+		"WATCH_ROTATE_COOLDOWN=60             # min seconds between rotations",
+		"WATCH_SCAN_DIRS=\"$HOME/work/alpha $HOME/work/beta\"   # dirs scanned",
+		"WATCH_PRIORITY=\"alpha=10 beta=5\"",
+		"WATCH_MAX_SESSIONS=auto              # auto | <int>",
+		"",
+	}, "\n")
+
+	path := filepath.Join(t.TempDir(), "watch.conf")
+	if err := os.WriteFile(path, []byte(seed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := readConfLines(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// change an int knob — the inline comment must survive
+	lines, changed, err := setConfValue(lines, "WATCH_POLL", "25")
+	if err != nil || !changed {
+		t.Fatalf("setConfValue WATCH_POLL: changed=%v err=%v", changed, err)
+	}
+	// change a spaced (quoted) value
+	newDirs := home + "/work/alpha " + home + "/work/gamma"
+	lines, changed, err = setConfValue(lines, "WATCH_SCAN_DIRS", newDirs)
+	if err != nil || !changed {
+		t.Fatalf("setConfValue WATCH_SCAN_DIRS: changed=%v err=%v", changed, err)
+	}
+	lines, changed, err = setConfValue(lines, "WATCH_PRIORITY", "alpha=9 beta=5")
+	if err != nil || !changed {
+		t.Fatalf("setConfValue WATCH_PRIORITY: changed=%v err=%v", changed, err)
+	}
+
+	rendered := renderConfLines(lines)
+	if !strings.Contains(rendered, "# loop interval (seconds)") {
+		t.Errorf("inline comment not preserved:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "WATCH_POLL=25") {
+		t.Errorf("WATCH_POLL not rewritten:\n%s", rendered)
+	}
+
+	// THE watcher-parse equality proof: applyConf (the real parser, the one
+	// loadCfg runs on every watcher invocation) must see exactly the edited
+	// values.
+	var c cfg
+	applyConf(&c, rendered)
+	if c.Poll != 25 {
+		t.Errorf("watcher parses WATCH_POLL=%d, want 25", c.Poll)
+	}
+	if c.ScanDirs != newDirs {
+		t.Errorf("watcher parses WATCH_SCAN_DIRS=%q, want %q", c.ScanDirs, newDirs)
+	}
+	if c.Priority != "alpha=9 beta=5" {
+		t.Errorf("watcher parses WATCH_PRIORITY=%q", c.Priority)
+	}
+	if c.RotateCooldown != 60 || c.MaxSessions != "auto" {
+		t.Errorf("untouched knobs drifted: cooldown=%d max=%q", c.RotateCooldown, c.MaxSessions)
+	}
+
+	// idempotence: re-applying the same values changes nothing
+	lines2, changed2, err := setConfValue(lines, "WATCH_POLL", "25")
+	if err != nil || changed2 || len(lines2) != len(lines) {
+		t.Fatalf("re-setting an unchanged value must be a no-op: changed=%v err=%v", changed2, err)
+	}
+	// and the UI's read→write echo is a no-op too: sending back the parsed
+	// value of an unchanged knob must not rewrite the file
+	_, changed3, err := setConfValue(lines, "WATCH_MAX_SESSIONS", "auto")
+	if err != nil || changed3 {
+		t.Fatalf("echoing a parsed value must be a no-op: changed=%v err=%v", changed3, err)
+	}
+
+	// a value that appends a missing catalog key still parses
+	lines4, changed4, err := setConfValue(lines, "WATCH_STALL_MIN", "130")
+	if err != nil || !changed4 {
+		t.Fatalf("append path: changed=%v err=%v", changed4, err)
+	}
+	var c2 cfg
+	applyConf(&c2, renderConfLines(lines4))
+	if c2.StallMin != 130 {
+		t.Errorf("appended key not parsed by the watcher: StallMin=%d", c2.StallMin)
+	}
+}
+
+func TestPanelQuoting(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		err  bool
+	}{
+		{"20", "20", false},
+		{"/home/i/work/agenty", "/home/i/work/agenty", false},
+		{"alpha beta", `"alpha beta"`, false},
+		{"$HOME/work x", `"$HOME/work x"`, false},
+		{"it's here", `'it's here'`, false},
+		{`both " and '`, "", true},
+		{"line\nbreak", "", true},
+	}
+	for _, tc := range cases {
+		got, err := renderConfValue(tc.in)
+		if tc.err {
+			if err == nil {
+				t.Errorf("renderConfValue(%q): want error, got %q", tc.in, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("renderConfValue(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+	}
+}
+
+func TestPanelKnobValidation(t *testing.T) {
+	if err := validateKnobValue("WATCH_POLL", "int", "25"); err != nil {
+		t.Errorf("int accept: %v", err)
+	}
+	if err := validateKnobValue("WATCH_POLL", "int", "abc"); err == nil {
+		t.Errorf("int reject: want error")
+	}
+	if err := validateKnobValue("WATCH_MAX_SESSIONS", "autoInt", "auto"); err != nil {
+		t.Errorf("autoInt accept auto: %v", err)
+	}
+	if err := validateKnobValue("WATCH_MAX_SESSIONS", "autoInt", "4"); err != nil {
+		t.Errorf("autoInt accept int: %v", err)
+	}
+	if err := validateKnobValue("WATCH_MAX_SESSIONS", "autoInt", "x"); err == nil {
+		t.Errorf("autoInt reject: want error")
+	}
+	// error text must not echo the submitted value (it could be secret material)
+	err := validateKnobValue("WATCH_POLL", "int", "FAKE-SECRET-VALUE")
+	if err != nil && strings.Contains(err.Error(), "FAKE-SECRET-VALUE") {
+		t.Errorf("validation error echoed the value: %v", err)
+	}
+}
+
+func TestPanelSecretMask(t *testing.T) {
+	for key, want := range map[string]bool{
+		"PACA_API_KEY":   true,
+		"DOOP_TOKEN":     true,
+		"Authorization":  true,
+		"MY_SECRET":      true,
+		"PACA_API_URL":   false,
+		"PACA_AGENT_ID":  false,
+		"command":        false,
+		"url":            false,
+		"SVG_BRIDGE_URL": false,
+	} {
+		if got := secretKeyName(key); got != want {
+			t.Errorf("secretKeyName(%q) = %v, want %v", key, got, want)
+		}
+	}
+
+	doc := map[string]any{"mcpServers": map[string]any{
+		"paca": map[string]any{
+			"command": "paca",
+			"env": map[string]any{
+				"PACA_API_KEY": "FAKE-SECRET-KEY-9x",
+				"PACA_API_URL": "http://127.0.0.1:8002",
+			},
+		},
+		"doop": map[string]any{
+			"type":    "http",
+			"headers": map[string]any{"Authorization": "Bearer FAKE-DOOP-TOKEN-7z"},
+		},
+	}}
+	masked, paths := maskMCP(doc)
+	ms := masked["mcpServers"].(map[string]any)
+	if got := ms["paca"].(map[string]any)["env"].(map[string]any)["PACA_API_KEY"]; got != secretMask {
+		t.Errorf("env secret not masked: %v", got)
+	}
+	if got := ms["paca"].(map[string]any)["env"].(map[string]any)["PACA_API_URL"]; got != "http://127.0.0.1:8002" {
+		t.Errorf("non-secret env value altered: %v", got)
+	}
+	if got := ms["doop"].(map[string]any)["headers"].(map[string]any)["Authorization"]; got != secretMask {
+		t.Errorf("header secret not masked: %v", got)
+	}
+	if len(paths) != 2 {
+		t.Errorf("masked_paths = %v, want 2 entries", paths)
+	}
+	// the original document must be untouched by masking
+	if doc["mcpServers"].(map[string]any)["paca"].(map[string]any)["env"].(map[string]any)["PACA_API_KEY"] != "FAKE-SECRET-KEY-9x" {
+		t.Errorf("maskMCP mutated the source document")
+	}
+
+	// merge: sentinel preserves, new value rotates, absent server is removed
+	sub := map[string]any{"servers": map[string]any{
+		"paca": map[string]any{
+			"command": "paca",
+			"env": map[string]any{
+				"PACA_API_KEY": secretMask,
+				"PACA_API_URL": "http://127.0.0.1:8002",
+			},
+		},
+	}}
+	merged, changed, err := mergeMCP(doc, sub)
+	if err != nil || !changed {
+		t.Fatalf("mergeMCP: changed=%v err=%v", changed, err)
+	}
+	msMerged := merged["mcpServers"].(map[string]any)
+	if got := msMerged["paca"].(map[string]any)["env"].(map[string]any)["PACA_API_KEY"]; got != "FAKE-SECRET-KEY-9x" {
+		t.Errorf("sentinel did not preserve the stored secret: %v", got)
+	}
+	if _, ok := msMerged["doop"]; ok {
+		t.Errorf("server absent from the submission must be removed")
+	}
+	// an unchanged merge reports changed=false (the no-write path)
+	same, _ := json.Marshal(sub["servers"])
+	var reSubmitted map[string]any
+	_ = json.Unmarshal(same, &reSubmitted)
+	again, changed2, err := mergeMCP(merged, map[string]any{"servers": reSubmitted})
+	if err != nil || changed2 {
+		t.Fatalf("unchanged merge must report changed=false: %v %v", changed2, err)
+	}
+	if _, ok := again["mcpServers"].(map[string]any); !ok {
+		t.Errorf("merged doc lost its shape")
+	}
+}
+
+func TestPanelSessions(t *testing.T) {
+	s := newSessionStore()
+	tok, exp := s.issue(time.Hour)
+	if tok == "" || len(tok) != 64 {
+		t.Fatalf("token shape: %q", tok)
+	}
+	if !s.valid(tok) {
+		t.Errorf("fresh token must be valid")
+	}
+	gotExp, ok := s.expiry(tok)
+	if !ok || !gotExp.Equal(exp) {
+		t.Errorf("expiry mismatch: %v vs %v", gotExp, exp)
+	}
+	if s.valid("") || s.valid("nope") {
+		t.Errorf("invalid tokens must not validate")
+	}
+	s.drop(tok)
+	if s.valid(tok) {
+		t.Errorf("dropped token must not validate")
+	}
+	if !expiredAt(exp.Add(-time.Second), exp) {
+		t.Errorf("now < expiry must be expired=false inverted case")
+	}
+	if expiredAt(exp.Add(time.Second), exp) {
+		t.Errorf("now > expiry must be expired")
+	}
+	if expiredAt(exp, exp) == false {
+		t.Errorf("exact expiry boundary must count as expired")
+	}
+}
+
+func TestPanelBackupNaming(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "watch.conf")
+	b1 := uniqueBackupPath(path)
+	if !strings.HasPrefix(b1, path+backupTag) {
+		t.Errorf("backup name %q lacks the %q tag", b1, backupTag)
+	}
+	if err := os.WriteFile(b1, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b2 := uniqueBackupPath(path)
+	if b2 == b1 || !strings.HasSuffix(b2, "-2") {
+		t.Errorf("collision suffix missing: %q vs %q", b1, b2)
+	}
+}

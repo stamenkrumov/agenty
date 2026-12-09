@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.12.2 — 2026-12-09
+
+- **Stopping the panel now ends the process** (LOCA-35): `agenty panel` used to
+  fall through to the wrapper CLI after a graceful SIGINT/SIGTERM stop, so the
+  stop line was followed by the wrapper running on the panel's leftover
+  arguments. On a machine without `claude` on PATH that logged a confusing
+  `agenty: error: claude not found in PATH` and exited non-zero — which the
+  panel's systemd unit (opt-in, LOCA-33) turns into a restart loop on every
+  clean stop, because its policy restarts on failure. On a machine that does
+  have `claude`, the same path would have launched a Claude session after the
+  panel had already stopped. The dispatch now returns, so a stopped panel exits
+  0 and logs nothing but its own stop line. Pinned hermetically: the panel suite
+  stops a running panel with each signal and asserts the exit code and the
+  absence of any output after the stop line.
+
 ## 0.12.1 — 2026-12-09
 
 - **The panel now shows the framework version it is actually running**

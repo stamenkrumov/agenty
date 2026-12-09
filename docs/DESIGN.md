@@ -905,8 +905,20 @@ file is 0600.
 Defaults: port **8420**, bind **127.0.0.1**, session TTL **480 minutes**;
 precedence mirrors watch.conf exactly — `panel.conf` > environment
 (`PANEL_PORT` / `PANEL_BIND` / `PANEL_SESSION_MINUTES`) > built-in defaults.
-The panel is deliberately NOT autostarted: packaging it as a systemd user
-service is LOCA-33's job (Backlog, operator activates).
+The panel is deliberately NOT autostarted. It is packaged as a systemd user
+service (`systemd/agenty-panel.service`, LOCA-33) — `Restart=on-failure`
+with the watcher's house style — but `install.sh` installs and enables that
+unit ONLY with an explicit `AGENTY_ENABLE_PANEL=1`; the default is OFF,
+because the panel serves a config-write API on localhost and autostarting
+it would be a surprising attack-surface change. An existing unit file is
+never overwritten (a differing file is left in place for the operator to
+resolve); `uninstall.sh` removes the unit with a backup, like the other
+units. Enable it deliberately with:
+
+```bash
+AGENTY_ENABLE_PANEL=1 ./install.sh        # seeds + enables the unit
+systemctl --user start agenty-panel       # or just: enable --now
+```
 
 ### Hardening (LOCA-32)
 

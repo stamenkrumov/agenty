@@ -5,8 +5,8 @@
 # Conservative by design:
 #   * Removes only symlinks that point into this repo (link mode), or asks
 #     before touching plain-file copies.
-#   * Disables the systemd user services (rotation watcher, maintenance
-#     timer + service) and stops them unless --keep-running.
+#   * Disables the systemd user services (rotation watcher, settings panel,
+#     maintenance timer + service) and stops them unless --keep-running.
 #   * NEVER touches ~/.config/agenty (machine config) or
 #     ~/.local/state/agenty (watcher state, logs, locks).
 #
@@ -21,6 +21,7 @@ BIN="$HOME/.local/bin/agenty"
 SHARE="$HOME/.local/share/agenty"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 SERVICE="agenty-watch.service"
+PANEL_SERVICE="agenty-panel.service"
 MAINT_SERVICE="agenty-maintenance.service"
 MAINT_TIMER="agenty-maintenance.timer"
 TS="$(date +%Y%m%d-%H%M%S)"
@@ -57,7 +58,12 @@ remove_if_repo_link() {
 step() { printf '\n== %s\n' "$*"; }
 
 step "systemd user services"
-for unit in "$SERVICE" "$MAINT_TIMER" "$MAINT_SERVICE"; do
+# LOCA-33: the panel unit joins the loop — it is usually NOT installed
+# (default OFF, opt-in via AGENTY_ENABLE_PANEL=1); the list-unit-files gate
+# below reports "service not installed" and skips it, exactly like the
+# other units. When installed, it is disabled, stopped, backed up and
+# removed like the rest.
+for unit in "$SERVICE" "$PANEL_SERVICE" "$MAINT_TIMER" "$MAINT_SERVICE"; do
   if systemctl --user list-unit-files "$unit" >/dev/null 2>&1; then
     if [[ $DRY -eq 1 ]]; then
       note "would disable $unit$([[ $KEEP_RUNNING -eq 0 ]] && echo ' and stop it')"

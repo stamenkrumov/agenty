@@ -216,12 +216,15 @@ list_tmux_sessions() {
   fi
 
   # highlight the session that plain `agenty` would pick in this project
-  local root base derived cur
+  local root base derived legacy_derived cur
   root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   [[ -n "$root" ]] || root="$PWD"
   base="$(basename "$root" | tr -cd 'A-Za-z0-9_-')"
   [[ -n "$base" ]] || base="root"
-  derived="lc-${base}-$(printf '%s' "$root" | md5sum | cut -c1-8)"
+  # LOCA-25: new sessions carry the ag- prefix; a pre-rename lc- session still
+  # running is what plain `agenty` attaches to, so it gets the same mark.
+  derived="ag-${base}-$(printf '%s' "$root" | md5sum | cut -c1-8)"
+  legacy_derived="lc-${base}-$(printf '%s' "$root" | md5sum | cut -c1-8)"
   cur="$(tmux display-message -p '#{session_name}' 2>/dev/null || true)"
 
   # models are shown bold, like the REPL's /model output; (default) marks the
@@ -233,7 +236,7 @@ list_tmux_sessions() {
   local i=1 name wins created path mark model model_disp
   while IFS=$'\t' read -r name wins created path; do
     mark=""
-    [[ "$name" == "$derived" ]] && mark=" [this project]"
+    [[ "$name" == "$derived" || "$name" == "$legacy_derived" ]] && mark=" [this project]"
     [[ -n "$cur" && "$name" == "$cur" ]] && mark+=" [current]"
     model=""
     if [[ -n "$path" && -r "$path/.agenty-session" ]]; then
@@ -498,7 +501,8 @@ project_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 base="$(basename "$project_root" | tr -cd 'A-Za-z0-9_-')"
 [[ -n "$base" ]] || base="root"
 path_hash="$(printf '%s' "$project_root" | md5sum | cut -c1-8)"
-derived_name="lc-${base}-${path_hash}"
+derived_name="ag-${base}-${path_hash}"   # LOCA-25: new sessions carry the ag- prefix
+legacy_derived_name="lc-${base}-${path_hash}"
 session="${SESSION_OVERRIDE:-$derived_name}"
 
 if [[ -w "$project_root" ]]; then
@@ -535,9 +539,10 @@ attach_or_report() {
   attach_session "$s"
 }
 
-# 1) marker points at a live session?  2) derived name live?  3) override name live?
+# 1) marker points at a live session?  2) derived name live?  3) pre-rename
+# lc- derived name live (LOCA-25 transitional)?  4) override name live?
 if [[ $FORCE_NEW -eq 0 ]]; then
-  for cand in "$marker_session" "$derived_name" "$SESSION_OVERRIDE"; do
+  for cand in "$marker_session" "$derived_name" "$legacy_derived_name" "$SESSION_OVERRIDE"; do
     [[ -n "$cand" ]] || continue
     if session_alive "$cand"; then
       attach_or_report "$cand"
@@ -545,8 +550,14 @@ if [[ $FORCE_NEW -eq 0 ]]; then
   done
 fi
 
-if [[ $FORCE_NEW -eq 1 ]] && session_alive "$session"; then
-  die "session '$session' already exists (drop --new, or pass --session <other>)"
+# LOCA-25 transitional: --new must not double-spawn beside a live pre-rename
+# session — one session per project is the framework's model.
+if [[ $FORCE_NEW -eq 1 ]]; then
+  for cand in "$session" "$legacy_derived_name"; do
+    if session_alive "$cand"; then
+      die "session '$cand' already exists (drop --new, or pass --session <other>)"
+    fi
+  done
 fi
 
 # Inner command for the new pane: run claude directly (no tmux management).

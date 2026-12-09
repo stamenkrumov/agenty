@@ -67,7 +67,7 @@ tmux/process state, vLLM load.
 
 | Fact | Evidence / consequence |
 |---|---|
-| One tmux session per project, name `lc-<base>-<md5(path)[0:8]>` | wrapper derives it; `--session` override exists |
+| One tmux session per project, name `ag-<base>-<md5(path)[0:8]>` (LOCA-25, 2026-12-09; pre-rename sessions were `lc-…` and are still recognised during the transition) | wrapper derives it; `--session` override exists |
 | Marker file `.agenty-session` at project root (fallback `~/.local/state/agenty/<hash>.marker`) | lines: `session=`, `project=`, `model=`, `started=` (YYYY-MM-DD HH:MM:SS). Survives after the session dies — useful for project **discovery** |
 | Marker is gitignored in both known projects | `.gitignore`: vodoravno:65, zasmeni:29 |
 | Inner pane command: `agenty --in-session … ; read -rp '[agenty] press Enter to close the pane…' _` | after `claude` exits the pane parks at that banner — a reliable **exit signal** in captured pane output; the zombie pane (bash + read) keeps the tmux session alive |
@@ -97,7 +97,7 @@ contending for the single local model.
         │
         │   discovery:  find $WATCH_SCAN_DIRS (default $HOME/work, depth <= 3)
         │               for .agenty-session markers  +  live tmux sessions
-        │               named lc-*   (each unique project root → one state machine)
+        │               named ag-* / lc-* (transition)   (each unique project root → one state machine)
         │   (per project, independent state machine, state in
         │    ~/.local/state/agenty/watch/<sha8(project)>.json )
         │
@@ -495,7 +495,7 @@ Per-project state JSON:
 
 ```json
 { "project": "/home/i/work/vodoravno",
-  "session": "lc-vodoravno-325f3c2e",
+  "session": "ag-vodoravno-325f3c2e",
   "prev_handoff_hash": "…", "consumed_hash": "…",
   "gentle_at": 0, "rotated_at": 0, "spawned_at": 0, "backoff_until": 0,
   "vllm_idle_run": 0 }
@@ -517,7 +517,7 @@ agenty watch --pause <P> | --resume <P>   manage the pause file
 `--status` is also the human-facing dashboard: one line per project, e.g.
 
 ```
-vodoravno  RUNNING  lc-vodoravno-325f3c2e  attached:-  handoff:-  idle:0/10  last: rotate 11:42
+vodoravno  RUNNING  ag-vodoravno-325f3c2e  attached:-  handoff:-  idle:0/10  last: rotate 11:42
 zasmeni    NONE     —                     attached:-  handoff:-  idle:12/10 → would spawn PULL (cooldown 14:02)
 ```
 
@@ -562,7 +562,7 @@ Reuses wrapper env where sensible: `AGENTY_VLLM_URL` for the metrics URL.
 | `--status` must stay read-only | the done-marker `rm` is gated on `SIM_STATE` (0 under `--status`); all staging state writes too |
 | Agent ignores "stop after handoff" (print mode) | session stays RUNNING with fresh handoff → C-c/kill path fires after grace |
 | Session crashes mid-task, no handoff | S=NONE + board In Progress → PULL prompt resumes the abandoned task |
-| **The watcher's own bring-up session** (e.g. this session runs inside `lc-vodoravno-*` unattached) | (a) ship with `WATCH_DRY_RUN=1` first; (b) pause file as emergency stop; (c) `H.fresh` gate — currently no `HANDOFF.md` exists in vodoravno, so nothing triggers today |
+| **The watcher's own bring-up session** (e.g. this session runs inside `ag-vodoravno-*` unattached) | (a) ship with `WATCH_DRY_RUN=1` first; (b) pause file as emergency stop; (c) `H.fresh` gate — currently no `HANDOFF.md` exists in vodoravno, so nothing triggers today |
 | Marker exists but project dir deleted | discovery skips unreadable roots, logs once |
 | Watcher double-started | `flock` on `watch.lock`; second instance exits |
 | Zombie panes piling up (user-interactive sessions that died long ago) | Monitor B reclaims them as a side effect (EXITED → kill) — no separate cleanup needed |
@@ -748,11 +748,13 @@ No human step.
    not what fills the slot) and killing it would lose in-flight context that
    Monitor C could still recover.
 5. **Orphan-session marker recovery** (`adopt_orphan_sessions`). Every pass,
-   before marker discovery, each live `lc-*` tmux session whose name does not
+   before marker discovery, each live `ag-*` tmux session — or a pre-rename
+   `lc-*` one during the LOCA-25 transition — whose name does not
    match any marker's session is checked: the pane process's cwd
    (`readlink /proc/<pid>/cwd`, trailing " (deleted)" stripped) must exist as
    a directory, contain **no** `.agenty-session`, and the session name
-   must match `lc-<basename>-<md5(project path)[0:8]>` — the name proves the
+   must match `ag-<basename>-<md5(project path)[0:8]>` (or the old `lc-…`
+   form while pre-rename sessions live) — the name proves the
    framework created it for that exact path (the path hash, not just the
    basename, is the ownership proof: a repo recreated at the same path
    re-hashes identically). The marker is then **restored** with the session's

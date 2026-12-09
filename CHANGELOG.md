@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.7.1 — 2026-12-09
+
+- **Session names now use the `ag-` prefix** (LOCA-25). New tmux sessions
+  are named `ag-<project>-<path hash>`, completing the rename away from the
+  old framework name (renamed in v0.3.0). Sessions created before this
+  release keep their `lc-` name and stay fully managed: the watcher and the
+  wrapper recognise both prefixes wherever a session is matched, so a live
+  `lc-` session is never double-spawned and its lost marker is still
+  recovered. `agenty --new` refuses to start a second session for a project
+  that already has one under either name. No operator action is needed at
+  upgrade — existing sessions simply keep their old names until they are
+  next rotated or recreated.
+
 ## 0.7.0 — 2026-12-09
 
 - **Go port: the framework is now a single Go binary** (LOCA-24). The

@@ -38,6 +38,20 @@ func (w *watcher) tmux(args ...string) (string, bool) {
 	return strings.TrimRight(string(out), "\n"), true
 }
 
+// tmuxRaw runs tmux and returns the RAW stdout — no trailing-newline strip.
+// paneIdle needs it: the oracle's pipeline windowizes the raw capture bytes
+// and lets $(...) strip the WINDOW's newlines; the two orders differ exactly
+// when the pane's bottom lines are empty (see the paneIdle incident note).
+func (w *watcher) tmuxRaw(args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tmux", args...).Output()
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
+}
+
 // tmuxHasSession mirrors `tmux has-session -t "$sess" 2>/dev/null`.
 func (w *watcher) tmuxHasSession(sess string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -103,26 +117,43 @@ func (w *watcher) sessionState(proj string) (string, string) {
 
 // paneIdle mirrors pane_idle(): rc 0 ⇔ the REPL sits at an EMPTY input box
 // with no live activity (byte-exact: ❯ = U+276F, NBSP = U+00A0).
+//
+// INCIDENT 2026-12-09 (LOCA-24, parity fixture F0): the first mirror of this
+// function stripped trailing newlines from the WHOLE capture (w.tmux's
+// TrimRight) BEFORE windowizing — the two orders are not equivalent. The
+// oracle runs `c=$(capture-pane -p | tail -n 16)`: the window is taken from
+// the RAW bytes and $(...) strips the WINDOW's newlines, so a pane whose
+// bottom 16 lines are all blank but whose top carries content reads c="" →
+// NOT idle, while the stripped-then-windowized Go saw the top content →
+// idle → Monitor C recovered a session the oracle leaves alone (fixture F0
+// caught it red; the real REPL keeps its footer at the bottom, so this only
+// bites synthetic/edge panes — but the oracle's semantics are the contract).
+// The window must come from the raw capture and the strip applied to the
+// window, exactly like the bash pipeline.
 func (w *watcher) paneIdle(sess string) bool {
-	out, ok := w.tmux("capture-pane", "-p", "-t", sess)
+	raw, ok := w.tmuxRaw("capture-pane", "-p", "-t", sess)
 	if !ok {
 		return false
 	}
-	lines := strings.Split(out, "\n")
+	lines := strings.Split(raw, "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1] // phantom element from the capture's final newline
+	}
 	// tail -n 16
 	if len(lines) > 16 {
 		lines = lines[len(lines)-16:]
 	}
-	// `c=$(... | tail -n 16)`; `[[ -n "$c" ]] || return 1` — command
-	// substitution strips the trailing newline, so an all-empty capture is "".
-	c := strings.Join(lines, "\n")
-	if strings.TrimRight(c, "\n") == "" {
+	// c=$(... | tail -n 16) — $(...) strips ALL trailing newlines of the
+	// window; an all-blank window is "" → not idle.
+	c := strings.TrimRight(strings.Join(lines, "\n"), "\n")
+	if c == "" {
 		return false
 	}
-	// input = 14th line of the window (3 lines from the bottom)
+	// input = 14th line of the window (3 lines from the bottom); absent → ""
+	clines := strings.Split(c, "\n")
 	input := ""
-	if len(lines) >= 14 {
-		input = strings.TrimRight(lines[13], "\r")
+	if len(clines) >= 14 {
+		input = clines[13]
 	}
 	rest := strings.TrimPrefix(input, "❯")
 	switch rest {

@@ -102,7 +102,7 @@ var watchKnobs = map[string]knobSpec{
 
 var panelKnobs = map[string]knobSpec{
 	"PANEL_PORT":            {"int", "port the panel listens on (design default 8420)", "8420"},
-	"PANEL_BIND":            {"str", "bind address — loopback by default; non-loopback binds are a LOCA-32 hardening topic", "127.0.0.1"},
+	"PANEL_BIND":            {"str", "bind address — loopback by default; a non-loopback bind is refused without PANEL_ALLOW_NON_LOOPBACK=1 (LOCA-32 guard)", "127.0.0.1"},
 	"PANEL_SESSION_MINUTES": {"int", "session token lifetime in minutes", "480"},
 }
 

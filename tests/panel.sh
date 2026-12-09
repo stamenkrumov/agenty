@@ -525,6 +525,75 @@ else
 fi
 kill "$SECOND_PID" 2>/dev/null; wait "$SECOND_PID" 2>/dev/null
 
+# ------------------------------------------------ LOCA-32: bind-address guard
+# The panel is localhost-first: a non-loopback bind exposes the PAM login and
+# the whole config API to the network, so it must be REFUSED without the
+# PANEL_ALLOW_NON_LOOPBACK opt-in (loud refusal naming the opt-in), and must
+# proceed — behind a loud warning — only when the opt-in is set.
+GUARD_PORT="$(python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()')"
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$GUARD_PORT" \
+  PANEL_BIND=0.0.0.0 SMOKE_SUDO_PW="$SMOKE_PW" \
+  "$SUITE/agenty" panel > "$SUITE/panel3.log" 2>&1 &
+GUARD_PID=$!
+guard_exited=0
+for i in $(seq 1 30); do
+  if ! kill -0 "$GUARD_PID" 2>/dev/null; then guard_exited=1; break; fi
+  sleep 0.1
+done
+# kill-if-alive so the suite can never hang on wait (a pre-guard binary keeps
+# listening on 0.0.0.0 — the red state — until it is killed here).
+kill "$GUARD_PID" 2>/dev/null
+wait "$GUARD_PID" 2>/dev/null
+if [[ "$guard_exited" == "1" ]] && grep -q 'PANEL_ALLOW_NON_LOOPBACK' "$SUITE/panel3.log"; then
+  ok "a non-loopback bind is refused without the env opt-in (names PANEL_ALLOW_NON_LOOPBACK)"
+else
+  bad "non-loopback bind without opt-in: refused=$guard_exited log:$(sed -n '1,4p' "$SUITE/panel3.log" | tr '\n' ';')"
+fi
+
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$GUARD_PORT" \
+  PANEL_BIND=0.0.0.0 PANEL_ALLOW_NON_LOOPBACK=1 SMOKE_SUDO_PW="$SMOKE_PW" \
+  "$SUITE/agenty" panel > "$SUITE/panel4.log" 2>&1 &
+OPTIN_PID=$!
+optin_ready=0
+for i in $(seq 1 50); do
+  if ! kill -0 "$OPTIN_PID" 2>/dev/null; then break; fi
+  ocode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$GUARD_PORT/api/health" 2>/dev/null)"
+  [[ "$ocode" == "200" ]] && { optin_ready=1; break; }
+  sleep 0.1
+done
+if [[ "$optin_ready" == "1" ]] && grep -qi 'WARNING' "$SUITE/panel4.log" \
+   && grep -qi '0\.0\.0\.0\|non-loopback' "$SUITE/panel4.log"; then
+  ok "a non-loopback bind proceeds WITH the opt-in and logs a loud warning"
+else
+  bad "opt-in non-loopback bind: ready=$optin_ready log:$(sed -n '1,4p' "$SUITE/panel4.log" | tr '\n' ';')"
+fi
+kill "$OPTIN_PID" 2>/dev/null; wait "$OPTIN_PID" 2>/dev/null
+
+# A loopback bind must NOT need the opt-in — the guard is for non-loopback
+# only (the main panel above already runs on 127.0.0.1 without it; this pins
+# that a second loopback launch is refused for PORT reasons, not the guard).
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$GUARD_PORT" \
+  PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
+  "$SUITE/agenty" panel > "$SUITE/panel5.log" 2>&1 &
+LOOP_PID=$!
+loop_ready=0
+for i in $(seq 1 50); do
+  if ! kill -0 "$LOOP_PID" 2>/dev/null; then break; fi
+  lcode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$GUARD_PORT/api/health" 2>/dev/null)"
+  [[ "$lcode" == "200" ]] && { loop_ready=1; break; }
+  sleep 0.1
+done
+if [[ "$loop_ready" == "1" ]] && ! grep -qi 'non-loopback\|refusing' "$SUITE/panel5.log"; then
+  ok "a loopback bind needs no opt-in (guard never fires on 127.0.0.1)"
+else
+  bad "loopback bind on $GUARD_PORT: ready=$loop_ready log:$(sed -n '1,4p' "$SUITE/panel5.log" | tr '\n' ';')"
+fi
+kill "$LOOP_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null
+
 # ------------------------------------------------- watcher round-trip proof
 # The panel edited watch.conf in place; a FRESH watcher process must still
 # parse it and render --status (the acceptance criterion "agenty watch
@@ -542,7 +611,7 @@ fi
 # ------------------------------------------------------------ log hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW" "$FAKE_KEY" "$FAKE_DOOP" "$ROTATED_KEY"; do
-  if grep -qF "$secret" "$SUITE/panel.log" "$SUITE/panel2.log" "$SUITE/status.log" 2>/dev/null; then
+  if grep -qF "$secret" "$SUITE/panel.log" "$SUITE/panel2.log" "$SUITE/panel3.log" "$SUITE/panel4.log" "$SUITE/panel5.log" "$SUITE/status.log" 2>/dev/null; then
     leak="$leak $secret"
   fi
 done

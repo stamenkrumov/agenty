@@ -258,6 +258,16 @@ func TestPanelSessions(t *testing.T) {
 	if s.valid("") || s.valid("nope") {
 		t.Errorf("invalid tokens must not validate")
 	}
+	// LOCA-32: the constant-time scan must not cross-contaminate — dropping
+	// one token leaves the other valid, and a second token validates.
+	tok2, _ := s.issue(time.Hour)
+	if !s.valid(tok2) {
+		t.Errorf("second token must be valid")
+	}
+	s.drop(tok2)
+	if s.valid(tok2) || !s.valid(tok) {
+		t.Errorf("dropping one token must leave the other valid")
+	}
 	s.drop(tok)
 	if s.valid(tok) {
 		t.Errorf("dropped token must not validate")
@@ -286,5 +296,45 @@ func TestPanelBackupNaming(t *testing.T) {
 	b2 := uniqueBackupPath(path)
 	if b2 == b1 || !strings.HasSuffix(b2, "-2") {
 		t.Errorf("collision suffix missing: %q vs %q", b1, b2)
+	}
+}
+
+// LOCA-32: the non-loopback bind guard's two pure predicates — loopback
+// classification and the env opt-in parser — pinned without a process launch
+// (the launch-level behavior is pinned by tests/panel.sh).
+func TestPanelBindGuard(t *testing.T) {
+	for host, want := range map[string]bool{
+		"127.0.0.1":    true,
+		"127.5.6.7":    true,
+		"::1":          true,
+		"localhost":    true,
+		"0.0.0.0":      false,
+		"::":           false,
+		"10.0.0.5":     false,
+		"192.168.1.10": false,
+		"169.254.1.1":  false,
+		"":             false,
+		"example.com":  false,
+		"127":          false,
+		"LOCALHOST":    true, // EqualFold on the name only; IPs are unambiguous
+	} {
+		if got := isLoopbackBind(host); got != want {
+			t.Errorf("isLoopbackBind(%q) = %v, want %v", host, got, want)
+		}
+	}
+	for val, want := range map[string]bool{
+		"1":      true,
+		"true":   true,
+		"TRUE":   true,
+		" true ": true,
+		"0":      false,
+		"false":  false,
+		"yes":    false, // strict fail-closed: only 1/true count
+		"2":      false,
+		"":       false,
+	} {
+		if got := nonLoopbackOptIn(val); got != want {
+			t.Errorf("nonLoopbackOptIn(%q) = %v, want %v", val, got, want)
+		}
 	}
 }

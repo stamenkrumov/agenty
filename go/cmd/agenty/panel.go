@@ -28,11 +28,14 @@ package main
 //	GET/PUT /api/config/mcp       mcp-keep.json allowlist (secrets masked)
 //	GET/PUT /api/config/panel    the panel's own knobs
 //
-// Security posture for the backend task (LOCA-32 owns the hardening pass):
-// loopback bind by default; mutations require Content-Type: application/json
-// (a cross-site form post cannot set it without a CORS preflight, and the
-// session cookie is SameSite=Strict + HttpOnly); request bodies capped at
-// 1 MiB; error bodies and logs never carry submitted secret material.
+// Security posture (LOCA-30/31, hardened by LOCA-32): loopback bind by
+// default — a non-loopback bind is REFUSED unless PANEL_ALLOW_NON_LOOPBACK=1
+// is set in the environment, and even then starts behind a loud warning;
+// mutations require Content-Type: application/json (a cross-site form post
+// cannot set it without a CORS preflight, and the session cookie is
+// SameSite=Strict + HttpOnly); request bodies capped at 1 MiB; session tokens
+// are looked up in constant time (panel_auth.go); error bodies and logs
+// never carry submitted secret material.
 
 import (
 	"context"
@@ -73,7 +76,11 @@ usage: agenty panel [-h]
   watcher.
 
   panel.conf is written by the panel itself: sign in, then
-  PUT /api/config/panel (or the LOCA-31 General screen).`
+  PUT /api/config/panel (or the LOCA-31 General screen).
+
+  The panel is localhost-first: a non-loopback bind is refused unless
+  PANEL_ALLOW_NON_LOOPBACK=1 is set in the environment, and even then it
+  starts behind a loud warning (LOCA-32 bind guard).`
 
 // panelSettings is the resolved startup configuration.
 type panelSettings struct {
@@ -111,6 +118,21 @@ func panelMain(args []string) {
 	sett, err := resolvePanelSettings(confDir)
 	if err != nil {
 		die("agenty panel: " + err.Error())
+	}
+
+	// LOCA-32 bind guard: the panel is localhost-first. A non-loopback bind
+	// exposes the PAM login and the whole config API to the network, so it is
+	// refused unless the operator opts in with PANEL_ALLOW_NON_LOOPBACK=1 —
+	// and even then it starts behind a loud warning. The check runs on the
+	// RESOLVED bind, so panel.conf and env alike are covered, and every
+	// restart path (the only way a bind change takes effect) passes through
+	// here. Fail closed: only "1"/"true" count as the opt-in.
+	if !isLoopbackBind(sett.bind) {
+		if !nonLoopbackOptIn(os.Getenv("PANEL_ALLOW_NON_LOOPBACK")) {
+			die("agenty panel: refusing to bind " + sett.bind +
+				" — the panel is localhost-first. Set PANEL_ALLOW_NON_LOOPBACK=1 to expose it deliberately, and put it behind TLS and a firewall first.")
+		}
+		logf("WARNING: binding %s — the panel is exposed BEYOND this machine: anyone who can reach this address can attempt PAM login and edit the framework's config. (LOCA-32 guard — keep it behind TLS/firewall.)", sett.bind)
 	}
 
 	user, err := currentUsername()
@@ -246,6 +268,26 @@ func resolvePanelSettings(confDir string) (panelSettings, error) {
 		}
 	}
 	return s, nil
+}
+
+// isLoopbackBind reports whether host is a loopback bind address: the
+// localhost name (any case) or a 127.0.0.0/8 / ::1 IP. Everything else —
+// wildcards (0.0.0.0, ::), other IPs, unparseable names — counts as
+// non-loopback and is guarded by the LOCA-32 bind guard (fail closed).
+func isLoopbackBind(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// nonLoopbackOptIn parses the PANEL_ALLOW_NON_LOOPBACK opt-in: only "1" or
+// "true" (case-insensitive, trimmed) count. Anything else — including "0",
+// "yes" or an empty value — is treated as unset: the guard fails closed.
+func nonLoopbackOptIn(val string) bool {
+	v := strings.ToLower(strings.TrimSpace(val))
+	return v == "1" || v == "true"
 }
 
 // ---------------------------------------------------------------------------

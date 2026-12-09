@@ -26,6 +26,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -126,6 +127,25 @@ func (s *sessionStore) issue(ttl time.Duration) (string, time.Time) {
 	return tok, exp
 }
 
+// lookupLocked finds tok among the live tokens in constant time (LOCA-32
+// hardening): every live token is compared with subtle.ConstantTimeCompare
+// and the scan never exits early on a match, so neither the work nor the
+// timing of the lookup depends on which token matched — or whether one did.
+// A map lookup would early-exit on the first hash probe; sessions are few by
+// design (one operator, one browser), so the O(n) scan is free. Callers must
+// hold s.mu.
+func (s *sessionStore) lookupLocked(tok string) (time.Time, bool) {
+	var found time.Time
+	var hit bool
+	want := []byte(tok)
+	for k, exp := range s.toks {
+		if subtle.ConstantTimeCompare(want, []byte(k)) == 1 {
+			found, hit = exp, true
+		}
+	}
+	return found, hit
+}
+
 // valid reports whether the token is present and unexpired.
 func (s *sessionStore) valid(tok string) bool {
 	if tok == "" {
@@ -133,7 +153,8 @@ func (s *sessionStore) valid(tok string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	exp, ok := s.toks[tok]
+	s.sweepLocked()
+	exp, ok := s.lookupLocked(tok)
 	if !ok {
 		return false
 	}
@@ -144,19 +165,21 @@ func (s *sessionStore) valid(tok string) bool {
 	return true
 }
 
-// drop removes a token (logout).
+// drop removes a token (logout). The key is located by the same constant-time
+// scan, so logout leaks nothing about which token was live either.
 func (s *sessionStore) drop(tok string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.toks, tok)
+	if _, ok := s.lookupLocked(tok); ok {
+		delete(s.toks, tok)
+	}
 }
 
 // expiry returns the stored expiry of a token (for the session endpoint).
 func (s *sessionStore) expiry(tok string) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	exp, ok := s.toks[tok]
-	return exp, ok
+	return s.lookupLocked(tok)
 }
 
 // expiredAt is the pure expiry test (unit-tested without sleeping).

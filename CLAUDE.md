@@ -11,16 +11,22 @@ wrapper, the watcher and DESIGN.md into the XDG locations; updating the
 machine is `./install.sh` + a watcher restart (Deploy section). `--link` mode
 (symlinks back into this repo) exists for development but is NOT the
 machine's mode — do not switch to it without an explicit operator decision.
-Check the wiring before editing anything:
+Check the wiring before editing anything. Since the LOCA-24 cutover the
+machine runs a **single Go binary** (built from `go/cmd/agenty`); a
+`watch.sh` still sitting at `~/.local/share/agenty/` is a bash-era leftover
+that Go-mode installs retire with a backup:
 
 ```bash
 ls -l ~/.local/bin/agenty ~/.local/share/agenty/watch.sh
 ```
 
 Regular files → copy mode (normal): edit the repo, deploy at the end of each
-task per the Deploy section. Symlinks into this repo → link mode (dev): every
-save is live immediately — `bash -n` everything you touch, keep `main` green,
-and switch the machine back with `./install.sh` when done.
+task per the Deploy section (`install.sh` rebuilds the Go binary). Symlinks
+into this repo → link mode (dev): saved **bash** code is live immediately —
+`bash -n` everything you touch, keep `main` green, and switch the machine
+back with `./install.sh` when done. **Go sources are the exception:** the
+live binary is a build artifact (`go/agenty`, git-ignored), so after editing
+Go code re-run `./install.sh --link` to rebuild it.
 
 ## Nomenclature — everything is **agenty** (LOCA-14, LOCA-5)
 
@@ -186,8 +192,8 @@ cat VERSION                              # framework version (single source of t
 The pipeline is `tests/smoke.sh` — one suite, three roles: per-commit safety
 net (pre-commit hook), iteration tool, and the authoritative task-end gate.
 The hook runs the fast checks only — it sets
-`AGENTY_SKIP_WATCHER_SUITE=1` to skip the watcher behavior suite; the
-task-end gate runs everything in one command.
+`AGENTY_SKIP_WATCHER_SUITE=1` to skip the watcher behavior suite and the Go
+parity suites; the task-end gate runs everything in one command.
 It is **hermetic by construction**: it runs against the repo files and
 throwaway `$HOME` sandboxes only — never the live install, the running
 watcher daemon, real config or real credentials — so it is safe on every
@@ -208,8 +214,15 @@ commit. Current checks:
   integration scenarios for the task-rotation watcher (spawn gating, board
   reads, handoff/done-marker rotation, zombie/stuck/stall reclaim, pause,
   `--status`), run as part of this suite so the task-end gate covers watcher
-  behavior. It is the only minutes-long section — the pre-commit hook skips
-  it (see above), keeping commits on the fast checks.
+  behavior.
+- **Go port parity (LOCA-24)** — two differential harnesses against the bash
+  oracle: `tests/go-status-parity.sh` (watcher daemon, fixtures A–G, state
+  writes and log lines compared byte-for-byte) and
+  `tests/go-wrapper-parity.sh` (wrapper CLI vs `bin/agenty`, output parity).
+  Both SKIP cleanly when no Go toolchain is reachable; both sit behind the
+  same skip flag as the watcher suite, so the pre-commit hook stays fast.
+  The minutes-long sections are the watcher suite and the two Go harnesses —
+  the hook skips all three (see above), keeping commits on the fast checks.
 
 Test quality rules (sibling-project standard):
 
@@ -297,8 +310,14 @@ the deploy happens **once per task, at the Done gate**.
 3. **Install** — `./install.sh` from the repo on `main`. Copy mode (the
    machine's mode) IS the deployment: replaced live files are backed up as
    `*.bak-pre-repo-*` before being overwritten. (In link mode the same run
-   re-validates the symlinks — idempotent no-op.) Both modes also
-   (re-)set `core.hooksPath` and print the deployed version.
+   re-validates the symlinks — an idempotent no-op for bash code; it rebuilds
+   `go/agenty` when Go sources are newer.) With a Go toolchain reachable
+   (`$AGENTY_GO`, `go` on PATH, `~/.local/go/bin/go` or `/usr/local/go/bin/go`)
+   install.sh builds the single binary and deploys it in place of
+   `bin/agenty` + the watcher script, retiring the deployed `watch.sh` with a
+   backup; identical rebuilds leave the live file untouched (no new backup).
+   With no toolchain it falls back to deploying the bash code, with a warning.
+   Both modes also (re-)set `core.hooksPath` and print the deployed version.
 4. **Restart the watcher** — `systemctl --user restart agenty-watch`.
    The daemon loads its code at start; a restart is what makes it run the
    new watcher code. Sessions are unaffected (state is in files;

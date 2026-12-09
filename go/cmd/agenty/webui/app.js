@@ -284,6 +284,7 @@ async function renderGeneral(v) {
 
   // --- about
   v.appendChild(card('About', 'what is running',
+    settingRow('Framework version', 'the agenty version (VERSION), stamped at build time', `<span class="mono dim">${esc(document.body.dataset.fwversion || '') || '—'}</span>`) +
     settingRow('Build', 'git revision stamped at build time', `<span class="mono dim">${esc(document.body.dataset.buildrev || '') || '—'}</span>`) +
     settingRow('Go runtime', 'the toolchain that built this binary', `<span class="mono dim">${esc(document.body.dataset.goversion || '') || '—'}</span>`) +
     settingRow('Config dir', 'watch.conf, prompts, allowlist, panel.conf', `<span class="mono dim">${esc(document.body.dataset.confdir || '') || '—'}</span>`) +

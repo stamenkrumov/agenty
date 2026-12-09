@@ -367,7 +367,20 @@ fi
 #                 states — determinism is what makes the cmp-based
 #                 idempotence in deploy_agenty_copy exact.
 build_agenty() {
-  ( cd "$REPO/go" && GOPROXY=off CGO_ENABLED=0 "$GO_BIN" build -trimpath -o "$1" ./cmd/agenty )
+  # LOCA-34: stamp the framework version (VERSION — the single source of truth)
+  # into the binary so the panel's About card shows which framework version is
+  # actually running. A missing/empty VERSION falls back to "dev" (the Go
+  # variable's own default) rather than stamping nothing. The value is stable
+  # per checkout, so the cmp-based idempotence in deploy_agenty_copy stays
+  # exact — a VERSION bump changes the binary and triggers a reinstall, as it
+  # should.
+  local ver="dev"
+  if [[ -f "$REPO/VERSION" ]]; then
+    ver="$(tr -d '[:space:]' < "$REPO/VERSION")"
+  fi
+  [[ -n "$ver" ]] || ver="dev"
+  ( cd "$REPO/go" && GOPROXY=off CGO_ENABLED=0 "$GO_BIN" build -trimpath \
+      -ldflags "-X main.frameworkVersion=$ver" -o "$1" ./cmd/agenty )
 }
 
 # deploy_agenty_copy DST — copy mode: build to a temp file and install only

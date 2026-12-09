@@ -65,6 +65,16 @@ var uiScreens = map[string]bool{
 	"mcp":      true,
 }
 
+// frameworkVersion is the agenty framework version — the VERSION file, the
+// single source of truth CHANGELOG.md and the deploy version-check read. The
+// runtime cannot discover it (debug.ReadBuildInfo carries only vcs.revision),
+// so install.sh stamps it in at build time with
+// `-ldflags -X main.frameworkVersion=$(cat VERSION)`. A build made outside that
+// path — a plain `go build`, the test suites — carries no stamp and keeps the
+// "dev" fallback, the same honesty buildRevision applies to the git SHA.
+// LOCA-34.
+var frameworkVersion = "dev"
+
 // buildRevision is the stamped git short SHA (install.sh builds from a
 // checkout, so vcs.revision is there); "dev" for any other build.
 func buildRevision() string {
@@ -148,6 +158,7 @@ func (p *panel) renderShell(w http.ResponseWriter, screen string) {
 		"Bind":      p.bind,
 		"Port":      strconv.Itoa(p.port),
 		"BuildRev":  buildRevision(),
+		"FwVersion": frameworkVersion,
 		"GoVersion": runtime.Version(),
 		"ConfDir":   p.confDir,
 		"Screen":    screen,

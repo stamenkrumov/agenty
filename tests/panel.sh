@@ -608,6 +608,63 @@ else
   bad "agenty watch --status failed on the panel-edited conf: $(sed -n '1,4p' "$SUITE/status.log" | tr '\n' ';')"
 fi
 
+# ------------------------------------------------- LOCA-34: framework version stamp
+# install.sh stamps the framework version (the VERSION file — the single source
+# of truth) into the binary at build time via `-ldflags -X main.frameworkVersion`;
+# the panel's shell reports it on <body data-fwversion> and the About card renders
+# it beside the build revision. A build made outside that path keeps the "dev"
+# fallback. The suite's main binary is built WITHOUT ldflags, so it must report
+# "dev"; a second binary built WITH the stamp must report the stamped value.
+# (No login happens against the stamped panel, so it needs no SMOKE_SUDO_PW —
+# its log stays free of secret material without touching the hygiene list below.)
+main_shell="$(curl -s --max-time 5 "$BASE/")"
+if [[ "$main_shell" == *'data-fwversion="dev"'* ]]; then
+  ok "default build (no ldflags) reports the dev framework version"
+else
+  bad "default build shell lacks data-fwversion=\"dev\" (LOCA-34 stamp/fallback)"
+fi
+
+STAMP_VER="9.9.9-smoke"
+if (cd "$GO_MOD" && PATH="$(dirname "$GO"):$PATH" GOPROXY=off CGO_ENABLED=0 \
+      "$GO" build -trimpath -ldflags "-X main.frameworkVersion=$STAMP_VER" \
+        -o "$SUITE/agenty-stamped" ./cmd/agenty) > "$SUITE/build-stamp.log" 2>&1; then
+  ok "stamped binary builds (-ldflags -X main.frameworkVersion=$STAMP_VER)"
+else
+  bad "stamped binary build failed:$(sed -n '1,5p' "$SUITE/build-stamp.log" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+
+STAMP_PORT="$(python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()')"
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$STAMP_PORT" \
+  PANEL_BIND=127.0.0.1 \
+  "$SUITE/agenty-stamped" panel > "$SUITE/stamp.log" 2>&1 &
+STAMP_PID=$!
+stamp_ready=0
+for i in $(seq 1 50); do
+  if ! kill -0 "$STAMP_PID" 2>/dev/null; then break; fi
+  scode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$STAMP_PORT/api/health" 2>/dev/null)"
+  [[ "$scode" == "200" ]] && { stamp_ready=1; break; }
+  sleep 0.1
+done
+stamp_shell="$(curl -s --max-time 5 "http://127.0.0.1:$STAMP_PORT/" 2>/dev/null)"
+kill "$STAMP_PID" 2>/dev/null; wait "$STAMP_PID" 2>/dev/null
+if [[ "$stamp_ready" == "1" && "$stamp_shell" == *"data-fwversion=\"$STAMP_VER\""* ]]; then
+  ok "stamped binary reports the injected framework version in its shell"
+else
+  bad "stamped binary shell lacks data-fwversion=\"$STAMP_VER\" (ready=$stamp_ready)"
+fi
+
+# the About card must actually render it: app.js reads the framework version
+# off the shell's dataset (the server-side attribute is pinned above).
+if curl -s --max-time 5 "$BASE/ui/app.js" | grep -q 'dataset\.fwversion'; then
+  ok "the About card reads the framework version from the shell dataset"
+else
+  bad "app.js has no framework-version row (dataset.fwversion absent)"
+fi
+
 # ------------------------------------------------------------ log hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW" "$FAKE_KEY" "$FAKE_DOOP" "$ROTATED_KEY"; do

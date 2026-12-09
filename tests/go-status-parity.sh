@@ -51,6 +51,17 @@
 #       line, kill, RECOVERING + "CONTINUE spawn pending (free KV slot /
 #       one-per-pass)". The recovery HANDOFF content itself is compared
 #       byte-for-byte (its wall-clock reconstruction timestamp normalized).
+#   G — plain project, no session, `--once` LIVE with the spawn gate OPEN
+#       (busy 0 < cap 1) and INTERACTIVE spawn mode (WATCH_NEW_SESSION_MODE
+#       empty): the real spawn path end to end — AGENTY_BIN is a wrapper stub
+#       that really creates a tmux session running a fake REPL, so do_spawn
+#       runs its interactive tail for the first time in this suite: conv
+#       baseline, MCP-settle wait, REPL-ready gate, chunked prompt send,
+#       Enter, the session-scoped conv_prompt_fresh verify (wrap mode — the
+#       claude 2.1.337 <pasted_content> shape, attempt-1 success) and the
+#       spawn state tail. Both runners must produce the same KEEP_LOG spawn
+#       line, watch.log, state files, stdout, and the SAME typed bytes in the
+#       REPL's received-prompt record.
 #
 # Hermetic: throwaway HOME, private tmux server, stub board+metrics HTTP
 # server, stub agenty wrapper (records spawns). SKIPs cleanly (exit 0) when
@@ -1186,6 +1197,274 @@ keep_after_f="$(wc -c < "$KEEP_LOG")"
 [[ "$keep_before_f" == "$keep_after_f" ]] \
   && ok "fixture F: closed spawn gate held (nothing spawned)" \
   || bad "fixture F: something spawned despite the closed gate (KEEP_LOG grew)"
+
+# ------------------------- fixture G: LIVE interactive spawn, gate OPEN
+# The spawn path for real, first time in this suite: a STATE=NONE project on
+# a board with work, the spawn gate OPEN (metrics busy 0 < cap 1) and
+# INTERACTIVE spawn mode (WATCH_NEW_SESSION_MODE empty — the production
+# default; every other fixture runs headless -p). AGENTY_BIN is swapped for a
+# wrapper stub that does what the real agenty wrapper does — records the
+# invocation, writes a fresh session marker, creates the tmux session — but
+# the pane runs a fake REPL instead of claude. do_spawn's interactive tail
+# then runs end to end against it: the conv-dir baseline, the MCP-settle wait
+# (no paca log dir in the sandbox → the deterministic TIMEOUT line, ~0 s, on
+# BOTH runners), the REPL-ready footer gate, the word-aligned chunked send of
+# the flattened prompt, Enter, and the session-scoped conv_prompt_fresh
+# verify — the fake records the typed line and appends it to the conversation
+# wrapped in <pasted_content> tags (the claude 2.1.337 shape), so a correct
+# verify succeeds on attempt 1 (the LOCA-11 regression shape stays covered:
+# "attempt 2/3" and "not confirmed submitted" must NOT appear).
+#
+# The prompt file is SEEDED (like a production install — install.sh seeds
+# ~/.config/agenty/prompt-pull.md), not the mktemp builtin fallback: the log
+# lines then carry a deterministic path, and the prompt is short and pure
+# ASCII for its first 60 bytes (the verify prefix slice ${prompt:0:60} must
+# never land mid-multibyte-character) with em-dash/arrow/ellipsis later on
+# (the C-locale runners count BYTES in ${#var} and the chunk window — the
+# multibyte tail keeps that semantic honest). The total stays far under both
+# the pty canonical line limit (~4 KiB — the fake reads via input(), unlike
+# the real raw-mode REPL) and the 6000 B chunk window (one chunk).
+#
+# reset_g restores the post-C state baseline, re-seeds the original marker
+# (the wrapper overwrote it with the spawn's fresh one), deletes the previous
+# run's conversation dir (its baseline fingerprint must be empty both times)
+# and kills the spawned session. The rec file (every line the REPL received)
+# is compared BYTE-FOR-BYTE between the runs: the prompt the Go port types
+# must be the prompt the oracle types.
+projG="$SB/projects-g/epsilon"
+mkdir -p "$SB/projects-g" "$projG"
+nowG=$(date +%s)
+startedG=$((nowG - 300))
+sessG=$(write_marker "$projG" "$startedG")
+write_metrics 0 0   # gate OPEN: busy 0 < cap 1 → the pull spawn is allowed
+jq -n --arg e "$projG" '{($e):"pid-test"}' > "$SB/boardmap-g.json"
+
+# The seeded prompt file (see the section comment for the constraints).
+PROMPT_G="$SB/home/.config/agenty/prompt-pull.md"
+printf 'fixture G parity pull prompt, pure ASCII prefix for the first sixty bytes — then an em-dash, an arrow → and an ellipsis … follow.\n' > "$PROMPT_G"
+printf 'this second line folds its newline to a space here and keeps the total far under the 6000-byte chunk window.\n' >> "$PROMPT_G"
+PG_FLAT="$(tr '\n\r\t' '   ' < "$PROMPT_G")"   # what the watcher types (one line)
+PG_SIZE="$(wc -c < "$PROMPT_G")"
+
+# The fake REPL (wrap mode): idle footer → input() → record the line →
+# append the wrapped conversation entry → busy line (NO footer) → sleep →
+# loop. Adapted from tests/watcher.sh's fake-repl.py (S18/S19); busy=3 s is
+# long enough that a wrong re-type would still land in the busy window, short
+# enough to keep the suite fast — the verify succeeds on attempt 1 anyway.
+cat > "$SUITE/fake-repl-g.py" <<'PYEOF'
+#!/usr/bin/env python3
+# Fake claude REPL for parity fixture G. Echo is OFF (the wrapper sets it),
+# so the watcher's send-keys text + Enter arrive as ONE line through the pane
+# pty while the footer stays on screen.
+import datetime, json, os, sys, time
+
+busy = float(sys.argv[1])   # seconds the fake turn stays busy
+rec = sys.argv[2]           # every received line is appended here
+
+proj = os.getcwd()          # the pane runs in the project dir, like claude
+convdir = os.path.expanduser("~/.claude/projects/" + proj.replace("/", "-"))
+os.makedirs(convdir, exist_ok=True)
+conv = os.path.join(convdir, "fakesess.jsonl")
+
+def show(text):
+    sys.stdout.write("\033[2J\033[H" + text)
+    sys.stdout.flush()
+
+while True:
+    show("fake claude (test REPL)\n\n❯ \n⏵⏵ bypass permissions on · shift+tab to cycle\n")
+    try:
+        line = input()
+    except EOFError:
+        break
+    with open(rec, "a") as f:
+        f.write(line + "\n")
+    if line.strip():
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        content = '\n\n<pasted_content id="f001">\n' + line + '\n</pasted_content id="f001">\n'
+        with open(conv, "a") as f:
+            f.write(json.dumps({"type": "user",
+                                "message": {"content": content},
+                                "timestamp": ts}) + "\n")
+    show("✻ Working… (2s · ↓ 8 tok)\n⏵⏵ esc to interrupt\n")
+    time.sleep(busy)
+PYEOF
+
+# The interactive wrapper stub: records the invocation like the headless
+# stub, then does what the real wrapper does — fresh marker + tmux session —
+# with the pane running the fake REPL. Same session-name formula as
+# write_marker (lc-<base>-<md5(proj)[0:8]>), so the harness knows the name.
+cat > "$SUITE/bin-claude-repl" <<EOF
+#!/usr/bin/env bash
+printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
+proj="\$PWD"
+base=\$(basename "\$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "\$base" ]] || base=root
+h=\$(printf '%s' "\$proj" | md5sum | cut -c1-8)
+sess="lc-\${base}-\${h}"
+{
+  printf 'session=%s\n' "\$sess"
+  printf 'project=%s\n' "\$proj"
+  printf 'started=%s\n' "\$(date '+%F %T')"
+} > "\$proj/.agenty-session"
+tmux new-session -d -s "\$sess" -c "\$proj" "trap '' INT; stty -echo 2>/dev/null; exec python3 $SUITE/fake-repl-g.py 3 $SUITE/rec-g.txt"
+exit 0
+EOF
+chmod +x "$SUITE/bin-claude-repl"
+
+run_g() { # $1=command... — fixture G env: own scan dir + board map, LIVE, INTERACTIVE mode, gate OPEN
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-claude-repl" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap-g.json" \
+    WATCH_SCAN_DIRS="$SB/projects-g" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_INTERRUPT_MIN=30 WATCH_NEW_SESSION_MODE= \
+    "$@"
+}
+escG="${projG//\//-}"
+CONV_G="$SB/home/.claude/projects/$escG"
+reset_g() {
+  rm -f "$STATE_DIR"/*.json "$STATE_DIR"/.tmp.* "$LOG_PATH"
+  cp -a "$SUITE/d-base/." "$STATE_DIR/"
+  rm -rf "$CONV_G"
+  : > "$SUITE/rec-g.txt"
+  : > "$REQ_LOG"
+  write_marker "$projG" "$startedG" >/dev/null
+  tmux_iso kill-session -t "$sessG" 2>/dev/null || true
+}
+
+# INCIDENT 2026-12-09 (LOCA-24, fixture G first run): tmux panes inherit the
+# SERVER's environment — HOME is not in update-environment — and this suite's
+# server was started long ago by the suite shell (the REAL home), so the fake
+# REPL's expanduser("~/.claude/projects/...") wrote its conversation entry
+# outside the sandbox and the session-scoped verify could never confirm it
+# (3 attempts, "not confirmed submitted"). tests/watcher.sh avoids exactly
+# this by killing the server per scenario (new_sandbox), so the env -i
+# runner respawns it under $SB/home. Do the same here: the first runner's
+# tmux call restarts the private server carrying HOME="$SB/home", so the
+# pane's ~ is the sandbox home — the same shape as production, where the
+# watcher and the REPL share one real HOME.
+tmux_iso kill-server 2>/dev/null || true
+
+keep_before_g="$(wc -l < "$KEEP_LOG")"
+
+reset_g
+rc=0; run_g bash "$WATCH_SH" --once > "$SUITE/out-g-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture G: oracle --once exited 0" || bad "fixture G: oracle exited $rc"
+# Non-vacuity — the spawn must have REALLY happened: one wrapper invocation
+# with no args (interactive), a live session, the interactive tail's state
+# fields and the typed prompt in the REPL's record.
+kn="$(wc -l < "$KEEP_LOG")"
+(( kn == keep_before_g + 1 )) \
+  && ok "fixture G: oracle spawned exactly once (KEEP_LOG grew by 1)" \
+  || bad "fixture G: KEEP_LOG grew by $((kn - keep_before_g)) (expected 1)"
+[[ "$(tail -n 1 "$KEEP_LOG")" == "$(printf 'cwd=%s\targs=' "$projG")" ]] \
+  && ok "fixture G: wrapper invoked with no args (interactive mode)" \
+  || bad "fixture G: wrapper call line differs: $(tail -n 1 "$KEEP_LOG")"
+tmux_iso has-session -t "$sessG" 2>/dev/null \
+  && ok "fixture G: oracle's spawn created the session" \
+  || bad "fixture G: no session after the oracle run (spawn path vacuous)"
+if jq -e 'has("conv_baseline")' "$(state_file "$projG")" >/dev/null 2>&1; then
+  ok "fixture G: conv_baseline recorded (interactive tail ran)"
+else
+  bad "fixture G: conv_baseline missing — spawnInteractive never ran"
+fi
+if [[ "$(cat "$SUITE/rec-g.txt" 2>/dev/null)" == "$PG_FLAT" ]]; then
+  ok "fixture G: the flattened prompt reached the REPL verbatim (attempt-1 verify)"
+else
+  bad "fixture G: typed prompt differs: $(head -c 120 "$SUITE/rec-g.txt" 2>/dev/null | tr '\n' ';')"
+fi
+[[ -f "$CONV_G/fakesess.jsonl" ]] \
+  && ok "fixture G: the wrapped conversation entry was written" \
+  || bad "fixture G: no conversation entry (verify had nothing to confirm)"
+if grep -qF "spawn[pull] via $SUITE/bin-claude-repl interactive prompt=prompt-pull.md" "$LOG_PATH" \
+   && grep -qF "spawn[pull] MCP settle TIMEOUT" "$LOG_PATH" \
+   && grep -qF "spawn[pull] REPL ready (idle input footer present)" "$LOG_PATH" \
+   && grep -qF "prompt flattened to" "$LOG_PATH" \
+   && grep -qF "typed + VERIFIED ${PG_SIZE}B prompt into $sessG (submitted, session-scoped check)" "$LOG_PATH"; then
+  ok "fixture G: oracle log carries the full interactive spawn chain"
+else
+  bad "fixture G: oracle log missing spawn-chain lines: $(sed -n '1,10p' "$LOG_PATH" | tr '\n' ';')"
+fi
+if grep -qF 'attempt 2/3' "$LOG_PATH" || grep -qF 'not confirmed submitted' "$LOG_PATH"; then
+  bad "fixture G: verify needed retries (attempt 1 should succeed in wrap mode)"
+else
+  ok "fixture G: no retry attempts (attempt-1 verify)"
+fi
+if [[ -s "$REQ_LOG" ]]; then
+  bad "fixture G: oracle wrote to the board during the pull spawn: $(head -c 200 "$REQ_LOG" | tr '\n' ';')"
+else
+  ok "fixture G: no board writes during the pull spawn (GET-only path)"
+fi
+grep -qF 'spawned PULL (REST work:sprint=sp-new lane=st-ip n=1, busy 0/1)' "$SUITE/out-g-oracle.txt" \
+  && ok "fixture G: spawned-PULL NEXT_ACTION rendered (gate open)" \
+  || bad "fixture G: spawned-PULL NEXT_ACTION missing"
+cp "$SUITE/rec-g.txt" "$SUITE/rec-g-oracle.txt"
+snapshot_state "$SUITE/state-g-oracle.txt"
+dump_log "$SUITE/log-g-oracle.txt"
+
+reset_g
+rc=0; run_g "$GO_BIN" --once > "$SUITE/out-g-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture G: go --once exited 0" || bad "fixture G: go exited $rc"
+kn="$(wc -l < "$KEEP_LOG")"
+(( kn == keep_before_g + 2 )) \
+  && ok "fixture G: go spawned exactly once (KEEP_LOG grew by 1 more)" \
+  || bad "fixture G: KEEP_LOG grew by $((kn - keep_before_g - 1)) on the go run (expected 1)"
+[[ "$(tail -n 1 "$KEEP_LOG")" == "$(printf 'cwd=%s\targs=' "$projG")" ]] \
+  && ok "fixture G: go's wrapper call line identical" \
+  || bad "fixture G: go wrapper call line differs: $(tail -n 1 "$KEEP_LOG")"
+tmux_iso has-session -t "$sessG" 2>/dev/null \
+  && ok "fixture G: go's spawn created the session" \
+  || bad "fixture G: no session after the go run"
+if jq -e 'has("conv_baseline")' "$(state_file "$projG")" >/dev/null 2>&1; then
+  ok "fixture G: go recorded conv_baseline (interactive tail ran)"
+else
+  bad "fixture G: go conv_baseline missing — spawnInteractive never ran"
+fi
+if [[ "$(cat "$SUITE/rec-g.txt" 2>/dev/null)" == "$PG_FLAT" ]]; then
+  ok "fixture G: go's typed prompt reached the REPL verbatim"
+else
+  bad "fixture G: go typed prompt differs: $(head -c 120 "$SUITE/rec-g.txt" 2>/dev/null | tr '\n' ';')"
+fi
+if grep -qF 'attempt 2/3' "$LOG_PATH" || grep -qF 'not confirmed submitted' "$LOG_PATH"; then
+  bad "fixture G: go's verify needed retries"
+else
+  ok "fixture G: go verify succeeded on attempt 1"
+fi
+if [[ -s "$REQ_LOG" ]]; then
+  bad "fixture G: go wrote to the board during the pull spawn"
+else
+  ok "fixture G: go made no board writes"
+fi
+# The parity itself — the typed bytes, then the four artifact comparisons.
+if diff -u "$SUITE/rec-g-oracle.txt" "$SUITE/rec-g.txt" > "$SUITE/diff-g-rec.txt"; then
+  ok "fixture G: the prompt the go port types is byte-identical to the oracle's"
+else
+  bad "fixture G: typed bytes differ: $(sed -n '1,10p' "$SUITE/diff-g-rec.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u <(norm < "$SUITE/out-g-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-g-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-g-out.txt"; then
+  ok "fixture G: go --once output matches the oracle (row set)"
+else
+  bad "fixture G stdout differs: $(sed -n '1,20p' "$SUITE/diff-g-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+snapshot_state "$SUITE/state-g-go.txt"
+dump_log "$SUITE/log-g-go.txt"
+if diff -u "$SUITE/state-g-oracle.txt" "$SUITE/state-g-go.txt" > "$SUITE/diff-g-state.txt"; then
+  ok "fixture G: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture G state drift: $(sed -n '1,20p' "$SUITE/diff-g-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-g-oracle.txt" "$SUITE/log-g-go.txt" > "$SUITE/diff-g-log.txt"; then
+  ok "fixture G: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture G watch.log differs: $(sed -n '1,20p' "$SUITE/diff-g-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+keep_after_g="$(wc -l < "$KEEP_LOG")"
+(( keep_after_g == keep_before_g + 2 )) \
+  && ok "fixture G: exactly two spawns total (one per runner)" \
+  || bad "fixture G: spawn count drift (KEEP_LOG lines: $keep_after_g, baseline $keep_before_g)"
 
 result
 (( FAIL == 0 )) || exit 1

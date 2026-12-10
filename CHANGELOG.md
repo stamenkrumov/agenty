@@ -8,6 +8,44 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.13.0 — 2026-12-10
+
+- **Maintenance watcher: one dedicated sprint per board, critical findings
+  straight to Todo** (LOCA-37, operator directive): the watcher now always
+  searches each watched project's board for the **Maintanance** sprint
+  (case-insensitive exact-name match) and **creates it when missing**, so
+  every project complies automatically on its next scheduled pass. Boards
+  that already carry the LOCA-4-era **Maintenance** sprint keep it as a
+  legacy alias — no rename, no duplicate, no orphaned tasks. Findings are
+  routed by criticality: security-vulnerability fixes, dependency updates
+  and tech-stack LTS upgrades are created **directly in the sprint's Todo
+  lane**; everything else stays in **Backlog** under the unchanged idle
+  activation gate.
+- **Tech-stack LTS currency is back in scope** (LOCA-37): the watcher files
+  `lts` findings for declared runtimes below the configured LTS floors —
+  Node (`.nvmrc` / `package.json` `engines.node`, floor default 22) and the
+  JVM (root `build.gradle(.kts)` toolchain declarations, floor default 21;
+  floors tunable via `MAINT_NODE_LTS_MAJOR` / `MAINT_JAVA_LTS_MAJOR`). Pure
+  file reads, no toolchain needed; unparseable declarations file nothing.
+- **Git-flow guidance travels with every filed task** (LOCA-37): critical
+  tasks carry the rule — full local verification FIRST (the project's gate
+  suite green **and** the service verified fully working and compatible),
+  then merge to the production branch; DigitalOcean App Platform projects
+  (vodoravno, letterplop, future screeto and others) deploy automatically on
+  merge to `master`, so an unverified change must never reach production.
+  Regular watcher tasks keep the standard flow: full verification, merge to
+  the integration branch (`develop` where it exists), operator-triggered
+  deploy via a Paca task. Maintenance scope now also explicitly includes
+  finding and fixing bugs that do not change the project in product
+  perspective.
+- Pinned hermetically: sprint lookup covers canonical / legacy / case
+  variants and creation-on-missing (M09); LTS scans have their own
+  scenarios for both stacks including the floor-not-met boundary (M10,
+  M11); the critical-routing and idle-activation scenarios were reworked to
+  the new lanes (M02, M03, M05). The shared project ruleset skeleton
+  (`templates/CLAUDE.skeleton.md`) carries the new sprint, lane and
+  git-flow wording, inherited by every project's CLAUDE.md.
+
 ## 0.12.3 — 2026-12-09
 
 - **Panel failures speak in the panel's voice** (LOCA-36): every fatal on the

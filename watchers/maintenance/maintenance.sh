@@ -2,22 +2,33 @@
 #
 # maintenance.sh — the dependency-maintenance watcher (LOCA-4).
 #
-# Purpose (design: watchers/maintenance/README.md, operator redirect 2026-12-07):
-# keep the DEVELOPED projects' technology stacks current — gradle / npm / pip
-# dependency currency + vulnerability patches — without ever competing with
-# product work. It scans only while the box is idle (the rotation watcher's
-# sustained-idle signal + a live engine probe + no spawn-pending backoff),
-# reports every finding as ONE Paca task inside a dedicated "Maintenance"
-# sprint per board (product sprints stay clean), dedupes by fingerprint
-# (repeat finding = comment on the open task), flags semver-major jumps as
-# BREAKING (elevated importance + a mandatory planning step), mails only
-# critical security findings, and mirrors a human-readable report at
+# Purpose (design: watchers/maintenance/README.md, operator redirect 2026-12-07,
+# sprint/lane directive 2026-12-10 = LOCA-37): keep the DEVELOPED projects'
+# technology stacks current — gradle / npm / pip dependency currency, tech-stack
+# LTS currency + vulnerability patches — without ever competing with product
+# work. It scans only while the box is idle (the rotation watcher's sustained-
+# idle signal + a live engine probe + no spawn-pending backoff), reports every
+# finding as ONE Paca task inside the board's dedicated maintenance sprint
+# ("Maintanance" — the LOCA-37 canonical name; boards created under the LOCA-4
+# "Maintenance" name keep it), dedupes by fingerprint (repeat finding =
+# comment on the open task), flags semver-major jumps as BREAKING (elevated
+# importance + a mandatory planning step), mails only critical security
+# findings, and mirrors a human-readable report at
 # $AGENTY_MAINT_STATE/last-report.md.
+#
+# Lane routing (LOCA-37, operator directive 2026-12-10): CRITICAL maintenance —
+# security vulnerability fixes, dependency updates, tech-stack LTS upgrades —
+# is created directly in the maintenance sprint's Todo lane; nice-to-haves are
+# prepared in Backlog and activated only in an idle window (the gate below).
+# Critical tasks carry the production-flow guidance (full local verification
+# first, then merge to the production branch — DigitalOcean App Platform
+# projects deploy automatically on merge to master); regular tasks carry the
+# integration-branch flow (the operator triggers the deploy manually).
 #
 # HARD LIMITS (the design's cardinal rules — do not relax):
 #   * report-and-schedule ONLY: never edits code or build files, never commits,
 #     never runs an upgrade, never restarts a service, never spawns or kills
-#     sessions, never touches tasks or statuses outside its own Maintenance
+#     sessions, never touches tasks or statuses outside its own maintenance
 #     sprint, and never changes the status of a task it did not create
 #     (activation targets only fingerprint-marked tasks in the sprint).
 #   * the Gradle scan injects the versions-plugin through a WATCHER-OWNED
@@ -55,7 +66,20 @@ MAINT_RETRY_WINDOW_MIN="${MAINT_RETRY_WINDOW_MIN:-480}"
 MAINT_SCAN_BUDGET_MIN="${MAINT_SCAN_BUDGET_MIN:-15}"
 MAINT_IMPORTANCE="${MAINT_IMPORTANCE:-40}"
 MAINT_BREAKING_IMPORTANCE="${MAINT_BREAKING_IMPORTANCE:-70}"
-SPRINT_NAME="Maintenance"
+# LOCA-37 (operator directive 2026-12-10): the board's dedicated maintenance
+# sprint is named "Maintanance". A board that already carries the LOCA-4-era
+# "Maintenance" sprint KEEPS it (legacy alias — no duplicate sprints, no
+# orphaned tasks); "Maintanance" is created only when neither name is
+# present. Lookup is a case-insensitive exact-name match.
+SPRINT_NAME="Maintanance"
+SPRINT_NAME_LEGACY="Maintenance"
+# LTS floors for the tech-stack currency check (LOCA-37): a declared runtime
+# below the floor files a critical "lts" finding. Conservative defaults —
+# only clearly-EOL runtimes are flagged; bump them in maintenance.conf when
+# the floor moves (the live conf is seeded once and never overwritten, so
+# these built-ins must stay sensible on their own).
+MAINT_NODE_LTS_MAJOR="${MAINT_NODE_LTS_MAJOR:-22}"
+MAINT_JAVA_LTS_MAJOR="${MAINT_JAVA_LTS_MAJOR:-21}"
 MAINT_TARGETS=()
 
 # Config file sourced LAST — it wins over env and built-ins, the same rule
@@ -213,8 +237,54 @@ add_finding() { # base eco component current target kind severity fixinfo url
 # vulnerability check never masks the currency findings (partial results are
 # always reported, per the design).
 
+# ------------------------------------------------- tech-stack LTS currency
+# LOCA-37 (operator directive 2026-12-10): a declared runtime below the LTS
+# floor is a critical maintenance finding (kind "lts" → Todo lane). Pure file
+# reads — no toolchain needed, so the check runs even when npm/gradlew are
+# unavailable. Conservative on garbage (unparseable → no finding; a missed
+# flag is caught at review, a false one burdens a worker): .nvmrc wins over
+# package.json engines; "lts/<name>" aliases file nothing; only the ROOT
+# build.gradle(.kts) is read (per-module declarations are the project's
+# business, not the watcher's).
+
+scan_node_lts() { # $1=scan-root $2=base
+  local root="$1" base="$2" decl="" v
+  if [[ -f "$root/.nvmrc" ]]; then
+    decl=$(head -1 "$root/.nvmrc" | tr -d ' \t\r\n')
+  elif [[ -f "$root/package.json" ]] && jq -e . >/dev/null 2>&1 <"$root/package.json"; then
+    decl=$(jq -r '.engines.node // empty' "$root/package.json" 2>/dev/null | head -1 | tr -d ' \t\r\n')
+  fi
+  [[ -n "$decl" ]] || return 0
+  v=$(grep -oE '[0-9]+' <<<"$decl" | head -1)
+  [[ -n "$v" ]] || return 0
+  if (( $(major_of "$v") < MAINT_NODE_LTS_MAJOR )); then
+    add_finding "$base" npm node "$v" "$MAINT_NODE_LTS_MAJOR" lts "" \
+      "declared node $decl is below the LTS floor" ""
+  fi
+}
+
+scan_java_lts() { # $1=scan-root $2=base
+  local root="$1" base="$2" f line ver
+  for f in "$root/build.gradle" "$root/build.gradle.kts"; do
+    [[ -f "$f" ]] || continue
+    line=$(grep -hE "sourceCompatibility|targetCompatibility|JavaVersion\.VERSION_|languageVersion" "$f" 2>/dev/null | head -1)
+    [[ -n "$line" ]] || continue
+    ver=$(grep -oE '[0-9]+(\.[0-9]+)?' <<<"$line" | head -1)
+    [[ -n "$ver" ]] || continue
+    if (( $(major_of "$ver") < MAINT_JAVA_LTS_MAJOR )); then
+      add_finding "$base" gradle java "$ver" "$MAINT_JAVA_LTS_MAJOR" lts "" \
+        "declared toolchain ($ver) is below the LTS floor" ""
+    fi
+    return 0
+  done
+  return 0
+}
+
 scan_npm() { # $1=scan-root $2=base
   local root="$1" base="$2" out name cur tgt sev rng fix
+  # The LTS floor check is pure file reads — it runs even when npm is off
+  # PATH (only the currency/audit checks below need the tool).
+  scan_node_lts "$root" "$base"
   if ! command -v npm >/dev/null 2>&1; then
     log "  $base (npm): npm not on PATH — scan unavailable"; return 0
   fi
@@ -238,6 +308,9 @@ scan_npm() { # $1=scan-root $2=base
 
 scan_gradle() { # $1=scan-root $2=base
   local root="$1" base="$2" rep comp cur tgt url rc3=0
+  # The toolchain LTS check is pure file reads — it runs even when gradlew is
+  # absent (only the dependencyUpdates check below needs the wrapper).
+  scan_java_lts "$root" "$base"
   if [[ ! -x "$root/gradlew" ]]; then
     log "  $base (gradle): no executable gradlew in $root — scan unavailable"; return 0
   fi
@@ -319,6 +392,7 @@ status_mode() {
   printf 'maintenance status — read-only view (%s)\n' "$(date '+%F %T')"
   printf 'conf: %s%s\n' "$CONF" "$([[ -f "$CONF" ]] || echo '  (MISSING)')"
   printf 'state: %s\n' "$STATE"
+  printf 'maintenance sprint: %s (legacy alias: %s; created when missing)\n' "$SPRINT_NAME" "$SPRINT_NAME_LEGACY"
   printf 'targets:\n'
   if (( ${#MAINT_TARGETS[@]} == 0 )); then
     printf '  (none configured)\n'
@@ -368,16 +442,30 @@ mail_critical() { # base comp fp — spark-mail for critical security ONLY
   if [[ -f "$NOTIFY_BIN" || -x "$NOTIFY_BIN" ]]; then
     # || true: mail failure must never kill the pass (global spark-mail rule).
     "$NOTIFY_BIN" "[agenty maintenance] critical security finding: $comp in $base" \
-      "fingerprint $fp — see the task in the Maintenance sprint for the fix path." || true
+      "fingerprint $fp — see the task in the maintenance sprint for the fix path." || true
   else
     log "  notifier $NOTIFY_BIN not present — critical finding not mailed (task only)"
   fi
 }
 
+# LOCA-37 lane routing (operator directive 2026-12-10): the critical
+# maintenance categories — security vulnerability fixes, dependency updates,
+# tech-stack LTS upgrades — are created directly in the maintenance sprint's
+# Todo lane; everything else (nice-to-have) is prepared in Backlog and
+# activated only in an idle window (the activation gate). An UNKNOWN kind
+# routes to Backlog — conservative: never pre-empt product work with a
+# finding the routing rules do not classify.
+is_critical_kind() {
+  case "$1" in
+    security|currency|lts) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
   local created=0 commented=0 activated=0
   local base dir pid statuses task_type epic_ids sprints_json maint_id existing resp
-  local fp comp cur tgt kind sev fixinfo url breaking fp_line matched tid dtext
+  local fp comp cur tgt kind sev fixinfo url breaking fp_line matched tid dtext lane_status lane_note
   local imp title desc_json
 
   for base in $(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | cut -d'|' -f1 | sort -u); do
@@ -412,15 +500,29 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
       continue
     fi
 
-    # Ensure the dedicated Maintenance sprint (never mixed with product sprints).
-    maint_id=$(jq -r --arg n "$SPRINT_NAME" '.data.items[]? | select(.name==$n) | .id' <<<"$sprints_json" | head -1)
-    if [[ -z "$maint_id" ]]; then
-      resp=$(board_api POST "/api/v1/projects/$pid/sprints" \
-        "$(jq -n --arg p "$pid" --arg n "$SPRINT_NAME" '{project_id:$p, name:$n}')") || resp=""
-      maint_id=$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)
-      [[ -n "$maint_id" ]] && log "  maintenance sprint '$SPRINT_NAME' created ($maint_id)"
-    else
+    # Ensure the dedicated maintenance sprint (never mixed with product
+    # sprints). LOCA-37: canonical name "Maintanance"; a board that already
+    # carries the LOCA-4-era "Maintenance" sprint keeps it (renaming or
+    # duplicating would orphan its tasks). Case-insensitive exact-name match,
+    # canonical first, then legacy; create the canonical name only when
+    # neither is present.
+    maint_id=$(jq -r --arg n "$SPRINT_NAME" \
+      '.data.items[]? | select(($n | ascii_downcase) == ((.name // "") | ascii_downcase)) | .id' \
+      <<<"$sprints_json" | head -1)
+    if [[ -n "$maint_id" ]]; then
       log "  maintenance sprint '$SPRINT_NAME' found ($maint_id)"
+    else
+      maint_id=$(jq -r --arg n "$SPRINT_NAME_LEGACY" \
+        '.data.items[]? | select(($n | ascii_downcase) == ((.name // "") | ascii_downcase)) | .id' \
+        <<<"$sprints_json" | head -1)
+      if [[ -n "$maint_id" ]]; then
+        log "  maintenance sprint found under the legacy name '$SPRINT_NAME_LEGACY' ($maint_id) — kept"
+      else
+        resp=$(board_api POST "/api/v1/projects/$pid/sprints" \
+          "$(jq -n --arg p "$pid" --arg n "$SPRINT_NAME" '{project_id:$p, name:$n}')") || resp=""
+        maint_id=$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)
+        [[ -n "$maint_id" ]] && log "  maintenance sprint '$SPRINT_NAME' created ($maint_id)"
+      fi
     fi
     if [[ -z "$maint_id" ]]; then
       log "  $base: Maintenance sprint unavailable — board writes skipped"
@@ -460,18 +562,27 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
       imp="$MAINT_IMPORTANCE"
       title=""
       desc_json=""
-      if [[ "$kind" == "security" ]]; then
-        title="sec($eco): $comp — $sev vulnerability"
-        imp="$MAINT_IMPORTANCE"
-      else
-        title="deps($eco): $comp $cur → $tgt"
-      fi
+      case "$kind" in
+        security) title="sec($eco): $comp — $sev vulnerability" ;;
+        lts)      title="lts($eco): $comp $cur → $tgt" ;;
+        *)        title="deps($eco): $comp $cur → $tgt" ;;
+      esac
       if (( breaking == 1 )); then imp="$MAINT_BREAKING_IMPORTANCE"; fi
+      # LOCA-37 lane routing: critical categories are created straight in
+      # Todo; nice-to-haves are prepared in Backlog (the activation gate
+      # below moves them when the product lanes are empty).
+      if is_critical_kind "$kind"; then
+        lane_status="$st_todo"; lane_note="Todo (critical)"
+      else
+        lane_status="$st_backlog"; lane_note="Backlog (nice-to-have)"
+      fi
       {
         printf '%s\n' "$fp_line"
         printf 'Project: %s · ecosystem: %s · detected: %s by the agenty maintenance watcher.\n' "$base" "$eco" "$TODAY"
         if [[ "$kind" == "security" ]]; then
           printf '%s: %s severity vulnerability. %s\n' "$comp" "$sev" "$fixinfo"
+        elif [[ "$kind" == "lts" ]]; then
+          printf '%s: %s (tech-stack LTS currency, LOCA-37).\n' "$comp" "$fixinfo"
         else
           printf '%s: %s → %s (outdated release).' "$comp" "$cur" "$tgt"
           [[ -n "$url" ]] && printf ' Upstream: %s' "$url"
@@ -481,18 +592,26 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
           printf 'BREAKING CHANGE: major version jump (%s → %s). Planning step required BEFORE implementation: record impact analysis + migration plan in this task before touching code; framework-level majors additionally await operator review.\n' "$cur" "$tgt"
         fi
         printf 'Acceptance: the project%s full gate suite green (see its CLAUDE.md), landed through its normal per-task flow (branch → implement → gate → merge → deploy). Minor/patch updates need no planning step; the rule above applies to majors only.\n' "'"
+        # LOCA-37 git-flow guidance (operator directive 2026-12-10) — the
+        # deploy topology is project context, so it travels with the task.
+        if is_critical_kind "$kind"; then
+          printf 'Workflow (critical maintenance): run the FULL git flow with FULL local verification FIRST — the project%s gate suite green AND the service verified fully working and compatible (a build that only compiles is not verified). Then merge to the project%s production branch: on DigitalOcean App Platform projects (vodoravno, letterplop today; screeto and future projects the same) a merge to master deploys the new version automatically, so an unverified change must never reach production.\n' "'" "'"
+        else
+          printf 'Workflow (regular maintenance): full verification, then merge to the project%s integration branch (develop where the project has one); the operator triggers the deploy manually via a Paca task afterwards.\n' "'"
+        fi
+        printf 'Maintenance work also covers finding and fixing bugs that do not change the project in product perspective — fix what you meet, or file it as a task in the %s sprint.\n' "$SPRINT_NAME"
       } > "$STATE/.desc-lines.$$"
       desc_json=$(blocks_from_lines < "$STATE/.desc-lines.$$")
       rm -f "$STATE/.desc-lines.$$"
       resp=$(board_api POST "/api/v1/projects/$pid/tasks" \
-        "$(jq -n --arg p "$pid" --arg t "$title" --argjson d "$desc_json" --arg s "$st_backlog" \
+        "$(jq -n --arg p "$pid" --arg t "$title" --argjson d "$desc_json" --arg s "$lane_status" \
                 --arg ty "$task_type" --arg sp "$maint_id" --argjson imp "$imp" \
            '{project_id:$p, title:$t, description:$d, status_id:$s, task_type_id:$ty,
              sprint_id:$sp, importance:$imp, tags:["maintenance"]}')" ) || resp=""
       new_tid=$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)
       if [[ -n "$new_tid" ]]; then
         created=$((created+1))
-        log "  created task '$title' [fp $fp]"
+        log "  created task '$title' [fp $fp] → $lane_note"
         # Critical security patches → spark-mail (design: criticals only).
         # Dry-run never mails (guarded by the caller).
         if [[ "$kind" == "security" && "$sev" == "critical" && "${MAINT_MAIL:-1}" == "1" ]]; then
@@ -503,9 +622,12 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
       fi
     done < <(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}")
 
-    # Activation gate: the tasks stay in the sprint's Backlog until the product
-    # lanes are empty (no workable non-Epic task in any non-completed sprint
-    # outside the Maintenance sprint) — then watcher-created tasks move to Todo.
+    # Activation gate: BACKLOG (nice-to-have) tasks stay in the sprint's
+    # Backlog until the product lanes are empty (no workable non-Epic task in
+    # any non-completed sprint outside the maintenance sprint) — then
+    # watcher-created backlog tasks move to Todo. LOCA-37: critical findings
+    # are created in Todo directly and never pass through this gate; the gate
+    # still only touches fingerprint-marked tasks this watcher created.
     # Unknown ≠ empty: a failed read means NO activation.
     local all_tasks product_work=0 stcat stname sprint_state ttype is_epic refreshed
     # Re-read the sprint: tasks created in THIS pass are in it now, and they
@@ -537,7 +659,7 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
     done < <(jq -r '.data.items[]? | [.id, (.sprint_id // ""), (.task_type_id // ""), (.status_id // "")] | @tsv' <<<"$all_tasks" 2>/dev/null || true)
 
     if (( product_work == 1 )); then
-      log "  $base: product lanes hold work — maintenance tasks stay in Backlog"
+      log "  $base: product lanes hold work — nice-to-have tasks stay in Backlog"
     else
       while IFS=$'\t' read -r tid tstatus tdesc; do
         [[ "$tstatus" == "$st_backlog" ]] || continue

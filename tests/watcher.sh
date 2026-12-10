@@ -1486,19 +1486,29 @@ s26_registration_cli() {
 # scenario config via AGENTY_MAINT_CONF, zeroed tunables (retry window 0 = the
 # busy path never sleeps). What the M family proves:
 #   M01 idle gate closed → cycle skipped, nothing scanned, nothing written
-#   M02 npm findings → one task per finding in the ensured Maintenance sprint,
+#   M02 npm findings → one task per finding in the ensured Maintanance sprint,
+#       CRITICAL findings (currency + security) created directly in Todo,
 #       fingerprint marker embedded, critical security finding → spark-mail,
 #       inert (bash-only) target logged, product work present → no activation
 #   M03 dedupe → repeat finding comments on the existing open task instead of
-#       creating a duplicate; an existing sprint is found, not re-created
+#       creating a duplicate; a legacy-named "Maintenance" sprint (LOCA-4 era)
+#       is found and kept — never re-created, never duplicated
 #   M04 semver-major jump → breaking flag: importance 70 + planning-step rule
-#   M05 activation gate → product lanes empty: watcher-created backlog task is
-#       PATCHed to Todo; a human task in Backlog is NEVER touched
+#   M05 activation gate → product lanes empty: a Backlog (nice-to-have) task
+#       carrying a MAINT-FP marker is PATCHed to Todo; a human task in Backlog
+#       is NEVER touched (critical tasks now land in Todo at creation, so the
+#       gate's subject is a pre-seeded backlog task — the contract is the gate)
 #   M06 gradle → versions-plugin report parsed per coordinate, major jump
 #       breaking, scan runs via the project's own gradlew (cwd = project)
 #   M07 --dry-run → scans still run and are counted, ZERO board writes, no
 #       mail, report mirror marked DRY RUN
 #   M08 --status → read-only rendering: no scans, no writes, no report touch
+#   M09 sprint naming (LOCA-37) → an existing "maintanance" sprint is matched
+#       case-insensitively and used as-is; nothing re-created
+#   M10 node LTS (LOCA-37) → .nvmrc below the LTS floor files one critical
+#       (Todo) lts finding, breaking-flagged; a current .nvmrc files nothing
+#   M11 java LTS (LOCA-37) → build.gradle sourceCompatibility below the LTS
+#       floor files one critical lts finding; a current toolchain files none
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -1551,9 +1561,14 @@ m02_npm_findings_create_tasks() {
   jq -r '.description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'MAINT-FP' \
     && ok "M02: fingerprint marker embedded for dedupe" \
     || bad "M02: no MAINT-FP marker in the created descriptions"
-  grep -q 'Maintenance' "$SUITE/live/created-sprints.jsonl" 2>/dev/null \
-    && ok "M02: Maintenance sprint ensured via the API" \
-    || bad "M02: Maintenance sprint not created"
+  grep -q 'Maintanance' "$SUITE/live/created-sprints.jsonl" 2>/dev/null \
+    && ok "M02: Maintanance sprint ensured via the API" \
+    || bad "M02: Maintanance sprint not created"
+  # LOCA-37: critical findings (currency + security are both critical kinds)
+  # land in the sprint's Todo lane at creation — never prepared in Backlog.
+  [[ "$(jq -rs 'map(.status_id)|unique|join(",")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == st-todo ]] \
+    && ok "M02: critical findings created directly in Todo" \
+    || bad "M02: critical findings not created in Todo"
   grep -qi 'critical' "$SUITE/live/notify.log" 2>/dev/null \
     && ok "M02: critical security finding → spark-mail" \
     || bad "M02: no spark-mail for the critical finding"
@@ -1573,9 +1588,12 @@ m03_dedupe_comments_existing() {
   write_global_idle 5
   write_metrics 0 0
   board_fixtures work
-  # The Maintenance sprint already exists, and an OPEN backlog task already
-  # carries the left-pad fingerprint; one product-sprint task keeps the
-  # product lanes non-empty (so activation stays out of this scenario).
+  # A legacy-named "Maintenance" sprint (the LOCA-4-era name) already exists:
+  # LOCA-37 keeps it as the board's maintenance sprint (canonical name
+  # "Maintanance" only applies when NEITHER name is present) — found, never
+  # re-created, never duplicated. An OPEN backlog task already carries the
+  # left-pad fingerprint; one product-sprint task keeps the product lanes
+  # non-empty (so activation stays out of this scenario).
   # NOTE: board-tasks.json is a PLAIN ARRAY (the shape board_fixtures writes;
   # the stub wraps it into the API response on GET) — an API-shaped file
   # crashes the stub's POST handler.
@@ -1609,8 +1627,11 @@ EOF
   jq -r '.body|tostring' "$SUITE/live/created-comments.jsonl" 2>/dev/null | grep -q 're-scan' \
     && ok "M03: the comment marks the re-scan" || bad "M03: comment lacks the re-scan note"
   [[ ! -e "$SUITE/live/created-sprints.jsonl" ]] \
-    && ok "M03: existing Maintenance sprint found, not re-created" \
+    && ok "M03: legacy Maintenance sprint found, not re-created" \
     || bad "M03: sprint re-created despite existing"
+  [[ "$(jq -r '.sprint_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == sp-maint ]] \
+    && ok "M03: the new finding lands in the legacy-named sprint" \
+    || bad "M03: finding not placed in the legacy sprint"
 }
 
 m04_breaking_major_jump() {
@@ -1639,23 +1660,35 @@ m04_breaking_major_jump() {
 }
 
 m05_activation_gate() {
-  echo "== M05 product lanes empty → watcher task activated, human task untouched =="
+  echo "== M05 product lanes empty → backlog task activated, human task untouched =="
   new_sandbox m05
   local proj; proj=$(new_project proj1)
   write_maint_conf "$proj|npm|."
   write_global_idle 5
   write_metrics 0 0
   board_fixtures empty
-  # A human Backlog item (product sprint, no fingerprint): Backlog is not a
-  # workable lane, so product lanes count as empty — but the watcher must
-  # never touch this task. Plain-array shape (see the M03 note).
+  # LOCA-37: critical findings are created straight in Todo, so the
+  # activation gate's subject is a nice-to-have (Backlog) task that carries a
+  # MAINT-FP marker — pre-seeded here (the gate's contract is what matters:
+  # fingerprint-marked backlog tasks activate when product lanes are empty;
+  # human tasks are NEVER touched). The maint sprint fixture uses the new
+  # canonical name; the human backlog item keeps the product lanes count as
+  # empty (Backlog is not a workable lane). Plain-array shape (M03 note).
+  cat > "$SUITE/live/board-sprints.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"sp-maint","name":"Maintanance","status":"planned","created_at":"2026-12-10T00:00:00Z"},
+ {"id":"sp-old","status":"active","created_at":"2026-12-01T00:00:00Z"}]}}
+EOF
   jq -n '[
+    {id:"t-pre",name:"Old nice-to-have maint item",task_type_id:"ty-task",
+     sprint_id:"sp-maint",status_id:"st-backlog",importance:40,
+     description:[{type:"paragraph",content:[{type:"text",text:"MAINT-FP: maint:proj1:npm:old-thing"}],children:[]}]},
     {id:"t-human",name:"Human backlog item",task_type_id:"ty-task",
      sprint_id:"sp-old",status_id:"st-backlog",importance:5,
      description:[{type:"paragraph",content:[{type:"text",text:"neutral"}],children:[]}]}]' \
     > "$SUITE/live/board-tasks.json"
   write_boardmap "$proj"
-  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"2.0.0"}}' ''
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
   run_maint "$SB/out1.txt" --once
   # The exact activation line — NOT the bare word "activated", which the
   # "pass complete" counter line also contains ("activated: 0").
@@ -1663,22 +1696,21 @@ m05_activation_gate() {
   [[ "$(grep -c . "$SUITE/live/patched.jsonl" 2>/dev/null || true)" == 1 ]] \
     && ok "M05: exactly one PATCH issued" \
     || bad "M05: expected 1 PATCH, got $(grep -c . "$SUITE/live/patched.jsonl" 2>/dev/null || echo 0)"
-  # The stub numbers created tasks by board length (t-human is on the board),
-  # so compare the created id against the patched one instead of hard-coding.
-  local created_id patched_id
-  created_id=$(jq -r '.id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)
-  patched_id=$(jq -r '.task_id' "$SUITE/live/patched.jsonl" 2>/dev/null | head -1)
-  [[ -n "$created_id" && "$created_id" == "$patched_id" ]] \
-    && ok "M05: the PATCH targets the watcher-created task ($patched_id)" \
-    || bad "M05: PATCH did not target the created task (created=$created_id patched=$patched_id)"
+  [[ "$(jq -r '.task_id' "$SUITE/live/patched.jsonl" 2>/dev/null | head -1)" == t-pre ]] \
+    && ok "M05: the PATCH targets the fingerprint-marked backlog task" \
+    || bad "M05: PATCH did not target the pre-seeded backlog task"
   jq -r '.body.status_id' "$SUITE/live/patched.jsonl" 2>/dev/null | grep -q 'st-todo' \
     && ok "M05: activated to Todo" || bad "M05: PATCH did not set Todo"
   grep -q 't-human' "$SUITE/live/patched.jsonl" 2>/dev/null \
     && bad "M05: HUMAN task was patched — watcher touched a task it did not create" \
     || ok "M05: human task untouched"
-  [[ "$(jq -r '.status_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == st-backlog ]] \
-    && ok "M05: created in Backlog first (prepared, not activated)" \
-    || bad "M05: task not created in Backlog"
+  # LOCA-37: the NEW critical finding bypasses the gate — created in Todo.
+  [[ "$(jq -r '.status_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == st-todo ]] \
+    && ok "M05: critical finding created in Todo (gate not needed)" \
+    || bad "M05: critical finding not created in Todo"
+  [[ "$(jq -r '.sprint_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == sp-maint ]] \
+    && ok "M05: critical finding in the Maintanance sprint" \
+    || bad "M05: critical finding outside the Maintanance sprint"
 }
 
 m06_gradle_parse_and_breaking() {
@@ -1761,6 +1793,87 @@ m08_status_readonly() {
     || bad "M08: --status wrote the report mirror"
 }
 
+m09_sprint_name_case_insensitive() {
+  echo "== M09 existing 'maintanance' sprint matched case-insensitively, used as-is =="
+  new_sandbox m09
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  # A lowercase canonical-name sprint: LOCA-37 matches names case-insensitively
+  # and uses the existing sprint — never creates a second one.
+  cat > "$SUITE/live/board-sprints.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"sp-lc","name":"maintanance","status":"planned","created_at":"2026-12-10T00:00:00Z"},
+ {"id":"sp-old","status":"active","created_at":"2026-12-01T00:00:00Z"}]}}
+EOF
+  write_boardmap "$proj"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "found" "M09: existing sprint logged as found"
+  [[ ! -e "$SUITE/live/created-sprints.jsonl" ]] \
+    && ok "M09: no sprint re-created" || bad "M09: sprint created despite existing"
+  [[ "$(jq -r '.sprint_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == sp-lc ]] \
+    && ok "M09: the finding lands in the existing lowercase-named sprint" \
+    || bad "M09: finding not placed in the existing sprint"
+}
+
+m10_node_lts() {
+  echo "== M10 .nvmrc below the LTS floor → critical lts task; current → none =="
+  new_sandbox m10
+  local old new; old=$(new_project oldnode); new=$(new_project newnode)
+  printf '18\n' > "$old/.nvmrc"
+  printf '22\n' > "$new/.nvmrc"
+  write_maint_conf "$old|npm|." "$new|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$old" "$new"
+  # No npm fixtures: the stub npm prints nothing → no currency/security
+  # findings, so any created task can only be the LTS one.
+  write_maint_npm '' ''
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M10: exactly one LTS task (the old .nvmrc)" \
+    || bad "M10: expected 1 task, got $n (a current .nvmrc must file nothing)"
+  jq -r '.title' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'node 18 → 22' \
+    && ok "M10: title carries node 18 → 22" || bad "M10: title wrong: $(jq -r '.title' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)"
+  [[ "$(jq -r '.status_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == st-todo ]] \
+    && ok "M10: LTS finding is critical → created in Todo" \
+    || bad "M10: LTS finding not created in Todo"
+  [[ "$(jq -r '.importance' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == 70 ]] \
+    && ok "M10: 18 → 22 is a major jump → breaking importance 70" \
+    || bad "M10: LTS major jump not breaking-flagged"
+  jq -r '.description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -qi 'LTS' \
+    && ok "M10: description explains the LTS floor" || bad "M10: description lacks LTS context"
+}
+
+m11_java_lts() {
+  echo "== M11 gradle toolchain below the LTS floor → critical lts task; current → none =="
+  new_sandbox m11
+  local old new; old=$(new_project oldjava); new=$(new_project newjava)
+  printf "plugins { id 'java' }\nsourceCompatibility = '17'\n" > "$old/build.gradle"
+  printf "plugins { id 'java' }\nsourceCompatibility = JavaVersion.VERSION_21\n" > "$new/build.gradle"
+  write_maint_conf "$old|gradle|." "$new|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$old" "$new"
+  # Empty versions report: no currency findings — only the LTS check matters.
+  write_maint_gradle "$old" '{"outdated":{"count":0,"dependencies":[]}}'
+  write_maint_gradle "$new" '{"outdated":{"count":0,"dependencies":[]}}'
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M11: exactly one LTS task (the old toolchain)" \
+    || bad "M11: expected 1 task, got $n (a current toolchain must file nothing)"
+  jq -r '.title' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'java 17 → 21' \
+    && ok "M11: title carries java 17 → 21" || bad "M11: title wrong: $(jq -r '.title' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)"
+  [[ "$(jq -r '.status_id' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | head -1)" == st-todo ]] \
+    && ok "M11: LTS finding is critical → created in Todo" \
+    || bad "M11: LTS finding not created in Todo"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -1794,7 +1907,10 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m05_activation_gate
   m06_gradle_parse_and_breaking
   m07_dry_run_no_writes
-  m08_status_readonly)
+  m08_status_readonly
+  m09_sprint_name_case_insensitive
+  m10_node_lts
+  m11_java_lts)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

@@ -4,9 +4,11 @@
 (LOCA-3 comment `aba1d878`, 13:54 UTC). This **supersedes the same-day
 morning design**, which was infrastructure-focused (OS security updates,
 Node/CLI LTS currency, trivy image scans) and was parked awaiting sign-off;
-the operator re-scoped it instead of answering its questions. Nothing here
-is implemented yet — implementation is LOCA-4, which awaits operator
-activation. The task-rotation watcher is unaffected by this document.
+the operator re-scoped it instead of answering its questions. Implementation
+shipped in LOCA-4 (2026-12-07); revised again on 2026-12-10 by **LOCA-37**
+(operator directive — see "LOCA-37 revision" below, which is the current
+truth where the design text below it disagrees). The task-rotation watcher
+is unaffected by this document.
 
 ## Goal (the operator redirect)
 
@@ -32,6 +34,47 @@ Concretely, the system must guarantee:
    dependencies: low security risk, current apps.
 6. **Breaking changes** — major/breaking updates are planned more carefully;
    the rules must say so (§Implementation of updates).
+
+## LOCA-37 revision (2026-12-10, operator directive)
+
+Four behaviors changed (the sections below are kept as design history; this
+section is the current truth):
+
+1. **Sprint naming and ensure-if-missing.** The per-board dedicated sprint is
+   named **Maintanance** (the operator's canonical spelling). The watcher
+   always searches for it — case-insensitive exact-name match — and
+   **creates it when missing**, so every watched project complies with the
+   mechanism automatically on its next pass. Boards that already carry the
+   LOCA-4-era **Maintenance** sprint keep it as a legacy alias: no rename, no
+   duplicate sprint, no orphaned tasks.
+2. **Lane routing replaces "every finding starts in Backlog".** Critical
+   maintenance tasks — **security-vulnerability fixes, dependency updates,
+   tech-stack LTS upgrades** — are created **directly in the maintenance
+   sprint's Todo lane**. Nice-to-have findings go to the **Backlog lane**,
+   where the idle-activation gate (Backlog → Todo only when the product
+   lanes are empty) still governs them. The run-time idle gate is unchanged:
+   the watcher still scans only while the box is idle. Accepted consequence:
+   a freshly created maintenance sprint is the *newest* sprint on boards
+   whose product sprints are older, so critical findings can be pulled ahead
+   of those older product sprints; where product sprints are newer, sprint
+   ordering keeps maintenance last.
+3. **Tech-stack LTS currency is back in scope** — as the projects' own
+   runtimes, not OS/infrastructure: Node (`.nvmrc` / `package.json`
+   `engines.node`) and the JVM (root `build.gradle(.kts)` toolchain
+   declarations) below the configurable LTS floors (`MAINT_NODE_LTS_MAJOR`,
+   default 22; `MAINT_JAVA_LTS_MAJOR`, default 21) file `lts` findings —
+   critical, with the major-jump planning-step rule applying as usual.
+4. **Git-flow and deploy guidance travel with every filed task.** Critical
+   tasks carry: verify fully on the local environment FIRST (gate suite green
+   **and** the service verified fully working and compatible), then merge to
+   the **production branch** — DigitalOcean App Platform projects (today
+   vodoravno and letterplop; future projects like screeto the same) deploy
+   automatically on merge to `master`, so an unverified change must never
+   reach production. Regular watcher tasks keep the standard flow: full
+   verification, merge to the integration branch (`develop` where the
+   project has one), then the operator triggers the deploy manually via a
+   Paca task. Maintenance scope also explicitly includes **finding and
+   fixing bugs that do not change the project in product perspective**.
 
 ## What it watches
 
@@ -80,6 +123,12 @@ Per project, per enabled ecosystem:
   (not installed today; its install needs operator approval — deferred to
   v0.1 together with an install-free OSV.dev API cross-check for gradle
   coordinates).
+- **LTS currency (LOCA-37)** — pure file reads, no toolchain needed: Node
+  (`.nvmrc`, or `package.json` `engines.node`) and the JVM (root
+  `build.gradle(.kts)` `sourceCompatibility` / `targetCompatibility` /
+  `JavaVersion` / `languageVersion` declarations) below the configured LTS
+  floors file `lts` findings. Unparseable or missing declarations file
+  nothing (conservative).
 
 v0 needs **no new tooling installs**: everything above is either built into
 the ecosystems or injected externally.
@@ -100,7 +149,9 @@ acceptance criteria = that project's own gate suite green.
 
 **Scheduling — why maintenance only runs when product work is quiet:**
 tasks are created in the maintenance sprint's **Backlog** (prepared, not
-activated). The watcher activates them (Backlog → Todo of the maintenance
+activated) — LOCA-37: this applies to **nice-to-have** findings only;
+critical findings are created directly in Todo (see "LOCA-37 revision"
+above). The watcher activates them (Backlog → Todo of the maintenance
 sprint) **only when that project's product lanes are empty** — no In
 Progress/Todo in any active product sprint — i.e. only in an idle window.
 Worker pull rules then order the work correctly on their own: a

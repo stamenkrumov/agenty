@@ -146,7 +146,7 @@ if [[ ! -f "$skel" ]]; then
   bad "skeleton template missing: $skel"
 else
   for marker in '<PROJECT>' '{{BOARD_WORKFLOW}}' '## Workflow' \
-                '## Paca Board Workflow' '## Dependency maintenance' '## Code Review' \
+                '## Paca Board Workflow' '## Dependency maintenance' 'Maintanance' '## Code Review' \
                 '## MCP Artifacts' \
                 '## Context Window Monitoring' '### Session handoff protocol' \
                 '## Commands' '## Code Conventions' '## Verification pipeline & Test Quality' \

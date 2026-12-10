@@ -262,20 +262,44 @@ Per-task loop, all MCP tools take `projectId`:
 
 The agenty framework runs a **dependency-maintenance watcher** on this machine
 (`agenty-maintenance.timer`, weekly Sunday 04:00). When the box is idle it
-scans the configured projects for outdated dependencies (Gradle, npm, pip)
-and known security advisories, and files **one board task per finding** in
-the project's dedicated **Maintenance** sprint. Critical security findings
-also get an email. The watcher **reports and schedules only** — it never
-edits code, commits, upgrades dependencies, restarts services or spawns
-sessions. Everything below is how a worker session handles what it files.
+scans the configured projects for outdated dependencies (Gradle, npm, pip),
+tech-stack LTS currency (Node, JVM) and known security advisories, and files
+**one board task per finding** in the project's dedicated **Maintanance**
+sprint — boards created before 2026-12-10 may still carry the older
+**Maintenance** name; the watcher keeps whichever exists and never creates a
+duplicate. Critical security findings also get an email. The watcher
+**reports and schedules only** — it never edits code, commits, upgrades
+dependencies, restarts services or spawns sessions. Everything below is how
+a worker session handles what it files.
 
-**Pulling maintenance tasks.** They follow the normal sprint rules: pull from
-the newest active sprint, In Progress before Todo, highest importance first.
-Findings land in **Backlog** and are **activated (moved to Todo) by the
-watcher only once the product lanes are empty** — a Backlog maintenance task
-while product work is still open is expected, not broken. The watcher
-activates only tasks it created itself (each carries a `MAINT-FP:`
-fingerprint in its description) and never touches human tasks.
+**Where findings land — critical vs nice-to-have.** Routing rule (operator
+directive 2026-12-10): **critical** maintenance tasks — security-vulnerability
+fixes, dependency updates, tech-stack LTS upgrades — are created **directly in
+the sprint's Todo lane**. **Nice-to-have** findings land in the sprint's
+**Backlog** and are **activated (moved to Todo) by the watcher only once the
+product lanes are empty** — a Backlog maintenance task while product work is
+still open is expected, not broken. The watcher activates only tasks it
+created itself (each carries a `MAINT-FP:` fingerprint in its description) and
+never touches human tasks. Pulling follows the normal sprint rules: newest
+active sprint, In Progress before Todo, highest importance first.
+
+**Critical maintenance reaches production through the full git flow.** Every
+filed task carries its own workflow guidance; the rule behind it: **verify
+fully on the local environment first** — the project's gate suite green AND
+the service verified fully working and compatible (a build that only compiles
+is not verified) — **then merge to the project's production branch**. Projects
+deployed on **DigitalOcean App Platform** (today vodoravno and letterplop;
+future projects like screeto the same) deploy a new version automatically on
+merge to **master**, so an unverified change must never reach production.
+**Regular (non-critical) watcher tasks keep the standard flow**: full
+verification, merge to the integration branch (`develop` where the project
+has one), then the operator triggers the deploy manually via a Paca task.
+
+**Bugs are part of maintenance too.** Alongside dependency, security and LTS
+work, maintenance sessions also **find and fix bugs that do not change the
+project in product perspective** (internal defects, latent bugs, code-health
+issues). Fix what you meet while doing maintenance work, or file it as a task
+in the Maintanance sprint.
 
 **Breaking changes get a planning step.** A task whose description carries a
 `BREAKING CHANGE:` flag is a semver-major jump. Before writing any code,

@@ -393,7 +393,8 @@ norm() {
     -e 's/^agenty watch — [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}/agenty watch — TS/' \
     -e 's/age=[0-9]+m/age=NM/g' \
     -e 's/grace [0-9]+s/grace NS/g' \
-    -e 's/[0-9]+s left/NS left/g'
+    -e 's/[0-9]+s left/NS left/g' \
+    -e 's|idle_run=[0-9]+/[0-9]+|idle_run=IR|g'   # LOCA-40 fixture J: the quiet-sample counter ticks once per --once run, so sequential oracle/go runs differ by however many passes ran between them (same clock-derived category as age/grace)
 }
 
 # ---------------------------------------------------------- build the Go port
@@ -541,9 +542,10 @@ reset_c() {
 norm_log() {
   sed -E \
     -e 's/^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\]/[TS]/' \
-    -e 's/prompt=tmp\.[A-Za-z0-9]+/prompt=TMP/g'
+    -e 's/prompt=tmp\.[A-Za-z0-9]+/prompt=TMP/g' \
+    -e 's/life=[0-9]+s/life=LS/g'   # LOCA-40 fixture J: the no-op detector's life counter is wall-clock jitter between sequential runs
 }
-norm_state() { sed -E 's/"[0-9]{10}"/"TS"/g'; }   # epoch-string values → TS
+norm_state() { sed -E -e 's/"[0-9]{10}"/"TS"/g' -e 's/"idle_run": [0-9]+/"idle_run": IR/g'; }   # epoch-string values → TS; idle_run ticks per --once run (fixture J)
 
 snapshot_state() { # $1=out-file — every state file's name + normalized content
   : > "$1"
@@ -1667,6 +1669,127 @@ if cmp -s "$SUITE/rc-conf3-oracle" "$SUITE/rc-conf3" 2>/dev/null \
 else
   bad "CLI registration: relative-path conf differs — oracle: $(cat "$SUITE/rc-conf3-oracle" 2>/dev/null | tr '\n' ';') go: $(cat "$SUITE/rc-conf3" 2>/dev/null | tr '\n' ';')"
 fi
+
+# ----------------- fixture J: LOCA-40 tools-config refusal parity
+# The resolver lives in BOTH runners with byte-identical refusal strings,
+# state field and log lines. tools.json is seeded LAST — with the config
+# missing the feature is INACTIVE and every earlier fixture behaved exactly
+# as it does without LOCA-40 (that is the backward-compat guarantee).
+# Act 1 — required category unresolved (no ~/.claude.json at all): both
+#         runners refuse the spawn; decision table, state and log compared.
+# Act 2 — paca+doop registered: the refusal clears on both sides (log line +
+#         state "0") and the DRY pass proceeds to the spawn decision.
+projJ="$SB/projects/zeta"; mkdir -p "$projJ"
+nowJ=$(date +%s)
+write_marker "$projJ" $((nowJ - 600)) >/dev/null
+jq -c --arg a "$projJ" '. + {($a):"pid-test"}' "$SB/boardmap.json" > "$SUITE/boardmap-j.tmp" \
+  && mv "$SUITE/boardmap-j.tmp" "$SB/boardmap.json"
+tools_conf_j="$SB/home/.config/agenty/tools.json"
+claude_j="$SB/home/.claude.json"
+reset_j() {
+  # Wipe the ENTIRE throwaway watcher state, not just zeta's: the refusal
+  # transition writes tools_refused into EVERY project's state file, so a
+  # stale "1" left by the previous side's run would silently suppress the
+  # next side's SPAWN REFUSED log line (and desync the appended logs).
+  # Fixture J runs last — after every A–I assertion — so nothing needs the
+  # earlier state; ensure_state recreates what a run touches.
+  rm -f "$claude_j" "$tools_conf_j" "$LOG_PATH"
+  rm -f "$STATE_DIR"/*.json
+}
+seed_j() {
+  printf '{"$schema-note":"order = priority; first available tool wins","categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}\n' \
+    > "$tools_conf_j"
+}
+seed_j_claude() { printf '{"mcpServers":{"paca":{},"doop":{}}}\n' > "$claude_j"; }
+
+# ---- act 1: refusal (oracle first, then the Go port from the same start)
+reset_j; seed_j
+rc=0; run_status WATCH_DRY_RUN=1 bash "$WATCH_SH" --once > "$SUITE/out-j1-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture J1: oracle --once exited 0" || bad "fixture J1: oracle exited $rc"
+snapshot_state "$SUITE/state-j1-oracle.txt"
+dump_log "$SUITE/log-j1-oracle.txt"
+reset_j; seed_j
+rc=0; run_status WATCH_DRY_RUN=1 "$GO_BIN" watch --once > "$SUITE/out-j1-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture J1: go --once exited 0" || bad "fixture J1: go exited $rc"
+snapshot_state "$SUITE/state-j1-go.txt"
+dump_log "$SUITE/log-j1-go.txt"
+for side in oracle go; do
+  grep -qF "required category 'project-management' unresolved (paca: missing)" "$SUITE/out-j1-$side.txt" \
+    && ok "fixture J1 ($side): the decision table carries the refusal reason" \
+    || bad "fixture J1 ($side): refusal reason missing from the output"
+  grep -qF "new sessions refused" "$SUITE/out-j1-$side.txt" \
+    && ok "fixture J1 ($side): the reason names the consequence" \
+    || bad "fixture J1 ($side): consequence missing from the output"
+  grep -qF "SPAWN REFUSED" "$SUITE/log-j1-$side.txt" \
+    && ok "fixture J1 ($side): the refusal is logged" \
+    || bad "fixture J1 ($side): SPAWN REFUSED missing from the log"
+  grep -Eq '"tools_refused": ?"1"' "$SUITE/state-j1-$side.txt" \
+    && ok "fixture J1 ($side): state records the active refusal" \
+    || bad "fixture J1 ($side): tools_refused=1 missing from the state"
+done
+if diff -u "$SUITE/log-j1-oracle.txt" "$SUITE/log-j1-go.txt" > "$SUITE/diff-j1-log.txt"; then
+  ok "fixture J1: watch.log matches the oracle byte-for-byte (timestamps normalized)"
+else
+  bad "fixture J1 watch.log differs: $(sed -n '1,8p' "$SUITE/diff-j1-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-j1-oracle.txt" "$SUITE/state-j1-go.txt" > "$SUITE/diff-j1-state.txt"; then
+  ok "fixture J1: state writes match the oracle (epochs normalized)"
+else
+  bad "fixture J1 state drift: $(sed -n '1,10p' "$SUITE/diff-j1-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u <(norm < "$SUITE/out-j1-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-j1-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-j1-out.txt"; then
+  ok "fixture J1: go output matches the oracle (row set)"
+else
+  bad "fixture J1 stdout differs: $(sed -n '1,10p' "$SUITE/diff-j1-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+
+# ---- act 2: the refusal clears (no reset — the act-1 state carries over)
+seed_j_claude
+rc=0; run_status WATCH_DRY_RUN=1 bash "$WATCH_SH" --once > "$SUITE/out-j2-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture J2: oracle --once exited 0" || bad "fixture J2: oracle exited $rc"
+snapshot_state "$SUITE/state-j2-oracle.txt"
+dump_log "$SUITE/log-j2-oracle.txt"
+reset_j; seed_j; run_status WATCH_DRY_RUN=1 "$GO_BIN" watch --once > /dev/null 2>&1 || true
+seed_j_claude
+rc=0; run_status WATCH_DRY_RUN=1 "$GO_BIN" watch --once > "$SUITE/out-j2-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture J2: go --once exited 0" || bad "fixture J2: go exited $rc"
+snapshot_state "$SUITE/state-j2-go.txt"
+dump_log "$SUITE/log-j2-go.txt"
+for side in oracle go; do
+  grep -qF "spawn refusal cleared" "$SUITE/log-j2-$side.txt" \
+    && ok "fixture J2 ($side): the cleared refusal is logged" \
+    || bad "fixture J2 ($side): clear line missing from the log"
+  grep -Eq '"tools_refused": ?"0"' "$SUITE/state-j2-$side.txt" \
+    && ok "fixture J2 ($side): state records the cleared refusal" \
+    || bad "fixture J2 ($side): tools_refused=0 missing from the state"
+  if grep -qF "SPAWN REFUSED" "$SUITE/out-j2-$side.txt" || grep -qF "unresolved (paca" "$SUITE/out-j2-$side.txt"; then
+    bad "fixture J2 ($side): the refusal still shows after paca registered"
+  else
+    ok "fixture J2 ($side): no refusal in the output once the category resolves"
+  fi
+  grep -qF "spawned PULL" "$SUITE/out-j2-$side.txt" \
+    && ok "fixture J2 ($side): the DRY pass proceeds to the spawn decision" \
+    || bad "fixture J2 ($side): expected the spawn decision, got: $(grep -c . "$SUITE/out-j2-$side.txt") lines"
+done
+if diff -u <(norm < "$SUITE/out-j2-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-j2-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-j2-out.txt"; then
+  ok "fixture J2: go output matches the oracle (row set)"
+else
+  bad "fixture J2 stdout differs: $(sed -n '1,10p' "$SUITE/diff-j2-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-j2-oracle.txt" "$SUITE/log-j2-go.txt" > "$SUITE/diff-j2-log.txt"; then
+  ok "fixture J2: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture J2 watch.log differs: $(sed -n '1,10p' "$SUITE/diff-j2-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-j2-oracle.txt" "$SUITE/state-j2-go.txt" > "$SUITE/diff-j2-state.txt"; then
+  ok "fixture J2: state writes match the oracle (epochs normalized)"
+else
+  bad "fixture J2 state drift: $(sed -n '1,10p' "$SUITE/diff-j2-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+# leave the sandbox as J found it: no tools config, no claude stub
+rm -f "$claude_j" "$tools_conf_j" "$(state_file "$projJ")" "$LOG_PATH" "$projJ/.agenty-session"
 
 result
 (( FAIL == 0 )) || exit 1

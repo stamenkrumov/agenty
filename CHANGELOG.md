@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.14.0 — 2026-12-11
+
+- **Categorized pluggable tools: resolver, spawn refusal and tools CLI**
+  (LOCA-40, first outcome of the plan in `docs/PLAN-pluggable-tools.md`):
+  `~/.config/agenty/tools.json` maps capability categories to ordered
+  tool-id lists — order is priority, the first *available* tool wins, so a
+  multi-tool list is a fallback chain. Availability is a file check (the
+  tool's MCP server registered in `~/.claude.json`), never a launch.
+  `project-management` is the required category: when it cannot resolve,
+  the watcher refuses NEW sessions with the reason in the decision table,
+  `watch.log` and per-project state — kills and rotations are unaffected.
+  New Go-only CLI: `agenty tools list | set <category> <tool,…> | check
+  [--probe]`; `set` validates ids, preserves the rest of the config and
+  refuses emptying the required category without `--force`. `install.sh`
+  seeds the config only when missing; a missing `tools.json` leaves the
+  whole feature inactive, so installs that never opt in see no change.
+  The resolver lands in both runners (Go + bash oracle) behind byte-identical
+  refusal strings, pinned by watcher suite s27–s29, parity fixture J and the
+  smoke CLI section.
+
 ## 0.13.2 — 2026-12-11
 
 - **Story tasks get a standing procedure** (LOCA-39): plan document first,

@@ -1,0 +1,524 @@
+package main
+
+// LOCA-40: categorized pluggable tools (docs/PLAN-pluggable-tools.md).
+//
+// A category is a capability slot the framework needs filled; each holds an
+// ORDERED list of tool ids — order is priority, the first AVAILABLE tool
+// wins, so a multi-tool list is a fallback chain. `project-management` is the
+// one required category (PLAN §3): unresolved → the watcher refuses new
+// sessions (the board is unreachable without it).
+//
+// Availability = the tool's MCP server is registered in the local Claude
+// instance config (~/.claude.json → mcpServers). That is a file check — fast,
+// no server launch, no side effects (PLAN §5). `agenty tools check --probe`
+// is the optional deeper look (command on PATH / url present — still never
+// a launch).
+//
+// THE RESOLVER LANDS TWICE: this file serves the watcher (refusal) and the
+// `agenty tools` CLI; the bash oracle (watch.sh tools_scan) serves the
+// watcher half only — the CLI is Go-only per the LOCA-30 `panel` precedent
+// (the wrapper parity harness never invokes it). The refusal and log strings
+// below are the PARITY CONTRACT, byte-identical on both sides: pinned by
+// tests/watcher.sh s27–s29, tests/go-status-parity.sh fixture J and
+// tests/smoke.sh. Change them there too.
+//
+// Backward compatibility: tools.json MISSING → the feature is INACTIVE — no
+// refusal, no state writes, and the watcher behaves exactly as before
+// LOCA-40 (that is what keeps parity fixtures A–D and I green untouched).
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// toolsRequiredCategory is the core category the framework cannot run without
+// (PLAN §3). LOCA-41 (adapters registry) may generalize "required" into
+// adapters/<id>/meta.json; v1 keeps it a constant.
+const toolsRequiredCategory = "project-management"
+
+// toolsRegistry: shipped tool id → MCP server name (as registered in
+// ~/.claude.json). v1 ships the tools the framework itself depends on plus
+// the browser slot the lean-mode MCP defaults already carry
+// (config/mcp-keep.template.json). taiga/unlimited_svg are deliberately NOT
+// here: their server entries carry machine-specific absolute paths, so
+// "available" would be luck rather than configuration. LOCA-41 moves the
+// source of truth to adapters/<id>/meta.json.
+var toolsRegistry = map[string]string{
+	"doop":       "doop",
+	"paca":       "paca",
+	"playwright": "playwright",
+}
+
+// toolsDefaultCategories mirrors config/tools.json (the install.sh seed
+// template) — `agenty tools set` seeds exactly this when no config exists
+// yet. Keep the two in sync.
+func toolsDefaultCategories() map[string][]string {
+	return map[string][]string{
+		"project-management": {"paca"},
+		"design":             {"doop"},
+		"browser":            {},
+	}
+}
+
+func toolsKnownIDs() []string {
+	ids := make([]string, 0, len(toolsRegistry))
+	for id := range toolsRegistry {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// categoryResolution is one configured category after resolution.
+type categoryResolution struct {
+	Name     string
+	Required bool
+	Tools    []string
+	// Statuses is parallel to Tools: "ok" | "missing" | "unknown id".
+	Statuses []string
+	Resolved string // first "ok" tool; "" when none is available
+}
+
+// toolsScanResult is the whole-config scan: what the watcher needs (Active /
+// Refusal) and what the CLI renders (Categories).
+type toolsScanResult struct {
+	Active        bool // tools.json exists — the feature is on
+	Unreadable    bool
+	NotConfigured bool                 // config exists but carries no categories / no required key
+	Categories    []categoryResolution // sorted by name
+	Refusal       string               // "" when nothing is refused
+}
+
+// toolsServers reads the MCP server NAMES registered in a claude.json.
+// A missing or broken file yields the empty set — availability degrades to
+// "missing", never a hard error (the tools.json scan owns refusal).
+func toolsServers(claudePath string) map[string]bool {
+	servers := map[string]bool{}
+	raw, err := os.ReadFile(claudePath)
+	if err != nil {
+		return servers
+	}
+	var doc struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return servers
+	}
+	for name := range doc.MCPServers {
+		servers[name] = true
+	}
+	return servers
+}
+
+const toolsUnreadableRefusal = "tools config unreadable — new sessions refused"
+
+func toolsNotConfiguredRefusal() string {
+	return fmt.Sprintf("required category '%s' not configured — new sessions refused", toolsRequiredCategory)
+}
+
+// toolsScan resolves ~/.config/agenty/tools.json (confDir/tools.json) against
+// the machine's registered MCP servers. Shape validation mirrors the bash
+// oracle's jq program verdict for verdict (watch.sh tools_scan):
+//
+//	missing file            → inactive (backward compatibility)
+//	top level not an object  → unreadable
+//	"categories" absent     → not configured
+//	categories not an object
+//	  (incl. explicit null)  → unreadable
+//	any value not an array
+//	any element not a string → unreadable
+//	required key absent     → not configured
+//	required key []        → unresolved (empty list)
+//	otherwise               → resolve, refuse when nothing is available
+func toolsScan(home, confDir string) toolsScanResult {
+	res := toolsScanResult{}
+	confPath := filepath.Join(confDir, "tools.json")
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		return res // INACTIVE
+	}
+	res.Active = true
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		// A top-level `null` unmarshals cleanly into a nil map — rejected
+		// here exactly like the oracle's jq `type != "object"` check.
+		res.Unreadable = true
+		res.Refusal = toolsUnreadableRefusal
+		return res
+	}
+	catsRaw, hasCats := top["categories"]
+	if !hasCats {
+		res.NotConfigured = true
+		res.Refusal = toolsNotConfiguredRefusal()
+		return res
+	}
+	cats, ok := toolsParseCategories(catsRaw)
+	if !ok {
+		res.Unreadable = true
+		res.Refusal = toolsUnreadableRefusal
+		return res
+	}
+
+	servers := toolsServers(filepath.Join(home, ".claude.json"))
+	names := make([]string, 0, len(cats))
+	for name := range cats {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		tools := cats[name]
+		cr := categoryResolution{
+			Name:     name,
+			Required: name == toolsRequiredCategory,
+			Tools:    tools,
+			Statuses: make([]string, len(tools)),
+		}
+		for i, id := range tools {
+			server, known := toolsRegistry[id]
+			switch {
+			case !known:
+				cr.Statuses[i] = "unknown id"
+			case servers[server]:
+				cr.Statuses[i] = "ok"
+			default:
+				cr.Statuses[i] = "missing"
+			}
+			if cr.Statuses[i] == "ok" && cr.Resolved == "" {
+				cr.Resolved = id
+			}
+		}
+		res.Categories = append(res.Categories, cr)
+	}
+
+	// The required-category rule (PLAN §3/§5): unresolved → refusal.
+	var pm *categoryResolution
+	for i := range res.Categories {
+		if res.Categories[i].Name == toolsRequiredCategory {
+			pm = &res.Categories[i]
+		}
+	}
+	if pm == nil {
+		res.NotConfigured = true
+		res.Refusal = toolsNotConfiguredRefusal()
+		return res
+	}
+	switch {
+	case len(pm.Tools) == 0:
+		res.Refusal = fmt.Sprintf("required category '%s' unresolved (empty list) — new sessions refused", toolsRequiredCategory)
+	case pm.Resolved == "":
+		res.Refusal = fmt.Sprintf("required category '%s' unresolved (%s) — new sessions refused",
+			toolsRequiredCategory, toolsPairList(*pm))
+	}
+	return res
+}
+
+// toolsParseCategories validates the "categories" value VERDICT-FOR-VERDICT
+// with the oracle's jq program (watch.sh tools_scan): every value must be an
+// array, every element must be a JSON string. The explicit checks matter
+// because Go's decoder is laxer than jq in two spots: a null VALUE unmarshals
+// into a nil slice without error, and a null ELEMENT unmarshals into "" —
+// jq's `type != "array"` / `type != "string"` arms reject both.
+func toolsParseCategories(raw json.RawMessage) (map[string][]string, bool) {
+	var elts map[string][]json.RawMessage
+	if err := json.Unmarshal(raw, &elts); err != nil || elts == nil {
+		return nil, false
+	}
+	cats := make(map[string][]string, len(elts))
+	for name, list := range elts {
+		if list == nil {
+			return nil, false // explicit null category value
+		}
+		tools := make([]string, len(list))
+		for i, e := range list {
+			if string(e) == "null" {
+				return nil, false // null element — jq rejects it, Go would read ""
+			}
+			var s string
+			if json.Unmarshal(e, &s) != nil {
+				return nil, false
+			}
+			tools[i] = s
+		}
+		cats[name] = tools
+	}
+	return cats, true
+}
+
+// toolsPairList renders "id: status" pairs — the form the refusal strings
+// and `check`'s UNRESOLVED rows use ("paca: missing, playwright: unknown id").
+func toolsPairList(cr categoryResolution) string {
+	parts := make([]string, 0, len(cr.Tools))
+	for i, id := range cr.Tools {
+		parts = append(parts, fmt.Sprintf("%s: %s", id, cr.Statuses[i]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// toolsStatusList renders "id(status)" pairs — the form `list` uses.
+func toolsStatusList(cr categoryResolution) string {
+	parts := make([]string, 0, len(cr.Tools))
+	for i, id := range cr.Tools {
+		parts = append(parts, fmt.Sprintf("%s(%s)", id, cr.Statuses[i]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// toolsSet validates and writes one category's ordered list. The config is
+// seeded from the shipped defaults when missing; an existing file's
+// $schema-note and untouched categories ride along verbatim (sorted-key,
+// 2-space JSON with a trailing newline — byte-stable across re-runs).
+func toolsSet(confPath, category string, ids []string, force bool) error {
+	for _, id := range ids {
+		if _, ok := toolsRegistry[id]; !ok {
+			return fmt.Errorf("unknown tool id '%s' (known ids: %s)", id, strings.Join(toolsKnownIDs(), ", "))
+		}
+	}
+	if category == toolsRequiredCategory && len(ids) == 0 && !force {
+		return fmt.Errorf("refusing to empty required category '%s' (new sessions would be refused) — pass --force to confirm", category)
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+
+	cats := toolsDefaultCategories()
+	var schemaNote json.RawMessage
+	if raw, err := os.ReadFile(confPath); err == nil {
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+			return fmt.Errorf("tools config unreadable — fix or remove it first (%s)", confPath)
+		}
+		schemaNote = top["$schema-note"]
+		if catsRaw, ok := top["categories"]; ok {
+			var existing map[string][]string
+			if err := json.Unmarshal(catsRaw, &existing); err == nil && existing != nil {
+				for name, tools := range existing {
+					cats[name] = tools
+				}
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("tools config not readable: %v", err)
+	}
+	cats[category] = ids
+
+	doc := struct {
+		SchemaNote json.RawMessage     `json:"$schema-note,omitempty"`
+		Categories map[string][]string `json:"categories"`
+	}{SchemaNote: schemaNote, Categories: cats}
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if err := os.MkdirAll(filepath.Dir(confPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(confPath, out, 0o644)
+}
+
+// ---------------------------------------------------------------------------
+// CLI — `agenty tools list|set|check [--probe]` (Go-only, PLAN §7)
+// ---------------------------------------------------------------------------
+
+func toolsUsage() {
+	fmt.Fprintln(os.Stderr, `usage: agenty tools <list|set|check> [--probe]
+  list   categories, resolved tool and per-tool availability
+  set    <category> <tool>[,<tool>…] — ordered list (first available tool wins);
+         validates ids; --force may empty the required category
+  check  availability report (exit 1 when the required category is unresolved
+         or the config is unreadable); --probe adds per-server depth (never launches)
+known tool ids: `+strings.Join(toolsKnownIDs(), ", "))
+	os.Exit(1)
+}
+
+// toolsConfDir mirrors loadCfg's PromptDir: AGENTY_CONFIG_DIR when set,
+// ~/.config/agenty otherwise (panel_config.go's rule — the watcher reads the
+// same tools.json through cfg.PromptDir).
+func toolsConfDir() string {
+	return envStr("AGENTY_CONFIG_DIR", filepath.Join(os.Getenv("HOME"), ".config", "agenty"))
+}
+
+func toolsMain(args []string) {
+	confDir := toolsConfDir()
+	if len(args) == 0 {
+		toolsUsage()
+	}
+	switch args[0] {
+	case "list":
+		if len(args) != 1 {
+			toolsUsage()
+		}
+		toolsCmdList(confDir)
+	case "check":
+		probe := false
+		for _, a := range args[1:] {
+			if a == "--probe" {
+				probe = true
+			} else {
+				toolsUsage()
+			}
+		}
+		toolsCmdCheck(confDir, probe)
+	case "set":
+		toolsCmdSet(confDir, args[1:])
+	default:
+		toolsUsage()
+	}
+}
+
+func toolsCmdList(confDir string) {
+	res := toolsScan(os.Getenv("HOME"), confDir)
+	confPath := filepath.Join(confDir, "tools.json")
+	if !res.Active {
+		fmt.Printf("tools config: missing (%s) — resolver inactive\n", confPath)
+		fmt.Printf("known tool ids: %s\n", strings.Join(toolsKnownIDs(), ", "))
+		return
+	}
+	fmt.Printf("tools config: %s\n", confPath)
+	if res.Unreadable {
+		fmt.Println("tools config unreadable")
+		fmt.Printf("known tool ids: %s\n", strings.Join(toolsKnownIDs(), ", "))
+		return
+	}
+	for _, c := range res.Categories {
+		mark := ""
+		if c.Required {
+			mark = " (required)"
+		}
+		switch {
+		case len(c.Tools) == 0:
+			fmt.Printf("%s%s: (empty)\n", c.Name, mark)
+		case c.Resolved != "":
+			fmt.Printf("%s%s: resolved %s — %s\n", c.Name, mark, c.Resolved, toolsStatusList(c))
+		default:
+			fmt.Printf("%s%s: none available — %s\n", c.Name, mark, toolsStatusList(c))
+		}
+	}
+	if res.Refusal != "" {
+		fmt.Printf("refused: %s\n", res.Refusal)
+	}
+}
+
+func toolsCmdCheck(confDir string, probe bool) {
+	res := toolsScan(os.Getenv("HOME"), confDir)
+	confPath := filepath.Join(confDir, "tools.json")
+	if !res.Active {
+		fmt.Printf("tools config: missing (%s) — resolver inactive\n", confPath)
+		fmt.Println("RESULT: ok")
+		return
+	}
+	if res.Unreadable {
+		fmt.Printf("tools config: %s — unreadable\n", confPath)
+		fmt.Println("RESULT: FAIL")
+		os.Exit(1)
+	}
+	for _, c := range res.Categories {
+		mark := ""
+		if c.Required {
+			mark = " (required)"
+		}
+		switch {
+		case len(c.Tools) == 0:
+			fmt.Printf("%s%s: (empty — optional)\n", c.Name, mark)
+		case c.Resolved != "":
+			fmt.Printf("%s%s: resolved %s\n", c.Name, mark, c.Resolved)
+		default:
+			fmt.Printf("%s%s: UNRESOLVED (%s)\n", c.Name, mark, toolsPairList(c))
+		}
+		if probe {
+			for _, id := range c.Tools {
+				fmt.Println(toolsProbeLine(os.Getenv("HOME"), id))
+			}
+		}
+	}
+	if res.Refusal != "" {
+		fmt.Println(res.Refusal)
+		fmt.Println("RESULT: FAIL")
+		os.Exit(1)
+	}
+	fmt.Println("RESULT: ok")
+}
+
+// toolsProbeLine is the --probe depth check: it inspects the server entry in
+// ~/.claude.json (command on PATH / url present) and NEVER launches
+// anything (PLAN §5 — the file-based signal stays the default availability
+// rule; probe is advisory).
+func toolsProbeLine(home, id string) string {
+	server, known := toolsRegistry[id]
+	if !known {
+		return fmt.Sprintf("probe: %s — unknown tool id (not probed)", id)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		return fmt.Sprintf("probe: %s — claude.json unreadable, server '%s' not confirmed", id, server)
+	}
+	var doc struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return fmt.Sprintf("probe: %s — claude.json unreadable, server '%s' not confirmed", id, server)
+	}
+	entryRaw, ok := doc.MCPServers[server]
+	if !ok {
+		return fmt.Sprintf("probe: %s — server '%s' not configured (missing)", id, server)
+	}
+	var entry map[string]json.RawMessage
+	if json.Unmarshal(entryRaw, &entry) != nil {
+		return fmt.Sprintf("probe: %s — server '%s' entry malformed", id, server)
+	}
+	var url string
+	if json.Unmarshal(entry["url"], &url) == nil && url != "" {
+		return fmt.Sprintf("probe: %s — url configured (%s)", id, url)
+	}
+	var cmd string
+	if json.Unmarshal(entry["command"], &cmd) == nil && cmd != "" {
+		if _, err := exec.LookPath(cmd); err == nil {
+			return fmt.Sprintf("probe: %s — command '%s' on PATH", id, cmd)
+		}
+		return fmt.Sprintf("probe: %s — command '%s' not on PATH", id, cmd)
+	}
+	return fmt.Sprintf("probe: %s — server '%s' registered, no command/url (never launched)", id, server)
+}
+
+func toolsCmdSet(confDir string, args []string) {
+	force := false
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--force" {
+			force = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) != 2 {
+		toolsUsage()
+	}
+	category, csv := rest[0], rest[1]
+	ids := []string{}
+	if strings.TrimSpace(csv) != "" {
+		for _, p := range strings.Split(csv, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				ids = append(ids, p)
+			}
+		}
+	}
+	confPath := filepath.Join(confDir, "tools.json")
+	if err := toolsSet(confPath, category, ids, force); err != nil {
+		fmt.Fprintf(os.Stderr, "agenty tools: error: %v\n", err)
+		os.Exit(1)
+	}
+	if force && len(ids) == 0 && category == toolsRequiredCategory {
+		fmt.Printf("warning: '%s' is required — emptying it makes the watcher refuse new sessions\n", category)
+	}
+	if len(ids) == 0 {
+		fmt.Printf("set %s = (empty)\n", category)
+	} else {
+		fmt.Printf("set %s = %s\n", category, strings.Join(ids, ","))
+	}
+}

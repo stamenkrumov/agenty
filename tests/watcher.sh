@@ -1479,6 +1479,99 @@ s26_registration_cli() {
   assert_out "$SB/out5.txt" "newreg" "S26e: registered folder discovered via the conf"
 }
 
+# ------------------------------------------------- pluggable tools (LOCA-40)
+# Tool categories + the required-category spawn refusal. Each scenario seeds
+# ~/.config/agenty/tools.json (category → ordered tool-id list, order =
+# priority) plus a fake ~/.claude.json mcpServers set (the availability
+# signal — a file check, never a server launch). Without a tools.json the
+# feature is inactive and every other scenario proves the legacy behaviour.
+# The refusal strings are byte-parity targets: tests/go-status-parity.sh
+# fixture J pins them across the oracle and the Go port.
+
+s27_tools_refusal() {
+  echo "== S27 required-category refusal — LOCA-40 =="
+  new_sandbox s27
+  local proj now
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # The config names paca as the board tool, but the machine's Claude
+  # instance has no paca MCP server → project-management is unresolved.
+  jq -n '{categories:{"project-management":["paca"],"design":["doop"],"browser":[]}}' \
+    > "$SB/home/.config/agenty/tools.json"
+  printf '{"mcpServers":{"doop":{}}}\n' > "$SB/home/.claude.json"
+  run_watch "$SB/out.txt"
+  assert_spawn_count 0 "S27: no session spawned while the required category is unresolved"
+  assert_out "$SB/out.txt" "required category 'project-management' unresolved (paca: missing)" \
+    "S27: the decision table carries the refusal reason"
+  assert_out "$SB/out.txt" "new sessions refused" "S27: the reason names the consequence"
+  assert_log "SPAWN REFUSED" "S27: the refusal is logged to watch.log"
+  assert_state_eq "$proj" tools_refused 1 "S27: state records the active refusal"
+}
+
+s28_tools_resolved_and_fallback() {
+  echo "== S28 resolved config + fallback chain — LOCA-40 =="
+  new_sandbox s28
+  local proj now
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # (a) The required category resolves (paca registered) → the spawn path is
+  #     untouched: this is the regression guard against an over-eager refusal.
+  jq -n '{categories:{"project-management":["paca"],"design":["doop"],"browser":[]}}' \
+    > "$SB/home/.config/agenty/tools.json"
+  printf '{"mcpServers":{"paca":{},"doop":{}}}\n' > "$SB/home/.claude.json"
+  run_watch "$SB/out1.txt"
+  assert_spawn_count 1 "S28a: a resolved required category does not block the PULL"
+  assert_out "$SB/out1.txt" "spawned PULL" "S28a: the spawn proceeds"
+  assert_state_empty "$proj" tools_refused "S28a: no refusal recorded in the state"
+  assert_nolog "SPAWN REFUSED" "S28a: nothing refusal-ish logged"
+  # (b) Fallback chain: the first tool is missing, the second registered →
+  #     resolution walks the list and the required category still resolves.
+  jq -n '{categories:{"project-management":["paca","playwright"],"design":["doop"],"browser":[]}}' \
+    > "$SB/home/.config/agenty/tools.json"
+  printf '{"mcpServers":{"playwright":{}}}\n' > "$SB/home/.claude.json"
+  run_watch "$SB/out2.txt"
+  assert_out "$SB/out2.txt" "spawned PULL" \
+    "S28b: the fallback tool resolves the required category (priority order walked)"
+  assert_spawn_count 2 "S28b: both passes spawned exactly once each"
+  assert_state_empty "$proj" tools_refused "S28b: the fallback resolves — no refusal state"
+}
+
+s29_tools_config_unreadable() {
+  echo "== S29 malformed / absent categories → fail-closed refusal — LOCA-40 =="
+  new_sandbox s29
+  local proj now
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  printf '{"mcpServers":{"paca":{}}}\n' > "$SB/home/.claude.json"
+  # (a) Unparseable JSON → a config error is reported, never silently ignored.
+  printf '{"categories": {' > "$SB/home/.config/agenty/tools.json"
+  run_watch "$SB/out1.txt"
+  assert_spawn_count 0 "S29a: an unreadable config refuses spawns (fail-closed)"
+  assert_out "$SB/out1.txt" "tools config unreadable" "S29a: the reason names the config error"
+  assert_state_eq "$proj" tools_refused 1 "S29a: the refusal is recorded"
+  # (b) Valid JSON, no categories key → the required category reads as
+  #     not configured: still a refusal, with its own distinct reason.
+  printf '{}' > "$SB/home/.config/agenty/tools.json"
+  run_watch "$SB/out2.txt"
+  assert_out "$SB/out2.txt" "required category 'project-management' not configured" \
+    "S29b: a missing categories block refuses with the not-configured reason"
+  # (c) Wrong shape (a string where the tool list belongs) → unreadable.
+  printf '{"categories":{"project-management":"paca"}}' > "$SB/home/.config/agenty/tools.json"
+  run_watch "$SB/out3.txt"
+  assert_out "$SB/out3.txt" "tools config unreadable" \
+    "S29c: a malformed category shape refuses as unreadable"
+  assert_spawn_count 0 "S29: no spawn in any of the three refusal passes"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -1900,6 +1993,9 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s24_unregistered_ignored
   s25_registered_managed
   s26_registration_cli
+  s27_tools_refusal
+  s28_tools_resolved_and_fallback
+  s29_tools_config_unreadable
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

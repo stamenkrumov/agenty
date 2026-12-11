@@ -310,6 +310,16 @@ fi
   && ok "copy mode: prompts seeded"      || bad "copy mode: prompts not seeded"
 [[ ! -e "$TMPHOME/.config/agenty/mcp-keep.json" ]] \
   && ok "copy mode: secret file NOT seeded" || bad "copy mode: installer seeded mcp-keep.json"
+# LOCA-40: the pluggable-tools config template is seeded like the other
+# machine config — only when missing, never overwritten. The marker below
+# (a user-edited tools.json) must survive every later install run in this
+# sandbox; the never-overwrite contract is proved across them.
+[[ -f "$TMPHOME/.config/agenty/tools.json" ]] \
+  && ok "copy mode: tools.json seeded" || bad "copy mode: tools.json not seeded"
+cmp -s "$ROOT/config/tools.json" "$TMPHOME/.config/agenty/tools.json" 2>/dev/null \
+  && ok "copy mode: seeded tools.json matches the repo template" \
+  || bad "copy mode: seeded tools.json differs from the repo template"
+printf '{"categories":{"design":["doop"]}}\n' > "$TMPHOME/.config/agenty/tools.json"
 
 # LOCA-34: the copy-mode deploy stamps the framework version (VERSION file)
 # into the binary — install.sh injects `-ldflags -X main.frameworkVersion`,
@@ -354,6 +364,12 @@ bk_after="$(find "$TMPHOME" -name '*.bak-pre-repo-*' 2>/dev/null | wc -l)"
 [[ "$bk_before" == "$bk_after" ]] \
   && ok "second run idempotent (no new backups)" \
   || bad "second run created backups — install is not idempotent"
+# LOCA-40: the user-edited tools.json marker survived the second run —
+# seed_config never overwrites existing machine config.
+grep -q '"design"' "$TMPHOME/.config/agenty/tools.json" 2>/dev/null \
+  && ! grep -q 'project-management' "$TMPHOME/.config/agenty/tools.json" 2>/dev/null \
+  && ok "second run: user tools.json not overwritten (seed only when missing)" \
+  || bad "second run overwrote the user's tools.json"
 
 sandbox "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
   && ok "link-mode install exits 0" || bad "link-mode install exited non-zero"
@@ -381,6 +397,11 @@ if [[ -L "$TMPHOME/.local/bin/mcp-doctor" ]] \
 else
   bad "link mode: mcp-doctor not symlinked at the repo"
 fi
+# LOCA-40: the link-mode run seeds config the same way — the marker survives.
+grep -q '"design"' "$TMPHOME/.config/agenty/tools.json" 2>/dev/null \
+  && ! grep -q 'project-management' "$TMPHOME/.config/agenty/tools.json" 2>/dev/null \
+  && ok "link mode: user tools.json not overwritten" \
+  || bad "link mode overwrote the user's tools.json"
 if [[ -z "$SMOKE_GO" ]]; then
   if [[ -L "$TMPHOME/.local/share/agenty/watch.sh" ]] \
      && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/watch.sh")" == "$ROOT/watchers/task-rotation/watch.sh" ]]; then
@@ -408,6 +429,9 @@ sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
   && ok "uninstall: config kept"         || bad "uninstall: config was removed"
 [[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
   && ok "uninstall: maintenance config kept" || bad "uninstall: maintenance.conf was removed"
+# LOCA-40: tools.json is machine config like the two above — uninstall keeps it.
+[[ -f "$TMPHOME/.config/agenty/tools.json" ]] \
+  && ok "uninstall: tools.json kept" || bad "uninstall: tools.json was removed"
 
 echo "== link→copy transition (sandboxed HOME #2) =="
 # The machine's default mode is copy (repo = source only). A copy-mode run
@@ -731,6 +755,147 @@ else
   ok "mcp-doctor probe left the repo untouched (no .agenty-mcp-stale change)"
 fi
 rm -rf "$probe_proj"
+
+echo "== go unit tests + tools CLI (LOCA-40) =="
+# The pluggable-tools resolver lands twice — Go (go/cmd/agenty/tools.go) and
+# the bash oracle (watch.sh) — with byte-identical refusal strings; the
+# watcher-side refusal parity is fixture J of tests/go-status-parity.sh and
+# the behavior scenarios are tests/watcher.sh s27–s29. The `agenty tools`
+# CLI itself is Go-only (the LOCA-30 `panel` precedent: the bash oracle never
+# gets it, the wrapper parity harness never invokes it). Both steps below
+# reuse the suite-shared GOCACHE the installer tests already warmed, so they
+# stay fast even on the pre-commit path and are NOT behind the watcher-suite
+# skip flag — every commit re-checks the CLI surface.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "go unit tests + tools CLI" "no Go toolchain reachable"
+else
+  TMPHOME5="$(mktemp -d)"
+  trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME5" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+  TOOLS_CONF5="$TMPHOME5/.config/agenty/tools.json"
+  TOOLS_BUILT=0
+  TOOLS_BIN="$TMPHOME5/agenty-tools"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" build -o "$TOOLS_BIN" ./cmd/agenty ) >"$TMPHOME5/build.log" 2>&1; then
+    TOOLS_BUILT=1
+    ok "tools: fixture binary built"
+  else
+    bad "tools: fixture binary build failed — $(tail -3 "$TMPHOME5/build.log" | tr '\n' ';')"
+  fi
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./... ) >"$TMPHOME5/gotest.log" 2>&1; then
+    ok "go unit tests green"
+  else
+    bad "go unit tests failed — $(tail -5 "$TMPHOME5/gotest.log" | tr '\n' ';')"
+  fi
+  # t5run: the CLI under a throwaway HOME (env -i — nothing leaks in from the
+  # suite environment; the resolver reads only $HOME/.config/agenty and
+  # $HOME/.claude.json).
+  t5run() { env -i HOME="$TMPHOME5" PATH=/usr/bin:/bin "$TOOLS_BIN" tools "$@"; }
+  seed5() { printf '{"$schema-note":"order = priority; first available tool wins","categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}\n' > "$TOOLS_CONF5"; }
+  seed5_claude() { printf '{"mcpServers":{%s}}\n' "$1" > "$TMPHOME5/.claude.json"; }
+
+  if (( TOOLS_BUILT )); then
+  # 1) no config → the resolver is INACTIVE: nothing to refuse, check stays green
+  out="$(t5run check 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"resolver inactive"* && "$out" == *"RESULT: ok"* ]]; then
+    ok "tools: missing config — check exit 0, resolver inactive"
+  else
+    bad "tools: missing config — expected inactive/ok, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  mkdir -p "$TMPHOME5/.config/agenty"
+  # 2) shipped defaults resolve (paca + doop registered) → green
+  seed5; seed5_claude '"paca":{},"doop":{}'
+  out="$(t5run check 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"RESULT: ok"* && "$out" == *"resolved paca"* \
+                        && "$out" == *"resolved doop"* && "$out" == *"(required)"* ]]; then
+    ok "tools: shipped defaults resolve — check green, required mark shown"
+  else
+    bad "tools: defaults — expected resolved/ok, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(t5run list 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"browser: (empty)"* ]]; then
+    ok "tools: list shows the empty optional category"
+  else
+    bad "tools: list — expected the empty-category row, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 3) fallback order: first MISSING tool is skipped, the second wins.
+  # check names the winner; list carries the per-tool statuses ("id(status)"
+  # pairs) — both asserted, they are different rows of the same verdict.
+  printf '{"categories":{"project-management":["paca"],"design":["doop","playwright"],"browser":[]}}\n' > "$TOOLS_CONF5"
+  seed5_claude '"paca":{},"playwright":{}'
+  out="$(t5run check 2>&1)"
+  outl="$(t5run list 2>&1)"
+  if [[ "$out" == *"resolved playwright"* && "$outl" == *"doop(missing), playwright(ok)"* ]]; then
+    ok "tools: fallback chain picks the first AVAILABLE tool"
+  else
+    bad "tools: fallback — expected 'resolved playwright' (check) + 'doop(missing), playwright(ok)' (list), got: $(printf '%s%s' "$out" "$outl" | tr '\n' ';')"
+  fi
+  # 4) required category unresolved → RESULT: FAIL, exit 1 (the watcher refuses spawns on this)
+  seed5; seed5_claude ''
+  out="$(t5run check 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"RESULT: FAIL"* && "$out" == *"UNRESOLVED (paca: missing)"* ]]; then
+    ok "tools: unresolved required category — check exit 1"
+  else
+    bad "tools: unresolved required — expected FAIL/exit 1, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 5) unreadable config → FAIL, exit 1 (the watcher refuses on this too)
+  printf '{"categories": {\n' > "$TOOLS_CONF5"
+  out="$(t5run check 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"unreadable"* && "$out" == *"RESULT: FAIL"* ]]; then
+    ok "tools: unreadable config — check exit 1"
+  else
+    bad "tools: unreadable — expected FAIL/exit 1, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  seed5
+  # 6) set validates ids against the registry
+  out="$(t5run set design zzz 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"unknown tool id"* ]]; then
+    ok "tools: set rejects an unknown tool id"
+  else
+    bad "tools: set unknown id — expected exit 1, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 7) set refuses to EMPTY the required category without --force
+  out="$(t5run set project-management '' 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"--force"* ]]; then
+    ok "tools: set refuses emptying the required category without --force"
+  else
+    bad "tools: set empty-required — expected exit 1 + --force hint, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 8) set writes the ordered list and preserves everything else
+  out="$(t5run set design doop,playwright 2>&1)"; rc=$?
+  if (( rc == 0 )) && jq -e '(.categories.design == ["doop","playwright"])
+                             and (.["$schema-note"] != null)
+                             and (.categories["project-management"] == ["paca"])
+                             and (.categories.browser == [])' "$TOOLS_CONF5" >/dev/null 2>&1; then
+    ok "tools: set writes the ordered list, preserves the rest of the config"
+  else
+    bad "tools: set write — expected rc 0 + the merged config, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 9) set --force empties the required category — with a warning on stdout
+  out="$(t5run set project-management '' --force 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"warning"* ]] \
+     && jq -e '.categories["project-management"] == []' "$TOOLS_CONF5" >/dev/null 2>&1; then
+    ok "tools: set --force empties the required category (warned)"
+  else
+    bad "tools: set --force — expected warned write, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 10) --probe reports per server WITHOUT launching anything
+  seed5; seed5_claude '"paca":{"command":"npx"},"doop":{"url":"http://127.0.0.1:9"}'
+  out="$(t5run check --probe 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"probe:"* ]]; then
+    ok "tools: --probe reports availability depth without launching"
+  else
+    bad "tools: --probe — expected probe rows, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 11) bare `tools` → usage listing the known ids, exit 1
+  out="$(t5run 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *usage* && "$out" == *playwright* ]]; then
+    ok "tools: bare invocation prints usage (known ids listed)"
+  else
+    bad "tools: bare invocation — expected usage/exit 1, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  fi
+fi
 
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own

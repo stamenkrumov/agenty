@@ -59,6 +59,11 @@ type watcher struct {
 	pacaKey     string
 	pacaAgent   string
 
+	// LOCA-40: the pluggable-tools resolver verdict for this pass (refusal
+	// for the spawn gate; tools.go). Zero value = INACTIVE (no tools.json) —
+	// the pre-LOCA-40 behavior, which is the backward-compat guarantee.
+	tools toolsScanResult
+
 	// output routing (watch.sh 246–254): QUIET gates the log-file append
 	// (--status), TTY_OUT gates the stdout echo of every log line.
 	quiet  int
@@ -702,6 +707,32 @@ func (w *watcher) passProject(proj string) {
 		gateOK = 0
 		gateWhy = fmt.Sprintf("no free slot (busy %d/%d)", w.vllmBusy, w.sessCap)
 	}
+	// LOCA-40: the tools-config gate (PLAN-pluggable-tools §3/§5). An
+	// unresolved required category behaves exactly like a full box — kills
+	// and rotations still run, only NEW spawns are refused. Computed AFTER
+	// the slot gate so the refusal is the reason shown whenever it fires.
+	// INACTIVE (no tools.json) never overrides — backward compatibility.
+	if w.tools.Active && w.tools.Refusal != "" {
+		gateOK = 0
+		gateWhy = w.tools.Refusal
+	}
+	// Refusal transition bookkeeping: log + state write happen ONLY on a
+	// 0→1 / 1→0 edge and ONLY while the config is active, so a resolved
+	// install never sees a tools_refused field at all (assert_state_empty
+	// semantics) and a stable refusal never spams the log. Mirrored
+	// byte-for-byte in watch.sh (parity contract).
+	if w.tools.Active {
+		prevRefused := w.stGet(sf, "tools_refused", "")
+		if w.tools.Refusal != "" {
+			if prevRefused != "1" {
+				w.log(base, fmt.Sprintf("SPAWN REFUSED: %s — see: agenty tools check", w.tools.Refusal))
+				w.stSet(sf, "tools_refused", "1")
+			}
+		} else if prevRefused == "1" {
+			w.log(base, "spawn refusal cleared — required tool category resolves again (agenty tools list)")
+			w.stSet(sf, "tools_refused", "0")
+		}
+	}
 	external := w.scanExt[proj]
 	if external == "" {
 		external = "0"
@@ -978,7 +1009,10 @@ func (w *watcher) passProject(proj string) {
 				return why + ", " + s
 			}
 			if gateOK == 0 {
-				why = fmt.Sprintf("no free slot (busy %d/%d)", w.vllmBusy, w.sessCap)
+				// gateWhy carries the ACTUAL gate cause — a slot reason
+				// (byte-identical to the old hardcoded string) or, since
+				// LOCA-40, the tools-config refusal.
+				why = gateWhy
 			}
 			if la, err := strconv.ParseInt(lastSpawnAt, 10, 64); err == nil && now-la < int64(w.cfg.SpawnCooldown) {
 				why = join("spawn cooldown")
@@ -1260,6 +1294,10 @@ func (w *watcher) gitLogSince(proj string, since int64) string {
 func (w *watcher) onePass() {
 	w.updateIdleRun()
 	w.computeSessCap()
+	// LOCA-40: resolve the categorized tools config once per pass — the
+	// refusal (if any) gates every NEW spawn below. A missing tools.json
+	// reads as inactive and changes nothing (backward compatibility).
+	w.tools = toolsScan(os.Getenv("HOME"), w.cfg.PromptDir)
 	w.dState = map[string]string{}
 	w.dSess = map[string]string{}
 	w.dHandoff = map[string]string{}

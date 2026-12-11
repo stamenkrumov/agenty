@@ -1,0 +1,8 @@
+{
+  "$schema-note": "order = priority; first available tool wins",
+  "categories": {
+    "project-management": ["paca"],
+    "design": ["doop"],
+    "browser": []
+  }
+}

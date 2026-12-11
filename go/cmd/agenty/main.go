@@ -60,6 +60,13 @@ func main() {
 		panelMain(args[1:])
 		return
 	}
+	// LOCA-40: same Go-only precedent as panel — the pluggable-tools CLI
+	// (PLAN-pluggable-tools §7) exists only here; the bash oracle and the
+	// wrapper parity harness never invoke `agenty tools`.
+	if len(args) > 0 && args[0] == "tools" {
+		toolsMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

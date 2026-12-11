@@ -367,9 +367,25 @@ log() { # $1=project-basename|*  $2=message
 # no refusal, no state writes) — installs that never opt in see no change.
 TOOLS_ACTIVE=0
 TOOLS_REFUSAL=""
-# v1 registry: shipped tool ids (id == mcp-server name). LOCA-41 moves the
-# source of truth to adapters/<id>/meta.json; keep the Go registry in sync.
+# The adapters tree (adapters/<tool-id>/{meta.json,rules.md}, deployed to
+# ~/.local/share/agenty/adapters) is the SOURCE OF TRUTH for the known tool
+# ids and for the prose each category renders into prompts (LOCA-41,
+# PLAN-pluggable-tools §4–§5). The constants below are the FALLBACK for an
+# unreachable tree (broken deploy); tests/smoke.sh drift-checks all of them
+# against adapters/*/meta.json and config/tools.json. THE RENDER IS A PARITY
+# CONTRACT: tools_render_file below ↔ go/cmd/agenty/adapters.go
+# (toolsRenderPrompt), byte-identical output AND warning strings — pinned by
+# fixture K of tests/go-status-parity.sh. Change them there too.
 TOOLS_KNOWN_IDS='["doop","paca","playwright"]'
+TOOLS_DEFAULT_CATEGORIES='{"project-management":["paca"],"design":["doop"],"browser":[]}'
+# Render state — set by tools_render_file, read by the caller in the SAME
+# shell (never through a command substitution: the globals would be lost).
+TOOLS_ADAPT_DIR=""
+TOOLS_ADAPT_FOUND=0
+TOOLS_ADAPT_JSON='[]'
+TOOLS_RENDER_OUT=""
+TOOLS_RENDER_WARN=""
+TOOLS_RENDER_WARNS=()
 
 tools_servers_json() { # → JSON array of registered MCP server names ([] on missing/broken/non-object)
   local cj="$HOME/.claude.json"
@@ -382,10 +398,14 @@ tools_servers_json() { # → JSON array of registered MCP server names ([] on mi
 
 tools_scan() { # → sets TOOLS_ACTIVE / TOOLS_REFUSAL; one jq verdict, per-verdict parity with Go toolsScan
   TOOLS_ACTIVE=0; TOOLS_REFUSAL=""
-  local conf="$PROMPT_DIR/tools.json" verdict servers
+  local conf="$PROMPT_DIR/tools.json" verdict servers known
   [[ -f "$conf" ]] || return 0
   TOOLS_ACTIVE=1
   servers=$(tools_servers_json)
+  # LOCA-41: known tool ids are adapters-derived (shipped constant fallback) —
+  # the same registry the renderer and the Go side use.
+  tools_adapt_load
+  known=$(tools_known_ids_json)
   # Verdict rules — identical to go toolsScan/toolsParseCategories:
   #   top not object / categories not object / any value not array /
   #   any element not string                     → UNREADABLE
@@ -393,7 +413,7 @@ tools_scan() { # → sets TOOLS_ACTIVE / TOOLS_REFUSAL; one jq verdict, per-verd
   #   required [] → EMPTY; first "ok" tool → RESOLVED:<id>; none ok → UNRESOLVED:<pairs>
   # jq failing on broken JSON leaves verdict empty → the * ) arm reads it as
   # unreadable, matching Go's json.Unmarshal error path.
-  verdict=$(jq -r --argjson known "$TOOLS_KNOWN_IDS" --argjson servers "$servers" '
+  verdict=$(jq -r --argjson known "$known" --argjson servers "$servers" '
     def st($id): if ($known | index($id)) == null then "unknown id"
                 elif ($servers | index($id)) != null then "ok"
                 else "missing" end;
@@ -419,6 +439,222 @@ tools_scan() { # → sets TOOLS_ACTIVE / TOOLS_REFUSAL; one jq verdict, per-verd
     UNRESOLVED:*) TOOLS_REFUSAL="required category 'project-management' unresolved (${verdict#UNRESOLVED:}) — new sessions refused" ;;
     *)            TOOLS_REFUSAL="tools config unreadable — new sessions refused" ;;
   esac
+  return 0
+}
+
+# ------------------------------------------------ LOCA-41 adapters + rendering
+# The oracle side of the prompt-render parity contract (Go mirror:
+# go/cmd/agenty/adapters.go; pinned byte-for-byte by fixture K of
+# tests/go-status-parity.sh). Lookup order mirrors Go toolsAdaptersDir:
+# $AGENTY_ADAPTERS_DIR → <script-dir>/adapters (deployed share) →
+# <script-dir>/../adapters (repo tree, watchers/task-rotation/..).
+
+tools_adapt_dir() { # → adapters tree dir (""); mirrors Go toolsAdaptersDir
+  local d here
+  if [[ -n "${AGENTY_ADAPTERS_DIR:-}" ]]; then printf '%s' "$AGENTY_ADAPTERS_DIR"; return 0; fi
+  here=$(readlink -f -- "$0" 2>/dev/null) || here="$0"
+  # <script-dir>/adapters (deployed: share/agenty) and <script-dir>/../../adapters
+  # (repo: watchers/task-rotation/watch.sh → repo root).
+  for d in "$(dirname -- "$here")/adapters" \
+           "$(dirname -- "$(dirname -- "$(dirname -- "$here")")")/adapters"; do
+    if [[ -d "$d" ]]; then printf '%s' "$d"; return 0; fi
+  done
+  printf ''
+}
+
+tools_adapt_load() { # → sets TOOLS_ADAPT_DIR / TOOLS_ADAPT_FOUND / TOOLS_ADAPT_JSON
+  TOOLS_ADAPT_DIR=$(tools_adapt_dir)
+  TOOLS_ADAPT_FOUND=0
+  TOOLS_ADAPT_JSON='[]'
+  [[ -n "$TOOLS_ADAPT_DIR" && -d "$TOOLS_ADAPT_DIR" ]] || return 0
+  local e m id rules entry
+  # Glob order is filename-sorted, matching Go's os.ReadDir order (duplicate
+  # ids: last wins on both sides).
+  for e in "$TOOLS_ADAPT_DIR"/*/; do
+    [[ -d "$e" ]] || continue
+    m="${e}meta.json"
+    [[ -f "$m" ]] || continue
+    # The meta must be parseable and carry the full contract — a wrong-typed
+    # field skips the entry, exactly like Go's unmarshal verdict.
+    jq -e '(.id | type) == "string" and (.id | length > 0)
+           and (.category | type) == "string"
+           and (."mcp-server" | type) == "string"
+           and ((.required // false) | type) == "boolean"' "$m" >/dev/null 2>&1 || continue
+    id=$(jq -r '.id' "$m" 2>/dev/null) || continue
+    [[ -n "$id" ]] || continue
+    # $(cat) strips trailing newlines — matches Go's TrimRight("\n") on rules.
+    rules=""
+    if [[ -f "${e}rules.md" ]]; then
+      rules=$(cat -- "${e}rules.md" 2>/dev/null) || rules=""
+    fi
+    entry=$(jq -c --arg rules "$rules" \
+              '{id: .id, "mcp-server": ."mcp-server", rules: $rules}' "$m" 2>/dev/null) || continue
+    [[ -n "$entry" ]] || continue
+    TOOLS_ADAPT_JSON=$(jq -c --argjson e "$entry" '. + [$e]' <<<"$TOOLS_ADAPT_JSON") || continue
+    TOOLS_ADAPT_FOUND=1
+  done
+  return 0
+}
+
+tools_known_ids_json() { # → sorted known ids as a JSON array (adapters-derived, constant fallback)
+  if (( TOOLS_ADAPT_FOUND )); then
+    jq -c '[.[].id] | unique' <<<"$TOOLS_ADAPT_JSON" 2>/dev/null || printf '%s' "$TOOLS_KNOWN_IDS"
+  else
+    printf '%s' "$TOOLS_KNOWN_IDS"
+  fi
+}
+
+tools_warn_add() { # $1=warning text; dedup-append to TOOLS_RENDER_WARNS (parity: Go warnAdd)
+  local w="$1" x
+  for x in "${TOOLS_RENDER_WARNS[@]}"; do
+    [[ "$x" == "$w" ]] && return 0
+  done
+  TOOLS_RENDER_WARNS+=("$w")
+  return 0
+}
+
+tools_effective_categories_json() { # → the cats JSON; the bare word "BAD" when tools.json is malformed
+  # A malformed config here is DEFENSIVE only — the refusal gate rejects it
+  # before any spawn — but the fallback + W4 warning (added by the CALLER:
+  # this function's body runs inside a command-substitution subshell, where
+  # TOOLS_RENDER_WARNS mutations would be lost) keep direct render callers
+  # byte-identical to the Go side. Missing file → silent shipped defaults
+  # (feature-inactive semantics). Same elif chain as tools_scan's verdicts.
+  local conf="$PROMPT_DIR/tools.json" cats
+  if [[ ! -f "$conf" ]]; then printf '%s' "$TOOLS_DEFAULT_CATEGORIES"; return 0; fi
+  cats=$(jq -r '
+    if type != "object" then "BAD"
+    elif (has("categories") | not) then "BAD"
+    elif (.categories | type) != "object" then "BAD"
+    elif ([.categories[] | (type != "array")] | any) then "BAD"
+    elif ([.categories[] | .[] | (type != "string")] | any) then "BAD"
+    else (.categories | tojson)
+    end' "$conf" 2>/dev/null) || cats="BAD"
+  if [[ -z "$cats" || "$cats" == "BAD" ]]; then
+    printf 'BAD'
+  else
+    printf '%s' "$cats"
+  fi
+}
+
+tools_render_file() { # $1=prompt file → sets TOOLS_RENDER_OUT (exact bytes) + TOOLS_RENDER_WARN
+  TOOLS_RENDER_OUT=""
+  TOOLS_RENDER_WARN=""
+  TOOLS_RENDER_WARNS=()
+  local f="$1" text
+  [[ -f "$f" ]] || return 0
+  # Exact slurp, trailing-newline state preserved: the sentinel idiom.
+  text=$(cat -- "$f" 2>/dev/null; printf x)
+  text=${text%x}
+  # Fast path: no placeholder → byte-identical passthrough (Go: same check).
+  if [[ "$text" != *"{{TOOLS."* ]]; then TOOLS_RENDER_OUT="$text"; return 0; fi
+  tools_adapt_load
+  local cats servers want resolv
+  cats=$(tools_effective_categories_json)
+  if [[ "$cats" == "BAD" ]]; then
+    cats="$TOOLS_DEFAULT_CATEGORIES"
+    tools_warn_add "tools config malformed — rendering with shipped default categories"
+  fi
+  servers=$(tools_servers_json)
+  # The categories the text references in valid form; malformed ones stay
+  # literal on both sides and are never resolved (Go: same).
+  want=$(grep -o '{{TOOLS\.[a-z0-9-]*}}' <<<"$text" | sed 's/^{{TOOLS\.//; s/}}$//' | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))') || want='[]'
+  # One-shot resolution of every referenced category. Verdicts mirror Go
+  # resolve(): first known tool whose MCP server is registered wins →
+  # ok / norules / omit / noad.
+  resolv=$(jq -c --argjson servers "$servers" --argjson cats "$cats" \
+                --argjson adapt "$TOOLS_ADAPT_JSON" --argjson found "$TOOLS_ADAPT_FOUND" \
+                --argjson want "$want" '
+    ($adapt | map({(.id): ."mcp-server"}) | add // {}) as $reg
+    | ($adapt | map({(.id): .rules}) | add // {}) as $rl
+    | reduce $want[] as $c ({};
+        .[$c] = (
+          if $found == 0 then {v: "noad"}
+          else
+            ($cats[$c] // []) as $list
+            | ([ $list[] | . as $id | select(($reg[$id] != null) and (($servers | index($reg[$id])) != null)) ]) as $ok
+            | if ($ok | length) > 0 then
+                (if (($rl[$ok[0]] // "") | length) > 0 then {v: "ok", id: $ok[0], text: $rl[$ok[0]]}
+                 else {v: "norules", id: $ok[0]} end)
+              else {v: "omit"}
+              end
+          end))' <<< 'null' 2>/dev/null) || resolv='{}'
+  # Split into lines — Go strings.Split semantics: a file ending in a newline
+  # yields a trailing "" element that Join re-adds, so the trailing-newline
+  # state survives the render exactly.
+  local -a parts=() out=()
+  local cur="$text"
+  while :; do
+    if [[ "$cur" == *$'\n'* ]]; then
+      parts+=("${cur%%$'\n'*}")
+      cur=${cur#*$'\n'}
+    else
+      parts+=("$cur")
+      break
+    fi
+  done
+  local line lt catname entry v id
+  for line in "${parts[@]}"; do
+    # Block form: the line, trimmed of spaces/tabs, is exactly the placeholder.
+    lt="$line"
+    while :; do case "$lt" in " "* | $'\t'*) lt="${lt#?}" ;; *) break ;; esac; done
+    while :; do case "$lt" in *" " | *$'\t') lt="${lt%?}" ;; *) break ;; esac; done
+    if [[ ${#lt} -gt 10 && "$lt" == '{{TOOLS.'* && "$lt" == *'}}' ]]; then
+      catname="${lt:8:${#lt}-10}"
+      if [[ "$catname" =~ ^[a-z0-9-]+$ ]]; then
+        entry=$(jq -c --arg c "$catname" '.[$c] // {v: "omit"}' <<<"$resolv")
+        v=$(jq -r '.v' <<<"$entry")
+        case "$v" in
+          ok)      out+=("$(jq -r '.text' <<<"$entry")") ;;
+          norules) id=$(jq -r '.id' <<<"$entry"); tools_warn_add "no rules.md for tool '$id' — placeholder omitted" ;;
+          noad)    tools_warn_add "tools adapters not found — prompt placeholders omitted" ;;
+          omit)    [[ "$catname" == "project-management" ]] && tools_warn_add "required category 'project-management' unresolved at render — placeholder omitted" ;;
+        esac
+        continue
+      fi
+    fi
+    if [[ "$line" != *'{{TOOLS.'* ]]; then out+=("$line"); continue; fi
+    # Inline form: replace (or remove) each placeholder substring; malformed
+    # occurrences (invalid category / no closing braces) stay literal.
+    local rest="$line" b=""
+    while [[ "$rest" == *'{{TOOLS.'* ]]; do
+      b+="${rest%%'{{TOOLS.'*}"
+      rest="${rest#*'{{TOOLS.'}"
+      if [[ "$rest" != *'}}'* ]]; then
+        b+="{{TOOLS.$rest"
+        rest=""
+        break
+      fi
+      catname="${rest%%'}}'*}"
+      if [[ "$catname" =~ ^[a-z0-9-]+$ ]]; then
+        entry=$(jq -c --arg c "$catname" '.[$c] // {v: "omit"}' <<<"$resolv")
+        v=$(jq -r '.v' <<<"$entry")
+        case "$v" in
+          ok)      b+="$(jq -r '.text' <<<"$entry")" ;;
+          norules) id=$(jq -r '.id' <<<"$entry"); tools_warn_add "no rules.md for tool '$id' — placeholder omitted" ;;
+          noad)    tools_warn_add "tools adapters not found — prompt placeholders omitted" ;;
+          omit)    [[ "$catname" == "project-management" ]] && tools_warn_add "required category 'project-management' unresolved at render — placeholder omitted" ;;
+        esac
+      else
+        b+="{{TOOLS.$catname}}"
+      fi
+      rest="${rest#*'}}'}"
+    done
+    b+="$rest"
+    out+=("$b")
+  done
+  # Join with single newlines (Go strings.Join semantics) and flatten the
+  # warnings into the parity string.
+  local res="" k n=${#out[@]} x
+  for ((k=0; k<n; k++)); do
+    ((k > 0)) && res+=$'\n'
+    res+="${out[k]}"
+  done
+  TOOLS_RENDER_OUT="$res"
+  for x in "${TOOLS_RENDER_WARNS[@]}"; do
+    [[ -n "$TOOLS_RENDER_WARN" ]] && TOOLS_RENDER_WARN+="; "
+    TOOLS_RENDER_WARN+="$x"
+  done
   return 0
 }
 
@@ -1722,7 +1958,17 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
     # (no MCP tools; the session idles and tasks are picked up late or never).
     # Headless mode (-p) has no REPL to type into and keeps the arg behavior.
     local prompt_args=()
-    [[ -n "$WATCH_NEW_SESSION_MODE" ]] && prompt_args+=("$(cat "$pf")")
+    # LOCA-41: render {{TOOLS.<category>}} placeholders from the adapters
+    # registry at consumption time (byte-parity with Go toolsRenderPrompt —
+    # fixture K). Warnings are logged, never fail the spawn. The headless arg
+    # keeps the old $(cat "$pf") semantics: ALL trailing newlines stripped.
+    if [[ -n "$WATCH_NEW_SESSION_MODE" ]]; then
+      tools_render_file "$pf"
+      [[ -n "$TOOLS_RENDER_WARN" ]] && log "$(basename "$proj")" "prompt render: $TOOLS_RENDER_WARN"
+      local pr="$TOOLS_RENDER_OUT"
+      while [[ "$pr" == *$'\n' ]]; do pr="${pr%$'\n'}"; done
+      prompt_args+=("$pr")
+    fi
     # Close the lock fd (9) for the child: the tmux server it starts is long-lived
     # and outlives the daemon — an INHERITED lock fd would keep the flock held
     # forever after the daemon dies, and every restart would then fail with
@@ -1784,9 +2030,15 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
         log "$(basename "$proj")" "spawn[$label] REPL not confirmed ready within ~30 s — typing anyway (verify+retry below is the safety net)"
       fi
       # Type the prompt. Newlines folded to spaces so the whole prompt enters the
-      # input box as one message; a single trailing Enter submits it.
+      # input box as one message; a single trailing Enter submits it. LOCA-41:
+      # placeholders are rendered BEFORE flattening (byte-parity with Go —
+      # fixture K), so the flattened char count reflects the rendered text.
       local prompt_one
-      prompt_one="$(tr '\n\r\t' '   ' < "$pf")"
+      tools_render_file "$pf"
+      [[ -n "$TOOLS_RENDER_WARN" ]] && log "$(basename "$proj")" "spawn[$label] prompt render: $TOOLS_RENDER_WARN"
+      prompt_one="${TOOLS_RENDER_OUT//$'\n'/ }"
+      prompt_one="${prompt_one//$'\r'/ }"
+      prompt_one="${prompt_one//$'\t'/ }"
       log "$(basename "$proj")" "spawn[$label] prompt flattened to ${#prompt_one} chars from $pf (tmux ~16 KiB command cap → chunked at ${LC_SEND_CHUNK} B, max ${LC_SEND_CHUNK_MAX_BYTES} B)"
       # Verify the prompt was actually SUBMITTED — SESSION-SCOPED
       # (conv_prompt_fresh vs the $baseline fingerprint): only a user message

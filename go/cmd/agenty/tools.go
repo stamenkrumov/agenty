@@ -37,17 +37,22 @@ import (
 )
 
 // toolsRequiredCategory is the core category the framework cannot run without
-// (PLAN §3). LOCA-41 (adapters registry) may generalize "required" into
-// adapters/<id>/meta.json; v1 keeps it a constant.
+// (PLAN §3). LOCA-41's adapters/<id>/meta.json carries a per-tool
+// "required" flag, but v1 keeps the required CATEGORY a constant (the flag is
+// informational; smoke drift-checks exactly one adapter carries it, under
+// project-management).
 const toolsRequiredCategory = "project-management"
 
-// toolsRegistry: shipped tool id → MCP server name (as registered in
-// ~/.claude.json). v1 ships the tools the framework itself depends on plus
-// the browser slot the lean-mode MCP defaults already carry
-// (config/mcp-keep.template.json). taiga/unlimited_svg are deliberately NOT
-// here: their server entries carry machine-specific absolute paths, so
-// "available" would be luck rather than configuration. LOCA-41 moves the
-// source of truth to adapters/<id>/meta.json.
+// toolsRegistry is the SHIPPED FALLBACK tool id → MCP server name (as
+// registered in ~/.claude.json) — since LOCA-41 the SOURCE OF TRUTH is the
+// adapters tree (adapters/<id>/meta.json, loaded by toolsServerRegistry in
+// adapters.go); this constant only answers when the tree is unreachable
+// (broken deploy). tests/smoke.sh drift-checks it against the tree. v1 ships
+// the tools the framework itself depends on plus the browser slot the
+// lean-mode MCP defaults already carry (config/mcp-keep.template.json).
+// taiga/unlimited_svg are deliberately NOT adapters: their server entries
+// carry machine-specific absolute paths, so "available" would be luck rather
+// than configuration.
 var toolsRegistry = map[string]string{
 	"doop":       "doop",
 	"paca":       "paca",
@@ -65,9 +70,12 @@ func toolsDefaultCategories() map[string][]string {
 	}
 }
 
+// toolsKnownIDs lists the known tool ids, sorted — derived from the adapters
+// tree when reachable, else the shipped fallback registry (LOCA-41).
 func toolsKnownIDs() []string {
-	ids := make([]string, 0, len(toolsRegistry))
-	for id := range toolsRegistry {
+	reg := toolsServerRegistry()
+	ids := make([]string, 0, len(reg))
+	for id := range reg {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
@@ -166,6 +174,7 @@ func toolsScan(home, confDir string) toolsScanResult {
 	}
 
 	servers := toolsServers(filepath.Join(home, ".claude.json"))
+	reg := toolsServerRegistry() // LOCA-41: adapters-derived, shipped fallback
 	names := make([]string, 0, len(cats))
 	for name := range cats {
 		names = append(names, name)
@@ -180,7 +189,7 @@ func toolsScan(home, confDir string) toolsScanResult {
 			Statuses: make([]string, len(tools)),
 		}
 		for i, id := range tools {
-			server, known := toolsRegistry[id]
+			server, known := reg[id]
 			switch {
 			case !known:
 				cr.Statuses[i] = "unknown id"
@@ -275,7 +284,7 @@ func toolsStatusList(cr categoryResolution) string {
 // 2-space JSON with a trailing newline — byte-stable across re-runs).
 func toolsSet(confPath, category string, ids []string, force bool) error {
 	for _, id := range ids {
-		if _, ok := toolsRegistry[id]; !ok {
+		if _, ok := toolsServerRegistry()[id]; !ok {
 			return fmt.Errorf("unknown tool id '%s' (known ids: %s)", id, strings.Join(toolsKnownIDs(), ", "))
 		}
 	}
@@ -450,7 +459,7 @@ func toolsCmdCheck(confDir string, probe bool) {
 // anything (PLAN §5 — the file-based signal stays the default availability
 // rule; probe is advisory).
 func toolsProbeLine(home, id string) string {
-	server, known := toolsRegistry[id]
+	server, known := toolsServerRegistry()[id]
 	if !known {
 		return fmt.Sprintf("probe: %s — unknown tool id (not probed)", id)
 	}

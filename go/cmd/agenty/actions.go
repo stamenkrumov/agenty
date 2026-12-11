@@ -391,12 +391,19 @@ func promptMatches(c, prefix string) bool {
 // "${args[@]}" "${prompt_args[@]}" 2>&1) ) || rc=$?`. The lock fd is closed
 // for the child by construction (Go's os.OpenFile sets FD_CLOEXEC — the
 // VODO-130 fix), LC_WORKER=1 marks the session watcher-spawned, and the
-// prompt argument is `$(cat "$pf")` (trailing newlines stripped).
+// prompt argument is the file's content with {{TOOLS.<category>}}
+// placeholders rendered from the adapters registry (LOCA-41 — byte-parity
+// with the oracle's tools_render_file, fixture K), trailing newlines
+// stripped as before.
 func (w *watcher) runAgenty(proj string, args []string, pf string, withPrompt bool) (string, int) {
 	cmdArgs := append([]string{}, args...)
 	if withPrompt {
 		b, _ := os.ReadFile(pf)
-		cmdArgs = append(cmdArgs, strings.TrimRight(string(b), "\n"))
+		rendered, renderWarn := toolsRenderPrompt(string(b), os.Getenv("HOME"), w.cfg.PromptDir)
+		if renderWarn != "" {
+			w.log(filepath.Base(proj), "prompt render: "+renderWarn)
+		}
+		cmdArgs = append(cmdArgs, strings.TrimRight(rendered, "\n"))
 	}
 	cmd := exec.Command(w.cfg.AgentyBin, cmdArgs...)
 	cmd.Dir = proj
@@ -525,9 +532,16 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	}
 	// Newlines folded to spaces so the whole prompt enters the input box as
 	// one message (tr '\n\r\t' '   ' — every newline/CR/tab becomes a space,
-	// including the file's trailing one).
+	// including the file's trailing one). {{TOOLS.<category>}} placeholders
+	// are rendered from the adapters registry BEFORE flattening (LOCA-41 —
+	// byte-parity with the oracle's tools_render_file, fixture K); render
+	// warnings are logged, never fail the spawn.
 	pfBytes, _ := os.ReadFile(pf)
-	promptOne := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(string(pfBytes))
+	rendered, renderWarn := toolsRenderPrompt(string(pfBytes), os.Getenv("HOME"), w.cfg.PromptDir)
+	if renderWarn != "" {
+		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] prompt render: %s", label, renderWarn))
+	}
+	promptOne := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(rendered)
 	w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] prompt flattened to %d chars from %s (tmux ~16 KiB command cap → chunked at %d B, max %d B)", label, len(promptOne), pf, w.cfg.SendChunk, lcSendChunkMax))
 	subOK, subBusy := false, false
 	lastSendOK := true

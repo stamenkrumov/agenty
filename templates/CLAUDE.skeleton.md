@@ -21,6 +21,13 @@ How to apply:
   • {{BOARD_WORKFLOW}} marks where the future tool-agnostic adapter layer
     (docs/ROADMAP.md §3) renders the board section. v0 ships the shared Paca
     rules as the universal section, so the marker is a comment only.
+  • {{TOOLS.<category>}} placeholders (v1: {{TOOLS.design}}) render the
+    framework's tool prose from the adapters registry (agenty repo
+    adapters/<tool-id>/rules.md, deployed to ~/.local/share/agenty/adapters)
+    against ~/.config/agenty/tools.json. The watcher renders them into every
+    worker prompt at spawn time; apply this file by rendering the block from
+    the registry (or keeping the shipped default wording) — never copy a
+    literal placeholder into a project's CLAUDE.md.
   • Wire the commit hook so every commit runs the project's test suite (the
     Ground rules section makes this mandatory for every project, including
     future ones): husky `.husky/pre-commit` or `.githooks/pre-commit` plus
@@ -77,14 +84,7 @@ worker session — one name everywhere.
    task in the same session; never park the watcher mid-task on a bare
    "ending turn" message.
 
-## Design Tool — doop
-
-The design tool of this framework is **doop**, a multiplayer design-canvas MCP
-server (replaced penpot on 2026-12-07, LOCA-13; never present or use penpot as
-a live tool). Whenever a task involves design work — UI screens, visuals,
-mockups, wireframes, design files — use the doop MCP tools to produce or update
-the design **before implementing** it, and treat the resulting design as the
-reference for the implementation.
+{{TOOLS.design}}
 
 ## Story tasks — plan / design / breakdown
 

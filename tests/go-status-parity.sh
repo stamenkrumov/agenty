@@ -1791,6 +1791,153 @@ fi
 # leave the sandbox as J found it: no tools config, no claude stub
 rm -f "$claude_j" "$tools_conf_j" "$(state_file "$projJ")" "$LOG_PATH" "$projJ/.agenty-session"
 
+# ----------------- fixture K: LOCA-41 prompt-rendering parity
+# The prompt templates carry {{TOOLS.<category>}} placeholders and BOTH
+# runners render them at spawn from the adapters registry
+# (adapters/<tool-id>/rules.md) — byte-identically. The rendered prompt is
+# OBSERVED through the recording AGENTY_BIN stub (KEEP_LOG records the
+# spawned prompt argument verbatim, newlines and all).
+# Act 1 — resolved config + the real adapters tree: the spawned prompt must
+#        carry both adapters' prose, keep no placeholder, and match between
+#        the runners byte-for-byte (log + state as usual).
+# Act 2 — the adapters tree unreachable (empty dir via AGENTY_ADAPTERS_DIR):
+#        both sides omit the placeholder blocks, log the SAME render warning
+#        and still spawn — the refusal is config-driven, never adapters-
+#        driven. The spawn decision itself is fixture-J territory; K pins
+#        the rendering.
+projK="$SB/projects-k/zeta-k"   # INSIDE the fixture-K scan dir (WATCH_SCAN_DIRS)
+claude_k="$SB/home/.claude.json"
+tools_conf_k="$SB/home/.config/agenty/tools.json"
+run_k() { # $1=command... — fixture K env: own scan dir + board map, LIVE headless spawn
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SUITE/boardmap-k.json" \
+    WATCH_SCAN_DIRS="$SB/projects-k" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_ROTATE_COOLDOWN=0 WATCH_ROTATE_GRACE=0 WATCH_SPAWN_COOLDOWN=0 \
+    WATCH_DONE_COOLDOWN=0 WATCH_BOARD_EMPTY_COOLDOWN=900 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@"
+}
+reset_k() {
+  rm -rf "$SB/projects-k"
+  rm -f "$claude_k" "$tools_conf_k" "$LOG_PATH" "$SUITE/boardmap-k.json" \
+        "$SB/home/.config/agenty/prompt-pull.md" "$SB/home/.config/agenty/prompt-continue.md"
+  rm -f "$STATE_DIR"/*.json
+  mkdir -p "$SB/projects-k"
+  : > "$KEEP_LOG"
+}
+seed_k() {
+  cp "$ROOT/templates/prompt-pull.md" "$SB/home/.config/agenty/prompt-pull.md"
+  cp "$ROOT/templates/prompt-continue.md" "$SB/home/.config/agenty/prompt-continue.md"
+  printf '{"$schema-note":"order = priority; first available tool wins","categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}\n' \
+    > "$tools_conf_k"
+  printf '{"mcpServers":{"paca":{},"doop":{}}}\n' > "$claude_k"
+  local nowK; nowK=$(date +%s)
+  mkdir -p "$projK"   # the project dir itself — write_marker lands inside it
+  write_marker "$projK" $((nowK - 600)) >/dev/null
+  jq -c --arg a "$projK" '. + {($a):"pid-test"}' "$SB/boardmap.json" > "$SUITE/boardmap-k.json"
+  write_metrics 0 0
+}
+mkdir -p "$SUITE/empty-adapters"
+
+# ---- act 1: the real registry — both sides render, bytes must agree
+reset_k; seed_k
+rc=0; run_k AGENTY_ADAPTERS_DIR="$ROOT/adapters" bash "$WATCH_SH" --once > "$SUITE/out-k1-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture K1: oracle --once exited 0" || bad "fixture K1: oracle exited $rc"
+cp "$KEEP_LOG" "$SUITE/keep-k1-oracle.txt"
+snapshot_state "$SUITE/state-k1-oracle.txt"
+dump_log "$SUITE/log-k1-oracle.txt"
+reset_k; seed_k
+rc=0; run_k AGENTY_ADAPTERS_DIR="$ROOT/adapters" "$GO_BIN" watch --once > "$SUITE/out-k1-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture K1: go --once exited 0" || bad "fixture K1: go exited $rc"
+cp "$KEEP_LOG" "$SUITE/keep-k1-go.txt"
+snapshot_state "$SUITE/state-k1-go.txt"
+dump_log "$SUITE/log-k1-go.txt"
+for side in oracle go; do
+  kf="$SUITE/keep-k1-$side.txt"
+  if grep -qF "## Design Tool — doop" "$kf" && grep -qF "BOARD ACCESS: use the paca MCP tools" "$kf"; then
+    ok "fixture K1 ($side): the spawned prompt carries both adapters' prose"
+  else
+    bad "fixture K1 ($side): rendered prompt missing adapter prose ($(wc -c < "$kf") bytes recorded)"
+  fi
+  if grep -qF "{{TOOLS." "$kf"; then
+    bad "fixture K1 ($side): a placeholder survived into the spawned prompt"
+  else
+    ok "fixture K1 ($side): no placeholder survived"
+  fi
+done
+if cmp -s "$SUITE/keep-k1-oracle.txt" "$SUITE/keep-k1-go.txt"; then
+  ok "fixture K1: the rendered prompt matches the oracle byte-for-byte"
+else
+  bad "fixture K1: rendered prompt drift — oracle md5 $(md5sum < "$SUITE/keep-k1-oracle.txt" | cut -d' ' -f1), go md5 $(md5sum < "$SUITE/keep-k1-go.txt" | cut -d' ' -f1)"
+fi
+if diff -u "$SUITE/log-k1-oracle.txt" "$SUITE/log-k1-go.txt" > "$SUITE/diff-k1-log.txt"; then
+  ok "fixture K1: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture K1 watch.log differs: $(sed -n '1,8p' "$SUITE/diff-k1-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-k1-oracle.txt" "$SUITE/state-k1-go.txt" > "$SUITE/diff-k1-state.txt"; then
+  ok "fixture K1: state writes match the oracle (epochs normalized)"
+else
+  bad "fixture K1 state drift: $(sed -n '1,10p' "$SUITE/diff-k1-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+
+# ---- act 2: the registry unreachable — same omission, same warning, still spawning
+reset_k; seed_k
+rc=0; run_k AGENTY_ADAPTERS_DIR="$SUITE/empty-adapters" bash "$WATCH_SH" --once > "$SUITE/out-k2-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture K2: oracle --once exited 0" || bad "fixture K2: oracle exited $rc"
+cp "$KEEP_LOG" "$SUITE/keep-k2-oracle.txt"
+snapshot_state "$SUITE/state-k2-oracle.txt"
+dump_log "$SUITE/log-k2-oracle.txt"
+reset_k; seed_k
+rc=0; run_k AGENTY_ADAPTERS_DIR="$SUITE/empty-adapters" "$GO_BIN" watch --once > "$SUITE/out-k2-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture K2: go --once exited 0" || bad "fixture K2: go exited $rc"
+cp "$KEEP_LOG" "$SUITE/keep-k2-go.txt"
+snapshot_state "$SUITE/state-k2-go.txt"
+dump_log "$SUITE/log-k2-go.txt"
+for side in oracle go; do
+  kf="$SUITE/keep-k2-$side.txt"
+  if [[ ! -s "$kf" ]]; then
+    bad "fixture K2 ($side): no spawn — omission must not block the spawn"
+    continue
+  fi
+  ok "fixture K2 ($side): the spawn proceeded without the registry"
+  if grep -qF "BOARD ACCESS: use the paca MCP tools" "$kf" || grep -qF "## Design Tool — doop" "$kf"; then
+    bad "fixture K2 ($side): placeholder blocks rendered although the registry is missing"
+  else
+    ok "fixture K2 ($side): the placeholder blocks were omitted"
+  fi
+  if grep -qF "{{TOOLS." "$kf"; then
+    bad "fixture K2 ($side): a literal placeholder leaked into the prompt"
+  else
+    ok "fixture K2 ($side): no literal placeholder leaked"
+  fi
+  if grep -qF "prompt render: tools adapters not found — prompt placeholders omitted" "$SUITE/log-k2-$side.txt"; then
+    ok "fixture K2 ($side): the missing-registry warning is logged"
+  else
+    bad "fixture K2 ($side): the render warning is missing from watch.log"
+  fi
+done
+if cmp -s "$SUITE/keep-k2-oracle.txt" "$SUITE/keep-k2-go.txt"; then
+  ok "fixture K2: the omitted-render prompt matches the oracle byte-for-byte"
+else
+  bad "fixture K2: rendered prompt drift — oracle md5 $(md5sum < "$SUITE/keep-k2-oracle.txt" | cut -d' ' -f1), go md5 $(md5sum < "$SUITE/keep-k2-go.txt" | cut -d' ' -f1)"
+fi
+if diff -u "$SUITE/log-k2-oracle.txt" "$SUITE/log-k2-go.txt" > "$SUITE/diff-k2-log.txt"; then
+  ok "fixture K2: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture K2 watch.log differs: $(sed -n '1,8p' "$SUITE/diff-k2-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+
+# leave the sandbox as K found it
+rm -rf "$SB/projects-k" "$SUITE/empty-adapters"
+rm -f "$claude_k" "$tools_conf_k" "$(state_file "$projK")" "$LOG_PATH" \
+      "$SB/home/.config/agenty/prompt-pull.md" "$SB/home/.config/agenty/prompt-continue.md"
+
 result
 (( FAIL == 0 )) || exit 1
 exit 0

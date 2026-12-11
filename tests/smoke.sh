@@ -121,13 +121,27 @@ echo "== design-tool prompts (LOCA-38) =="
 # two must still fail) and byte-for-byte against its Go twin. Red until
 # the prompts carry the rule (TDD, written before the fix).
 dt_fail=0
-for f in templates/prompt-pull.md templates/prompt-continue.md \
-         templates/CLAUDE.skeleton.md CLAUDE.md \
+for f in templates/CLAUDE.skeleton.md CLAUDE.md \
          go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
   if grep -qiE 'doop' "$f" && grep -qF 'before implementing' "$f"; then
     ok "design-tool rule present: $f"
   else
     bad "design-tool rule missing in $f (must name doop and require design before implementing)"
+    dt_fail=1
+  fi
+done
+# LOCA-41: the two worker templates no longer inline the doop prose — they
+# carry the {{TOOLS.design}} placeholder, which the runners render from
+# adapters/doop/rules.md at spawn time. The rule must still exist in the
+# prompt chain, so the check follows the prose: placeholder in the template
+# + doop-before-implementing wording in the registry fragment.
+for f in templates/prompt-pull.md templates/prompt-continue.md; do
+  if grep -qxF '{{TOOLS.design}}' "$f" \
+     && grep -qiE 'doop' "$ROOT/adapters/doop/rules.md" \
+     && grep -qF 'before implementing' "$ROOT/adapters/doop/rules.md"; then
+    ok "design-tool rule present: $f (via {{TOOLS.design}} → adapters/doop/rules.md)"
+  else
+    bad "design-tool rule missing in $f ({{TOOLS.design}} placeholder + adapters/doop/rules.md must carry the rule)"
     dt_fail=1
   fi
 done
@@ -193,7 +207,7 @@ skel="templates/CLAUDE.skeleton.md"
 if [[ ! -f "$skel" ]]; then
   bad "skeleton template missing: $skel"
 else
-  for marker in '<PROJECT>' '{{BOARD_WORKFLOW}}' '## Workflow' \
+  for marker in '<PROJECT>' '{{BOARD_WORKFLOW}}' '{{TOOLS.design}}' '## Workflow' \
                 '## Paca Board Workflow' '## Dependency maintenance' 'Maintanance' '## Code Review' \
                 '## MCP Artifacts' \
                 '## Context Window Monitoring' '### Session handoff protocol' \
@@ -308,6 +322,17 @@ fi
   && ok "copy mode: maintenance.conf seeded" || bad "copy mode: maintenance.conf not seeded"
 [[ -f "$TMPHOME/.config/agenty/prompt-pull.md" ]] \
   && ok "copy mode: prompts seeded"      || bad "copy mode: prompts not seeded"
+# LOCA-41: the adapters registry deploys with the framework code, and the
+# seeded prompts keep their {{TOOLS.<category>}} placeholders — rendering
+# happens per spawn (watcher/Go runner), never at seed time, so a config
+# change reaches the next session without a redeploy.
+[[ -f "$TMPHOME/.local/share/agenty/adapters/paca/meta.json" ]] \
+  && ok "copy mode: adapters registry deployed" || bad "copy mode: adapters registry missing"
+[[ -s "$TMPHOME/.local/share/agenty/adapters/doop/rules.md" ]] \
+  && ok "copy mode: adapters rules deployed" || bad "copy mode: adapters rules.md missing"
+grep -qxF '{{TOOLS.design}}' "$TMPHOME/.config/agenty/prompt-pull.md" 2>/dev/null \
+  && ok "copy mode: seeded prompt keeps its placeholder (render per spawn)" \
+  || bad "copy mode: seeded prompt lost its {{TOOLS.design}} placeholder"
 [[ ! -e "$TMPHOME/.config/agenty/mcp-keep.json" ]] \
   && ok "copy mode: secret file NOT seeded" || bad "copy mode: installer seeded mcp-keep.json"
 # LOCA-40: the pluggable-tools config template is seeded like the other
@@ -416,6 +441,14 @@ if [[ -L "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
 else
   bad "link mode: maintenance.sh not symlinked at the repo"
 fi
+# LOCA-41: the adapters registry is framework code — link mode links it at
+# the repo like the other pieces (the runner resolves it exe-relative).
+if [[ -L "$TMPHOME/.local/share/agenty/adapters" ]] \
+   && [[ "$(readlink -f "$TMPHOME/.local/share/agenty/adapters")" == "$ROOT/adapters" ]]; then
+  ok "link mode: adapters registry linked at the repo"
+else
+  bad "link mode: adapters registry not linked at the repo"
+fi
 
 sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
   && ok "uninstall exits 0" || bad "uninstall exited non-zero"
@@ -425,6 +458,10 @@ sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
   && ok "uninstall: mcp-doctor link removed" || bad "uninstall: mcp-doctor still present"
 [[ ! -e "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
   && ok "uninstall: maintenance link removed" || bad "uninstall: maintenance.sh still present"
+# LOCA-41: the adapters link goes with the other repo links (a copy-mode
+# deployment is framework data and stays, like maintenance.sh/DESIGN.md).
+[[ ! -e "$TMPHOME/.local/share/agenty/adapters" ]] \
+  && ok "uninstall: adapters link removed" || bad "uninstall: adapters link still present"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "uninstall: config kept"         || bad "uninstall: config was removed"
 [[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
@@ -896,6 +933,102 @@ else
   fi
   fi
 fi
+
+echo "== adapters registry & prompt rendering (LOCA-41) =="
+# adapters/<tool-id>/{meta.json,rules.md} are the SOURCE OF TRUTH for the
+# known tool ids and the prose each category renders into worker prompts
+# (PLAN-pluggable-tools §4–§5). The templates carry {{TOOLS.<category>}}
+# placeholders; the runner renders them per spawn. The v1 registry constant
+# still lands in two code paths as a fallback (Go toolsRegistry, bash
+# TOOLS_KNOWN_IDS) — the drift checks below pin all sources to the same ids.
+for a_id in paca doop playwright; do
+  a_meta="$ROOT/adapters/$a_id/meta.json"
+  a_rules="$ROOT/adapters/$a_id/rules.md"
+  if [[ ! -f "$a_meta" ]]; then
+    bad "adapters: $a_id/meta.json missing"
+    continue
+  fi
+  if jq -e --arg id "$a_id" '.id == $id and (.category | type == "string" and length > 0)
+         and (."mcp-server" | type == "string" and length > 0)
+         and (.required | type == "boolean")' "$a_meta" >/dev/null 2>&1; then
+    ok "adapters: $a_id meta.json shape (id/category/mcp-server/required)"
+  else
+    bad "adapters: $a_id meta.json fails the shape contract"
+  fi
+  if [[ -s "$a_rules" ]] && grep -q '[^[:space:]]' "$a_rules"; then
+    ok "adapters: $a_id rules.md carries prose"
+  else
+    bad "adapters: $a_id rules.md missing or empty"
+  fi
+done
+# Drift 1 — the bash fallback constant == the adapters tree.
+bash_known=$(sed -n "s/^TOOLS_KNOWN_IDS='\(.*\)'/\1/p" "$ROOT/watchers/task-rotation/watch.sh" | jq -c 'sort')
+adapt_known=$(jq -cs 'map(.id) | sort' "$ROOT"/adapters/*/meta.json 2>/dev/null)
+if [[ -n "$bash_known" && "$bash_known" == "$adapt_known" ]]; then
+  ok "adapters: bash fallback registry matches the tree (drift check)"
+else
+  bad "adapters: bash TOOLS_KNOWN_IDS drifted from the tree ('$bash_known' vs '$adapt_known')"
+fi
+# Drift 2 — the shipped default categories mirror config/tools.json (the seed).
+bash_defaults=$(sed -n "s/^TOOLS_DEFAULT_CATEGORIES='\(.*\)'/\1/p" "$ROOT/watchers/task-rotation/watch.sh" | jq -cS '.')
+conf_defaults=$(jq -cS '.categories' "$ROOT/config/tools.json" 2>/dev/null)
+if [[ -n "$bash_defaults" && "$bash_defaults" == "$conf_defaults" ]]; then
+  ok "adapters: bash default categories mirror config/tools.json (drift check)"
+else
+  bad "adapters: bash TOOLS_DEFAULT_CATEGORIES drifted from config/tools.json ('$bash_defaults' vs '$conf_defaults')"
+fi
+# Drift 3 — exactly one required adapter, in the required category, listed in
+# the seed config's project-management category.
+req_count=$(jq -s '[.[] | select(.required == true)] | length' "$ROOT"/adapters/*/meta.json 2>/dev/null)
+req_cat=$(jq -rs '.[] | select(.required == true) | .category' "$ROOT"/adapters/*/meta.json 2>/dev/null)
+req_id=$(jq -rs '.[] | select(.required == true) | .id' "$ROOT"/adapters/*/meta.json 2>/dev/null)
+if [[ "$req_count" == "1" && "$req_cat" == "project-management" ]] \
+   && jq -e --arg id "$req_id" '.categories["project-management"] | index($id) != null' "$ROOT/config/tools.json" >/dev/null 2>&1; then
+  ok "adapters: exactly one required adapter ($req_id) and the seed config lists it"
+else
+  bad "adapters: required-flag drift (count=$req_count category=$req_cat id=$req_id)"
+fi
+# Drift 4 — the Go registry: the fallback constant AND the adapters-derived
+# registry must both list exactly the tree's ids (fixture binary from the
+# section above; usage prints the known ids and exits 1).
+adapt_sorted=$(jq -r -s 'map(.id) | sort | join(",")' "$ROOT"/adapters/*/meta.json 2>/dev/null)
+if [[ -n "$SMOKE_GO" && "${TOOLS_BUILT:-0}" == "1" && -n "$adapt_sorted" ]]; then
+  go_ids() { # $1 = adapters dir ("" → the shipped fallback registry)
+    if [[ -n "$1" ]]; then
+      env -i HOME="$TMPHOME5" PATH=/usr/bin:/bin AGENTY_ADAPTERS_DIR="$1" "$TOOLS_BIN" tools 2>&1
+    else
+      env -i HOME="$TMPHOME5" PATH=/usr/bin:/bin "$TOOLS_BIN" tools 2>&1
+    fi | sed -n 's/^known tool ids: //p' | tr -d ' ' | tr ',' '\n' | sort | paste -sd, -
+  }
+  go_fb=$(go_ids "")
+  go_ad=$(go_ids "$ROOT/adapters")
+  if [[ "$go_fb" == "$adapt_sorted" ]]; then
+    ok "tools: Go fallback registry matches the adapters tree (drift check)"
+  else
+    bad "tools: Go fallback registry drifted ('$go_fb' vs '$adapt_sorted')"
+  fi
+  if [[ "$go_ad" == "$adapt_sorted" ]]; then
+    ok "tools: adapters-derived registry matches the tree (drift check)"
+  else
+    bad "tools: adapters-derived registry drifted ('$go_ad' vs '$adapt_sorted')"
+  fi
+else
+  skip "tools: Go registry drift checks" "no Go toolchain / fixture binary"
+fi
+# Template checks — the prose moved OUT of the templates and INTO the adapters.
+for tpl in prompt-pull prompt-continue; do
+  f="$ROOT/templates/$tpl.md"
+  if grep -qxF '{{TOOLS.design}}' "$f" && grep -qxF '5. {{TOOLS.project-management}}' "$f"; then
+    ok "templates: $tpl carries both {{TOOLS.*}} placeholders"
+  else
+    bad "templates: $tpl is missing a {{TOOLS.*}} placeholder"
+  fi
+  if grep -qF '**DESIGN TOOL — doop.**' "$f" || grep -qF '5. BOARD ACCESS: use the paca MCP tools' "$f"; then
+    bad "templates: $tpl still carries hardcoded tool prose (must live in adapters/*/rules.md)"
+  else
+    ok "templates: $tpl carries no hardcoded tool prose"
+  fi
+done
 
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own

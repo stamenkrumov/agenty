@@ -742,7 +742,11 @@ assert_log() { # fixed-string label  (watcher's own log file)
   if grep -qF "$1" "$lf" 2>/dev/null; then ok "$2"; else bad "$2 — watcher log missing: '$1'"; fi
 }
 assert_spawn_count() { # n label
-  local n; n=$(grep -c . "$KEEP_LOG" 2>/dev/null || true); n=${n:-0}
+  # Count STUB RECORDS, not lines: every record starts with "cwd=" on its own
+  # physical line, but a multi-line prompt (LOCA-41 seeds the real templates —
+  # the stub echoes the whole prompt argument) spans many lines. For the
+  # single-line builtin prompts every earlier scenario saw, both counts agree.
+  local n; n=$(grep -c '^cwd=' "$KEEP_LOG" 2>/dev/null || true); n=${n:-0}
   if [[ "$n" == "$1" ]]; then ok "$2 (spawn calls: $n)"; else
     bad "$2 — expected $1 spawn call(s), got $n"; sed 's/^/    | /' "$KEEP_LOG" | head -n 4
   fi
@@ -1572,6 +1576,109 @@ s29_tools_config_unreadable() {
   assert_spawn_count 0 "S29: no spawn in any of the three refusal passes"
 }
 
+# ------------------------------------- adapters registry & prompt rendering (LOCA-41)
+# The prompt templates carry {{TOOLS.<category>}} placeholders; the watcher
+# renders them AT SPAWN from adapters/<tool-id>/rules.md (the registry that
+# replaced the hardcoded prose) against tools.json + the machine's MCP
+# servers. Go-port parity for the rendered bytes: tests/go-status-parity.sh
+# fixture K. The scenario stub records the spawned prompt argument verbatim
+# (multi-line prompts land in KEEP_LOG as multiple physical lines — grep -F
+# fragments are the assertion form).
+
+seed_prompt_templates() { # the repo templates → the sandbox config dir (verbatim, placeholders intact)
+  cp "$ROOT/templates/prompt-pull.md" "$SB/home/.config/agenty/prompt-pull.md"
+  cp "$ROOT/templates/prompt-continue.md" "$SB/home/.config/agenty/prompt-continue.md"
+}
+
+s30_tools_prompt_rendered() {
+  echo "== S30 rendered prompt carries the adapters prose — LOCA-41 =="
+  new_sandbox s30
+  local proj now
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  seed_prompt_templates
+  jq -n '{categories:{"project-management":["paca"],"design":["doop"],"browser":[]}}' \
+    > "$SB/home/.config/agenty/tools.json"
+  printf '{"mcpServers":{"paca":{},"doop":{}}}\n' > "$SB/home/.claude.json"
+  run_watch "$SB/out.txt"
+  assert_spawn_count 1 "S30: the spawn proceeds with a resolved config"
+  if grep -qF "## Design Tool — doop" "$KEEP_LOG" 2>/dev/null; then
+    ok "S30: the design block rendered from adapters/doop/rules.md"
+  else
+    bad "S30: the spawned prompt is missing the doop adapter prose"
+  fi
+  if grep -qF "BOARD ACCESS: use the paca MCP tools" "$KEEP_LOG" 2>/dev/null; then
+    ok "S30: the board block rendered from adapters/paca/rules.md"
+  else
+    bad "S30: the spawned prompt is missing the paca adapter prose"
+  fi
+  if grep -qF "{{TOOLS." "$KEEP_LOG" 2>/dev/null; then
+    bad "S30: a {{TOOLS.*}} placeholder survived into the spawned prompt"
+  else
+    ok "S30: no placeholder left unrendered"
+  fi
+}
+
+s31_tools_empty_optional_omits() {
+  echo "== S31 empty optional category omits its block — LOCA-41 =="
+  new_sandbox s31
+  local proj now
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  seed_prompt_templates
+  jq -n '{categories:{"project-management":["paca"],"design":[],"browser":[]}}' \
+    > "$SB/home/.config/agenty/tools.json"
+  printf '{"mcpServers":{"paca":{},"doop":{}}}\n' > "$SB/home/.claude.json"
+  run_watch "$SB/out.txt"
+  assert_spawn_count 1 "S31: the spawn proceeds (design is optional)"
+  if grep -qF "## Design Tool — doop" "$KEEP_LOG" 2>/dev/null; then
+    bad "S31: the empty optional category still rendered a block"
+  else
+    ok "S31: the empty optional category omits its block"
+  fi
+  if grep -qF "BOARD ACCESS: use the paca MCP tools" "$KEEP_LOG" 2>/dev/null; then
+    ok "S31: the resolved category still renders"
+  else
+    bad "S31: the resolved project-management block went missing too"
+  fi
+  if grep -qF "{{TOOLS." "$KEEP_LOG" 2>/dev/null; then
+    bad "S31: a {{TOOLS.*}} placeholder survived into the spawned prompt"
+  else
+    ok "S31: no placeholder left unrendered"
+  fi
+}
+
+s32_tools_refusal_beats_render() {
+  echo "== S32 required refusal with placeholder prompts — LOCA-41 =="
+  new_sandbox s32
+  local proj now
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  seed_prompt_templates
+  # paca named as the board tool but NOT registered → the required category
+  # is unresolved. The refusal gate must still win: no spawn, no rendering.
+  jq -n '{categories:{"project-management":["paca"],"design":["doop"],"browser":[]}}' \
+    > "$SB/home/.config/agenty/tools.json"
+  printf '{"mcpServers":{"doop":{}}}\n' > "$SB/home/.claude.json"
+  run_watch "$SB/out.txt"
+  assert_spawn_count 0 "S32: the required-category refusal still blocks the spawn"
+  assert_log "SPAWN REFUSED" "S32: the refusal is logged"
+  if [[ -s "$KEEP_LOG" ]]; then
+    bad "S32: a prompt reached the stub although the spawn was refused"
+  else
+    ok "S32: nothing was rendered or delivered on a refused spawn"
+  fi
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -1996,6 +2103,9 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s27_tools_refusal
   s28_tools_resolved_and_fallback
   s29_tools_config_unreadable
+  s30_tools_prompt_rendered
+  s31_tools_empty_optional_omits
+  s32_tools_refusal_beats_render
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

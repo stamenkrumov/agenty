@@ -8,6 +8,32 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.16.0 — 2026-12-11
+
+- **Tool catalog: collector, committed curated data and CLI browse/refresh**
+  (LOCA-42, third outcome of the plan in `docs/PLAN-pluggable-tools.md`):
+  `bin/collect-tool-catalog` gathers real open-source MCP tools per category
+  from the GitHub search API (stars ranking, per-category keyword filter,
+  license rule, dedupe by repo) and publishes the catalog JSON atomically —
+  offline-clean by contract: every fetch lands before anything is written,
+  so a failed or offline run never leaves a partial file, and re-runs carry
+  the `verified` date of existing entries forward (the date marks the last
+  human pass, not the last collection). `config/tool-catalog.json` ships the
+  first curated pass — 20 entries across project-management, design and
+  browser, refined by hand because the collector is crude by design (PLAN
+  §11); the smoke suite pins the entry shape and that the file's categories
+  never drift from the collector's. New Go-only CLI: `agenty tools catalog
+  [category]` browses the committed catalog merged with the local overlay
+  (same-id entries replaced in place, overlay-only entries appended, the
+  category marked `[overlay]`); `agenty tools refresh [--category <c>]`
+  re-runs the collector into `~/.config/agenty/tool-catalog.local.json`.
+  THE CONTRACT: the catalog and its overlay feed BROWSING only — resolution
+  stays tools.json → adapters tree → MCP registration, and `tools set`
+  keeps validating ids against the adapters alone (pinned by a smoke check).
+  `install.sh` deploys the catalog to the share dir and the collector beside
+  the binary; `uninstall.sh` removes both conservatively. Usage and the
+  maintenance/curation procedure live in `docs/TOOL-CATALOG.md`.
+
 ## 0.15.0 — 2026-12-11
 
 - **Pluggable tools: adapters registry and prompt placeholder rendering**

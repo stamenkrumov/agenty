@@ -20,6 +20,7 @@
 #   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
 #   watchers/maintenance/maintenance.conf -> ~/.config/agenty/maintenance.conf (seed)
 #   config/paca-projects.json              -> ~/.config/agenty/ (seed if missing)
+#   config/tools.json                      -> ~/.config/agenty/ (seed if missing; LOCA-40)
 #   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
 #   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
 #   systemd/agenty-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
@@ -490,6 +491,11 @@ seed_config "$REPO/templates/prompt-pull.md"      "$CONF_DIR/prompt-pull.md"
 seed_config "$REPO/templates/watch.conf.example"  "$CONF_DIR/watch.conf"
 seed_config "$REPO/watchers/maintenance/maintenance.conf" "$CONF_DIR/maintenance.conf"
 seed_config "$REPO/config/paca-projects.json"     "$CONF_DIR/paca-projects.json"
+# LOCA-40: the categorized pluggable-tools config (PLAN-pluggable-tools §3).
+# Seeded only when missing like every other machine config — an install that
+# never opts in can delete the file and the resolver goes INACTIVE (no
+# refusal, no state writes), which is the backward-compat guarantee.
+seed_config "$REPO/config/tools.json"             "$CONF_DIR/tools.json"
 seed_config "$REPO/config/MUTATION-SUSPENDED.md"  "$CONF_DIR/MUTATION-SUSPENDED.md"
 if [[ ! -e "$CONF_DIR/mcp-keep.json" ]]; then
   note "mcp-keep.json NOT seeded (it holds API keys and is never committed)."

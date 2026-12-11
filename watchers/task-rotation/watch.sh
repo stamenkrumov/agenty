@@ -350,6 +350,78 @@ log() { # $1=project-basename|*  $2=message
   return 0
 }
 
+# ------------------------------------------------------- pluggable tools (LOCA-40)
+# docs/PLAN-pluggable-tools.md: ~/.config/agenty/tools.json maps capability
+# categories to ORDERED tool-id lists (order = priority; the first AVAILABLE
+# tool wins). Availability = the tool's MCP server is registered in
+# ~/.claude.json mcpServers — a file check, never a launch. 'project-management'
+# is the required category: unresolved → the spawn gate refuses NEW sessions
+# (kills and rotations are unaffected).
+#
+# THE RESOLVER LANDS TWICE — this oracle and go/cmd/agenty/tools.go — and the
+# refusal/log strings below are the PARITY CONTRACT: byte-identical on both
+# sides, pinned by tests/watcher.sh s27–s29, tests/go-status-parity.sh fixture
+# J and tests/smoke.sh. Change them there too.
+#
+# Backward compatibility: tools.json MISSING → feature INACTIVE (TOOLS_ACTIVE=0,
+# no refusal, no state writes) — installs that never opt in see no change.
+TOOLS_ACTIVE=0
+TOOLS_REFUSAL=""
+# v1 registry: shipped tool ids (id == mcp-server name). LOCA-41 moves the
+# source of truth to adapters/<id>/meta.json; keep the Go registry in sync.
+TOOLS_KNOWN_IDS='["doop","paca","playwright"]'
+
+tools_servers_json() { # → JSON array of registered MCP server names ([] on missing/broken/non-object)
+  local cj="$HOME/.claude.json"
+  if [[ -f "$cj" ]] && jq -e '(.mcpServers | type) == "object"' "$cj" >/dev/null 2>&1; then
+    jq -c '.mcpServers | keys' "$cj" 2>/dev/null || printf '[]'
+  else
+    printf '[]'
+  fi
+}
+
+tools_scan() { # → sets TOOLS_ACTIVE / TOOLS_REFUSAL; one jq verdict, per-verdict parity with Go toolsScan
+  TOOLS_ACTIVE=0; TOOLS_REFUSAL=""
+  local conf="$PROMPT_DIR/tools.json" verdict servers
+  [[ -f "$conf" ]] || return 0
+  TOOLS_ACTIVE=1
+  servers=$(tools_servers_json)
+  # Verdict rules — identical to go toolsScan/toolsParseCategories:
+  #   top not object / categories not object / any value not array /
+  #   any element not string                     → UNREADABLE
+  #   categories (or the required key) absent    → NOTCONFIG
+  #   required [] → EMPTY; first "ok" tool → RESOLVED:<id>; none ok → UNRESOLVED:<pairs>
+  # jq failing on broken JSON leaves verdict empty → the * ) arm reads it as
+  # unreadable, matching Go's json.Unmarshal error path.
+  verdict=$(jq -r --argjson known "$TOOLS_KNOWN_IDS" --argjson servers "$servers" '
+    def st($id): if ($known | index($id)) == null then "unknown id"
+                elif ($servers | index($id)) != null then "ok"
+                else "missing" end;
+    if type != "object" then "UNREADABLE"
+    elif (has("categories") | not) then "NOTCONFIG"
+    elif (.categories | type) != "object" then "UNREADABLE"
+    elif ([.categories[] | (type != "array")] | any) then "UNREADABLE"
+    elif ([.categories[] | .[] | (type != "string")] | any) then "UNREADABLE"
+    elif (.categories | has("project-management") | not) then "NOTCONFIG"
+    elif (.categories["project-management"] | length) == 0 then "EMPTY"
+    else
+      ([.categories["project-management"][] | {id: ., st: st(.)}]) as $tools
+      | ([$tools[] | select(.st == "ok")] | .[0].id) as $r
+      | if $r != null then "RESOLVED:" + $r
+        else "UNRESOLVED:" + ([$tools[] | .id + ": " + .st] | join(", "))
+        end
+    end' "$conf" 2>/dev/null) || verdict=""
+  case "$verdict" in
+    UNREADABLE)   TOOLS_REFUSAL="tools config unreadable — new sessions refused" ;;
+    NOTCONFIG)    TOOLS_REFUSAL="required category 'project-management' not configured — new sessions refused" ;;
+    EMPTY)       TOOLS_REFUSAL="required category 'project-management' unresolved (empty list) — new sessions refused" ;;
+    RESOLVED:*)   TOOLS_REFUSAL="" ;;
+    UNRESOLVED:*) TOOLS_REFUSAL="required category 'project-management' unresolved (${verdict#UNRESOLVED:}) — new sessions refused" ;;
+    *)            TOOLS_REFUSAL="tools config unreadable — new sessions refused" ;;
+  esac
+  return 0
+}
+
 # ------------------------------------------------------- per-project state (json)
 state_file_for() { printf '%s/%s.json' "$WATCH_STATE_DIR" "$(printf '%s' "$1" | sha256sum | cut -c1-8)"; }
 ensure_state() { [[ -f "$1" ]] || jq -n --arg p "$2" '{project: $p}' > "$1"; }
@@ -1854,6 +1926,27 @@ pass_project() {
   # auto-started (e.g. value-screener after a restart). Priority ordering above
   # still hands the top project the free slot first (one-per-pass).
   if (( FREE_SLOT == 0 )); then gate_ok=0; gate_why="no free slot (busy ${VLLM_BUSY:-?}/${SESS_CAP:-?})"; fi
+  # LOCA-40: an unresolved required tools category gates NEW spawns exactly
+  # like a full box (kills and rotations are unaffected). INACTIVE (no
+  # tools.json) never overrides — backward compatibility. Mirror of go decide.go.
+  if (( TOOLS_ACTIVE )) && [[ -n "$TOOLS_REFUSAL" ]]; then gate_ok=0; gate_why="$TOOLS_REFUSAL"; fi
+  # Refusal transition bookkeeping: log + state write happen ONLY on a 0→1 /
+  # 1→0 edge and ONLY while the config is active, so a resolved install never
+  # sees a tools_refused field at all and a stable refusal never spams the
+  # log. Mirror of go decide.go (parity contract).
+  local prev_refused
+  if (( TOOLS_ACTIVE )); then
+    if [[ -n "$TOOLS_REFUSAL" ]]; then
+      prev_refused=$(st_get "$sf" tools_refused "")
+      if [[ "$prev_refused" != "1" ]]; then
+        log "$base" "SPAWN REFUSED: $TOOLS_REFUSAL — see: agenty tools check"
+        st_set "$sf" tools_refused "1"
+      fi
+    elif [[ "$(st_get "$sf" tools_refused "")" == "1" ]]; then
+      log "$base" "spawn refusal cleared — required tool category resolves again (agenty tools list)"
+      st_set "$sf" tools_refused "0"
+    fi
+  fi
   local external=${SCAN_EXT["$proj"]:-0}
 
   now=$(date +%s)
@@ -2371,7 +2464,9 @@ pass_project() {
       fi
     else
       local why=""
-      (( gate_ok == 0 )) && why="no free slot (busy ${VLLM_BUSY:-?}/${SESS_CAP:-?})"
+      # gate_why carries the ACTUAL gate cause — a slot reason (byte-identical
+      # to the old hardcoded string) or, since LOCA-40, the tools refusal.
+      (( gate_ok == 0 )) && why="$gate_why"
       (( now - last_spawn_at < WATCH_SPAWN_COOLDOWN )) && why+="${why:+, }spawn cooldown"
       (( now < backoff_until )) && why+="${why:+, }backoff"
       (( GLOBAL_SPAWNED == 1 )) && why+="${why:+, }spawn this pass"
@@ -2389,6 +2484,9 @@ pass_project() {
 one_pass() {
   update_idle_run
   compute_sess_cap
+  # LOCA-40: resolve the categorized tools config once per pass — a refusal
+  # gates every NEW spawn below. Missing tools.json → INACTIVE, no change.
+  tools_scan
   NEXT_ACTION=(); D_STATE=(); D_SESS=(); D_HANDOFF=(); D_NEXT=()
   GLOBAL_SPAWNED=0
   local -A seen=()

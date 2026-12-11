@@ -336,12 +336,16 @@ func toolsSet(confPath, category string, ids []string, force bool) error {
 // ---------------------------------------------------------------------------
 
 func toolsUsage() {
-	fmt.Fprintln(os.Stderr, `usage: agenty tools <list|set|check> [--probe]
+	fmt.Fprintln(os.Stderr, `usage: agenty tools <list|set|check|catalog|refresh> [--probe]
   list   categories, resolved tool and per-tool availability
   set    <category> <tool>[,<tool>…] — ordered list (first available tool wins);
          validates ids; --force may empty the required category
   check  availability report (exit 1 when the required category is unresolved
          or the config is unreadable); --probe adds per-server depth (never launches)
+  catalog [category]   browse the committed tool catalog + local overlay
+         (browsing data only — never affects tool resolution; LOCA-42)
+  refresh [--category <c>]  re-run the collector into the local overlay
+         ~/.config/agenty/tool-catalog.local.json (browsing only; LOCA-42)
 known tool ids: `+strings.Join(toolsKnownIDs(), ", "))
 	os.Exit(1)
 }
@@ -376,6 +380,17 @@ func toolsMain(args []string) {
 		toolsCmdCheck(confDir, probe)
 	case "set":
 		toolsCmdSet(confDir, args[1:])
+	case "catalog":
+		if len(args) > 2 {
+			toolsUsage()
+		}
+		onlyCat := ""
+		if len(args) == 2 {
+			onlyCat = args[1]
+		}
+		toolsCmdCatalog(confDir, onlyCat)
+	case "refresh":
+		toolsCmdRefresh(confDir, args[1:])
 	default:
 		toolsUsage()
 	}

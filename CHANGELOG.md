@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.17.0 — 2026-12-11
+
+- **Panel Tools screen: categories, catalog browsing and refresh** (LOCA-43,
+  fourth outcome of the plan in `docs/PLAN-pluggable-tools.md`): the settings
+  panel gains a sixth screen, built against the doop design (canvas "agenty —
+  settings panel", frame "7 · Tools") — tool categories as ordered chips with
+  availability dots and the required mark, an Add-tool picker over the
+  adapters' known ids, the browsing catalog (stars / license / verified per
+  entry) whose Add buttons stay disabled for entries no registered adapter
+  knows, and Refresh catalog wired to the collector. New API behind the
+  session: `GET/PUT /api/tools`, `GET /api/tools/catalog`,
+  `POST /api/tools/refresh`. Saves ride the shared `toolsSetContent` builder
+  (CLI and panel validate verdict-for-verdict) and the panel's backup /
+  idempotence contract; refresh failures are error bodies and never touch
+  the local overlay. `tests/panel.sh` grows 18 hermetic checks for the new
+  surface.
+
 ## 0.16.0 — 2026-12-11
 
 - **Tool catalog: collector, committed curated data and CLI browse/refresh**

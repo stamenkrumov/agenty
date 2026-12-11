@@ -33,7 +33,7 @@ result() { printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "
 
 # ------------------------------------------------------------- preflight
 missing=""
-for t in curl python3 sed awk grep date find stat bash id seq ls sha256sum mktemp; do
+for t in curl python3 sed awk grep date find stat bash id seq ls sha256sum mktemp hostname; do
   command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
 done
 if [[ -n "$missing" ]]; then
@@ -230,6 +230,9 @@ print(s.getsockname()[1])
 s.close()')"
 BASE="http://127.0.0.1:$PORT"
 MACHINE_USER="$(id -un)"
+# the panel renders os.Hostname() into its shell; the same value `hostname`
+# prints (LOCA-45 footer pin compares against it)
+PANEL_HOST="$(hostname)"
 
 launch_panel() { # $1 = port (always the same here; a second launch must FAIL)
   env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
@@ -693,6 +696,19 @@ for screen in overview general prompts watcher mcp tools; do
     ok "GET /ui/$screen → 200 with the $screen screen marked"
   else
     bad "GET /ui/$screen did not serve the $screen shell"
+  fi
+  # LOCA-45: the sidebar footer matches the design frames on EVERY screen —
+  # username line `<user> @ <host>`, role line `signed in via PAM` (the doop
+  # Sidebar component's slot content). The shipped shell rendered the bare
+  # username and an old role line that hid the PAM session; pin both lines
+  # and the absence of the old role markup (the comment above it may echo
+  # the old phrase, so the pin is on the rendered line, not the string).
+  if [[ "$body" == *"<div class=\"sb-uname\">$MACHINE_USER @ $PANEL_HOST</div>"* \
+        && "$body" == *"<div class=\"sb-urole\">signed in via PAM</div>"* \
+        && "$body" != *"<div class=\"sb-urole\">machine user</div>"* ]]; then
+    ok "GET /ui/$screen serves the design-footer sidebar (user @ host · signed in via PAM)"
+  else
+    bad "GET /ui/$screen sidebar footer deviates from the design frames (LOCA-45)"
   fi
 done
 code="$(http_code GET "$BASE/ui/nope" -H "$AUTH")"

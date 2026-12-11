@@ -278,18 +278,23 @@ func toolsStatusList(cr categoryResolution) string {
 	return strings.Join(parts, ", ")
 }
 
-// toolsSet validates and writes one category's ordered list. The config is
-// seeded from the shipped defaults when missing; an existing file's
-// $schema-note and untouched categories ride along verbatim (sorted-key,
-// 2-space JSON with a trailing newline — byte-stable across re-runs).
-func toolsSet(confPath, category string, ids []string, force bool) error {
+// toolsSetContent validates one category's ordered list and returns the
+// tools.json bytes it produces — the CLI and the panel share this builder so
+// both validate VERDICT-FOR-VERDICT (unknown ids, the required-category
+// refusal). The config is seeded from the shipped defaults when missing; an
+// existing file's $schema-note and untouched categories ride along verbatim
+// (sorted-key, 2-space JSON with a trailing newline — byte-stable across
+// re-runs). Writing is the caller's job: the CLI writes directly
+// (toolsSet), the panel goes through writeAtomic so every panel save leaves a
+// *.bak-pre-panel-* backup and an unchanged save is a no-op (LOCA-43).
+func toolsSetContent(confPath, category string, ids []string, force bool) ([]byte, error) {
 	for _, id := range ids {
 		if _, ok := toolsServerRegistry()[id]; !ok {
-			return fmt.Errorf("unknown tool id '%s' (known ids: %s)", id, strings.Join(toolsKnownIDs(), ", "))
+			return nil, fmt.Errorf("unknown tool id '%s' (known ids: %s)", id, strings.Join(toolsKnownIDs(), ", "))
 		}
 	}
 	if category == toolsRequiredCategory && len(ids) == 0 && !force {
-		return fmt.Errorf("refusing to empty required category '%s' (new sessions would be refused) — pass --force to confirm", category)
+		return nil, fmt.Errorf("refusing to empty required category '%s' (new sessions would be refused) — pass --force to confirm", category)
 	}
 	if ids == nil {
 		ids = []string{}
@@ -300,7 +305,7 @@ func toolsSet(confPath, category string, ids []string, force bool) error {
 	if raw, err := os.ReadFile(confPath); err == nil {
 		var top map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &top); err != nil || top == nil {
-			return fmt.Errorf("tools config unreadable — fix or remove it first (%s)", confPath)
+			return nil, fmt.Errorf("tools config unreadable — fix or remove it first (%s)", confPath)
 		}
 		schemaNote = top["$schema-note"]
 		if catsRaw, ok := top["categories"]; ok {
@@ -312,7 +317,7 @@ func toolsSet(confPath, category string, ids []string, force bool) error {
 			}
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("tools config not readable: %v", err)
+		return nil, fmt.Errorf("tools config not readable: %v", err)
 	}
 	cats[category] = ids
 
@@ -322,9 +327,17 @@ func toolsSet(confPath, category string, ids []string, force bool) error {
 	}{SchemaNote: schemaNote, Categories: cats}
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
+
+// toolsSet is the CLI write path: build, then write in place.
+func toolsSet(confPath, category string, ids []string, force bool) error {
+	out, err := toolsSetContent(confPath, category, ids, force)
+	if err != nil {
 		return err
 	}
-	out = append(out, '\n')
 	if err := os.MkdirAll(filepath.Dir(confPath), 0o755); err != nil {
 		return err
 	}

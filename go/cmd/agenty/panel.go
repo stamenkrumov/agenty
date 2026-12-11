@@ -14,7 +14,7 @@ package main
 // Surface (all JSON except the shell document and its two assets):
 //
 //	GET  /                 the shell (login card until /api/session says yes)
-//	GET  /ui/<screen>      overview | general | prompts | watcher | mcp
+//	GET  /ui/<screen>      overview | general | prompts | watcher | mcp | tools
 //	GET  /ui/app.css, .js   the embedded design system + app logic
 //	GET  /api/health        liveness, unauthenticated
 //	POST /api/login         {username,password} → {token,expires_at} + cookie
@@ -27,6 +27,10 @@ package main
 //	GET/PUT /api/config/prompts  prompt-pull.md / prompt-continue.md
 //	GET/PUT /api/config/mcp       mcp-keep.json allowlist (secrets masked)
 //	GET/PUT /api/config/panel    the panel's own knobs
+//	GET  /api/tools              tool categories (LOCA-43)
+//	PUT  /api/tools              {category, tools[], force?} — one ordered list
+//	GET  /api/tools/catalog      the committed catalog + local overlay (browse)
+//	POST /api/tools/refresh      {category?} — re-collect into the overlay
 //
 // Security posture (LOCA-30/31, hardened by LOCA-32): loopback bind by
 // default — a non-loopback bind is REFUSED unless PANEL_ALLOW_NON_LOOPBACK=1
@@ -350,6 +354,10 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("POST /api/watcher/resume", p.requireAuth(p.jsonGuard(p.handleWatcherResume)))
 	mux.HandleFunc("POST /api/watcher/register", p.requireAuth(p.jsonGuard(p.handleWatcherRegister)))
 	mux.HandleFunc("POST /api/prompts/restore", p.requireAuth(p.jsonGuard(p.handlePromptsRestore)))
+	mux.HandleFunc("GET /api/tools", p.requireAuth(p.handleToolsGet))
+	mux.HandleFunc("PUT /api/tools", p.requireAuth(p.jsonGuard(p.handleToolsPut)))
+	mux.HandleFunc("GET /api/tools/catalog", p.requireAuth(p.handleToolsCatalogGet))
+	mux.HandleFunc("POST /api/tools/refresh", p.requireAuth(p.jsonGuard(p.handleToolsRefresh)))
 	mux.HandleFunc("/ui/", p.handleUI)
 	mux.HandleFunc("/", p.handleRoot)
 	return logging(mux)

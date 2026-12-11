@@ -131,6 +131,81 @@ PULL_PATH="$CONF_DIR/prompt-pull.md"
 CONT_PATH="$CONF_DIR/prompt-continue.md"
 MCP_PATH="$CONF_DIR/mcp-keep.json"
 
+# ---------------------------------------------- LOCA-43: tools surface seed
+# The tools screen resolves against the SAME artifacts the CLI uses: the
+# adapters tree (known ids + the required flag), ~/.claude.json
+# (availability) and tools.json (the ordered lists). Seed all of them
+# hermetically:
+#   - adapters: paca (required) + doop + playwright, each with a rules.md
+#   - .claude.json registers paca + doop → playwright resolves "missing"
+#   - a fixture catalog (AGENTY_TOOL_CATALOG) with one entry the adapters
+#     know (playwright) and two they do not (chrome-devtools-mcp,
+#     figma-context-mcp) — the Add-gating contract needs both kinds
+#   - a fake collector (AGENTY_COLLECT_TOOL_CATALOG) that writes a fixture
+#     overlay; a marker file next to it fails it on demand, so the suite
+#     can pin the refresh-failure path (error body, overlay untouched)
+# tools.json itself is deliberately ABSENT: the first PUT proves the
+# seed-from-defaults path, the inactive GET proves the other.
+mkdir -p "$SUITE/adapters/paca" "$SUITE/adapters/doop" "$SUITE/adapters/playwright"
+cat > "$SUITE/adapters/paca/meta.json" <<'JSON'
+{"id": "paca", "category": "project-management", "mcp-server": "paca", "required": true}
+JSON
+printf 'Use the paca MCP tools for board work.\n' > "$SUITE/adapters/paca/rules.md"
+cat > "$SUITE/adapters/doop/meta.json" <<'JSON'
+{"id": "doop", "category": "design", "mcp-server": "doop", "required": false}
+JSON
+printf 'Use doop for design work.\n' > "$SUITE/adapters/doop/rules.md"
+cat > "$SUITE/adapters/playwright/meta.json" <<'JSON'
+{"id": "playwright", "category": "browser", "mcp-server": "playwright", "required": false}
+JSON
+printf 'Use playwright for browser checks.\n' > "$SUITE/adapters/playwright/rules.md"
+
+cat > "$HOME_DIR/.claude.json" <<'JSON'
+{
+  "mcpServers": {
+    "paca": { "command": "paca", "args": [] },
+    "doop": { "type": "http", "url": "http://127.0.0.1:9/mcp" }
+  }
+}
+JSON
+
+cat > "$SUITE/tool-catalog.json" <<'JSON'
+{
+  "generated": "2026-12-01",
+  "categories": {
+    "browser": [
+      { "id": "playwright", "repo": "microsoft/playwright-mcp", "stars": 8100, "mcp-server": "playwright", "summary": "Browser automation for agents", "license": "Apache-2.0", "verified": "2026-12-05" },
+      { "id": "chrome-devtools-mcp", "repo": "ChromeDevTools/chrome-devtools-mcp", "stars": 11200, "mcp-server": "chrome-devtools", "summary": "DevTools protocol bridge", "license": "Apache-2.0", "verified": "2026-12-05" }
+    ],
+    "design": [
+      { "id": "figma-context-mcp", "repo": "GLips/Figma-Context-MCP", "stars": 6400, "mcp-server": "figma", "summary": "Figma file context", "license": null, "verified": "" }
+    ]
+  }
+}
+JSON
+
+cat > "$SUITE/bin/collect-tool-catalog" <<'SH'
+#!/usr/bin/env bash
+# hermetic collector stand-in — tests/panel.sh only. Writes a fixture
+# overlay; a marker file next to the script fails it on demand so the suite
+# can pin the refresh-failure path (error body, overlay untouched).
+out=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[[ -n "$out" ]] || { echo "collector: --out is required" >&2; exit 2; }
+if [[ -e "$(dirname "$0")/fail-refresh" ]]; then
+  echo "collector: simulated GitHub search failure" >&2
+  exit 1
+fi
+printf '{"generated":"2026-12-11","categories":{"browser":[{"id":"playwright","repo":"microsoft/playwright-mcp","stars":8200,"mcp-server":"playwright","summary":"Browser automation for agents (refreshed)","license":"Apache-2.0","verified":"2026-12-10"}]}}\n' > "$out"
+echo "collected browser (1 entry) into $out"
+SH
+chmod +x "$SUITE/bin/collect-tool-catalog"
+
 # --------------------------------------------------------- build the binary
 if ! (cd "$GO_MOD" && PATH="$(dirname "$GO"):$PATH" GOPROXY=off CGO_ENABLED=0 \
       "$GO" build -trimpath -o "$SUITE/agenty" ./cmd/agenty) > "$SUITE/build.log" 2>&1; then
@@ -159,6 +234,9 @@ MACHINE_USER="$(id -un)"
 launch_panel() { # $1 = port (always the same here; a second launch must FAIL)
   env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
     PANEL_PORT="$1" PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
+    AGENTY_ADAPTERS_DIR="$SUITE/adapters" \
+    AGENTY_TOOL_CATALOG="$SUITE/tool-catalog.json" \
+    AGENTY_COLLECT_TOOL_CATALOG="$SUITE/bin/collect-tool-catalog" \
     "$SUITE/agenty" panel > "$SUITE/panel.log" 2>&1 &
   PANEL_PID=$!
 }
@@ -373,6 +451,190 @@ else
   ok "the rotated secret is never echoed in responses"
 fi
 
+# ---------------------------------------------------- LOCA-43: tools surface
+# The sixth screen's API: resolved categories (adapters tree + ~/.claude.json
+# availability), one ordered-list write per category through the panel's
+# backup/idempotence contract, the browsing catalog with its known_ids
+# gating, and the refresh that re-collects the local overlay. The catalog
+# contract is pinned here too: catalog entries the adapters registry does not
+# know stay browsing data (the API lists them; the UI gates their Add
+# buttons on known_ids), and a refresh failure is an error body — never a
+# half-written overlay.
+
+# every tools endpoint is behind the session
+for ep in tools tools/catalog; do
+  code="$(http_code GET "$BASE/api/$ep")"
+  [[ "$code" == "401" ]] && ok "unauthenticated GET /api/$ep gets 401" \
+                         || bad "unauthenticated GET /api/$ep returned $code (want 401)"
+done
+
+# inactive state: no tools.json yet → the feature is off and the categories
+# are empty, but the adapters' known ids are always reported (the UI gates
+# every Add control on them)
+tools_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/tools")"
+if printf '%s' "$tools_get" | grep -q '"active":false' \
+   && printf '%s' "$tools_get" | grep -q '"categories":\[\]' \
+   && printf '%s' "$tools_get" | grep -q '"known_ids":\["doop","paca","playwright"\]'; then
+  ok "GET /api/tools reports the inactive state with the adapters' known ids"
+else
+  bad "GET /api/tools inactive state wrong: $(printf '%s' "$tools_get" | head -c 300)"
+fi
+
+# first save: tools.json does not exist → the write seeds the shipped
+# defaults and applies the ordered list; all three categories appear
+TOOLS_PATH="$CONF_DIR/tools.json"
+put_resp="$(curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"design","tools":["doop","playwright"]}' "$BASE/api/tools")"
+if printf '%s' "$put_resp" | grep -q '"ok":true' && printf '%s' "$put_resp" | grep -q '"changed":true' \
+   && [[ -f "$TOOLS_PATH" ]] && grep -q '"playwright"' "$TOOLS_PATH" \
+   && grep -q '"project-management"' "$TOOLS_PATH" && grep -q '"browser"' "$TOOLS_PATH"; then
+  ok "first PUT seeds the shipped defaults and writes the ordered list"
+else
+  bad "first PUT did not seed tools.json: $(printf '%s' "$put_resp" | head -c 300)"
+fi
+
+# resolution: doop is registered in ~/.claude.json → ok; playwright is not →
+# missing; the first ok tool is the resolved one
+tools_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/tools")"
+if printf '%s' "$tools_get" | grep -q '"active":true' \
+   && printf '%s' "$tools_get" | grep -q '"resolved":"doop"' \
+   && printf '%s' "$tools_get" | grep -q '"statuses":\["ok","missing"\]'; then
+  ok "GET /api/tools resolves availability against the registered MCP servers"
+else
+  bad "resolution wrong: $(printf '%s' "$tools_get" | head -c 400)"
+fi
+
+# idempotence: the same save again → changed:false, same bytes, no backup
+hash_1="$(sha256sum "$TOOLS_PATH" | cut -d' ' -f1)"
+put_resp="$(curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"design","tools":["doop","playwright"]}' "$BASE/api/tools")"
+hash_2="$(sha256sum "$TOOLS_PATH" | cut -d' ' -f1)"
+if printf '%s' "$put_resp" | grep -q '"changed":false' && [[ "$hash_1" == "$hash_2" ]] \
+   && ! ls "$CONF_DIR"/tools.json.bak-pre-panel-* >/dev/null 2>&1; then
+  ok "re-saving an identical tools list is a no-op (idempotent, no backup)"
+else
+  bad "idempotent tools re-save changed state (changed flag, hash or backups)"
+fi
+
+# a REAL change leaves a *.bak-pre-panel-* backup beside tools.json
+curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"browser","tools":["playwright"]}' "$BASE/api/tools" > /dev/null
+if ls "$CONF_DIR"/tools.json.bak-pre-panel-* >/dev/null 2>&1; then
+  ok "a changed tools save leaves a *.bak-pre-panel-* backup"
+else
+  bad "no backup after a real tools.json change"
+fi
+
+# validation verdicts ride through the API VERDICT-FOR-VERDICT with the CLI:
+# unknown id, and emptying the required category (without force)
+code="$(http_code PUT "$BASE/api/tools" -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"design","tools":["not-a-tool"]}')"
+put_resp="$(curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"design","tools":["not-a-tool"]}' "$BASE/api/tools")"
+if [[ "$code" == "400" ]] && printf '%s' "$put_resp" | grep -q "unknown tool id 'not-a-tool'"; then
+  ok "an unknown tool id is rejected with the CLI's pinned message"
+else
+  bad "unknown id PUT returned $code / $(printf '%s' "$put_resp" | head -c 200)"
+fi
+
+code="$(http_code PUT "$BASE/api/tools" -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"project-management","tools":[]}')"
+put_resp="$(curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"project-management","tools":[]}' "$BASE/api/tools")"
+if [[ "$code" == "400" ]] && printf '%s' "$put_resp" | grep -q "refusing to empty required category"; then
+  ok "emptying the required category without force is refused"
+else
+  bad "required-empty PUT returned $code / $(printf '%s' "$put_resp" | head -c 200)"
+fi
+
+# force empties it — the API says the watcher would now refuse sessions,
+# and GET /api/tools reports the refusal until a tool is configured again
+put_resp="$(curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"project-management","tools":[],"force":true}' "$BASE/api/tools")"
+tools_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/tools")"
+if printf '%s' "$put_resp" | grep -q '"changed":true' && printf '%s' "$put_resp" | grep -q 'warning' \
+   && printf '%s' "$tools_get" | grep -q "required category 'project-management' unresolved (empty list)"; then
+  ok "force-emptying the required category warns and the scan reports the refusal"
+else
+  bad "force path wrong: $(printf '%s' "$put_resp" | head -c 200) / $(printf '%s' "$tools_get" | head -c 300)"
+fi
+# restore — the suite leaves tools.json in a workable state
+curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{"category":"project-management","tools":["paca"]}' "$BASE/api/tools" > /dev/null
+tools_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/tools")"
+printf '%s' "$tools_get" | grep -q '"refusal":""' \
+  && ok "configuring a resolvable required tool clears the refusal" \
+  || bad "refusal not cleared: $(printf '%s' "$tools_get" | head -c 300)"
+
+# the mutating endpoint keeps the CSRF guard
+code="$(http_code PUT "$BASE/api/tools" -H "$AUTH" -H 'Content-Type: text/plain' \
+  --data '{"category":"design","tools":[]}')"
+[[ "$code" == "415" || "$code" == "400" ]] \
+  && ok "non-JSON tools PUT is refused (CSRF guard)" \
+  || bad "non-JSON tools PUT returned $code (want 415/400)"
+
+# catalog browse: committed entries with their merged fields, and the
+# known_ids gating data (playwright is a registered adapter id;
+# chrome-devtools-mcp / figma-context-mcp are browsing-only)
+cat_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/tools/catalog")"
+if printf '%s' "$cat_get" | grep -q '"committed_generated":"2026-12-01"' \
+   && printf '%s' "$cat_get" | grep -q '"stars":8100' \
+   && printf '%s' "$cat_get" | grep -q '"license":"unknown"' \
+   && printf '%s' "$cat_get" | grep -q '"verified":"2026-12-05"' \
+   && printf '%s' "$cat_get" | grep -q '"overlay_present":false'; then
+  ok "GET /api/tools/catalog serves the committed catalog with merged fields"
+else
+  bad "catalog GET wrong: $(printf '%s' "$cat_get" | head -c 400)"
+fi
+
+# refresh: the fake collector writes the local overlay; the merged browse
+# view replaces the committed playwright entry in place (8100 → 8200)
+refresh_resp="$(curl -s --max-time 30 -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{}' "$BASE/api/tools/refresh")"
+OVERLAY_PATH="$CONF_DIR/tool-catalog.local.json"
+if printf '%s' "$refresh_resp" | grep -q '"ok":true' && [[ -f "$OVERLAY_PATH" ]]; then
+  ok "POST /api/tools/refresh collects the local overlay"
+else
+  bad "refresh failed: $(printf '%s' "$refresh_resp" | head -c 300)"
+fi
+cat_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/tools/catalog")"
+if printf '%s' "$cat_get" | grep -q '"overlay_present":true' \
+   && printf '%s' "$cat_get" | grep -q '"stars":8200' \
+   && ! printf '%s' "$cat_get" | grep -q '"stars":8100'; then
+  ok "the overlay replaces the committed entry in place (browsing merge)"
+else
+  bad "overlay merge wrong: $(printf '%s' "$cat_get" | head -c 400)"
+fi
+
+# refresh failure: a failing collector is an error body — and the overlay on
+# disk is untouched (the handler never writes it; the collector does)
+overlay_hash="$(sha256sum "$OVERLAY_PATH" | cut -d' ' -f1)"
+touch "$SUITE/bin/fail-refresh"
+refresh_resp="$(curl -s --max-time 30 -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  --data '{}' "$BASE/api/tools/refresh")"
+overlay_hash_2="$(sha256sum "$OVERLAY_PATH" 2>/dev/null | cut -d' ' -f1)"
+rm -f "$SUITE/bin/fail-refresh"
+if printf '%s' "$refresh_resp" | grep -q '"ok":false' \
+   && printf '%s' "$refresh_resp" | grep -q 'refresh failed' \
+   && [[ "$overlay_hash" == "$overlay_hash_2" ]]; then
+  ok "a failing collector is an error body and never touches the overlay"
+else
+  bad "refresh failure path wrong: $(printf '%s' "$refresh_resp" | head -c 300)"
+fi
+
+# the refresh endpoint keeps the CSRF guard too
+code="$(http_code POST "$BASE/api/tools/refresh" -H "$AUTH" -H 'Content-Type: text/plain' --data '{}')"
+[[ "$code" == "415" || "$code" == "400" ]] \
+  && ok "non-JSON refresh POST is refused (CSRF guard)" \
+  || bad "non-JSON refresh returned $code (want 415/400)"
+
+# the embedded app logic actually calls the tools endpoints
+if curl -s --max-time 5 "$BASE/ui/app.js" | grep -q "'/api/tools'"; then
+  ok "the embedded app logic knows the tools endpoints"
+else
+  bad "app.js has no tools API calls"
+fi
+
 # ------------------------------------------------------------ panel knobs
 panel_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/config/panel")"
 if printf '%s' "$panel_get" | grep -q "\"$PORT\"" && printf '%s' "$panel_get" | grep -q '127.0.0.1'; then
@@ -405,15 +667,16 @@ else
   bad "/ui/app.js not served"
 fi
 body="$(curl -s --max-time 5 "$BASE/")"
-if [[ "$body" == *'type="password"'* && "$body" == *"MCP Servers"* && "$body" == *"PAM"* ]]; then
-  ok "the shell serves the designed login form and the five-screen nav"
+if [[ "$body" == *'type="password"'* && "$body" == *"MCP Servers"* \
+   && "$body" == *'data-nav="tools"'* && "$body" == *"PAM"* ]]; then
+  ok "the shell serves the designed login form and the six-screen nav"
 else
   bad "shell incomplete (login form, nav or PAM footnote missing)"
 fi
 
 # login → GET each screen → 200 (acceptance criterion); the shell marks the
 # requested screen on <body data-screen="…"> so each route is distinguishable.
-for screen in overview general prompts watcher mcp; do
+for screen in overview general prompts watcher mcp tools; do
   body="$(curl -s --max-time 5 -H "$AUTH" "$BASE/ui/$screen")"
   if [[ "$(http_code GET "$BASE/ui/$screen" -H "$AUTH")" == "200" && "$body" == *"data-screen=\"$screen\""* ]]; then
     ok "GET /ui/$screen → 200 with the $screen screen marked"

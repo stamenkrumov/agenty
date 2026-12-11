@@ -63,6 +63,7 @@ var uiScreens = map[string]bool{
 	"prompts":  true,
 	"watcher":  true,
 	"mcp":      true,
+	"tools":    true,
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the

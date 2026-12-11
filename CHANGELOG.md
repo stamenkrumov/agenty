@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.13.1 — 2026-12-11
+
+- **Every system prompt now names doop as the design tool and requires
+  design-before-implementation** (LOCA-38): the worker prompts
+  (`templates/prompt-pull.md`, `templates/prompt-continue.md` and both builtin
+  fallbacks in `watchers/task-rotation/watch.sh` / `go/cmd/agenty/prompts.go`),
+  the shared engineering ruleset (`templates/CLAUDE.skeleton.md`) and this
+  repo's `CLAUDE.md` all carry a DESIGN TOOL rule — doop (which replaced
+  penpot on 2026-12-07, LOCA-13) is the framework's design tool, and whenever
+  a task involves design work (UI screens, visuals, mockups, wireframes,
+  design files) the agent must use the doop MCP tools to produce or update
+  the design **before implementing** it, treating the result as the reference
+  for the code. The live `~/.config/agenty/prompt-*.md` copies were refreshed
+  from the new templates at deploy (previous copies kept as
+  `*.bak-pre-doop-*`). New smoke section **design-tool prompts (LOCA-38)**
+  guards all six sources, checks each builtin individually and keeps the Go
+  copies byte-identical to the bash oracle (TDD: red on all six sources
+  before the rule landed).
+
 ## 0.13.0 — 2026-12-10
 
 - **Maintenance watcher: one dedicated sprint per board, critical findings

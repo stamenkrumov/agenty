@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.13.2 — 2026-12-11
+
+- **Story tasks get a standing procedure** (LOCA-39): plan document first,
+  doop design before implementation, outcome tasks in the active sprint's Todo
+  lane in dependency order, and a final verification task that parks itself in
+  Blocked at its first run while outcomes remain open — recorded in
+  `docs/STORY-PROCEDURE.md` and referenced from `CLAUDE.md` and the shared
+  project skeleton, so larger stories never need restating.
+- **Plan for categorized pluggable tools** (LOCA-39): the framework moves from
+  hardcoded tool names to tool *categories* — ordered lists with priority
+  fallback, a required `project-management` category, an optional `design`
+  category, a committed open-source catalog with a collection script and
+  local refresh, and `{{TOOLS.*}}` placeholders rendered into new sessions'
+  prompts. Plan: `docs/PLAN-pluggable-tools.md`; design: doop canvas
+  "agenty — settings panel" (frames 7 · Tools, 8 · Tools — CLI, 9 · Tools —
+  resolution flow); implementation split into LOCA-40…44 in the active
+  sprint's Todo lane.
+
 ## 0.13.1 — 2026-12-11
 
 - **Every system prompt now names doop as the design tool and requires

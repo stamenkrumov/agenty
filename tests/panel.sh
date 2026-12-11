@@ -673,6 +673,17 @@ if [[ "$body" == *'type="password"'* && "$body" == *"MCP Servers"* \
 else
   bad "shell incomplete (login form, nav or PAM footnote missing)"
 fi
+# The nav highlight is CSS keyed on body[data-screen], so every screen needs
+# its selector row there — a screen that is added to the nav but not listed
+# still renders, yet its nav item never highlights (LOCA-43 oversight: the
+# tools nav entry shipped without its row, caught in the visual check).
+css="$(curl -s --max-time 5 "$BASE/ui/app.css")"
+navpat='body\[data-screen="tools"\][[:space:]]+\.nav-item\[data-nav="tools"\]'
+if [[ "$css" =~ $navpat ]]; then
+  ok "the nav active-state CSS highlights the tools screen"
+else
+  bad "the nav active-state CSS misses the tools screen (its nav item never highlights)"
+fi
 
 # login → GET each screen → 200 (acceptance criterion); the shell marks the
 # requested screen on <body data-screen="…"> so each route is distinguishable.

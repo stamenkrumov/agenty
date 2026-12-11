@@ -109,7 +109,7 @@ func (p *panel) ttlLabel() string {
 	}
 }
 
-// handleUI serves the embedded assets and the five screens.
+// handleUI serves the embedded assets and the six screens.
 func (p *panel) handleUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		jsonError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -143,7 +143,7 @@ func (p *panel) serveAsset(w http.ResponseWriter, fsPath, ctype string) {
 }
 
 // renderShell executes the single shell document for a route. screen is
-// "" on `/` and one of the five names on /ui/<screen>; the JS reads it
+// "" on `/` and one of the six names on /ui/<screen>; the JS reads it
 // back from <body data-screen>.
 func (p *panel) renderShell(w http.ResponseWriter, screen string) {
 	host, _ := os.Hostname()

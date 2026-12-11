@@ -121,7 +121,8 @@ body[data-screen="overview"] .nav-item[data-nav="overview"],
 body[data-screen="general"]  .nav-item[data-nav="general"],
 body[data-screen="prompts"] .nav-item[data-nav="prompts"],
 body[data-screen="watcher"] .nav-item[data-nav="watcher"],
-body[data-screen="mcp"]     .nav-item[data-nav="mcp"] {
+body[data-screen="mcp"]     .nav-item[data-nav="mcp"],
+body[data-screen="tools"]   .nav-item[data-nav="tools"] {
   color: var(--color-accent);
   background: rgba(232, 163, 61, 0.08);
   box-shadow: inset 2px 0 0 var(--color-accent);

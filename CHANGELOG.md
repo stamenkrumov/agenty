@@ -8,6 +8,17 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.17.1 — 2026-12-11
+
+- **Panel sidebar footer matches the design frames** (LOCA-45): the footer's
+  username line now renders `<user> @ <host>` and the role line `signed in via
+  PAM`, per the doop Sidebar component's slot content (canvas "agenty —
+  settings panel"). The shipped shell showed the bare machine username and a
+  role line that hid the PAM-authenticated session; the fix is shell-only —
+  all six screens share the one shell document — and `tests/panel.sh` now
+  pins both footer lines on every screen's served shell, plus the absence
+  of the old role markup.
+
 ## 0.17.0 — 2026-12-11
 
 - **Panel Tools screen: categories, catalog browsing and refresh** (LOCA-43,

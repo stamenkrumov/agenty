@@ -108,6 +108,54 @@ else
   bad "stale penpot references in docs (tag historical lines LOCA-13 or LOCA-21): $(echo "$penpot_docs" | head -2 | cut -c1-120 | tr '\n' ' ')"
 fi
 
+echo "== design-tool prompts (LOCA-38) =="
+# The framework's design tool is doop (it replaced penpot on 2026-12-07,
+# LOCA-13). LOCA-38: EVERY system-prompt source must state that and carry
+# the design-before-implementation rule — whenever a task involves design
+# work the agent must use doop before implementing. Sources guarded here:
+# the two worker prompt templates, the shared engineering ruleset skeleton,
+# this repo's own CLAUDE.md, and both builtin-prompt fallback copies (the
+# bash oracle in watch.sh and the Go verbatim copies in prompts.go, which
+# its header says must never diverge: "change watch.sh and re-extract").
+# Each builtin is checked individually (an edit landing in only one of the
+# two must still fail) and byte-for-byte against its Go twin. Red until
+# the prompts carry the rule (TDD, written before the fix).
+dt_fail=0
+for f in templates/prompt-pull.md templates/prompt-continue.md \
+         templates/CLAUDE.skeleton.md CLAUDE.md \
+         go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
+  if grep -qiE 'doop' "$f" && grep -qF 'before implementing' "$f"; then
+    ok "design-tool rule present: $f"
+  else
+    bad "design-tool rule missing in $f (must name doop and require design before implementing)"
+    dt_fail=1
+  fi
+done
+dt_bc="$(mktemp)"; dt_bp="$(mktemp)"
+bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
+printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
+printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$dt_bc" "$dt_bp"
+for v in "$dt_bc" "$dt_bp"; do
+  if [[ -s "$v" ]] && grep -qiE 'doop' "$v" && grep -qF 'before implementing' "$v"; then
+    ok "builtin prompt carries the design-tool rule ($(basename "$v"))"
+  else
+    bad "a builtin prompt is missing the design-tool rule (or failed to extract)"
+    dt_fail=1
+  fi
+done
+for pair in "builtinContinuePrompt:$dt_bc" "builtinPullPrompt:$dt_bp"; do
+  gconst="${pair%%:*}"; bvar="${pair##*:}"
+  gtxt="$(sed -n "s/^const $gconst = \`\(.*\)\`$/\1/p" go/cmd/agenty/prompts.go)"
+  if [[ -n "$gtxt" && "$gtxt" == "$(cat "$bvar")" ]]; then
+    ok "builtin parity (bash == Go): $gconst"
+  else
+    bad "builtin parity broken: $gconst in prompts.go differs from the watch.sh oracle"
+    dt_fail=1
+  fi
+done
+rm -f "$dt_bc" "$dt_bp"
+[[ $dt_fail -eq 0 ]] && ok "all prompt sources carry the doop design-tool rule (LOCA-38)"
+
 echo "== mcp-keep template capability slots (LOCA-22) =="
 # The template a fresh box's mcp-keep.json is created from (install.sh never
 # seeds it — the secret file stays out of the repo) must cover one server per

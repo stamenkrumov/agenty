@@ -72,6 +72,15 @@ up to its Bitbucket remote `stamenkrumov/agenty`.
    `.agenty-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
    with the exact in-flight state.
 
+## Design Tool — doop
+
+The design tool of this framework is **doop**, a multiplayer design-canvas MCP
+server (replaced penpot on 2026-12-07, LOCA-13; never present or use penpot as
+a live tool). Whenever a task involves design work — UI screens, visuals,
+mockups, wireframes, design files — use the doop MCP tools to produce or update
+the design **before implementing** it, and treat the resulting design as the
+reference for the implementation.
+
 ## Paca Board Workflow (tasks → fix → done)
 
 Use the `paca` MCP server (`PACA_API_URL=http://127.0.0.1:8002`, project

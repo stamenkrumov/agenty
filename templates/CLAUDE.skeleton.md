@@ -86,6 +86,18 @@ mockups, wireframes, design files — use the doop MCP tools to produce or updat
 the design **before implementing** it, and treat the resulting design as the
 reference for the implementation.
 
+## Story tasks — plan / design / breakdown
+
+Story-type tasks (and larger multi-session work) follow the standing
+framework procedure (agenty `docs/STORY-PROCEDURE.md`, LOCA-39): a plan
+document under `docs/` is committed first; any UI/UX design is produced in
+doop before implementation starts; the plan is broken into one paca task per
+outcome item in the active sprint's Todo lane (type Task, dependency order =
+task-number order); and a final verification task is created last in that lane,
+parking itself in Blocked at its first run while outcome tasks remain open.
+The story reaches Done only when plan + design are committed and every task
+exists — the normal per-task Done gate still applies to the story itself.
+
 ## Paca Board Workflow (bugs/features → fix → done)
 
 <!-- {{BOARD_WORKFLOW}} — adapter-rendered for non-Paca boards

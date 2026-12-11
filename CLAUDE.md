@@ -72,6 +72,14 @@ up to its Bitbucket remote `stamenkrumov/agenty`.
    `.agenty-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
    with the exact in-flight state.
 
+**Story-type tasks** (and anything the operator flags as a larger story)
+follow the standing procedure in `docs/STORY-PROCEDURE.md` (LOCA-39): plan
+document under `docs/` first, doop design before any implementation, outcome
+tasks created in the active sprint's Todo lane in dependency order, and a
+final verification task (created last) that parks itself in Blocked at its
+first run while outcome tasks remain open. This shape is the default — it is
+never restated per task.
+
 ## Design Tool — doop
 
 The design tool of this framework is **doop**, a multiplayer design-canvas MCP

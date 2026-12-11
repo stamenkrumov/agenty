@@ -323,3 +323,49 @@ body[data-screen="mcp"]     .nav-item[data-nav="mcp"] {
 .mcp-editor { border-top: 1px dashed var(--color-line); margin-top: var(--space-3); padding-top: var(--space-3); }
 .mcp-editor .field:last-of-type { margin-bottom: var(--space-2); }
 .mcp-editor-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+
+/* ---------------------------------------------------- tools screen (LOCA-43) */
+/* The nav icons are 16-viewBox except the Tools wrench, which rides the
+   design's 24-viewBox lucide path — a hair heavier stroke keeps it optically
+   level with its neighbours at the shared 16px size. */
+.nav-item svg[viewBox="0 0 24 24"] { stroke-width: 1.8; }
+
+.cat-block { padding: 13px 0; border-bottom: 1px solid var(--color-line); }
+.cat-block:last-of-type { border-bottom: none; padding-bottom: 2px; }
+.cat-block-head { display: flex; align-items: center; gap: 10px; margin-bottom: 11px; }
+.cat-block-head .cat-name { font-family: var(--font-mono); font-size: var(--text-md); font-weight: 500; }
+.grow { flex: 1; }
+.chip-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chip-arrow { width: 15px; height: 15px; color: var(--color-faint); flex: none; }
+.note { font-size: var(--text-xs); color: var(--color-faint); }
+.empty-note { font-size: var(--text-sm); color: var(--color-muted); }
+.cat-foot { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-line); font-size: var(--text-xs); color: var(--color-faint); }
+.info-card p { font-size: var(--text-sm); color: var(--color-muted); line-height: 1.6; margin: 0; }
+.info-card code { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-ink); background: var(--color-raised); border: 1px solid var(--color-line); border-radius: var(--radius-sm); padding: 1px 6px; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-5); margin-bottom: var(--space-4); align-items: start; }
+@media (max-width: 1100px) { .grid-2 { grid-template-columns: 1fr; } }
+
+/* tool chip: mono name + availability dot (ok / missing / unknown) */
+.tool-chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: var(--radius-sm); background: var(--color-raised); border: 1px solid var(--color-line); font-family: var(--font-mono); font-size: var(--text-sm); color: var(--color-ink); white-space: nowrap; }
+.tool-chip .chip-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-ok); flex: none; }
+.tool-chip[data-state="missing"] .chip-dot { background: var(--color-danger); }
+.tool-chip[data-state="missing"] { color: var(--color-muted); }
+.tool-chip[data-state="unknown"] .chip-dot { background: var(--color-faint); }
+
+/* catalog rows: the browsing grid — name, repo, category, stars, license,
+   verified, Add. Add stays disabled for entries the adapters registry does
+   not know: the catalog is browsing data, never a configurability promise. */
+.cat-row { display: grid; grid-template-columns: 190px 1fr 150px 70px 84px 128px 88px; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--color-line); }
+.cat-row:last-of-type { border-bottom: none; }
+.cat-name { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-repo { font-size: var(--text-xs); color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-cat { font-family: var(--font-mono); font-size: 11px; color: var(--color-accent); text-transform: uppercase; letter-spacing: var(--tracking-label); white-space: nowrap; }
+.cat-stars { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-muted); }
+.cat-license, .cat-verified { font-size: var(--text-xs); color: var(--color-faint); white-space: nowrap; }
+@media (max-width: 900px) { .cat-row { grid-template-columns: 1fr; gap: 4px; padding: 9px 0; } }
+
+/* add-tool picker (opened from a category's "Add tool" button) */
+.add-slot { margin-top: 10px; }
+.add-slot:empty { display: none; }
+.add-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed var(--color-line); padding-top: 10px; }
+.add-picker select.input { width: auto; min-width: 220px; }

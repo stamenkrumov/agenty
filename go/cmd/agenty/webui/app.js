@@ -3,7 +3,7 @@
 // Plain ES2020, zero dependencies, zero network fetches beyond this
 // origin's own API. The shell document (index.html) carries the login
 // card and the app scaffold; this file picks one against /api/session and
-// renders the five screens into <main id="view">. Every control round-trips
+// renders the six screens into <main id="view">. Every control round-trips
 // through the panel API — nothing is saved locally, nothing is faked:
 // what a screen shows is what the server answered, and a save that the
 // server says needs a restart says so.
@@ -92,7 +92,7 @@ function screenHeader(title, sub, actionsHtml) {
 
 function card(title, desc, bodyHtml, opts) {
   opts = opts || {};
-  return h(`<section class="card">
+  return h(`<section class="card${opts.cls ? ' ' + opts.cls : ''}">
     <header class="card-head">
       <div><h2>${esc(title)}</h2>${desc ? `<p>${desc}</p>` : ''}</div>
       ${opts.actions ? `<div class="card-actions">${opts.actions}</div>` : ''}
@@ -701,6 +701,186 @@ async function renderMcp(v) {
   $('#mcp-add').addEventListener('click', () => openEditor(''));
 }
 
+// ------------------------------------------------------------------- tools
+// LOCA-43 — tool categories + the browsing catalog. Every control
+// round-trips: adding a tool PUTs the category's new ordered list and the
+// screen re-renders from the server's answer. The catalog's Add buttons are
+// gated on the adapters' known ids — catalog data is browsing only and never
+// implies an id is configurable (the panel honors the same contract the CLI
+// enforces: `tools set` validates against the adapters registry alone).
+async function renderTools(v) {
+  const [t, c] = await Promise.all([api('/api/tools'), api('/api/tools/catalog')]);
+  if (!t.ok) throw new Error((t.body && t.body.error) || 'tools failed');
+  if (!c.ok) throw new Error((c.body && c.body.error) || 'catalog failed');
+  // Required category first (the design's order), then alphabetical.
+  const cats = (t.body.categories || []).slice()
+    .sort((a, b) => ((b.required ? 1 : 0) - (a.required ? 1 : 0)) || a.name.localeCompare(b.name));
+  const known = t.body.known_ids || [];
+  const knownSet = new Set(known);
+
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Tools',
+    'Categories name the capabilities the framework needs; each category holds an ordered tool list — the first available tool is what new sessions get. Swaps apply to the next spawn, no restart.'));
+
+  const chipState = (status) => (status === 'ok' ? 'ok' : status === 'missing' ? 'missing' : 'unknown');
+  const ARROW = '<svg class="chip-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"></path></svg>';
+  const fmtStars = (n) => (n >= 1000 ? (Math.round(n / 100) / 10).toFixed(1).replace(/\.0$/, '') + 'k' : String(n));
+
+  let topNote = '';
+  if (t.body.refusal) topNote = `<p class="err-text">${esc(t.body.refusal)}</p>`;
+  else if (t.body.unreadable) topNote = '<p class="err-text">tools.json is unreadable — fix or remove it before saving from the panel.</p>';
+  else if (!t.body.active) topNote = '<p class="note">No tools.json yet — the feature is inactive; saving any change seeds the shipped defaults.</p>';
+  else if (t.body.not_configured) topNote = '<p class="note">tools.json exists but carries no categories — saving seeds the shipped defaults.</p>';
+
+  const noteFor = (cat) => {
+    if (cat.tools.length === 1) return 'single tool — no fallback configured';
+    if (cat.resolved) return `fallback when ${cat.resolved} is unavailable`;
+    return 'no available tool yet';
+  };
+
+  const catBlock = (cat) => {
+    let row;
+    if (!cat.tools.length) {
+      row = `<span class="empty-note">${cat.required
+        ? 'Required category is empty — new sessions are refused until a tool resolves.'
+        : 'No tool configured — optional categories may stay empty; their prompt block is omitted.'}</span>`;
+    } else {
+      const parts = [];
+      cat.tools.forEach((tool, i) => {
+        if (i) parts.push(ARROW);
+        parts.push(`<span class="tool-chip" data-state="${chipState(cat.statuses[i])}"><span class="chip-dot"></span>${esc(tool)}</span>`);
+      });
+      parts.push(`<span class="note">${esc(noteFor(cat))}</span>`);
+      row = parts.join('');
+    }
+    return `<div class="cat-block" data-cat="${esc(cat.name)}">
+      <div class="cat-block-head">
+        <span class="cat-name">${esc(cat.name)}</span>
+        ${badge(cat.required ? 'info' : 'neutral', cat.required ? 'required' : 'optional')}
+        <span class="grow"></span>
+        <button class="btn btn-ghost btn-sm" data-add-tool="${esc(cat.name)}" type="button">Add tool</button>
+      </div>
+      <div class="chip-row">${row}</div>
+      <div class="add-slot"></div>
+    </div>`;
+  };
+
+  const catCard = card('Tool categories', '~/.config/agenty/tools.json — order is priority; resolved at every spawn',
+    topNote + cats.map(catBlock).join(''),
+    { actions: badge('neutral', `${cats.length} categories`) });
+  v.appendChild(catCard);
+
+  // --- catalog: one row per entry, grouped by the catalog's categories
+  const rows = [];
+  for (const cat of c.body.categories || []) {
+    for (const e of cat.entries || []) {
+      const canAdd = knownSet.has(e.id);
+      rows.push(`<div class="cat-row">
+        <span class="cat-name" title="${esc(e.summary || e.id)}">${esc(e.id)}</span>
+        <span class="cat-repo" title="${esc(e.repo)}">${esc(e.repo)}</span>
+        <span class="cat-cat">${esc(cat.name)}</span>
+        <span class="cat-stars">${esc(fmtStars(e.stars))} ★</span>
+        <span class="cat-license">${esc(e.license || 'unknown')}</span>
+        <span class="cat-verified">${e.verified ? 'verified ' + esc(e.verified) : '—'}</span>
+        ${canAdd
+          ? `<button class="btn btn-ghost btn-sm" data-cat-add="${esc(e.id)}" data-cat-add-to="${esc(cat.name)}" type="button">Add</button>`
+          : '<button class="btn btn-ghost btn-sm" disabled type="button" title="browsing only — no registered adapter for this entry">Add</button>'}
+      </div>`);
+    }
+  }
+  const gen = (c.body.overlay_present && c.body.overlay_generated) || c.body.committed_generated || '';
+  const catalogCard = card('Catalog — open-source tools',
+    'Curated entries committed with the framework; refresh your local copy when it is old',
+    (rows.length
+      ? rows.join('')
+      : '<p class="empty">No catalog found — run Refresh catalog to collect a local one.</p>') +
+    (rows.length
+      ? `<p class="cat-foot">collected ${esc(gen || 'unknown date')} · github search ranked by stars · entries carry the date a human last verified them · <code>agenty tools refresh</code> re-collects locally${c.body.overlay_present ? ' · local overlay in use' : ''}</p>`
+      : ''),
+    { actions: '<button class="btn btn-ghost btn-sm" id="tools-refresh" type="button">Refresh catalog</button>' });
+  v.appendChild(catalogCard);
+
+  // --- the two explainer cards (design: grid-2 of info cards)
+  const grid = h('<div class="grid-2"></div>');
+  grid.appendChild(card('How fallback works', 'First available tool in priority order wins',
+    '<p>At spawn the framework walks each category\'s list top to bottom and names the first tool whose MCP server is configured in ~/.claude.json. Reorder with <code>agenty tools set design doop,figma-context-mcp</code> — the next session gets the new primary, mid-flight sessions keep theirs.</p>',
+    { cls: 'info-card' }));
+  grid.appendChild(card('Required vs optional', 'project-management must resolve',
+    '<p>Without a resolvable board tool the watcher refuses to spawn new sessions and the panel says why. design and browser may stay empty — their prompt block is simply left out of new sessions.</p>',
+    { cls: 'info-card' }));
+  v.appendChild(grid);
+
+  // --- wiring: adding a tool to a category
+  const catOf = (name) => cats.find((x) => x.name === name);
+  const putAdd = async (catName, tools, btn) => {
+    btn.disabled = true;
+    const r = await api('/api/tools', { method: 'PUT', body: { category: catName, tools } });
+    if (!r.ok) {
+      btn.disabled = false;
+      return r;
+    }
+    go('tools'); // re-render from the server's answer — never from local state
+    return r;
+  };
+
+  v.querySelectorAll('[data-add-tool]').forEach((btn) => btn.addEventListener('click', () => {
+    const catName = btn.dataset.addTool;
+    const cat = catOf(catName);
+    const slot = $('.add-slot', btn.closest('.cat-block'));
+    if (!cat || !slot) return;
+    if (slot.childElementCount) { slot.innerHTML = ''; return; } // toggle closed
+    const options = known.filter((id) => !cat.tools.includes(id));
+    slot.innerHTML = options.length
+      ? `<div class="add-picker">
+           <select class="input" id="add-sel">
+             ${options.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('')}
+           </select>
+           <button class="btn btn-primary btn-sm" id="add-go" type="button">Add to ${esc(catName)}</button>
+           <button class="btn btn-ghost btn-sm" id="add-no" type="button">Cancel</button>
+         </div>`
+      : '<p class="note">Every known tool is already in this category.</p>';
+    const cancel = $('#add-no', slot);
+    if (cancel) cancel.addEventListener('click', () => { slot.innerHTML = ''; });
+    const addBtn = $('#add-go', slot);
+    if (addBtn) addBtn.addEventListener('click', async () => {
+      const r = await putAdd(catName, cat.tools.concat([$('#add-sel', slot).value]), addBtn);
+      if (!r.ok) statusLine(catCard, (r.body && r.body.error) || `save failed (${r.status})`, false);
+    });
+  }));
+
+  // --- wiring: a catalog entry the adapters registry knows
+  v.querySelectorAll('[data-cat-add]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.catAdd;
+    const catName = btn.dataset.catAddTo;
+    const cat = catOf(catName);
+    if (!cat) {
+      statusLine(catalogCard, `category "${catName}" is not in tools.json — configure it with the CLI first`, false);
+      return;
+    }
+    if (cat.tools.includes(id)) {
+      statusLine(catalogCard, `"${id}" is already in ${catName}`, false);
+      return;
+    }
+    const r = await putAdd(catName, cat.tools.concat([id]), btn);
+    if (!r.ok) statusLine(catalogCard, (r.body && r.body.error) || `save failed (${r.status})`, false);
+  }));
+
+  // --- wiring: refresh the local catalog copy (collector runs server-side)
+  $('#tools-refresh').addEventListener('click', async () => {
+    const btn = $('#tools-refresh');
+    btn.disabled = true;
+    btn.textContent = 'Collecting…';
+    const r = await api('/api/tools/refresh', { method: 'POST', body: {} });
+    if (!r.ok) {
+      btn.disabled = false;
+      btn.textContent = 'Refresh catalog';
+      statusLine(catalogCard, (r.body && r.body.error) || `refresh failed (${r.status})`, false);
+      return;
+    }
+    go('tools'); // the new overlay shows up in the re-rendered catalog
+  });
+}
+
 // --------------------------------------------------------------- renderers
 const renderers = {
   overview: renderOverview,
@@ -708,6 +888,7 @@ const renderers = {
   prompts: renderPrompts,
   watcher: renderWatcher,
   mcp: renderMcp,
+  tools: renderTools,
 };
 
 // ------------------------------------------------------------------- boot

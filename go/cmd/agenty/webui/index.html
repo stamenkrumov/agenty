@@ -73,8 +73,12 @@
       <div class="sb-idrow">
         <div class="sb-ava">{{.UserInit}}</div>
         <div class="sb-id">
-          <div class="sb-uname">{{.User}}</div>
-          <div class="sb-urole">machine user</div>
+          <!-- LOCA-45: the doop Sidebar component specifies `<user> @ <host>`
+               and `signed in via PAM` — the old bare username and the
+               `machine user` role line hid which host and which auth the
+               session runs against. -->
+          <div class="sb-uname">{{.User}} @ {{.Hostname}}</div>
+          <div class="sb-urole">signed in via PAM</div>
         </div>
       </div>
       <button class="btn btn-ghost btn-sm" id="signout" type="button">Sign out</button>

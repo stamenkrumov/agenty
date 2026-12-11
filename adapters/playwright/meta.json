@@ -1,0 +1,6 @@
+{
+  "id": "playwright",
+  "category": "browser",
+  "mcp-server": "playwright",
+  "required": false
+}

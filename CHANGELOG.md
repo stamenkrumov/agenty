@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.15.0 — 2026-12-11
+
+- **Pluggable tools: adapters registry and prompt placeholder rendering**
+  (LOCA-41, second outcome of the plan in `docs/PLAN-pluggable-tools.md`):
+  tool prose moves out of the prompt templates into the `adapters/` tree —
+  each tool carries a `meta.json` (id, category, mcp-server, required flag)
+  and a `rules.md` with the prose the templates used to hardcode (paca,
+  doop, playwright ship). The templates (`prompt-pull.md`,
+  `prompt-continue.md`, `CLAUDE.skeleton.md`) now hold
+  `{{TOOLS.<category>}}` placeholders rendered at the prompt-production
+  points (per spawn), so a `tools.json` or adapters-tree change reaches
+  the next session without a redeploy. Two placeholder forms: block (the
+  whole line becomes the resolved tool's rules) and inline (a substring
+  inside the line, e.g. a numbered list item). An unresolved optional
+  category omits its block silently; an unresolved required category still
+  hits the LOCA-40 spawn refusal. A missing adapters tree, a missing
+  rules.md or a malformed config logs a pinned warning to `watch.log` and
+  never fails a spawn. Rendering lands in both runners (Go + bash oracle)
+  behind byte-identical output, pinned by watcher suite s30–s32, parity
+  fixture K and Go unit tests for the render contract plus shipped-data
+  drift checks. `install.sh` deploys the adapters tree beside the binary
+  and keeps seeding the templates verbatim (placeholders survive seeding).
+
 ## 0.14.0 — 2026-12-11
 
 - **Categorized pluggable tools: resolver, spawn refusal and tools CLI**

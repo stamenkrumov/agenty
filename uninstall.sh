@@ -88,6 +88,10 @@ remove_if_repo_link "$HOME/.local/bin/mcp-doctor"
 remove_if_repo_link "$SHARE/watch.sh"
 remove_if_repo_link "$SHARE/maintenance.sh"
 remove_if_repo_link "$SHARE/DESIGN.md"
+# LOCA-41: the adapters tree deploys as a directory (copy mode) or a symlink
+# (link mode); the conservative rule stays — a link into this repo is removed,
+# a deployed copy is left in place with a note.
+remove_if_repo_link "$SHARE/adapters"
 
 step "Kept"
 cat <<'EOF'

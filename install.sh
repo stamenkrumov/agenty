@@ -15,6 +15,10 @@
 #                                   removed; the bash fallback still deploys it
 #   watchers/maintenance/maintenance.sh  -> ~/.local/share/agenty/maintenance.sh
 #   docs/DESIGN.md                       -> ~/.local/share/agenty/DESIGN.md
+#   adapters/                           -> ~/.local/share/agenty/adapters
+#                                   (LOCA-41: the tool registry — ids + the
+#                                   prompt-rendered tool prose; refreshed on
+#                                   every deploy, replaced trees backed up)
 #   templates/prompt-continue.md          -> ~/.config/agenty/ (seed if missing)
 #   templates/prompt-pull.md              -> ~/.config/agenty/ (seed if missing)
 #   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
@@ -144,6 +148,44 @@ deploy_code() {
     note "linked -> $(rel "$src")"
   else
     install -m "$mode" "$src" "$dst"
+    note "installed $(rel "$src")"
+  fi
+}
+
+# deploy_adapters SRC DST — the adapters registry TREE (LOCA-41). Link mode:
+# symlink at the repo tree. Copy mode: refresh ONLY when the content differs —
+# `diff -r` identical leaves the live tree untouched, so repeated deploys are
+# no-ops (no new backups); anything else is backed up (`*.bak-pre-repo-$TS`)
+# and replaced wholesale.
+deploy_adapters() {
+  local src="$1" dst="$2"
+  if [[ $LINK -eq 1 ]]; then
+    if [[ -L "$dst" ]] && [[ "$(readlink -f "$dst")" == "$(readlink -f "$src")" ]]; then
+      note "ok (already linked): $dst"
+      return 0
+    fi
+  else
+    if [[ -d "$dst" && ! -L "$dst" ]] && diff -rq "$src" "$dst" >/dev/null 2>&1; then
+      note "ok (identical): $dst"
+      return 0
+    fi
+  fi
+  if [[ $DRY -eq 1 ]]; then
+    if [[ $LINK -eq 1 ]]; then note "would link $(rel "$src") -> $dst"
+    else note "would install $(rel "$src") -> $dst"; fi
+    return 0
+  fi
+  mkdir -p "$(dirname "$dst")"
+  if [[ -e "$dst" || -L "$dst" ]]; then
+    cp -a "$dst" "$dst.bak-pre-repo-$TS"
+    note "backed up old tree as $(basename "$dst").bak-pre-repo-$TS"
+    rm -rf "$dst"
+  fi
+  if [[ $LINK -eq 1 ]]; then
+    ln -s "$src" "$dst"
+    note "linked -> $(rel "$src")"
+  else
+    cp -a "$src" "$dst"
     note "installed $(rel "$src")"
   fi
 }
@@ -483,6 +525,12 @@ fi
 deploy_code "$REPO/bin/mcp-doctor"              "$BIN_DIR/mcp-doctor"
 deploy_code "$REPO/watchers/maintenance/maintenance.sh" "$SHARE_DIR/maintenance.sh"
 deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
+# LOCA-41: the adapters registry tree — the runners resolve it exe-relative
+# (Go) / script-relative (bash fallback), so it must sit at the deployed share
+# path for a healthy system to render prompts. Templates themselves are seeded
+# VERBATIM (placeholders included): rendering happens per spawn at the two
+# prompt-production points, never at seed time.
+deploy_adapters "$REPO/adapters" "$SHARE_DIR/adapters"
 
 # ---------------------------------------------------------------------- config
 step "Config (seeded only when missing — live config is never overwritten)"

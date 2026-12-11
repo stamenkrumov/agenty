@@ -51,17 +51,26 @@ systemctl --user status agenty-watch
 
 ```
 bin/agenty                  the wrapper (session entry point)
+bin/collect-tool-catalog    tool-catalog collector (LOCA-42; the command
+                                  `agenty tools refresh` runs it)
 watchers/
   task-rotation/watch.sh          the rotation daemon (installed as
                                   ~/.local/share/agenty/watch.sh)
   maintenance/                    planned: idle-time security/update watcher
                                   (design sketch only — no code yet)
+adapters/                     the tool registry (LOCA-41) — one dir per tool
+                              id: meta.json (id/category/mcp-server/required)
+                              + rules.md (the prompt-rendered tool prose)
 templates/
   prompt-continue.md              worker prompt: resume from HANDOFF.md
   prompt-pull.md                  worker prompt: pull the next board task
   watch.conf.example              default WATCH_* knobs
 config/
   paca-projects.json              project directory → Paca project mapping
+  tools.json                      categorized pluggable-tools config (LOCA-40;
+                                  seeded to ~/.config/agenty/, never overwrite)
+  tool-catalog.json              curated BROWSING catalog of MCP tools
+                                  (LOCA-42; never feeds resolution)
   MUTATION-SUSPENDED.md          operator policy note referenced by prompts
   mcp-keep.template.json          MCP allowlist template — placeholders only;
                                   the real file with API keys stays out of git
@@ -73,6 +82,8 @@ tests/smoke.sh                    the verification gate — hermetic suite that
 .githooks/pre-commit              commit hook: runs the gate (docs-only skip)
 docs/
   DESIGN.md                       watcher runtime design (authoritative)
+  PLAN-pluggable-tools.md         the pluggable-tools story plan (LOCA-39)
+  TOOL-CATALOG.md                 the catalog: browse, refresh, curation pass
   PLAN-standalone-distribution.md the packaging/tool-agnostic plan (future)
   ROADMAP.md                      next features, incl. the maintenance watcher
 CLAUDE.md                         the engineering rules for agent sessions
@@ -87,6 +98,8 @@ install.sh / uninstall.sh
 |---|---|
 | Wrapper command | `~/.local/bin/agenty` |
 | Watcher daemon | `~/.local/share/agenty/watch.sh` |
+| Tool adapters registry + tool catalog + collector (LOCA-41/42) | `~/.local/share/agenty/adapters/`, `~/.local/share/agenty/tool-catalog.json`, `~/.local/bin/collect-tool-catalog` |
+| Catalog overlay (local, written by `agenty tools refresh`) | `~/.config/agenty/tool-catalog.local.json` |
 | Machine config (knobs, prompts, board map, MCP allowlist) | `~/.config/agenty/` |
 | Watcher state + log | `~/.local/state/agenty/` |
 | Per-project markers (`HANDOFF.md`, `.agenty-done`, session marker) | inside each project repo, git-ignored there |

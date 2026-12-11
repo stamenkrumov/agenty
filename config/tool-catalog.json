@@ -1,0 +1,191 @@
+{
+  "generated": "2026-12-11",
+  "categories": {
+    "project-management": [
+      {
+        "id": "jantt",
+        "repo": "https://github.com/AhmadHassan-BTed/Jantt",
+        "stars": 6233,
+        "mcp-server": "Jantt",
+        "summary": "Free, open-source Gantt charts and roadmaps with built-in AI. No code, no paywalls: plan timelines, Kanban, dependencies, and budgets offline or in free cloud …",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "kanzo",
+        "repo": "https://github.com/emanuele-em/kanzo",
+        "stars": 1484,
+        "mcp-server": "kanzo",
+        "summary": "Self-hosted, sharable kanban for humans and agents. One 4.7 MB binary, 5 MB of RAM, 10 to 60 tokens per agent reply, starts in 3 ms, zero setup.",
+        "license": "AGPL-3.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "atlas-mcp-server",
+        "repo": "https://github.com/cyanheads/atlas-mcp-server",
+        "stars": 483,
+        "mcp-server": "atlas-mcp-server",
+        "summary": "A Model Context Protocol (MCP) server for ATLAS, a Neo4j-powered task management system for LLM Agents - implementing a three-tier architecture (Projects, Task…",
+        "license": "Apache-2.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "scrumboy",
+        "repo": "https://github.com/markrai/scrumboy",
+        "stars": 456,
+        "mcp-server": "scrumboy",
+        "summary": "Self-hosted project management • Customizable boards • Cross-project workload and flow analytics • Calendar/Agenda • Sticky-note wall • Imports/Backups • Email…",
+        "license": "AGPL-3.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "pad",
+        "repo": "https://github.com/PerpetualSoftware/pad",
+        "stars": 215,
+        "mcp-server": "pad",
+        "summary": "Project Management for the agent era",
+        "license": "Apache-2.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "markplane",
+        "repo": "https://github.com/zerowand01/markplane",
+        "stars": 198,
+        "mcp-server": "markplane",
+        "summary": "AI-native, markdown-first project management. Your repo is the project manager.",
+        "license": "Apache-2.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "mcp-github-project-manager",
+        "repo": "https://github.com/kunwarVivek/mcp-github-project-manager",
+        "stars": 107,
+        "mcp-server": "mcp-github-project-manager",
+        "summary": "MCP server for AI-powered GitHub project management — 20 tools, 169 actions, agent swarm orchestration, GitHub Actions/Releases/Branches, MCP Resources & Promp…",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "basecamp-mcp-server",
+        "repo": "https://github.com/georgeantonopoulos/Basecamp-MCP-Server",
+        "stars": 101,
+        "mcp-server": "Basecamp-MCP-Server",
+        "summary": "MCP server for Basecamp 3 with OAuth, FastMCP, and 75 tools for projects, todos, messages, card tables, docs, uploads, and search.",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "orbit",
+        "repo": "https://github.com/Noveum/orbit",
+        "stars": 90,
+        "mcp-server": "orbit",
+        "summary": "Free, open source, realtime task manager. Issues, boards, sprints, projects and docs that sync instantly. Keyboard-first, self-hostable, with an MCP server for…",
+        "license": "Apache-2.0",
+        "verified": "2026-12-11"
+      }
+    ],
+    "design": [
+      {
+        "id": "design-extract",
+        "repo": "https://github.com/Manavarya09/design-extract",
+        "stars": 5312,
+        "mcp-server": "design-extract",
+        "summary": "Extract any website's complete design system with one command. DTCG tokens, semantic+primitive+composite, MCP server for Claude Code/Cursor/Windsurf, multi-pla…",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "silex",
+        "repo": "https://github.com/silexlabs/Silex",
+        "stars": 3058,
+        "mcp-server": "Silex",
+        "summary": "Silex is an online tool for visually creating static sites with dynamic data. With the free/libre spirit of internet, together.",
+        "license": "AGPL-3.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "meigen-ai-design-mcp",
+        "repo": "https://github.com/jau123/MeiGen-AI-Design-MCP",
+        "stars": 1823,
+        "mcp-server": "MeiGen-AI-Design-MCP",
+        "summary": "Discover inspiration and create images and videos with the latest AI models. Works with ChatGPT, Claude, Cursor, and other MCP clients.",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "erd-editor",
+        "repo": "https://github.com/dineug/erd-editor",
+        "stars": 1767,
+        "mcp-server": "erd-editor",
+        "summary": "Design database schemas as ERDs in your browser, VS Code, JetBrains IDEs or Obsidian. Import SQL, DBML and GraphQL, export DDL and code, and let coding agents …",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "awwwards-mcp",
+        "repo": "https://github.com/INSANE0777/Awwwards-mcp",
+        "stars": 1188,
+        "mcp-server": "Awwwards-mcp",
+        "summary": "Free, open-source MCP server that gives AI coding agents (Claude Code, Codex, Cursor, OpenCode, ZCode…) design inspiration from award-winning websites - search…",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      }
+    ],
+    "browser": [
+      {
+        "id": "chrome-devtools-mcp",
+        "repo": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+        "stars": 63371,
+        "mcp-server": "chrome-devtools-mcp",
+        "summary": "Chrome DevTools for coding agents",
+        "license": "Apache-2.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "mcp",
+        "repo": "https://github.com/BrowserMCP/mcp",
+        "stars": 7475,
+        "mcp-server": "mcp",
+        "summary": "Browser MCP is a Model Context Provider (MCP) server that allows AI applications to control your browser",
+        "license": "Apache-2.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "browser-tools-mcp",
+        "repo": "https://github.com/AgentDeskAI/browser-tools-mcp",
+        "stars": 7349,
+        "mcp-server": "browser-tools-mcp",
+        "summary": "Monitor browser logs directly from Cursor and other MCP compatible IDEs.",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "stealth-browser-mcp",
+        "repo": "https://github.com/vibheksoni/stealth-browser-mcp",
+        "stars": 3432,
+        "mcp-server": "stealth-browser-mcp",
+        "summary": "Stealth browser automation for AI agents over MCP and the Chrome DevTools Protocol: navigation, network hooks, DOM extraction, and pixel-accurate UI cloning.",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "reticle",
+        "repo": "https://github.com/reticlehq/reticle",
+        "stars": 1360,
+        "mcp-server": "reticle",
+        "summary": "Proof for what your AI agent does. Reticle drives the real app, in the browser or on the desktop, and returns pass, fail or cannot tell, with the evidence.",
+        "license": "Apache-2.0",
+        "verified": "2026-12-11"
+      },
+      {
+        "id": "opentabs",
+        "repo": "https://github.com/opentabs-dev/opentabs",
+        "stars": 1039,
+        "mcp-server": "opentabs",
+        "summary": "Browser automation clicks buttons. OpenTabs calls APIs.",
+        "license": "MIT",
+        "verified": "2026-12-11"
+      }
+    ]
+  }
+}

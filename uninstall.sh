@@ -92,6 +92,10 @@ remove_if_repo_link "$SHARE/DESIGN.md"
 # (link mode); the conservative rule stays — a link into this repo is removed,
 # a deployed copy is left in place with a note.
 remove_if_repo_link "$SHARE/adapters"
+# LOCA-42: the tool catalog (browsing data) and its collector deploy from the
+# repo like the rest — same conservative rule.
+remove_if_repo_link "$SHARE/tool-catalog.json"
+remove_if_repo_link "$HOME/.local/bin/collect-tool-catalog"
 
 step "Kept"
 cat <<'EOF'

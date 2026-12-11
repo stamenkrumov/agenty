@@ -29,7 +29,7 @@ ok()   { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
-SCRIPTS=(bin/agenty bin/mcp-doctor watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
+SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
          install.sh uninstall.sh tests/smoke.sh tests/watcher.sh .githooks/pre-commit)
 
 echo "== syntax =="
@@ -39,7 +39,7 @@ for f in "${SCRIPTS[@]}"; do
 done
 
 echo "== executable bits =="
-for f in bin/agenty bin/mcp-doctor watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh \
+for f in bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh \
          install.sh uninstall.sh .githooks/pre-commit; do
   if [[ -x "$f" ]]; then ok "executable: $f"; else bad "executable: $f"; fi
 done
@@ -330,6 +330,15 @@ fi
   && ok "copy mode: adapters registry deployed" || bad "copy mode: adapters registry missing"
 [[ -s "$TMPHOME/.local/share/agenty/adapters/doop/rules.md" ]] \
   && ok "copy mode: adapters rules deployed" || bad "copy mode: adapters rules.md missing"
+# LOCA-42: the tool catalog (curated BROWSING data) deploys to the share dir
+# next to the adapters, and its collector lands executable beside the binary
+# (`agenty tools refresh` locates it there in copy mode).
+[[ -f "$TMPHOME/.local/share/agenty/tool-catalog.json" ]] \
+  && cmp -s "$ROOT/config/tool-catalog.json" "$TMPHOME/.local/share/agenty/tool-catalog.json" \
+  && ok "copy mode: tool catalog deployed (matches the repo)" \
+  || bad "copy mode: tool catalog missing or differs from the repo"
+[[ -x "$TMPHOME/.local/bin/collect-tool-catalog" ]] \
+  && ok "copy mode: tool-catalog collector installed" || bad "copy mode: collector missing/not executable"
 grep -qxF '{{TOOLS.design}}' "$TMPHOME/.config/agenty/prompt-pull.md" 2>/dev/null \
   && ok "copy mode: seeded prompt keeps its placeholder (render per spawn)" \
   || bad "copy mode: seeded prompt lost its {{TOOLS.design}} placeholder"
@@ -1029,6 +1038,257 @@ for tpl in prompt-pull prompt-continue; do
     ok "templates: $tpl carries no hardcoded tool prose"
   fi
 done
+
+echo "== tool catalog (LOCA-42) =="
+# config/tool-catalog.json — the committed, curated BROWSING catalog
+# (PLAN-pluggable-tools §6), produced by bin/collect-tool-catalog and refined
+# by a human curation pass (the `verified` date marks the last one). The
+# catalog and its local overlay (~/.config/agenty/tool-catalog.local.json,
+# written by `agenty tools refresh`) feed browsing only — tool resolution
+# never reads them, and the resolution-independence check below pins that.
+# The collector itself is exercised hermetically against a local fixture API
+# server (never the network): full run (dedupe, keyword filter, license
+# filter, order preservation), the --category filter, verified carry-forward,
+# and a clean offline failure with no partial writes.
+CAT6="$(mktemp -d)"
+cat > "$CAT6/server.py" <<'PYEOF'
+import http.server, sys
+PORT_FILE, BODY_FILE = sys.argv[1], sys.argv[2]
+BODY = open(BODY_FILE, "rb").read()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(BODY)))
+        self.end_headers()
+        self.wfile.write(BODY)
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(PORT_FILE, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYEOF
+# The fixture deliberately mixes: a duplicate repo (dedupe), a high-star
+# repo with no category keyword (filter), a NOASSERTION-license repo (license
+# rule), and a low-star entry listed FIRST (order preservation — the collector
+# keeps the API's stars-descending order and never re-sorts).
+cat > "$CAT6/fixture.json" <<'EOF'
+{"total_count": 7, "items": [
+ {"full_name": "beta/sketch-mockup", "html_url": "https://github.com/beta/sketch-mockup", "stargazers_count": 42, "description": "Mockup sketching tool", "license": {"spdx_id": "MIT"}, "topics": []},
+ {"full_name": "acme/design-canvas-mcp", "html_url": "https://github.com/acme/design-canvas-mcp", "stargazers_count": 500, "description": "Design canvas MCP server", "license": {"spdx_id": "MIT"}, "topics": ["mcp-server", "design"]},
+ {"full_name": "acme/design-canvas-mcp", "html_url": "https://github.com/acme/design-canvas-mcp", "stargazers_count": 500, "description": "Design canvas MCP server", "license": {"spdx_id": "MIT"}, "topics": ["mcp-server", "design"]},
+ {"full_name": "foo/irrelevant-cooking", "html_url": "https://github.com/foo/irrelevant-cooking", "stargazers_count": 9000, "description": "Cooking recipes for pasta", "license": {"spdx_id": "MIT"}, "topics": ["mcp-server"]},
+ {"full_name": "no/licence/noassert-mcp", "html_url": "https://github.com/no/licence/noassert-mcp", "stargazers_count": 8000, "description": "Design tool without a license", "license": {"spdx_id": "NOASSERTION"}, "topics": ["design"]},
+ {"full_name": "web/chrome-automation-mcp", "html_url": "https://github.com/web/chrome-automation-mcp", "stargazers_count": 1200, "description": "Headless browser automation over CDP", "license": {"spdx_id": "Apache-2.0"}, "topics": ["browser"]},
+ {"full_name": "teams/task-board-mcp", "html_url": "https://github.com/teams/task-board-mcp", "stargazers_count": 800, "description": "Project management board with sprint planning", "license": {"spdx_id": "MIT"}, "topics": ["project-management"]}
+]}
+EOF
+
+# --- 1) the committed catalog: shape + drift (always; jq only) -------------
+CONF_CAT="$ROOT/config/tool-catalog.json"
+if jq -e '.generated | test("^\\d{4}-\\d{2}-\\d{2}$")' "$CONF_CAT" >/dev/null 2>&1; then
+  ok "catalog: committed catalog is well-formed JSON with a generated date"
+else
+  bad "catalog: config/tool-catalog.json missing generated date or malformed"
+fi
+if jq -e '(.categories | type == "object" and length > 0)
+     and ([.categories[] | type == "array"] | all)
+     and ([.categories[][] | (has("id") and has("repo") and has("stars")
+          and has("mcp-server") and has("summary") and has("license")
+          and has("verified"))] | all)
+     and ([.categories[][] | (.id | type == "string" and length > 0)] | all)
+     and ([.categories[][] | (.repo | startswith("https://github.com/"))] | all)
+     and ([.categories[][] | (.stars | type == "number" and . >= 0)] | all)
+     and ([.categories[][] | (.verified | test("^\\d{4}-\\d{2}-\\d{2}$"))] | all)
+     and ([.categories[][] | (.license == null
+          or ((.license | type == "string") and . != "NOASSERTION"))] | all)
+     and ([.categories[][]] | length > 0)' "$CONF_CAT" >/dev/null 2>&1; then
+  ok "catalog: every entry carries the full shape (id/repo/stars/mcp-server/summary/license/verified)"
+else
+  bad "catalog: committed catalog fails the entry-shape contract"
+fi
+if jq -e '[.categories[] | (map(.id) | length == (unique | length))] | all' "$CONF_CAT" >/dev/null 2>&1; then
+  ok "catalog: ids unique within each category"
+else
+  bad "catalog: duplicate ids inside a category"
+fi
+# Drift — every category in the committed catalog must be one the collector
+# knows how to search (the collector's map is the source of truth for the
+# category set, same shape as the LOCA-41 adapters drift checks).
+cat_known="$(sed -n "s/^TOOL_CATALOG_CATEGORIES='\(.*\)'$/\1/p" "$ROOT/bin/collect-tool-catalog" | tr ' ' '\n' | sort -u)"
+cat_in_conf="$(jq -r '.categories | keys[]' "$CONF_CAT" 2>/dev/null | sort -u)"
+cat_missing="$(comm -23 <(printf '%s\n' "$cat_in_conf") <(printf '%s\n' "$cat_known") || true)"
+if [[ -n "$cat_known" && -n "$cat_in_conf" && -z "$cat_missing" ]]; then
+  ok "catalog: committed categories are all collector categories (drift check)"
+else
+  bad "catalog: collector categories drifted ('$cat_missing' unknown to TOOL_CATALOG_CATEGORIES)"
+fi
+
+# --- 2) the collector: clean offline failure (always; no server needed) ----
+printf '{"generated":"2020-01-01","categories":{"design":[]}}\n' > "$CAT6/sentinel.json"
+GITHUB_API_BASE="http://127.0.0.1:9" "$ROOT/bin/collect-tool-catalog" --out "$CAT6/sentinel.json" >/dev/null 2>&1
+off_rc=$?
+GITHUB_API_BASE="http://127.0.0.1:9" "$ROOT/bin/collect-tool-catalog" --out "$CAT6/not-created.json" >/dev/null 2>&1
+off_new_rc=$?
+if (( off_rc != 0 )) && cmp -s "$CAT6/sentinel.json" <(printf '{"generated":"2020-01-01","categories":{"design":[]}}\n') \
+   && (( off_new_rc != 0 )) && [[ ! -e "$CAT6/not-created.json" ]]; then
+  ok "collector: offline — clean failure, existing target untouched, no new file"
+else
+  bad "collector: offline run wrote something or succeeded (rc=$off_rc/$off_new_rc)"
+fi
+
+# --- 3) the collector: full run against the fixture API server -------------
+if command -v python3 >/dev/null 2>&1; then
+  rm -f "$CAT6/port"
+  python3 "$CAT6/server.py" "$CAT6/port" "$CAT6/fixture.json" >"$CAT6/server.log" 2>&1 &
+  CAT6_SRV=$!
+  for _ in $(seq 1 50); do [[ -s "$CAT6/port" ]] && break; sleep 0.1; done
+  CAT6_PORT="$(cat "$CAT6/port" 2>/dev/null || true)"
+  if [[ -n "$CAT6_PORT" ]]; then
+    GITHUB_API_BASE="http://127.0.0.1:$CAT6_PORT" "$ROOT/bin/collect-tool-catalog" --out "$CAT6/collected.json" >/dev/null 2>&1
+    col_rc=$?
+    if (( col_rc == 0 )) && jq -e '(.categories | keys | sort) == ["browser","design","project-management"]
+      and (.categories.design | map(.id) == ["sketch-mockup","design-canvas-mcp"])
+      and (.categories.browser | map(.id) == ["chrome-automation-mcp"])
+      and (.categories["project-management"] | map(.id) == ["task-board-mcp"])
+      and (.categories.design[1].summary == "Design canvas MCP server")
+      and (.categories.design[1].stars == 500)
+      and (.categories.design[1]."mcp-server" == "design-canvas-mcp")
+      and (.categories.design[1].license == "MIT")
+      and (.categories.design[1].verified | test("^\\d{4}-\\d{2}-\\d{2}$"))' "$CAT6/collected.json" >/dev/null 2>&1; then
+      ok "collector: fixture run — dedupe, keyword + license filters, order, full entry shape"
+    else
+      bad "collector: fixture run wrong (rc=$col_rc): $(jq -c '.categories | map_values(map(.id))' "$CAT6/collected.json" 2>/dev/null || cat "$CAT6/collected.json" 2>/dev/null | head -c 300)"
+    fi
+    # --category narrows the collection to that one category.
+    GITHUB_API_BASE="http://127.0.0.1:$CAT6_PORT" "$ROOT/bin/collect-tool-catalog" --out "$CAT6/one.json" --category design >/dev/null 2>&1
+    if jq -e '(.categories | keys) == ["design"] and (.categories.design | length == 2)' "$CAT6/one.json" >/dev/null 2>&1; then
+      ok "collector: --category design collects only that category"
+    else
+      bad "collector: --category filter wrong: $(jq -c '.categories | keys' "$CAT6/one.json" 2>/dev/null)"
+    fi
+    # verified carry-forward — a re-run keeps the human-pass dates of entries
+    # already in the target and stamps only brand-new entries with today.
+    jq '.categories.design[1].verified = "2020-01-01"' "$CAT6/collected.json" > "$CAT6/carry.json" \
+      && mv "$CAT6/carry.json" "$CAT6/collected.json"
+    GITHUB_API_BASE="http://127.0.0.1:$CAT6_PORT" "$ROOT/bin/collect-tool-catalog" --out "$CAT6/collected.json" >/dev/null 2>&1
+    if jq -e '.categories.design | map(select(.id == "design-canvas-mcp"))[0].verified == "2020-01-01"
+      and (map(select(.id == "sketch-mockup"))[0].verified | test("^\\d{4}-\\d{2}-\\d{2}$"))' "$CAT6/collected.json" >/dev/null 2>&1; then
+      ok "collector: re-run carries the existing verified date forward"
+    else
+      bad "collector: verified carry-forward broken"
+    fi
+  else
+    bad "collector: fixture API server did not start ($(head -c 200 "$CAT6/server.log" 2>/dev/null))"
+  fi
+  kill "$CAT6_SRV" 2>/dev/null || true
+  CAT6_SRV=''
+else
+  skip "collector: fixture API checks" "no python3 for the fixture server"
+fi
+
+# --- 4) the CLI: browse + overlay + refresh (Go fixture binary) ------------
+cat > "$CAT6/committed.json" <<'EOF'
+{"generated":"2026-12-10","categories":{"design":[{"id":"fixture-tool","repo":"https://github.com/f/fixture-tool","stars":10,"mcp-server":"fixture-tool","summary":"fixture summary","license":"MIT","verified":"2026-12-10"}],"browser":[]}}
+EOF
+cat > "$CAT6/overlay.json" <<'EOF'
+{"generated":"2026-12-11","categories":{"design":[{"id":"fixture-tool","repo":"https://github.com/f/fixture-tool-refreshed","stars":99,"mcp-server":"fixture-tool","summary":"refreshed by overlay","license":"MIT","verified":"2026-12-11"},{"id":"overlay-new","repo":"https://github.com/o/overlay-new","stars":1,"mcp-server":"overlay-new","summary":"","license":null,"verified":"2026-12-11"}]}}
+EOF
+cat > "$CAT6/fake-collector" <<'EOF'
+#!/bin/sh
+echo "ARGS: $*"
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"generated":"2026-12-11","categories":{"browser":[]}}\n' > "$out"
+EOF
+chmod +x "$CAT6/fake-collector"
+printf '#!/bin/sh\necho "collector: offline" >&2\nexit 1\n' > "$CAT6/fail-collector"
+chmod +x "$CAT6/fail-collector"
+if [[ -n "${SMOKE_GO:-}" && "${TOOLS_BUILT:-0}" == "1" ]]; then
+  mkdir -p "$CAT6/home1/.config/agenty" "$CAT6/home2/.config/agenty"
+  # 4a) no catalog anywhere → the refresh hint, exit 0 (a legitimate state).
+  out="$(env -i HOME="$CAT6/home1" PATH=/usr/bin:/bin AGENTY_TOOL_CATALOG="$CAT6/nothing.json" "$TOOLS_BIN" tools catalog 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"none found"* && "$out" == *"refresh"* ]]; then
+    ok "catalog CLI: missing catalog → refresh hint, exit 0"
+  else
+    bad "catalog CLI: missing catalog — expected hint/exit 0, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 4b) committed catalog browses; empty categories show, filter narrows.
+  out="$(env -i HOME="$CAT6/home1" PATH=/usr/bin:/bin AGENTY_TOOL_CATALOG="$CAT6/committed.json" "$TOOLS_BIN" tools catalog 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"(generated 2026-12-10)"* && "$out" == *"categories: browser, design"* \
+                        && "$out" == *"fixture-tool  stars=10"* && "$out" == *"browser (0 entries):"* \
+                        && "$out" == *"(no entries)"* ]]; then
+    ok "catalog CLI: browse renders categories, entries and the empty category"
+  else
+    bad "catalog CLI: browse wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(env -i HOME="$CAT6/home1" PATH=/usr/bin:/bin AGENTY_TOOL_CATALOG="$CAT6/committed.json" "$TOOLS_BIN" tools catalog design 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"fixture-tool"* ]] && [[ "$out" != *"browser (0 entries)"* ]]; then
+    ok "catalog CLI: category filter narrows to that category"
+  else
+    bad "catalog CLI: category filter wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(env -i HOME="$CAT6/home1" PATH=/usr/bin:/bin AGENTY_TOOL_CATALOG="$CAT6/committed.json" "$TOOLS_BIN" tools catalog nope 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"no such category 'nope'"* ]]; then
+    ok "catalog CLI: unknown category — exit 1 with the known list"
+  else
+    bad "catalog CLI: unknown category — expected exit 1, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 4c) the overlay merges per category: same id replaced in place,
+  # overlay-only appended, [overlay] marker; and it works WITHOUT a committed
+  # catalog (the older-framework-version case refresh exists for).
+  cp "$CAT6/overlay.json" "$CAT6/home1/.config/agenty/tool-catalog.local.json"
+  out="$(env -i HOME="$CAT6/home1" PATH=/usr/bin:/bin AGENTY_TOOL_CATALOG="$CAT6/committed.json" "$TOOLS_BIN" tools catalog design 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"design [overlay] (2 entries):"* && "$out" == *"stars=99"* \
+                        && "$out" == *"fixture-tool-refreshed"* && "$out" == *"overlay-new"* \
+                        && "$out" == *"license=unknown"* ]]; then
+    ok "catalog CLI: overlay replaces same-id entries, appends new ones, marks the category"
+  else
+    bad "catalog CLI: overlay merge wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(env -i HOME="$CAT6/home1" PATH=/usr/bin:/bin AGENTY_TOOL_CATALOG="$CAT6/nothing.json" "$TOOLS_BIN" tools catalog 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"tool catalog overlay:"* && "$out" == *"overlay-new"* ]] \
+     && [[ "$out" != *"tool catalog:"* ]]; then
+    ok "catalog CLI: overlay-only browse works with no committed catalog"
+  else
+    bad "catalog CLI: overlay-only browse wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 4d) THE ACCEPTANCE CRITERION — the overlay feeds browsing only: a catalog
+  # id is NOT a resolvable tool id; resolution stays tools.json → adapters.
+  printf '{"categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}\n' > "$CAT6/home1/.config/agenty/tools.json"
+  out="$(env -i HOME="$CAT6/home1" PATH=/usr/bin:/bin "$TOOLS_BIN" tools set design fixture-tool 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"unknown tool id 'fixture-tool'"* ]]; then
+    ok "catalog CLI: overlay ids never resolve (set still validates against the adapters tree)"
+  else
+    bad "catalog CLI: overlay leaked into resolution (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 4e) refresh runs the collector into the overlay — args passed through,
+  # success line states the browsing-only contract.
+  out="$(env -i HOME="$CAT6/home2" PATH=/usr/bin:/bin AGENTY_COLLECT_TOOL_CATALOG="$CAT6/fake-collector" "$TOOLS_BIN" tools refresh --category design 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"refreshed:"* && "$out" == *"never affects resolution"* \
+                        && "$out" == *"ARGS: --out"* && "$out" == *"--category design"* ]] \
+     && jq -e '.categories.browser == []' "$CAT6/home2/.config/agenty/tool-catalog.local.json" >/dev/null 2>&1; then
+    ok "catalog CLI: refresh runs the collector into the overlay (--category passed through)"
+  else
+    bad "catalog CLI: refresh wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 4f) a failing collector fails refresh cleanly and leaves the overlay alone.
+  printf '{"generated":"2020-01-01","categories":{}}\n' > "$CAT6/home2/.config/agenty/tool-catalog.local.json"
+  out="$(env -i HOME="$CAT6/home2" PATH=/usr/bin:/bin AGENTY_COLLECT_TOOL_CATALOG="$CAT6/fail-collector" "$TOOLS_BIN" tools refresh 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"refresh failed"* ]] \
+     && cmp -s "$CAT6/home2/.config/agenty/tool-catalog.local.json" <(printf '{"generated":"2020-01-01","categories":{}}\n'); then
+    ok "catalog CLI: failing collector → refresh exit 1, overlay untouched"
+  else
+    bad "catalog CLI: failing-collector refresh wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+else
+  skip "catalog CLI checks" "no Go toolchain / fixture binary"
+fi
+rm -rf "$CAT6"
 
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own

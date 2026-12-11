@@ -19,6 +19,12 @@
 #                                   (LOCA-41: the tool registry — ids + the
 #                                   prompt-rendered tool prose; refreshed on
 #                                   every deploy, replaced trees backed up)
+#   config/tool-catalog.json            -> ~/.local/share/agenty/tool-catalog.json
+#                                   (LOCA-42: curated BROWSING catalog — never
+#                                   fed to resolution)
+#   bin/collect-tool-catalog             -> ~/.local/bin/collect-tool-catalog
+#                                   (LOCA-42: catalog collector, run by
+#                                   `agenty tools refresh`)
 #   templates/prompt-continue.md          -> ~/.config/agenty/ (seed if missing)
 #   templates/prompt-pull.md              -> ~/.config/agenty/ (seed if missing)
 #   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
@@ -531,6 +537,12 @@ deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
 # VERBATIM (placeholders included): rendering happens per spawn at the two
 # prompt-production points, never at seed time.
 deploy_adapters "$REPO/adapters" "$SHARE_DIR/adapters"
+# LOCA-42: the tool catalog deploys with the code — curated BROWSING data
+# (`agenty tools catalog` reads it exe-relative; `agenty tools refresh` writes
+# a local overlay that never affects resolution) plus the collector it runs,
+# beside the binary in copy mode.
+deploy_code "$REPO/config/tool-catalog.json"      "$SHARE_DIR/tool-catalog.json" 644
+deploy_code "$REPO/bin/collect-tool-catalog"      "$BIN_DIR/collect-tool-catalog"
 
 # ---------------------------------------------------------------------- config
 step "Config (seeded only when missing — live config is never overwritten)"

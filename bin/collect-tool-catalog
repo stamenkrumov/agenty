@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# bin/collect-tool-catalog — LOCA-42: the tool catalog collector
+# (docs/PLAN-pluggable-tools.md §6).
+#
+# Queries the GitHub search API per tool category (topic:mcp-server plus the
+# category's search words), ranks by stars, applies a small per-category
+# keyword filter, dedupes by repo and writes the catalog JSON:
+#
+#   { "generated": "<date>", "categories": { "<cat>": [ {id, repo, stars,
+#     mcp-server, summary, license, verified}, ... ] } }
+#
+# Manual/periodic tool: a maintenance task or the user runs it — usually via
+# `agenty tools refresh`, which points --out at the local overlay
+# (~/.config/agenty/tool-catalog.local.json). The watcher NEVER runs it
+# automatically, and the catalog never feeds tool resolution (browsing only;
+# resolution stays tools.json -> adapters tree -> MCP registration).
+#
+# OFFLINE SAFETY (acceptance criterion): every fetch happens before anything
+# is written; the assembled document is validated with jq and moved into
+# place atomically (temp file in the target dir + mv). A failed run —
+# offline, rate limit, malformed response — leaves the output file exactly
+# as it was, or uncreated. No partial writes.
+#
+# Re-runs carry the `verified` date of entries already present in the target
+# (same category + id) forward — the date marks the last human pass, not the
+# last collection (PLAN §11); brand-new entries are stamped with today.
+#
+# Env: GITHUB_API_BASE  API root (default https://api.github.com; override
+#                       for tests / GitHub Enterprise)
+#      GITHUB_TOKEN     optional bearer token (raises the search rate limit)
+
+set -euo pipefail
+
+API_BASE="${GITHUB_API_BASE:-https://api.github.com}"
+PER_PAGE=30     # one page, stars-descending — keeps the rate budget small
+MAX_ENTRIES=12   # entries kept per category after the keyword filter
+
+# The categories the collector knows how to search. SMOKE DRIFT CHECK
+# (tests/smoke.sh, "tool catalog"): every category in the committed
+# config/tool-catalog.json must appear here.
+TOOL_CATALOG_CATEGORIES='project-management design browser'
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_OUT="$SELF_DIR/../config/tool-catalog.json"
+
+usage() {
+  cat >&2 <<EOF
+usage: collect-tool-catalog [--out PATH] [--category NAME]...
+  --out PATH        write the catalog here (default: $DEFAULT_OUT)
+  --category NAME   collect only this category (repeatable; default: all)
+  -h, --help        this help
+categories: $TOOL_CATALOG_CATEGORIES
+EOF
+  exit 2
+}
+
+# ---------------------------------------------------------------- arguments
+OUT="$DEFAULT_OUT"
+WANT_CATS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out)      OUT="${2:?--out needs a path}"; shift 2 ;;
+    --category) WANT_CATS+=("${2:?--category needs a name}"); shift 2 ;;
+    -h|--help)  usage ;;
+    *)          echo "collect-tool-catalog: unknown option '$1'" >&2; usage ;;
+  esac
+done
+
+CATS=()
+if [[ ${#WANT_CATS[@]} -eq 0 ]]; then
+  read -r -a CATS <<<"$TOOL_CATALOG_CATEGORIES"
+else
+  for c in "${WANT_CATS[@]}"; do
+    case " $TOOL_CATALOG_CATEGORIES " in
+      *" $c "*) CATS+=("$c") ;;
+      *) echo "collect-tool-catalog: unknown category '$c' (known: $TOOL_CATALOG_CATEGORIES)" >&2
+         exit 2 ;;
+    esac
+  done
+fi
+
+# ------------------------------------------------------- category knowledge
+# Search words per category. The fixed queries hold only [a-z:] and spaces,
+# so the manual '+' encoding below is safe (no arbitrary user text reaches
+# the URL).
+# The search words are ANDed server-side, so each category carries ONE
+# strong signal (the topic qualifier, or one broad free word) and the
+# client-side keyword filter below does the precision work.
+tool_catalog_search() {
+  case "$1" in
+    project-management) printf '%s' 'topic:mcp-server topic:project-management' ;;
+    design)             printf '%s' 'topic:mcp-server design' ;;
+    browser)            printf '%s' 'topic:mcp-server browser' ;;
+    *)                  return 1 ;;
+  esac
+}
+
+# Crude by design (PLAN §11): substring match on name+description+topics,
+# lowercased. The keywords are chosen so a substring cannot leak across
+# categories (no bare "board"/"ui" — "dashboard" and "build" would match).
+tool_catalog_keywords() {
+  case "$1" in
+    project-management) printf '%s' 'project|kanban|issue|tracker|backlog|sprint|planning|task|gantt|roadmap' ;;
+    design)             printf '%s' 'design|figma|canvas|mockup|prototype|diagram' ;;
+    browser)            printf '%s' 'browser|chrome|playwright|puppeteer|automation|scraping|headless' ;;
+    *)                  return 1 ;;
+  esac
+}
+
+search_url() { # $1 = category → the GitHub search URL
+  local q
+  q="$(tool_catalog_search "$1")"
+  printf '%s/search/repositories?q=%s&sort=stars&order=desc&per_page=%s' \
+    "$API_BASE" "${q// /+}" "$PER_PAGE"
+}
+
+# ------------------------------------------------------------------ fetch
+# api_fetch URL → body on stdout. Any non-200 or network failure is a clean
+# error on stderr, never a partial body.
+api_fetch() {
+  local body http
+  body="$(mktemp)"
+  http="$(curl -sS --max-time 25 -o "$body" -w '%{http_code}' \
+            -H 'Accept: application/vnd.github+json' \
+            ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} \
+            "$1")" \
+    || { rm -f "$body"
+         printf 'collect-tool-catalog: network failure contacting %s (offline?)\n' "$API_BASE" >&2
+         return 1; }
+  case "$http" in
+    200) cat "$body"; rm -f "$body" ;;
+    403|429)
+      rm -f "$body"
+      printf 'collect-tool-catalog: GitHub API refused the request (HTTP %s — rate limited? set GITHUB_TOKEN)\n' "$http" >&2
+      return 1 ;;
+    *)
+      rm -f "$body"
+      printf 'collect-tool-catalog: GitHub API returned HTTP %s\n' "$http" >&2
+      return 1 ;;
+  esac
+}
+
+# ------------------------------------------------- per-category collection
+# collect_category_json CAT RAW PREV_CAT → the category's entry array on
+# stdout. RAW is the search response; PREV_CAT is the previous catalog's
+# array for this category ("[]" when there is none) — its `verified` dates
+# carry forward for entries that keep their id.
+collect_category_json() {
+  local cat="$1" raw="$2" prev_cat="$3" kws
+  kws="$(tool_catalog_keywords "$cat")"
+  jq -c \
+     --arg kws "$kws" \
+     --arg verified "$(date -u +%F)" \
+     --argjson prev "$prev_cat" \
+     --argjson max "$MAX_ENTRIES" '
+    (($prev | map({(.id): .verified}) | add) // {}) as $prevv
+  | (.items // []) as $items
+  | [ $items[]
+      | select( ((.license.spdx_id // null) as $lic
+                 | $lic != null and $lic != "NOASSERTION")
+                and ([.full_name, (.description // ""), ((.topics // []) | join(" "))]
+                     | join(" ") | ascii_downcase | test($kws)) )
+      | { fn: .full_name,
+          owner: (.full_name | split("/") | .[0]),
+          short: (.full_name | split("/") | .[-1]),
+          repo: .html_url,
+          stars: (.stargazers_count // 0),
+          summary: ((.description // "") | gsub("[\n\t]+"; " ")),
+          license: (.license.spdx_id // null) } ]
+  | reduce .[] as $e (
+      { fnseen: {}, used: {}, out: [] };
+      if .fnseen[$e.fn] then .
+      else .fnseen[$e.fn] = true
+        | ($e.short | ascii_downcase | gsub("[^a-z0-9]+"; "-")
+             | sub("^-"; "") | sub("-$"; "")) as $id0
+        | (if .used[$id0]
+            then ($e.owner | ascii_downcase | gsub("[^a-z0-9]+"; "-")) + "-" + $id0
+            else $id0
+           end) as $id
+        | .used[$id] = true
+        | .out += [ { id: $id,
+                       repo: $e.repo,
+                       stars: $e.stars,
+                       "mcp-server": $e.short,
+                       summary: ($e.summary
+                                 | if length > 160 then .[0:159] + "…" else . end),
+                       license: $e.license,
+                       verified: ($prevv[$id] // $verified) } ]
+      end )
+    | .out | .[0:$max]
+  ' <<<"$raw"
+}
+
+# ------------------------------------------------------------------- run
+# The existing target, when it is valid JSON, feeds the `verified` carry
+# forward; a corrupt target is repaired with a warning (fresh dates).
+PREV_JSON=''
+if [[ -f "$OUT" ]]; then
+  if jq -e . "$OUT" >/dev/null 2>&1; then
+    PREV_JSON="$(cat "$OUT")"
+  else
+    printf 'collect-tool-catalog: warning: existing %s is not valid JSON — starting fresh (verified dates not carried)\n' "$OUT" >&2
+  fi
+fi
+
+CATS_JSON='{}'
+for cat in "${CATS[@]}"; do
+  raw="$(api_fetch "$(search_url "$cat")")" \
+    || { printf 'collect-tool-catalog: collection failed for category %s — nothing written\n' "$cat" >&2
+         exit 1; }
+  prev_cat='[]'
+  if [[ -n "$PREV_JSON" ]]; then
+    prev_cat="$(jq -c --arg c "$cat" '.categories[$c] // []' <<<"$PREV_JSON" 2>/dev/null)" || prev_cat='[]'
+  fi
+  if ! entries="$(collect_category_json "$cat" "$raw" "$prev_cat")"; then
+    printf 'collect-tool-catalog: malformed API response for category %s — nothing written\n' "$cat" >&2
+    exit 1
+  fi
+  CATS_JSON="$(jq -c --arg c "$cat" --argjson e "$entries" '. + {($c): $e}' <<<"$CATS_JSON")"
+done
+
+TODAY="$(date -u +%F)"
+FINAL="$(jq -c -n --arg generated "$TODAY" --argjson cats "$CATS_JSON" \
+          '{generated: $generated, categories: $cats}')"
+if ! printf '%s\n' "$FINAL" | jq -e . >/dev/null 2>&1; then
+  printf 'collect-tool-catalog: internal error — assembled catalog failed validation; nothing written\n' >&2
+  exit 1
+fi
+
+# Atomic publish: temp file in the target directory, then mv. The output is
+# either the old document or the new one — never a half-written file.
+mkdir -p "$(dirname "$OUT")"
+TMP="$(mktemp "$(dirname "$OUT")/.collect-tool-catalog.XXXXXX")"
+trap 'rm -f "$TMP"' EXIT
+printf '%s\n' "$FINAL" > "$TMP"
+chmod 644 "$TMP"
+mv "$TMP" "$OUT"
+trap - EXIT
+
+printf 'wrote %s (%s categories, %s entries, generated %s)\n' "$OUT" \
+  "$(jq '.categories | length' <<<"$FINAL")" \
+  "$(jq '[.categories[] | length] | add // 0' <<<"$FINAL")" \
+  "$TODAY"

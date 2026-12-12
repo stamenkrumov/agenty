@@ -33,16 +33,12 @@ func TestSetupStepCatalog(t *testing.T) {
 		if s.Num != i+1 || s.Name != want[i] {
 			t.Fatalf("step %d: got (%d,%s), want (%d,%s)", i, s.Num, s.Name, i+1, want[i])
 		}
-		// LOCA-49 implements 1–3; 4–7 are scaffold (LOCA-50) with no runner.
-		impl := i < 3
-		if s.Implemented != impl {
-			t.Errorf("step %s: Implemented=%v, want %v", s.Name, s.Implemented, impl)
+		// LOCA-50 implements the whole catalog: every step carries a runner.
+		if !s.Implemented {
+			t.Errorf("step %s: Implemented=false — all 7 steps run since LOCA-50", s.Name)
 		}
-		if impl && s.Run == nil {
-			t.Errorf("step %s: implemented but Run is nil", s.Name)
-		}
-		if !impl && s.Run != nil {
-			t.Errorf("step %s: scaffold step must not carry a runner", s.Name)
+		if s.Run == nil {
+			t.Errorf("step %s: Run is nil", s.Name)
 		}
 	}
 }
@@ -350,13 +346,16 @@ func TestSetupStatusText(t *testing.T) {
 	st.record("board", "skipped", nil)
 	txt := setupStatusText(steps, st, "/h/setup.json", true)
 	for _, want := range []string{"done", "skipped", "model=fixture-model-b", "url=http://stub:1",
-		"4. design", "(not implemented — LOCA-50)"} {
+		"4. design"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("recorded status missing %q:\n%s", want, txt)
 		}
 	}
-	// welcome+engine done, board skipped → the next unfinished step is the
-	// design scaffold: the renderer names it and flags it as not-implemented.
+	// LOCA-50: no scaffold steps remain — the status text carries no
+	// not-implemented note, and the next unfinished step is named plainly.
+	if strings.Contains(txt, "not implemented") {
+		t.Errorf("status text must not carry a scaffold note since LOCA-50:\n%s", txt)
+	}
 	if !strings.Contains(txt, "next: design") {
 		t.Errorf("status text should name the next unfinished step:\n%s", txt)
 	}
@@ -379,5 +378,158 @@ func TestSetupGuardText(t *testing.T) {
 	}
 	if !strings.Contains(txt2, "engine") || !strings.Contains(txt2, "finish") {
 		t.Errorf("guard text missing remaining steps:\n%s", txt2)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// LOCA-50 — design step (doop), watcher knobs, panel step, finish summary
+// ---------------------------------------------------------------------------
+
+func TestMcpDoopValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcp-keep.json")
+	body := `{"mcpServers":{"doop":{"type":"http","url":"http://doop:9/mcp","headers":{"Authorization":"tok-1"}}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	url, token := mcpDoopValues(path)
+	if url != "http://doop:9/mcp" || token != "tok-1" {
+		t.Errorf("mcpDoopValues = %q, %q", url, token)
+	}
+	// a missing (or unreadable) file reads as unset — the board step's rule
+	url, token = mcpDoopValues(filepath.Join(dir, "nope.json"))
+	if url != "" || token != "" {
+		t.Errorf("missing file must read as unset: %q %q", url, token)
+	}
+}
+
+func TestDoopApplyMCP(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcp-keep.json")
+	seed := `{"mcpServers":{"playwright":{"command":"playwright-mcp"},"paca":{"command":"paca","args":[],"env":{"PACA_API_KEY":"k"}},"doop":{"type":"http","url":"http://127.0.0.1:9/mcp","headers":{"Authorization":"<REPLACE_ME:DOOP_TOKEN>"}}}}`
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := doopApplyMCP(path, "http://doop.example/mcp", "tok-real")
+	if err != nil || !changed {
+		t.Fatalf("apply: changed=%v err=%v", changed, err)
+	}
+	b, _ := os.ReadFile(path)
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("written file is not valid JSON: %v\n%s", err, b)
+	}
+	servers := doc["mcpServers"].(map[string]any)
+	if _, ok := servers["playwright"]; !ok {
+		t.Errorf("other servers must survive the merge: %s", b)
+	}
+	if _, ok := servers["paca"]; !ok {
+		t.Errorf("the paca entry must survive the merge: %s", b)
+	}
+	doop := servers["doop"].(map[string]any)
+	if doop["url"] != "http://doop.example/mcp" {
+		t.Errorf("url not written: %v", doop)
+	}
+	headers := doop["headers"].(map[string]any)
+	if headers["Authorization"] != "tok-real" {
+		t.Errorf("token not written: %v", headers)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 600 (credential file)", st.Mode().Perm())
+	}
+	// idempotence: an identical apply is a complete no-op (no write, no backup)
+	changed2, err := doopApplyMCP(path, "http://doop.example/mcp", "tok-real")
+	if err != nil || changed2 {
+		t.Errorf("second apply: changed=%v err=%v", changed2, err)
+	}
+	backups, _ := filepath.Glob(filepath.Join(dir, "*.bak-pre-wizard-*"))
+	if len(backups) != 1 {
+		t.Errorf("expected exactly one wizard backup, got %v", backups)
+	}
+	// a fresh file is created at mode 600
+	fresh := filepath.Join(dir, "sub", "mcp-keep.json")
+	if _, err := doopApplyMCP(fresh, "http://doop.example/mcp", "tok-x"); err != nil {
+		t.Fatalf("fresh apply: %v", err)
+	}
+	if st, err := os.Stat(fresh); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("fresh file mode = %v, want 600", st.Mode().Perm())
+	}
+}
+
+func TestConfKnobIssue(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if err := confKnobIssue(write("ok.conf", "WATCH_POLL=20\nWATCH_MAX_SESSIONS=auto\n"), watchKnobs); err != nil {
+		t.Errorf("valid conf reported: %v", err)
+	}
+	// the refusal carries the PANEL's own validation message — one catalog,
+	// one message, so the wizard cannot drift from the panel
+	err := confKnobIssue(write("bad.conf", "WATCH_POLL=abc\n"), watchKnobs)
+	if err == nil || !strings.Contains(err.Error(), "WATCH_POLL: wants an integer") {
+		t.Errorf("bad int not refused with the panel's message: %v", err)
+	}
+	err = confKnobIssue(write("bad2.conf", "WATCH_MAX_SESSIONS=x\n"), watchKnobs)
+	if err == nil || !strings.Contains(err.Error(), `WATCH_MAX_SESSIONS: wants "auto" or an integer`) {
+		t.Errorf("bad autoInt not refused: %v", err)
+	}
+	// a missing conf is a clean no-op, and an unlisted key is "raw" (passes)
+	if err := confKnobIssue(filepath.Join(dir, "missing.conf"), watchKnobs); err != nil {
+		t.Errorf("missing conf must be a clean no-op: %v", err)
+	}
+	if err := confKnobIssue(write("raw.conf", "SOME_CUSTOM_KEY=anything\n"), watchKnobs); err != nil {
+		t.Errorf("unlisted key must pass as raw: %v", err)
+	}
+}
+
+func TestPanelPortIssue(t *testing.T) {
+	if err := panelPortIssue("8420"); err != nil {
+		t.Errorf("valid port reported: %v", err)
+	}
+	err := panelPortIssue("abc")
+	if err == nil || !strings.Contains(err.Error(), "wants an integer") {
+		t.Errorf("non-int port: %v", err)
+	}
+	for _, bad := range []string{"0", "70000", "-1"} {
+		err := panelPortIssue(bad)
+		if err == nil || !strings.Contains(err.Error(), "port number") {
+			t.Errorf("out-of-range port %s: %v", bad, err)
+		}
+	}
+}
+
+func TestSetupFinishText(t *testing.T) {
+	steps := setupStepCatalog()
+	st, _, _ := setupStateLoad(filepath.Join(t.TempDir(), "setup.json"))
+	st.record("welcome", "done", map[string]string{"mode": "guided"})
+	st.record("engine", "done", map[string]string{"url": "http://stub:1", "model": "fixture-model-b"})
+	st.record("board", "skipped", nil)
+	st.record("design", "skipped", nil)
+	st.record("watcher", "done", map[string]string{"knobs": "kept"})
+	st.record("panel", "done", map[string]string{"port": "8420", "bind": "127.0.0.1", "enable": "no"})
+	st.record("finish", "done", nil)
+	ck := finishChecks{
+		WatcherService: "inactive (systemctl says: inactive)",
+		WatchStatus:    "ok — the decision table renders (exit 0)",
+		WatchLog:       "none yet (the watcher has not logged)",
+	}
+	txt := setupFinishText(steps, st, ck)
+	for _, want := range []string{"Setup summary", "1. welcome", "4. design", "skipped",
+		"Run first: systemctl --user enable --now agenty-watch", "watch.log",
+		"mode=guided", "model=fixture-model-b"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("finish text missing %q:\n%s", want, txt)
+		}
+	}
+	// watcher active → the first command is the decision table, not the enable
+	ck.WatcherService = "active"
+	txt = setupFinishText(steps, st, ck)
+	if !strings.Contains(txt, "Run first: agenty watch --status") {
+		t.Errorf("active watcher should point at the decision table:\n%s", txt)
 	}
 }

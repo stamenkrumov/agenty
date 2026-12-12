@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.19.0 — 2026-12-12
+
+- **Setup wizard steps 4–7 — the chain completes** (LOCA-50): `agenty setup`
+  now walks all seven steps. **Design** merges the optional doop server into
+  `mcp-keep.json` (URL validated, token entered masked, single-entry merge at
+  mode 600 with `.bak-pre-wizard-*` backups, idempotent — skipping never
+  refuses the run). **Watcher** reuses the panel's own knob catalog
+  (`watchKnobs` + `validateKnobValue` — one list, no second copy): an
+  unattended run refuses when the existing `watch.conf` carries an invalid
+  value, quoted with the panel's own message and writing nothing; guided runs
+  edit scan dirs or any known `KEY=VALUE` knob through the same validation.
+  **Panel** offers the opt-in unit enable (never enabled unattended), port
+  and bind prompts, and the localhost-first warning of LOCA-32 without
+  touching its guard. **Finish** runs the three health checks read-only
+  (service active, decision table renders, log tail) and prints a plain
+  summary of what was applied vs skipped with the first command to run.
+  `--reconfigure` shows every current value as the step default and names
+  `--step <n|name>` for jumping anywhere; wizard-written conf lines are
+  attributed to `agenty setup` (panel output byte-identical).
+
 ## 0.18.0 — 2026-12-12
 
 - **Setup wizard core — `agenty setup`** (LOCA-49): the first face of the

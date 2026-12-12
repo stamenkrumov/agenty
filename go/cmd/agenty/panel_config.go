@@ -170,6 +170,15 @@ func renderConfValue(v string) (string, error) {
 // no-op even when the quoting style differs (idempotence: the UI reads
 // parsed values and sends them back, and the file must not churn).
 func setConfValue(lines []string, key, newVal string) ([]string, bool, error) {
+	return setConfValueTag(lines, key, newVal, "agenty panel")
+}
+
+// setConfValueTag is setConfValue with the author named in the marker
+// comment appended for a key that is not in the file yet: the panel's saves
+// say "agenty panel" (the byte-identical default above), the setup wizard
+// (LOCA-50) says "agenty setup", so a conf file records which face added
+// what. Everything else — parsing, idempotence, quoting — is shared.
+func setConfValueTag(lines []string, key, newVal, author string) ([]string, bool, error) {
 	tok, err := renderConfValue(newVal)
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", key, err)
@@ -203,7 +212,7 @@ func setConfValue(lines []string, key, newVal string) ([]string, bool, error) {
 	// not present: append it with a dated marker comment
 	out := make([]string, 0, len(lines)+2)
 	out = append(out, lines...)
-	out = append(out, fmt.Sprintf("%s=%s   # added by agenty panel %s", key, tok,
+	out = append(out, fmt.Sprintf("%s=%s   # added by %s %s", key, tok, author,
 		time.Now().UTC().Format("2006-01-02")))
 	return out, true, nil
 }

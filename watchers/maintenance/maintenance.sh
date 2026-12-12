@@ -386,6 +386,41 @@ write_state() { # $1=created $2=commented $3=activated $4=result
     > "$STATE/state.json.tmp" 2>/dev/null && mv -f "$STATE/state.json.tmp" "$STATE/state.json" || true
 }
 
+# ---------------------------------------------------------- coverage guard
+# LOCA-47 (2026-12-12): the watcher secures a project only when it appears in
+# BOTH config files — the board map (paca-projects.json: repo → Paca board)
+# and MAINT_TARGETS (maintenance.conf: repo → ecosystem). A project present
+# in one but missing from the other is silently unsecured: mapped-but-untracked
+# never scans, tracked-but-unmapped scans but its findings can never be filed.
+# Both directions are reported on every pass and in --status, so drift is
+# never silent — the fix is the one-line edit the warning names. Inert (none)
+# targets are exempt from the board-map direction: they check nothing and need
+# no board.
+coverage_report() {
+  local t dir eco sub base
+  if [[ ! -f "$BOARD_MAP" ]] || ! jq -e . "$BOARD_MAP" >/dev/null 2>&1; then
+    log "coverage: board map $BOARD_MAP missing or unreadable — findings cannot be filed"
+    return 0
+  fi
+  local -A covered=()
+  for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
+    IFS='|' read -r dir eco sub <<<"$t"
+    covered["${dir%/}"]=1
+  done
+  while IFS= read -r base; do
+    [[ -n "$base" ]] || continue
+    [[ -n "${covered[${base%/}]:-}" ]] && continue
+    log "coverage: board-map project '$base' has no MAINT_TARGETS entry — it will never be scanned (add one line to $CONF)"
+  done < <(jq -r 'keys[]' "$BOARD_MAP" 2>/dev/null)
+  for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
+    IFS='|' read -r dir eco sub <<<"$t"
+    [[ "$eco" == "none" ]] && continue
+    jq -e --arg d "${dir%/}" 'has($d)' "$BOARD_MAP" >/dev/null 2>&1 && continue
+    log "coverage: target '$dir' has no board-map entry — its findings cannot be filed (map $dir in $BOARD_MAP)"
+  done
+  return 0
+}
+
 # --------------------------------------------------------------- status
 status_mode() {
   local t dir eco sub base idle_run probe rc4
@@ -408,6 +443,7 @@ status_mode() {
       printf '  %s (%s, %s) — ok\n' "$base" "$eco" "${sub:-.}"
     fi
   done
+  coverage_report   # LOCA-47: drift between the two config files, read-only
   idle_run=$(jq -r '.idle_run // 0' "$WATCH_STATE/global.json" 2>/dev/null || echo "?")
   printf 'idle signal: idle_run=%s (threshold %s) from %s/global.json\n' "$idle_run" "$MAINT_IDLE_SAMPLES" "$WATCH_STATE"
   rc4=0; engine_idle || rc4=$?
@@ -718,6 +754,9 @@ case "$MODE" in
 esac
 
 mkdir -p "$STATE"
+# LOCA-47: coverage drift is reported even when the cycle ends up skipped or
+# the conf holds no targets — the warning must never be gated behind success.
+coverage_report
 if (( ${#MAINT_TARGETS[@]} == 0 )); then
   log "no targets configured in $CONF — nothing to do"
   exit 0

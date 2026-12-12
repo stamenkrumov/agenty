@@ -85,7 +85,16 @@ updates are implemented by that project's worker sessions, under that
 project's conventions and gate suite. Per-project ecosystems are detected
 at enablement and listed in `watchers/maintenance/maintenance.conf`
 (repo → gradle / npm / pip), so adding a project or ecosystem is a one-line
-edit. `agenty` is pure bash → an inert entry (nothing to check).
+edit. `agenty` is bash + stdlib-only Go → an inert entry (no external
+dependencies to track).
+
+**Coverage guard (LOCA-47, 2026-12-12):** the watcher secures a project only
+when it appears in BOTH files above — the board map and `MAINT_TARGETS`.
+Every pass and `--status` reports drift in either direction: a board-map
+project with no target never scans, a target with no board map can never
+file its findings. Inert (`none`) targets are exempt — they check nothing
+and need no board. A project can therefore never silently fall out of the
+maintenance loop; the warning names the file and the one-line fix.
 
 ## When it runs
 

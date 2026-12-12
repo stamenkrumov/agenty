@@ -60,6 +60,7 @@ func mustWebAsset(path string) string {
 var uiScreens = map[string]bool{
 	"overview": true,
 	"general":  true,
+	"setup":    true, // LOCA-51: the setup wizard's browser face
 	"prompts":  true,
 	"watcher":  true,
 	"mcp":      true,

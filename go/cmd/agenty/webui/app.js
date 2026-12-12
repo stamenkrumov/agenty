@@ -239,13 +239,34 @@ async function renderOverview(v) {
 
 // ----------------------------------------------------------------- general
 async function renderGeneral(v) {
-  const [cfgRes, st] = await Promise.all([api('/api/config/panel'), mustStatus()]);
+  const [cfgRes, st, wizRes] = await Promise.all(
+    [api('/api/config/panel'), mustStatus(), api('/api/setup')]);
   if (!cfgRes.ok) throw new Error((cfgRes.body && cfgRes.body.error) || 'panel config failed');
   const keys = cfgRes.body.keys || {};
   const val = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
 
   v.innerHTML = '';
   v.appendChild(screenHeader('General', 'panel settings, engine view, notifications and build info'));
+
+  // --- setup wizard entry (doop frame 12): the same state file the engine
+  // writes, so this card never drifts from what the wizard considers done.
+  if (wizRes.ok && wizRes.body.entry && wizRes.body.entry.rows) {
+    const entry = wizRes.body.entry;
+    const rows = entry.rows.map((r) =>
+      `<div class="gen-row">
+         <span class="gen-dot gen-dot-${esc(r.tone)}"></span>
+         <span class="gen-row-label">${esc(r.label)}</span>
+         <span class="gen-row-mid ${r.value ? 'mono' : ''} dim">${esc(r.value || r.hint)}</span>
+         ${badge(r.badgeTone, r.badge)}
+       </div>`).join('');
+    v.appendChild(card('Setup wizard',
+      'First time here, or something changed? One guided pass over engine, board, watcher and panel — every value validated before it is written.',
+      rows + `<div class="gen-foot">
+         <a class="btn btn-primary" href="/ui/setup">Run setup wizard</a>
+         <span class="gen-resume mono dim">${esc(entry.resume)}</span>
+       </div>`,
+      { actions: entry.unset ? badge('info', `${entry.unset} unset`) : badge('ok', 'all set') }));
+  }
 
   // --- panel knobs (editable; port/bind changes need a restart)
   const panelCard = card('Panel', `the settings server itself — currently listening on ${esc(cfgRes.body.listen)}`,
@@ -881,10 +902,239 @@ async function renderTools(v) {
   });
 }
 
+// ------------------------------------------------------------ setup wizard
+// LOCA-51: the browser face of the setup engine. Everything on this screen
+// is engine state serialized by /api/setup — the rail is the catalog with
+// outcomes, the card is the viewed step's input schema, and the buttons post
+// to the same apply layer the CLI runners use. The screen never decides what
+// is valid: a refusal comes back as the engine's own message, and nothing is
+// written when a refusal comes back.
+async function renderSetup(v) {
+  const first = await api('/api/setup');
+  if (!first.ok || !first.body || !first.body.ok) {
+    throw new Error((first.body && first.body.error) || `setup state failed (${first.status})`);
+  }
+  let doc = first.body;
+  const steps = doc.steps || [];
+  const byName = {};
+  for (const s of steps) byName[s.name] = s;
+  let view = doc.view || doc.current || (steps[0] && steps[0].name) || '';
+
+  v.innerHTML = '';
+  const root = h(`<div class="wiz">
+    <header class="screen-head">
+      <div>
+        <div class="screen-over" id="wiz-over"></div>
+        <h1 class="screen-title">Get the framework running</h1>
+        <p class="screen-sub">Seven guided steps from a fresh install to a working system — engine, board, design tool, watcher and panel. Every value is validated before it is written; <code>agenty setup</code> re-runs any time to reconfigure.</p>
+      </div>
+    </header>
+    <div class="wiz-body">
+      <nav class="wiz-rail" aria-label="wizard steps" id="wiz-rail"></nav>
+      <div class="wiz-main">
+        <div id="wiz-slot"></div>
+        <div class="wiz-foot">
+          <button class="btn btn-secondary" id="wiz-back" type="button">Back</button>
+          <span class="faint wiz-note">saved · resumable</span>
+          <button class="btn btn-ghost" id="wiz-skip" type="button">Skip step</button>
+          <button class="btn btn-primary" id="wiz-next" type="button">Continue</button>
+        </div>
+        <p class="err-text" id="wiz-err" hidden></p>
+      </div>
+    </div>
+  </div>`);
+  v.appendChild(root);
+  const railEl = $('#wiz-rail', root);
+  const slot = $('#wiz-slot', root);
+  const overEl = $('#wiz-over', root);
+  const errEl = $('#wiz-err', root);
+  const backBtn = $('#wiz-back', root);
+  const skipBtn = $('#wiz-skip', root);
+  const nextBtn = $('#wiz-next', root);
+  let finished = false;
+
+  const showError = (msg) => { errEl.textContent = msg; errEl.hidden = false; };
+
+  function railHtml() {
+    let html = '<div class="wiz-rail-label">Steps</div>';
+    for (const s of steps) {
+      let cls = 'wiz-step', dot = String(s.num);
+      if (s.name === view) cls += ' wiz-step-active';
+      else if (s.status === 'done') { cls += ' wiz-step-done'; dot = '✓'; }
+      else if (s.status === 'skipped') { cls += ' wiz-step-done wiz-step-skipped'; dot = '–'; }
+      html += `<button class="${cls}" type="button" data-wstep="${esc(s.name)}">` +
+        `<span class="wiz-dot">${dot}</span>` +
+        `<span class="wiz-step-label">${esc(s.rail || s.title)}</span></button>`;
+    }
+    return html;
+  }
+
+  function fieldHtml(f) {
+    const id = 'wiz-f-' + f.key;
+    const hint = f.hint ? esc(f.hint) : '';
+    if (f.type === 'select') {
+      const opts = (f.options || []).map((o) =>
+        `<option value="${esc(o)}"${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('');
+      return `<label class="field" for="${esc(id)}">
+        <span class="field-label">${esc(f.label)}</span>
+        <select class="input" id="${esc(id)}">${opts}</select>
+        ${hint ? `<span class="field-hint">${hint}</span>` : ''}
+      </label>`;
+    }
+    if (f.type === 'mapping') {
+      return `<label class="field" for="${esc(id)}">
+        <span class="field-label">${esc(f.label)}</span>
+        <textarea class="textarea" id="${esc(id)}" rows="3" spellcheck="false"
+                  placeholder='{"~/work/repo": "paca-project-id"}'>${esc(f.value || '')}</textarea>
+        ${hint ? `<span class="field-hint">${hint}</span>` : ''}
+      </label>`;
+    }
+    return fieldInput(id, f.label, f.value || '', hint, f.type === 'password' ? 'password' : 'text');
+  }
+
+  function cardBody(step) {
+    const fields = doc.view === step.name ? (doc.fields || []) : [];
+    let html = '';
+    if (step.name === 'engine') {
+      html += '<div class="wiz-probe" id="wiz-probe"><span class="faint">probe the URL for the served models</span></div>';
+    }
+    for (const f of fields) html += fieldHtml(f);
+    if (step.name === 'finish') {
+      html += '<p class="empty">No inputs — Continue runs the read-only health checks and prints the summary.</p>';
+    } else if (!fields.length && step.name !== 'engine') {
+      html += '<p class="empty">No inputs for this step — Continue records it and moves on.</p>';
+    }
+    return html;
+  }
+
+  function renderCard(step) {
+    slot.innerHTML = card(step.title,
+      `<span class="faint">why:</span> ${esc(step.why || '')}`,
+      cardBody(step)).outerHTML;
+  }
+
+  async function load(viewName) {
+    const q = viewName ? '?step=' + encodeURIComponent(viewName) : '';
+    const res = await api('/api/setup' + q);
+    if (!res.ok || !res.body || !res.body.ok) {
+      showError((res.body && res.body.error) || `setup state failed (${res.status})`);
+      return;
+    }
+    doc = res.body;
+    view = doc.view || viewName || '';
+    finished = false;
+    errEl.hidden = true; errEl.textContent = '';
+    const step = byName[view] || steps[0];
+    overEl.textContent = doc.complete
+      ? 'SETUP WIZARD — COMPLETE'
+      : `SETUP WIZARD — STEP ${step.num} OF ${doc.total}`;
+    railEl.innerHTML = railHtml();
+    railEl.querySelectorAll('[data-wstep]').forEach((b) =>
+      b.addEventListener('click', () => load(b.dataset.wstep)));
+    if (doc.complete && !viewName) {
+      slot.innerHTML = card('Setup complete',
+        'every step recorded — re-run <code>agenty setup</code> in a terminal to reconfigure any of it',
+        '<p class="empty">The rail still shows each step; clicking one re-runs just that step.</p>').outerHTML;
+    } else {
+      renderCard(step);
+    }
+    const idx = steps.findIndex((s) => s.name === view);
+    backBtn.disabled = idx <= 0;
+    skipBtn.disabled = doc.complete;
+    nextBtn.disabled = doc.complete && !viewName;
+    if (step.name === 'engine' && !doc.complete) probeEngine();
+  }
+
+  async function probeEngine() {
+    const urlEl = document.getElementById('wiz-f-url');
+    const modelEl = document.getElementById('wiz-f-model');
+    const probeEl = document.getElementById('wiz-probe');
+    if (!urlEl || !probeEl) return;
+    const doProbe = async () => {
+      probeEl.innerHTML = '<span class="faint">probing…</span>';
+      try {
+        const res = await api('/api/setup/probe', { method: 'POST', body: { url: urlEl.value } });
+        const b = res.body || {};
+        if (res.ok && b.ok) {
+          probeEl.innerHTML = badge('ok', `${b.count} models · ${b.ms} ms`);
+          if (modelEl) {
+            const cur = modelEl.value;
+            const ids = b.models || [];
+            modelEl.innerHTML = ids.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+            if (cur && ids.includes(cur)) modelEl.value = cur;
+          }
+        } else {
+          probeEl.innerHTML = badge('danger', b.error || 'unreachable');
+        }
+      } catch (e) {
+        probeEl.innerHTML = badge('danger', 'probe failed');
+      }
+    };
+    urlEl.addEventListener('change', doProbe);
+    if (urlEl.value) doProbe();
+  }
+
+  function collect() {
+    const answers = {};
+    for (const f of (doc.fields || [])) {
+      const el = document.getElementById('wiz-f-' + f.key);
+      if (el) answers[f.key] = el.value;
+    }
+    return answers;
+  }
+
+  nextBtn.addEventListener('click', async () => {
+    nextBtn.disabled = true;
+    try {
+      const res = await api('/api/setup/answer', {
+        method: 'POST', body: { step: view, answers: collect() } });
+      if (res.ok && res.body && res.body.ok) {
+        if (res.body.summary) {
+          slot.innerHTML = card('Setup summary', 'what the wizard recorded, in plain language',
+            `<pre class="logtail">${esc(res.body.summary)}</pre>`).outerHTML;
+          overEl.textContent = 'SETUP WIZARD — COMPLETE';
+          errEl.hidden = true;
+          finished = true;
+          skipBtn.disabled = true; backBtn.disabled = true; nextBtn.disabled = true;
+        } else {
+          await load('');
+        }
+      } else {
+        showError((res.body && res.body.error) || `step refused (${res.status})`);
+      }
+    } catch (e) {
+      showError('step refused — ' + (e && e.message ? e.message : e));
+    } finally {
+      nextBtn.disabled = finished;
+    }
+  });
+
+  skipBtn.addEventListener('click', async () => {
+    skipBtn.disabled = true;
+    try {
+      const res = await api('/api/setup/skip', { method: 'POST', body: { step: view } });
+      if (res.ok && res.body && res.body.ok) await load('');
+      else showError((res.body && res.body.error) || `skip failed (${res.status})`);
+    } catch (e) {
+      showError('skip failed — ' + (e && e.message ? e.message : e));
+    } finally {
+      skipBtn.disabled = false;
+    }
+  });
+
+  backBtn.addEventListener('click', () => {
+    const idx = steps.findIndex((s) => s.name === view);
+    if (idx > 0) load(steps[idx - 1].name);
+  });
+
+  await load('');
+}
+
 // --------------------------------------------------------------- renderers
 const renderers = {
   overview: renderOverview,
   general: renderGeneral,
+  setup: renderSetup,
   prompts: renderPrompts,
   watcher: renderWatcher,
   mcp: renderMcp,

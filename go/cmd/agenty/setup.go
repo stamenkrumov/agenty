@@ -230,6 +230,8 @@ type setupRun struct {
 	single    bool   // invoked via --step: re-validate even a done step
 	in        *bufio.Reader
 	state     *setupState
+	lock      *os.File      // LOCA-51: this run's flock — released on a [g] handoff so the browser can drive
+	finishOut *finishChecks // LOCA-51: the GUI finish step's checks, for the response summary
 
 	// injectable probes — the CLI runs the real ones; tests never drive the
 	// runners (they unit-test boardFetch/boardApplyMCP directly), but the
@@ -245,12 +247,41 @@ func (c *setupRun) header(s setupStep) {
 
 // readLine reads one prompt answer. EOF behaves as quit: a half-typed run
 // exits 0 with everything recorded so far preserved.
+//
+// LOCA-51: "g" at ANY prompt is the GUI handoff — the wizard moves to the
+// browser and this run ends cleanly (the state file is shared, so either
+// face resumes where the other stopped). A failed handoff (headless machine,
+// no panel) keeps the run in the terminal: the returned "g" falls through
+// every caller's default, which re-asks.
 func (c *setupRun) readLine() string {
 	line, err := c.in.ReadString('\n')
 	if err != nil && line == "" {
 		return "q"
 	}
-	return strings.TrimRight(line, "\r\n")
+	v := strings.TrimRight(line, "\r\n")
+	if strings.EqualFold(strings.TrimSpace(v), "g") {
+		return c.handoffOrSelf()
+	}
+	return v
+}
+
+// handoffOrSelf performs the [g] handoff: bring the panel up, open the
+// browser, release the run lock (the browser face drives now) and end this
+// run with everything recorded so far preserved.
+func (c *setupRun) handoffOrSelf() string {
+	url, herr := setupWizardHandoff()
+	if herr != nil {
+		fmt.Printf("GUI handoff failed (%v) — continuing in the terminal.\n", herr)
+		return "g"
+	}
+	fmt.Printf("Handed to the browser: %s\n", url)
+	fmt.Println("The wizard continues there — this run ends; re-run `agenty setup` to come back to the terminal.")
+	if c.lock != nil {
+		_ = c.lock.Close() // the browser face drives the wizard now
+		c.lock = nil
+	}
+	os.Exit(0)
+	return "q" // unreachable — the clean exit above is the handoff
 }
 
 // recordStep records one step's outcome and saves the state immediately.
@@ -280,15 +311,12 @@ func stepWelcomeRun(c *setupRun, s setupStep) error {
 		return c.recordStep(s, "done", map[string]string{"mode": "guided"})
 	}
 	for {
-		fmt.Print("\nRun the guided setup? [Enter = yes, r = redo this step, q = quit, g = GUI handoff (lands in LOCA-51)]: ")
+		fmt.Print("\nRun the guided setup? [Enter = yes, r = redo this step, q = quit, g = hand to the browser]: ")
 		switch strings.ToLower(strings.TrimSpace(c.readLine())) {
 		case "":
 			return c.recordStep(s, "done", map[string]string{"mode": "guided"})
 		case "r":
 			continue // re-ask — a wizard never traps the user in a decision
-		case "g":
-			fmt.Println("GUI mode lands in LOCA-51 — continuing in the terminal.")
-			return c.recordStep(s, "done", map[string]string{"mode": "guided"})
 		case "q", "quit":
 			return errSetupQuit
 		}
@@ -1742,13 +1770,17 @@ Usage: agenty setup [flags]
 
   (default)         guided run — resumes where a previous run stopped
   --reconfigure     same, framed as changing one thing later
-  --gui             hand the wizard to the browser (lands in LOCA-51); until
-                    then a note and the terminal run continue — never an error
+  --gui             hand the wizard to the browser: boots or attaches the panel
+                    and opens /ui/setup; the terminal follows the progress. A
+                    headless machine prints the fallback and runs in the CLI.
   --step <n|name>   run exactly one step (1-7, or welcome|engine|board|design|
                     watcher|panel|finish)
   --status          print the wizard state, change nothing (read-only)
   --yes             unattended defaults: every step validates live, and a step
                     that cannot validate refuses the run (exit 1, nothing written)
+
+At any prompt, g hands the wizard to the browser — the state file is shared,
+so either face resumes where the other stopped.
 
 A non-TTY start never prompts: it prints the remaining steps and exits 0.
 State: ~/.local/state/agenty/setup.json · lock: setup.lock (flock).
@@ -1796,7 +1828,7 @@ func setupMain(args []string) {
 
 	home := os.Getenv("HOME")
 	statePath := setupStatePath(home)
-	lockPath := filepath.Join(filepath.Dir(statePath), "setup.lock")
+	lockPath := setupLockPath()
 	confDir := panelConfigDir()
 
 	// --status: strictly read-only — no state file, no lock, no dirs created
@@ -1861,12 +1893,32 @@ func setupMain(args []string) {
 		single:      single != nil,
 		in:          bufio.NewReader(os.Stdin),
 		state:       st,
+		lock:        lock,
 		fetchModels: fetchModelsJSON,
 		boardGet:    boardFetch,
 	}
 
 	if gui {
-		fmt.Println("GUI mode lands in LOCA-51 — continuing in the terminal.")
+		// LOCA-51: --gui hands the wizard to the browser (PLAN §5). The
+		// headless rule is the plan's own: a plain fallback note, never an
+		// error — the terminal run continues exactly as before. An unattended
+		// run stays in the terminal too: --yes means no one is watching the
+		// browser, so there is nothing to hand over.
+		if !guiDisplayPresent() {
+			fmt.Println("no display — continuing in the terminal.")
+		} else if yes {
+			fmt.Println("an unattended run stays in the terminal — the panel still serves the wizard at /ui/setup.")
+		} else {
+			url, herr := setupWizardHandoff()
+			if herr != nil {
+				fmt.Printf("GUI handoff failed (%v) — continuing in the terminal.\n", herr)
+			} else {
+				fmt.Printf("Wizard open in the browser: %s\n", url)
+				_ = lock.Close() // the browser face drives the wizard now
+				wizardFollow(statePath)
+				return
+			}
+		}
 	}
 	if reconf {
 		fmt.Println("Reconfigure mode — every step shows the current value as its default; Enter keeps it.")

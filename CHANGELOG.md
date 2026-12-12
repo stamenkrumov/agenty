@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.17.3 — 2026-12-12
+
+- **Maintenance watcher coverage guard** (LOCA-47): the watcher secures a
+  project only when it appears in both the board map (`paca-projects.json`)
+  and `MAINT_TARGETS` (`maintenance.conf`). Drift in either direction was
+  silent — a mapped project with no target never scans, a target with no
+  board map can never file its findings. Every pass and `--status` now
+  reports both directions (inert targets exempt), naming the file and the
+  one-line fix; hermetic scenario M12 covers the guard. Enablement state
+  verified on the machine: weekly timer enabled (first live fire Sunday
+  04:00), all four registered projects covered, live conf refreshed with
+  the LOCA-37 LTS floors.
+
 ## 0.17.2 — 2026-12-12
 
 - **Plan for the configuration wizard** (LOCA-46): a step-by-step guided

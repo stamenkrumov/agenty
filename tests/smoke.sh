@@ -1593,6 +1593,74 @@ time.sleep(6)
   rm -rf "$WIZ6"
 fi
 
+echo "== install-time wizard hook (LOCA-52) =="
+# LOCA-52: the installer's Done step hints the setup wizard on an interactive
+# TTY only, and --wizard launches it right after the deploy. The installer's
+# non-interactive contract (CI, scripted installs) stays untouched: no hint,
+# and a non-TTY --wizard rides the wizard's own guard (plan printed, exit 0,
+# no state written) instead of prompting.
+TMPHOME6="$(mktemp -d)"
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "${TMPHOME5:-}" "$TMPHOME6" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+sandbox6() {
+  ( export HOME="$TMPHOME6" XDG_RUNTIME_DIR="$TMPHOME6/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    # LOCA-12 (incident 2026-12-07): same DBUS scrub as sandbox() — without
+    # it a sandboxed install could drive the real systemd user manager.
+    unset DBUS_SESSION_BUS_ADDRESS
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    # LOCA-24: same toolchain override + shared build cache as sandbox().
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
+    "$@" )
+}
+HINT6='guided setup wizard'
+# 1 — non-TTY install: deploy exits 0 and the hint never appears (the CI
+# contract — the pre-commit hook and every scripted install read this path).
+out6="$(sandbox6 "$ROOT/install.sh" --no-enable 2>&1)"; rc6=$?
+if (( rc6 == 0 )) && [[ "$out6" != *"$HINT6"* ]]; then
+  ok "install: non-TTY — deploy exits 0, no wizard hint (CI contract)"
+else
+  bad "install: non-TTY run wrong (rc=$rc6) — hint leaked or deploy failed"
+fi
+# 2 — interactive TTY install: the hint appears. The PTY comes from python3's
+# pty module (the same dependency the wizard engine section above already
+# uses); without python3 the check skips — the suite stays runnable.
+if command -v python3 >/dev/null 2>&1; then
+  out6="$(sandbox6 python3 -c 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]))' \
+            "$ROOT/install.sh" --no-enable 2>&1)"; rc6=$?
+  if (( rc6 == 0 )) && [[ "$out6" == *"$HINT6"* && "$out6" == *"agenty setup"* ]]; then
+    ok "install: TTY — Done step hints the setup wizard"
+  else
+    bad "install: TTY run missed the wizard hint (rc=$rc6)"
+  fi
+else
+  skip "install: TTY wizard hint" "no python3 for the PTY"
+fi
+# 3 — --wizard under --dry-run: the plan says what would run; nothing launches
+# (dry-run changes nothing — an interactive wizard on a TTY would violate it).
+out6="$(sandbox6 "$ROOT/install.sh" --dry-run --wizard --no-enable 2>&1)"; rc6=$?
+if (( rc6 == 0 )) && [[ "$out6" == *"--wizard does not launch under --dry-run"* \
+   && "$out6" != *"non-interactive start"* ]]; then
+  ok "install: --dry-run --wizard — plan only, wizard not launched"
+else
+  bad "install: --dry-run --wizard wrong (rc=$rc6): $(printf '%s' "$out6" | tail -5 | tr '\n' ';')"
+fi
+# 4 — --wizard non-TTY (Go mode only: the bash fallback has no setup
+# subcommand): the wizard's own non-TTY guard prints the remaining steps and
+# exits 0 — a scripted `install.sh --wizard` in CI stays green, no state.
+if [[ -n "$SMOKE_GO" ]]; then
+  out6="$(sandbox6 "$ROOT/install.sh" --wizard --no-enable 2>&1)"; rc6=$?
+  if (( rc6 == 0 )) && [[ "$out6" == *"non-interactive start"* ]] \
+     && [[ ! -e "$TMPHOME6/.local/state/agenty/setup.json" ]]; then
+    ok "install: --wizard non-TTY — guard plan printed, exit 0, no state"
+  else
+    bad "install: --wizard non-TTY wrong (rc=$rc6): $(printf '%s' "$out6" | tail -5 | tr '\n' ';')"
+  fi
+else
+  skip "install: --wizard non-TTY" "no Go toolchain — bash fallback has no setup subcommand"
+fi
+
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own
 # sandboxes, stub board/metrics server, private tmux server — never the live

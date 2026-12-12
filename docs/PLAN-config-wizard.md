@@ -181,18 +181,19 @@ smoke checks in the same commit (TDD), per repo convention.
 
 | task | outcome | scope | depends on |
 |---|---|---|---|
-| LOCA-47 | **wizard core — `agenty setup` CLI engine** | step engine + state file + lock; steps 2–3 (engine probe/model, paca credentials + live project mapping); non-TTY guard, `--status`, `--step`; writes via panel config helpers; smoke checks (state round-trip, non-TTY never prompts, validation refuses bad values) | — |
-| LOCA-48 | **wizard steps 4–7 + finish summary** | doop token (optional), watcher knobs (reuse `watchKnobs`), panel enable/port, health-check finish summary, `--reconfigure` framing; smoke checks (knob validation, finish-summary content) | LOCA-47 |
-| LOCA-49 | **GUI mode — panel wizard session** | `/ui/setup` screen + `/api/setup/*` endpoints on the panel backend; `agenty setup --gui` + `g` key handoff + headless fallback; built against the doop design frames; checks in `tests/panel.sh` (auth-gated API, state handoff CLI↔GUI) | LOCA-47, LOCA-48 |
-| LOCA-50 | **settings-menu entry + install-time hook** | sidebar nav item + General-screen card with unset-status; `install.sh` Done-step hint + `--wizard` flag (non-interactive contract kept); smoke checks (installer round trip unaffected, hint present) | LOCA-49 |
-| LOCA-51 | **final verification** | end-to-end in a sandbox HOME: fresh install → CLI wizard run → GUI wizard run → panel entry resumes the same state; all health checks; design frames match the shipped screens | LOCA-47…50 |
+| LOCA-49 | **wizard core — `agenty setup` CLI engine** | step engine + state file + lock; steps 2–3 (engine probe/model, paca credentials + live project mapping); non-TTY guard, `--status`, `--step`; writes via panel config helpers; smoke checks (state round-trip, non-TTY never prompts, validation refuses bad values) | — |
+| LOCA-50 | **wizard steps 4–7 + finish summary** | doop token (optional), watcher knobs (reuse `watchKnobs`), panel enable/port, health-check finish summary, `--reconfigure` framing; smoke checks (knob validation, finish-summary content) | LOCA-49 |
+| LOCA-51 | **GUI mode — panel wizard session** | `/ui/setup` screen + `/api/setup/*` endpoints on the panel backend; `agenty setup --gui` + `g` key handoff + headless fallback; built against the doop design frames; checks in `tests/panel.sh` (auth-gated API, state handoff CLI↔GUI) | LOCA-49, LOCA-50 |
+| LOCA-52 | **settings-menu entry + install-time hook** | sidebar nav item + General-screen card with unset-status; `install.sh` Done-step hint + `--wizard` flag (non-interactive contract kept); smoke checks (installer round trip unaffected, hint present) | LOCA-51 |
+| LOCA-53 | **final verification** | end-to-end in a sandbox HOME: fresh install → CLI wizard run → GUI wizard run → panel entry resumes the same state; all health checks; design frames match the shipped screens | LOCA-49…52 |
 
-Task **LOCA-51** carries the lifecycle rule from the story procedure: at its
+Task **LOCA-53** carries the lifecycle rule from the story procedure: at its
 first verification run, if any outcome task is still open, it posts the
 outstanding list once on itself and moves to **Blocked**; it is re-run once the
 outcomes land and may then reach Done. It is never marked Done while outcome
 tasks remain open. All five sit in the active sprint's Todo lane in
-task-number order, which is the watcher's pull order.
+task-number order, which is the watcher's pull order. (Numbers 49–53: the
+board assigned them after LOCA-47/48 were drafted the same morning.)
 
 ## 10. Risks / open questions
 

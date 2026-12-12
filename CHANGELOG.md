@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.20.0 — 2026-12-12
+
+- **GUI wizard face — `/ui/setup`, setup API and the `[g]` handoff**
+  (LOCA-51): the settings wizard gains the browser face. `/ui/setup` renders
+  the step rail with one step card at a time and inline validation, built
+  against the doop design frames; the General screen gains the entry card —
+  per-value status (engine ok, paca key missing, doop not set, watcher
+  defaults), the unset count and a Run / Resume pointer, read from the same
+  state file the engine writes. `/api/setup/*` stays thin: current state,
+  answer, skip, probe — every answer validated and applied through the CLI's
+  own primitives (probe, knob validation, masked credential merge), so the
+  two faces can never disagree. `agenty setup --gui` opens the browser on a
+  headful machine and prints "no display — continuing in the terminal" on a
+  headless one; `[g]` at any CLI prompt hands the run to the browser; the
+  wizard lock answers a concurrent CLI+GUI run with a refusal (409 over the
+  API). Panel security carries over unchanged — PAM login, session TTL,
+  localhost-first bind, auth-gated API — and no secret ever leaves the state
+  file in a wizard document or a log.
+
 ## 0.19.0 — 2026-12-12
 
 - **Setup wizard steps 4–7 — the chain completes** (LOCA-50): `agenty setup`

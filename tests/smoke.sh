@@ -1290,6 +1290,259 @@ else
 fi
 rm -rf "$CAT6"
 
+echo "== setup wizard engine (LOCA-49) =="
+# LOCA-49: the `agenty setup` wizard core — step engine, resumable state
+# (~/.local/state/agenty/setup.json), flock guard, non-TTY never-prompts
+# contract, --status, and live-validation refusals (PLAN-config-wizard §3–4).
+# Go-only subcommand (the LOCA-30 `panel` precedent: the bash oracle gains
+# nothing, the parity harnesses never invoke it). Every check runs the
+# fixture binary under env -i against a LOCAL stub vLLM + paca server —
+# never the network, never the live config, never the real HOME.
+if [[ -z "${SMOKE_GO:-}" || "${TOOLS_BUILT:-0}" != "1" ]]; then
+  skip "setup wizard engine" "no Go toolchain / fixture binary"
+elif ! command -v python3 >/dev/null 2>&1; then
+  skip "setup wizard engine" "no python3 for the stub server"
+else
+  WIZ6="$(mktemp -d)"
+  # Stub serving BOTH backends the wizard validates against:
+  #   GET /v1/models        → the vLLM envelope (two models; b has the
+  #                           larger max_model_len, so it is the default pick)
+  #   GET /api/v1/projects  → the paca envelope; 401 unless the key is the
+  #                           fixture key (the rejected-key scenario needs a
+  #                           server-side refusal, not a timeout)
+  cat > "$WIZ6/stub_server.py" <<'PY'
+import http.server, json, sys, urllib.parse
+PORTFILE = sys.argv[1]
+FIXTURE_KEY = "smoke-fixture-key"
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def _raw(self, code, body):
+        b = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path == "/v1/models":
+            self._raw(200, json.dumps({"data": [
+                {"id": "fixture-model-a", "max_model_len": 100000},
+                {"id": "fixture-model-b", "max_model_len": 200000}]}))
+            return
+        if u.path == "/api/v1/projects":
+            if self.headers.get("X-API-Key") != FIXTURE_KEY:
+                self._raw(401, json.dumps({"success": False, "error": "unauthorized"}))
+                return
+            self._raw(200, json.dumps({"success": True, "data": {"items": [
+                {"id": "pid-one", "name": "fixture one"},
+                {"id": "pid-two", "name": "fixture two"}]}}))
+            return
+        self._raw(404, "{}")
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(PORTFILE, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+  rm -f "$WIZ6/port"
+  python3 "$WIZ6/stub_server.py" "$WIZ6/port" >"$WIZ6/stub.log" 2>&1 &
+  WIZ6_SRV=$!
+  for _ in $(seq 1 50); do [[ -s "$WIZ6/port" ]] && break; sleep 0.1; done
+  WIZ6_PORT="$(cat "$WIZ6/port" 2>/dev/null || true)"
+  if [[ -z "$WIZ6_PORT" ]]; then
+    bad "setup wizard: stub server did not start ($(head -c 200 "$WIZ6/stub.log" 2>/dev/null))"
+  else
+    # wrun: env -i sandbox run of `agenty setup` (WIZ_ENV carries per-check
+    # env pairs, e.g. the stub AGENTY_VLLM_URL). env -i also means stdin is
+    # NOT a TTY — the never-prompts contract is what makes these runs safe.
+    WIZ_ENV=()
+    wrun() {
+      local h="$1"; shift
+      env -i HOME="$h" PATH=/usr/bin:/bin ${WIZ_ENV[@]+"${WIZ_ENV[@]}"} \
+        "$TOOLS_BIN" setup "$@" 2>&1
+    }
+    # wiz_seed_mcp HOME KEY API_URL — a realistic mcp-keep.json (paca + the
+    # other servers the wizard must preserve), mode 600 like the panel writes.
+    wiz_seed_mcp() {
+      mkdir -p "$1/.config/agenty"
+      printf '{"mcpServers":{"playwright":{"command":"playwright-mcp"},"paca":{"command":"paca","args":[],"env":{"PACA_API_KEY":"%s","PACA_API_URL":"%s","PACA_AGENT_ID":"smoke-agent"}},"doop":{"type":"http","url":"http://127.0.0.1:9/mcp","headers":{"Authorization":"<REPLACE_ME:DOOP_TOKEN>"}}}}\n' "$2" "$3" \
+        > "$1/.config/agenty/mcp-keep.json"
+      chmod 600 "$1/.config/agenty/mcp-keep.json"
+    }
+    STUB_URL="http://127.0.0.1:$WIZ6_PORT"
+
+    # w1 — --status on a fresh HOME: the 7-step scaffold, read-only contract.
+    H="$WIZ6/h1"; mkdir -p "$H"
+    out="$(wrun "$H" --status)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"wizard state"* && "$out" == *"state: none yet"* \
+                          && "$out" == *"1. welcome"* && "$out" == *"2. engine"* \
+                          && "$out" == *"3. board"* && "$out" == *"4. design"* \
+                          && "$out" == *"5. watcher"* && "$out" == *"6. panel"* \
+                          && "$out" == *"7. finish"* ]] \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
+      ok "setup: --status fresh HOME — 7-step scaffold listed, nothing written"
+    else
+      bad "setup: fresh --status wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w2 — the non-TTY guard: bare `agenty setup` (and --reconfigure) under
+    # env -i never prompts — it prints the remaining steps and exits 0,
+    # writing no state at all.
+    H="$WIZ6/h2"; mkdir -p "$H"
+    out="$(wrun "$H")"; rc=$?
+    out2="$(wrun "$H" --reconfigure)"; rc2=$?
+    if (( rc == 0 && rc2 == 0 )) \
+       && [[ "$out" == *"non-interactive start"* && "$out" == *"--yes"* \
+             && "$out" == *"welcome"* && "$out" == *"finish"* ]] \
+       && [[ "$out2" == *"non-interactive start"* ]] \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
+      ok "setup: non-TTY start never prompts — plan printed, exit 0, no state"
+    else
+      bad "setup: non-TTY guard wrong (rc=$rc/$rc2): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w3 — an unknown --step is a usage error even non-interactively.
+    H="$WIZ6/h3"; mkdir -p "$H"
+    out="$(wrun "$H" --step nope)"; rc=$?
+    if (( rc == 1 )) && [[ "$out" == *"unknown step 'nope'"* ]]; then
+      ok "setup: --step nope — usage error, exit 1"
+    else
+      bad "setup: --step nope — expected exit 1 + named error, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w4 — refusal: unreachable engine URL, unattended mode. Nothing is
+    # written: no state file, no config touched (sentinel watch.conf proves it).
+    H="$WIZ6/h4"; mkdir -p "$H/.config/agenty"
+    printf 'sentinel\n' > "$H/.config/agenty/watch.conf"
+    WIZ_ENV=(AGENTY_VLLM_URL="http://127.0.0.1:9")
+    out="$(wrun "$H" --step engine --yes)"; rc=$?
+    WIZ_ENV=()
+    if (( rc == 1 )) && [[ "$out" == *"engine step refused"* && "$out" == *"unreachable"* && "$out" == *"nothing written"* ]] \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]] \
+       && [[ ! -e "$H/.config/agenty/mcp-keep.json" ]] \
+       && [[ "$(cat "$H/.config/agenty/watch.conf")" == "sentinel" ]]; then
+      ok "setup: unreachable engine (--yes) — refused before anything was written"
+    else
+      bad "setup: engine refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w5 — refusal: the board REJECTS the key (stub answers 401). The seeded
+    # mcp-keep.json must survive byte-for-byte and no state may appear.
+    H="$WIZ6/h5"; mkdir -p "$H"
+    wiz_seed_mcp "$H" "smoke-wrong-key" "$STUB_URL"
+    cp "$H/.config/agenty/mcp-keep.json" "$H/mcp.before"
+    WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
+    out="$(wrun "$H" --step board --yes)"; rc=$?
+    WIZ_ENV=()
+    if (( rc == 1 )) && [[ "$out" == *"board step refused"* && "$out" == *"rejected"* ]] \
+       && cmp -s "$H/mcp.before" "$H/.config/agenty/mcp-keep.json" \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
+      ok "setup: board key rejected (401) — refused, mcp-keep.json untouched"
+    else
+      bad "setup: board rejection wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w5b — refusal: no usable key at all (the <REPLACE_ME> placeholder is
+    # "unset", exactly as the framework treats it everywhere else).
+    H="$WIZ6/h5b"; mkdir -p "$H/.config/agenty"
+    printf '{"mcpServers":{"paca":{"command":"paca","args":[],"env":{"PACA_API_KEY":"<REPLACE_ME:PACA_API_KEY>","PACA_API_URL":"http://127.0.0.1:9"}}}}\n' \
+      > "$H/.config/agenty/mcp-keep.json"
+    chmod 600 "$H/.config/agenty/mcp-keep.json"
+    WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
+    out="$(wrun "$H" --step board --yes)"; rc=$?
+    WIZ_ENV=()
+    if (( rc == 1 )) && [[ "$out" == *"board step refused"* && "$out" == *"PACA_API_KEY"* ]] \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
+      ok "setup: placeholder key counts as unset — board refused, nothing written"
+    else
+      bad "setup: placeholder-key refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w6 — the happy path, unattended: stub engine + stub board + fixture
+    # key → steps 1–3 recorded done; the default model is the served one
+    # with the larger max_model_len; mcp-keep.json is a no-op write (the
+    # seeded values already validate — idempotence contract).
+    H="$WIZ6/h6"; mkdir -p "$H"
+    wiz_seed_mcp "$H" "smoke-fixture-key" "$STUB_URL"
+    cp "$H/.config/agenty/mcp-keep.json" "$H/mcp.before"
+    WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
+    out="$(wrun "$H" --yes)"; rc=$?
+    WIZ_ENV=()
+    if (( rc == 0 )) && [[ "$out" == *"wizard run complete"* && "$out" == *"LOCA-50"* ]] \
+       && jq -e --arg url "$STUB_URL" \
+            '.steps.welcome.status == "done"
+         and .steps.engine.status == "done"
+         and .steps.engine.answers.url == $url
+         and .steps.engine.answers.model == "fixture-model-b"
+         and .steps.board.status == "done"
+         and .steps.board.answers.api_url == $url
+         and .steps.board.answers.agent_id == "smoke-agent"
+         and (.steps.design.status // "pending") == "pending"' \
+            "$H/.local/state/agenty/setup.json" >/dev/null 2>&1 \
+       && cmp -s "$H/mcp.before" "$H/.config/agenty/mcp-keep.json"; then
+      ok "setup: unattended happy path — steps 1–3 recorded, model default picked, config untouched"
+    else
+      bad "setup: happy path wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w7 — state round-trip + resume: --status reads the recorded state
+    # back (values as defaults), and a second unattended run resumes
+    # idempotently — done steps stay done, exit 0.
+    H="$WIZ6/h6"
+    out="$(wrun "$H" --status)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"2. engine"*"done"* || "$out" == *"done"* ]] \
+       && [[ "$out" == *"fixture-model-b"* && "$out" == *"$STUB_URL"* ]]; then
+      ok "setup: --status round-trips the recorded state (model + url shown)"
+    else
+      bad "setup: --status round-trip wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+    WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
+    out="$(wrun "$H" --yes)"; rc=$?
+    WIZ_ENV=()
+    if (( rc == 0 )) && [[ "$out" == *"wizard run complete"* ]]; then
+      ok "setup: second unattended run resumes idempotently (exit 0)"
+    else
+      bad "setup: resume run wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w8 — the lock: a concurrent run is refused while another holds
+    # setup.lock (flock — the watcher's daemon-lock pattern).
+    H="$WIZ6/h8"; mkdir -p "$H/.local/state/agenty"
+    python3 -c '
+import fcntl, sys, time
+f = open(sys.argv[1], "w")
+fcntl.flock(f, fcntl.LOCK_EX)
+time.sleep(6)
+' "$H/.local/state/agenty/setup.lock" &
+    WIZ6_LOCK=$!
+    sleep 0.5
+    WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
+    out="$(wrun "$H" --yes)"; rc=$?
+    WIZ_ENV=()
+    wait "$WIZ6_LOCK" 2>/dev/null || true
+    if (( rc == 1 )) && [[ "$out" == *"holds the lock"* ]]; then
+      ok "setup: concurrent run refused while setup.lock is held"
+    else
+      bad "setup: lock refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w9 — --gui before LOCA-51: a note, then the terminal run continues —
+    # never an error, never a dead end (the plan's headless-fallback rule).
+    H="$WIZ6/h9"; mkdir -p "$H"
+    wiz_seed_mcp "$H" "smoke-fixture-key" "$STUB_URL"
+    WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
+    out="$(wrun "$H" --gui --yes)"; rc=$?
+    WIZ_ENV=()
+    if (( rc == 0 )) && [[ "$out" == *"LOCA-51"* && "$out" == *"wizard run complete"* ]]; then
+      ok "setup: --gui falls back to the terminal run with a note (exit 0)"
+    else
+      bad "setup: --gui fallback wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+  fi
+  kill "$WIZ6_SRV" 2>/dev/null || true
+  rm -rf "$WIZ6"
+fi
+
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own
 # sandboxes, stub board/metrics server, private tmux server — never the live

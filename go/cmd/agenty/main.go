@@ -67,6 +67,14 @@ func main() {
 		toolsMain(args[1:])
 		return
 	}
+	// LOCA-49: same Go-only precedent again — the setup wizard (PLAN-config-
+	// wizard §3–4) drives the panel's config helpers and exists only here;
+	// the bash oracle gains no wizard and the parity harnesses keep ignoring
+	// `agenty setup`.
+	if len(args) > 0 && args[0] == "setup" {
+		setupMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

@@ -51,6 +51,9 @@
 #                             mode: edits here take effect immediately)
 #   ./install.sh --dry-run   print the plan, change nothing
 #   ./install.sh --no-enable  skip `systemctl --user enable`
+#   ./install.sh --wizard     run the setup wizard right after the deploy
+#                             (the wizard's own guards keep CI safe: a
+#                             non-TTY start prints the plan and exits 0)
 #
 # Safety:
 #   * Live config under ~/.config/agenty is NEVER overwritten — files are
@@ -71,7 +74,7 @@ PANEL_SERVICE="agenty-panel.service"
 TS="$(date +%Y%m%d-%H%M%S)"
 VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
 
-LINK=0; DRY=0; ENABLE=1
+LINK=0; DRY=0; ENABLE=1; WIZARD=0
 # LOCA-33: the settings-panel unit is opt-in — default OFF. The panel serves
 # a PAM login and a config-write API on localhost, so seeding and enabling
 # its unit at every install would be a surprising attack-surface change;
@@ -90,6 +93,10 @@ Options:
   --dry-run,-n  print what would happen, change nothing
   --no-enable   skip `systemctl --user enable agenty-watch` (and the
                 maintenance timer)
+  --wizard      run the setup wizard right after the deploy (LOCA-52).
+                Safety rides the wizard's own guards: under --dry-run only
+                the plan is printed; a non-TTY start (CI, scripts) prints
+                the remaining steps and exits 0 without prompting.
   -h, --help    this text
 
 Environment:
@@ -110,6 +117,7 @@ while [[ $# -gt 0 ]]; do
     --link)      LINK=1 ;;
     --dry-run|-n) DRY=1 ;;
     --no-enable) ENABLE=0 ;;
+    --wizard)    WIZARD=1 ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "install.sh: unknown option '$1' (see --help)" >&2; exit 2 ;;
   esac
@@ -718,3 +726,29 @@ Next steps:
   * list sessions:        agenty --list
   * maintenance status:  ~/.local/share/agenty/maintenance.sh --status
 EOF
+
+# ------------------------------------------------------------------ wizard hook
+# LOCA-52: the setup-wizard hook. The hint prints on an interactive TTY only —
+# CI and scripted installs never see it (the non-interactive contract, pinned
+# by tests/smoke.sh "== install-time wizard hook (LOCA-52) ==").
+if [[ -t 0 && -t 1 ]]; then
+  note ""
+  note "tip: run the guided setup wizard: agenty setup   (or re-run with --wizard)"
+fi
+
+# --wizard launches the wizard right after the deploy. Safety rides the
+# wizard's own guards: a non-TTY start prints the remaining steps and exits 0
+# (it never prompts from a script), and under --dry-run nothing launches —
+# dry-run changes nothing, and an interactive wizard on a TTY would violate
+# that. A missing binary (no toolchain, bash-fallback deploy) warns instead
+# of failing the deploy — the timer-enable warning above is the precedent.
+if [[ $WIZARD -eq 1 ]]; then
+  if [[ $DRY -eq 1 ]]; then
+    note "would run: $BIN_DIR/agenty setup  (--wizard does not launch under --dry-run)"
+  elif [[ ! -x "$BIN_DIR/agenty" ]]; then
+    note "warning: --wizard requested but no agenty binary deployed — run: agenty setup"
+  else
+    note "launching the setup wizard (--wizard)…"
+    "$BIN_DIR/agenty" setup || note "warning: the wizard exited non-zero (the deploy itself succeeded)"
+  fi
+fi

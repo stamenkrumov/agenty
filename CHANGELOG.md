@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.21.0 — 2026-12-12
+
+- **Install-time wizard hook — TTY hint and `--wizard` flag** (LOCA-52):
+  the installer's Done step now suggests the guided setup —
+  `tip: run the guided setup wizard: agenty setup` — and only on an
+  interactive TTY, so CI and scripted installs never see it; the
+  non-interactive contract is pinned by the new smoke section
+  `== install-time wizard hook (LOCA-52) ==` (non-TTY deploy carries no
+  hint, a PTY run shows it, `--dry-run --wizard` stays plan-only, and
+  `--wizard` non-TTY rides the wizard's own guard: plan printed, exit 0,
+  no state written). `./install.sh --wizard` launches the wizard right
+  after the deploy; a missing binary (no toolchain, bash-fallback
+  deploy) warns instead of failing the deploy. The settings-menu face of
+  the story — the sidebar Setup wizard nav item and the General-screen
+  entry card with live per-value status (danger badge on a missing paca
+  key) — shipped in 0.20.0 and is verified here against its pinned Go
+  unit test and panel-suite checks, not rebuilt.
+
 ## 0.20.0 — 2026-12-12
 
 - **GUI wizard face — `/ui/setup`, setup API and the `[g]` handoff**

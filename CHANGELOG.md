@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.18.0 — 2026-12-12
+
+- **Setup wizard core — `agenty setup`** (LOCA-49): the first face of the
+  configuration wizard (PLAN-config-wizard §3–4) ships as a Go-only
+  subcommand: a resumable 7-step engine with steps 1–3 live — guided
+  welcome, vLLM endpoint + model pick (validated against the live engine
+  probe), and Paca credentials + live project mapping (masked key entry,
+  validated against the board before anything is written, single-entry
+  merge into `mcp-keep.json` at mode 600 with `.bak-pre-wizard-*`
+  backups). Steps 4–7 are scaffold — listed and resolved, refused
+  politely until LOCA-50. Non-TTY starts never prompt (plan printed, exit
+  0); `--yes` is the unattended face and a step that cannot validate
+  refuses the run with nothing written; `--status` is read-only; a lock
+  file refuses concurrent runs; the state file never carries secrets.
+
 ## 0.17.4 — 2026-12-12
 
 - **Custom watchers — plan and design** (LOCA-48): the story plan for a

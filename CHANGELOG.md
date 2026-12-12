@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.17.4 — 2026-12-12
+
+- **Custom watchers — plan and design** (LOCA-48): the story plan for a
+  third, user-defined watcher tier — `~/.config/agenty/watchers.d/<name>.conf`
+  plus a prompt file, a generic runner engine (`agenty watchers
+  check-due|list|status|run`, Go-only like `panel` and `tools`), an
+  authoring CLI, panel API + a **Custom watchers** screen, and an
+  every-minute systemd timer that fires each definition when due. Design
+  produced before implementation on the "agenty — settings panel" canvas
+  (frames 13–15; the component system grew additively with a clock glyph on
+  NavItem and a WatcherRow). Outcome tasks LOCA-54…58 sit in the active
+  sprint's Todo lane in dependency order; LOCA-58 is the final verification
+  with the story procedure's Blocked-parking rule.
+
 ## 0.17.3 — 2026-12-12
 
 - **Maintenance watcher coverage guard** (LOCA-47): the watcher secures a

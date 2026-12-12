@@ -1709,6 +1709,10 @@ s32_tools_refusal_beats_render() {
 #       (Todo) lts finding, breaking-flagged; a current .nvmrc files nothing
 #   M11 java LTS (LOCA-37) → build.gradle sourceCompatibility below the LTS
 #       floor files one critical lts finding; a current toolchain files none
+#   M12 coverage guard (LOCA-47) → a board-map project with no MAINT_TARGETS
+#       entry and a target with no board-map entry are both flagged in --status
+#       and in a real pass; an inert (none) target is exempt; the covered
+#       project's finding is still filed
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -2074,6 +2078,39 @@ m11_java_lts() {
     || bad "M11: LTS finding not created in Todo"
 }
 
+m12_coverage_guard() {
+  echo "== M12 board-map/target drift → coverage warnings in --status and in a pass =="
+  new_sandbox m12
+  local proj; proj=$(new_project proj1)
+  local orphan; orphan=$(new_project orphan)   # in the board map, no target → never scanned
+  local extra; extra=$(new_project extra)      # a target, no board map → can never file
+  local inert; inert=$(new_project inertrepo)   # inert target, no board map → exempt
+  write_maint_conf "$proj|npm|." "$extra|npm|." "$inert|none|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj" "$orphan"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
+  run_maint "$SB/out-status.txt" --status
+  assert_out "$SB/out-status.txt" "coverage:" "M12: status renders the coverage lines"
+  assert_out "$SB/out-status.txt" "orphan" "M12: status flags the board-map project with no target"
+  assert_out "$SB/out-status.txt" "no MAINT_TARGETS entry" "M12: status names the missing side"
+  assert_out "$SB/out-status.txt" "extra" "M12: status flags the target with no board-map entry"
+  assert_out "$SB/out-status.txt" "cannot be filed" "M12: status explains the consequence"
+  if grep -F 'coverage:' "$SB/out-status.txt" | grep -qF 'inertrepo'; then
+    bad "M12: inert target wrongly flagged (nothing to check, no board needed)"
+  else
+    ok "M12: inert target exempt from the board-map warning"
+  fi
+  # A real pass reports the same drift and still files the covered project.
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "coverage:" "M12: the pass logs the coverage drift too"
+  assert_out "$SB/out1.txt" "orphan" "M12: the pass flags the untracked board-map project"
+  [[ "$(jq -rs 'length' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == 1 ]] \
+    && ok "M12: the covered project's finding is still filed" \
+    || bad "M12: the coverage guard disturbed the pass (expected 1 created task)"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -2116,7 +2153,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m08_status_readonly
   m09_sprint_name_case_insensitive
   m10_node_lts
-  m11_java_lts)
+  m11_java_lts
+  m12_coverage_guard)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.17.2 — 2026-12-12
+
+- **Plan for the configuration wizard** (LOCA-46): a step-by-step guided
+  setup that takes a user from a fresh install to a working system — CLI
+  (`agenty setup`, offered at install time and re-runnable to reconfigure),
+  GUI (`agenty setup --gui`, or `[g]` at any CLI prompt, served by the panel
+  backend with its existing PAM login and localhost-first guard), and a
+  settings-menu face (`/ui/setup` plus a General-screen card) — all three
+  faces driving one step engine over the config surface the panel already
+  owns. Plan: `docs/PLAN-config-wizard.md`; design: doop canvas
+  "agenty — settings panel" (frames 10 · Setup wizard — GUI, 11 · Setup
+  wizard — CLI, 12 · Setup wizard — entry; new WizardStep component and a
+  wizard glyph on NavItem); implementation split into LOCA-49…53 in the
+  active sprint's Todo lane, ending in the verification task that parks
+  itself in Blocked while the outcomes remain open.
+
 ## 0.17.1 — 2026-12-11
 
 - **Panel sidebar footer matches the design frames** (LOCA-45): the footer's

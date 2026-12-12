@@ -1468,7 +1468,7 @@ PY
     WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
     out="$(wrun "$H" --yes)"; rc=$?
     WIZ_ENV=()
-    if (( rc == 0 )) && [[ "$out" == *"wizard run complete"* && "$out" == *"LOCA-50"* ]] \
+    if (( rc == 0 )) && [[ "$out" == *"wizard run complete"* && "$out" == *"Setup summary"* ]] \
        && jq -e --arg url "$STUB_URL" \
             '.steps.welcome.status == "done"
          and .steps.engine.status == "done"
@@ -1477,10 +1477,13 @@ PY
          and .steps.board.status == "done"
          and .steps.board.answers.api_url == $url
          and .steps.board.answers.agent_id == "smoke-agent"
-         and (.steps.design.status // "pending") == "pending"' \
+         and .steps.design.status == "skipped"
+         and .steps.watcher.status == "done"
+         and .steps.panel.status == "done"
+         and .steps.finish.status == "done"' \
             "$H/.local/state/agenty/setup.json" >/dev/null 2>&1 \
        && cmp -s "$H/mcp.before" "$H/.config/agenty/mcp-keep.json"; then
-      ok "setup: unattended happy path — steps 1–3 recorded, model default picked, config untouched"
+      ok "setup: unattended happy path — all 7 steps recorded (design skipped: placeholder token), config untouched"
     else
       bad "setup: happy path wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
@@ -1537,6 +1540,51 @@ time.sleep(6)
       ok "setup: --gui falls back to the terminal run with a note (exit 0)"
     else
       bad "setup: --gui fallback wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w10 — LOCA-50: an invalid watcher knob in watch.conf is refused with
+    # the panel's OWN validation message, before anything is written (the
+    # wizard reuses the panel's knob validation — one catalog, one message).
+    H="$WIZ6/h10"; mkdir -p "$H/.config/agenty"
+    printf 'WATCH_POLL=abc\nWATCH_SCAN_DIRS="$HOME/work"\n' > "$H/.config/agenty/watch.conf"
+    cp "$H/.config/agenty/watch.conf" "$H/watch.before"
+    out="$(wrun "$H" --step watcher --yes)"; rc=$?
+    if (( rc == 1 )) && [[ "$out" == *"watcher step refused"* && "$out" == *"WATCH_POLL: wants an integer"* && "$out" == *"nothing written"* ]] \
+       && cmp -s "$H/watch.before" "$H/.config/agenty/watch.conf" \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
+      ok "setup: invalid watcher knob — refused with the panel's message, watch.conf untouched"
+    else
+      bad "setup: knob-refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w11 — LOCA-50: the finish summary lists applied vs skipped steps and
+    # the first command to run (health checks report; they never fail the run).
+    H="$WIZ6/h11"; mkdir -p "$H"
+    wiz_seed_mcp "$H" "smoke-fixture-key" "$STUB_URL"
+    WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
+    out="$(wrun "$H" --yes)"; rc=$?
+    WIZ_ENV=()
+    if (( rc == 0 )) && [[ "$out" == *"Setup summary"* && "$out" == *"4. design"*"skipped"* \
+                          && "$out" == *"Run first:"* && "$out" == *"watch --status"* ]] \
+       && jq -e '.steps.finish.status == "done"' "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
+      ok "setup: finish summary — applied vs skipped steps + first command"
+    else
+      bad "setup: finish summary wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w12 — LOCA-50 reconfigure framing: a recorded answer is the default even
+    # when the environment disagrees (the current value wins on re-run), and
+    # any step is reachable by --step jump (watcher included — it was scaffold
+    # before this task).
+    H="$WIZ6/h6"
+    WIZ_ENV=(AGENTY_VLLM_URL="http://127.0.0.1:9")
+    out="$(wrun "$H" --reconfigure --step engine --yes)"; rc=$?
+    out2="$(wrun "$H" --reconfigure --step watcher --yes)"; rc2=$?
+    WIZ_ENV=()
+    if (( rc == 0 && rc2 == 0 )) && [[ "$out" == *"Engine OK: $STUB_URL"* && "$out2" == *"watcher"* ]]; then
+      ok "setup: --reconfigure — recorded value beats a dead env URL; any step jumps"
+    else
+      bad "setup: reconfigure defaults wrong (rc=$rc/$rc2): $(printf '%s' "$out" | tr '\n' ';')"
     fi
   fi
   kill "$WIZ6_SRV" 2>/dev/null || true

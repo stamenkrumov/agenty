@@ -311,6 +311,15 @@ func writeAtomic(path, content string) (string, error) {
 // (existing files always keep their current mode — a replacement must not
 // silently widen or narrow permissions).
 func writeAtomicMode(path, content string, newMode os.FileMode) (string, error) {
+	return writeAtomicModeTag(path, content, newMode, backupTag)
+}
+
+// writeAtomicModeTag is writeAtomicMode with the backup tag: the panel
+// saves its own backups under .bak-pre-panel-, the setup wizard (LOCA-49)
+// under .bak-pre-wizard- so an operator can tell at a glance which face
+// wrote what. Everything else — mode preservation, idempotent no-op,
+// atomic temp+rename — is shared, so panel behaviour is byte-identical.
+func writeAtomicModeTag(path, content string, newMode os.FileMode, tag string) (string, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -327,7 +336,7 @@ func writeAtomicMode(path, content string, newMode os.FileMode) (string, error) 
 	}
 	backup := ""
 	if curErr == nil {
-		backup = uniqueBackupPath(path)
+		backup = uniqueBackupPathTag(path, tag)
 		if err := os.WriteFile(backup, cur, mode); err != nil {
 			return "", fmt.Errorf("backup %s: %w", backup, err)
 		}
@@ -361,13 +370,19 @@ func writeAtomicMode(path, content string, newMode os.FileMode) (string, error) 
 // uniqueBackupPath builds <path>.bak-pre-panel-<stamp>, suffixing -2, -3…
 // when two saves land in the same second.
 func uniqueBackupPath(path string) string {
+	return uniqueBackupPathTag(path, backupTag)
+}
+
+// uniqueBackupPathTag is uniqueBackupPath with the backup tag (see
+// writeAtomicModeTag).
+func uniqueBackupPathTag(path, tag string) string {
 	stamp := time.Now().UTC().Format("20060102-150405")
-	cand := path + backupTag + stamp
+	cand := path + tag + stamp
 	for i := 2; ; i++ {
 		if _, err := os.Stat(cand); err != nil {
 			return cand
 		}
-		cand = fmt.Sprintf("%s-%d", path+backupTag+stamp, i)
+		cand = fmt.Sprintf("%s-%d", path+tag+stamp, i)
 	}
 }
 

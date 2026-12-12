@@ -358,6 +358,12 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("PUT /api/tools", p.requireAuth(p.jsonGuard(p.handleToolsPut)))
 	mux.HandleFunc("GET /api/tools/catalog", p.requireAuth(p.handleToolsCatalogGet))
 	mux.HandleFunc("POST /api/tools/refresh", p.requireAuth(p.jsonGuard(p.handleToolsRefresh)))
+	// LOCA-51: the setup wizard's face — same lock and refusal rules as
+	// the CLI, serialized for the browser (panel_setup.go).
+	mux.HandleFunc("GET /api/setup", p.requireAuth(p.handleSetupGet))
+	mux.HandleFunc("POST /api/setup/answer", p.requireAuth(p.jsonGuard(p.handleSetupAnswer)))
+	mux.HandleFunc("POST /api/setup/skip", p.requireAuth(p.jsonGuard(p.handleSetupSkip)))
+	mux.HandleFunc("POST /api/setup/probe", p.requireAuth(p.jsonGuard(p.handleSetupProbe)))
 	mux.HandleFunc("/ui/", p.handleUI)
 	mux.HandleFunc("/", p.handleRoot)
 	return logging(mux)

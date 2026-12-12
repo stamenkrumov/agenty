@@ -119,6 +119,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 .nav-item:hover { color: var(--color-ink); background: var(--color-raised); text-decoration: none; }
 body[data-screen="overview"] .nav-item[data-nav="overview"],
 body[data-screen="general"]  .nav-item[data-nav="general"],
+body[data-screen="setup"]    .nav-item[data-nav="setup"],
 body[data-screen="prompts"] .nav-item[data-nav="prompts"],
 body[data-screen="watcher"] .nav-item[data-nav="watcher"],
 body[data-screen="mcp"]     .nav-item[data-nav="mcp"],
@@ -214,6 +215,7 @@ body[data-screen="tools"]   .nav-item[data-nav="tools"] {
   padding: 8px 14px; border-radius: var(--radius-sm);
   border: 1px solid transparent; cursor: pointer;
   font: 600 var(--text-sm)/1.2 var(--font-sans);
+  text-decoration: none; /* the entry card runs the wizard through an <a> */
   transition: background 120ms ease, border-color 120ms ease;
 }
 .btn:disabled { opacity: 0.5; cursor: default; }
@@ -370,3 +372,91 @@ body[data-screen="tools"]   .nav-item[data-nav="tools"] {
 .add-slot:empty { display: none; }
 .add-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed var(--color-line); padding-top: 10px; }
 .add-picker select.input { width: auto; min-width: 220px; }
+
+/* ------------------------------------------------------- setup wizard (LOCA-51)
+   doop frames 10/12: an overline above the title, a step rail on the left,
+   one step card on the right, and the footer's Back / saved / Skip /
+   Continue. The rail is the catalog with outcomes; the card is the viewed
+   step's input schema — every value on this screen is engine state
+   serialized by /api/setup, and every refusal is the engine's own message. */
+.screen-over {
+  margin: 0 0 var(--space-2);
+  color: var(--color-faint);
+  font: 600 var(--text-xs)/1 var(--font-mono);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+.wiz-body { display: flex; gap: var(--space-6); align-items: flex-start; }
+.wiz-rail { flex: 0 0 232px; display: flex; flex-direction: column; gap: 2px; }
+.wiz-rail-label {
+  margin: 0 0 var(--space-2) var(--space-2);
+  color: var(--color-faint);
+  font: 600 var(--text-xs)/1 var(--font-mono);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+}
+.wiz-step {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--color-muted);
+  font: 500 var(--text-sm)/1.3 var(--font-sans); text-align: left; cursor: pointer;
+}
+.wiz-step:hover { color: var(--color-ink); background: var(--color-raised); }
+.wiz-dot {
+  flex: 0 0 22px; height: 22px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%; border: 1px solid var(--color-line);
+  color: var(--color-faint); font: 600 11px/1 var(--font-mono);
+}
+.wiz-step-done { color: var(--color-muted); }
+.wiz-step-done .wiz-dot {
+  color: var(--color-ok);
+  border-color: rgba(143, 181, 115, 0.45);
+  background: rgba(143, 181, 115, 0.1);
+}
+.wiz-step-skipped .wiz-dot { color: var(--color-faint); }
+.wiz-step-active {
+  color: var(--color-accent);
+  background: rgba(232, 163, 61, 0.08);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.wiz-step-active .wiz-dot {
+  color: var(--color-on-accent); background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.wiz-step-label { min-width: 0; }
+.wiz-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.wiz-probe {
+  display: flex; align-items: center; gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  font: var(--text-xs)/1.4 var(--font-mono); color: var(--color-muted);
+}
+.wiz-foot { display: flex; align-items: center; gap: var(--space-2); }
+.wiz-note { margin-left: auto; margin-right: auto; }
+.wiz-foot .btn:disabled, .wiz-foot .btn[disabled] { opacity: 0.45; cursor: default; }
+@media (max-width: 900px) {
+  .wiz-body { flex-direction: column; }
+  .wiz-rail { flex: none; width: 100%; }
+}
+/* --- setup wizard entry card on the General screen (doop frame 12) ------- */
+.gen-row {
+  display: grid; grid-template-columns: auto auto 1fr auto;
+  gap: 10px; align-items: center;
+  padding: 9px 0; border-bottom: 1px solid var(--color-line);
+}
+.gen-row:last-of-type { border-bottom: none; }
+.gen-dot { width: 8px; height: 8px; border-radius: 50%; }
+.gen-dot-ok { background: var(--color-ok); }
+.gen-dot-danger { background: var(--color-danger); }
+.gen-dot-neutral { background: var(--color-faint); }
+.gen-row-label { font: 600 var(--text-sm)/1.3 var(--font-sans); }
+.gen-row-mid {
+  min-width: 0; font-size: var(--text-xs);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.gen-foot { display: flex; align-items: center; gap: 14px; margin-top: var(--space-3); }
+.gen-resume { font-size: var(--text-xs); }
+@media (max-width: 700px) {
+  .gen-row { grid-template-columns: auto 1fr auto; }
+  .gen-row-mid { grid-column: 2 / 4; }
+}

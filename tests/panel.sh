@@ -1034,6 +1034,132 @@ s.close()')"
 stop_case TERM stop-term.log
 stop_case INT  stop-int.log
 
+# ------------------------------------------- LOCA-51: setup wizard GUI face
+# The wizard's browser face (/ui/setup + /api/setup/*) rides the panel's
+# security unchanged: the screen is in the route allowlist, the API is behind
+# the same PAM session, and the wizard's own lock file is what refuses a GUI
+# write while a terminal run is driving. State is shared one way only — the
+# state file — so a CLI run and the browser see the same progress (PLAN §5).
+SETUP_STATE="$HOME_DIR/.local/state/agenty/setup.json"
+SETUP_LOCK="$HOME_DIR/.local/state/agenty/setup.lock"
+
+# The suite's original session was logged out in the logout test above —
+# that is the test's whole point. The wizard's face rides the same PAM
+# login, so issue a fresh session here exactly as the login flow does.
+wiz_login="$(curl -s --max-time 5 -X POST "$BASE/api/login" \
+  -H 'Content-Type: application/json' \
+  --data "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}")"
+WIZ_TOKEN="$(json_get "$wiz_login" token)"
+AUTH_WIZ="Authorization: Bearer $WIZ_TOKEN"
+if [[ -z "$WIZ_TOKEN" ]]; then
+  bad "could not re-login for the wizard face: $(printf '%s' "$wiz_login" | head -c 200)"
+fi
+
+# the screen is a real route: the served shell marks it, unauthenticated
+# (the login card is always in the document — the deep-link contract).
+setup_shell="$(curl -s --max-time 5 "$BASE/ui/setup")"
+if [[ "$setup_shell" == *'data-screen="setup"'* ]]; then
+  ok "GET /ui/setup serves the shell marked data-screen=setup"
+else
+  bad "GET /ui/setup did not serve the wizard screen (LOCA-51 route missing?)"
+fi
+
+# the wizard API is auth-gated exactly like the config API
+code="$(http_code GET "$BASE/api/setup")"
+[[ "$code" == "401" ]] && ok "unauthenticated GET /api/setup gets 401" \
+                      || bad "unauthenticated /api/setup returned $code (want 401)"
+code="$(http_code POST "$BASE/api/setup/answer" -H 'Content-Type: application/json' --data '{"step":"engine","answers":{}}')"
+[[ "$code" == "401" ]] && ok "unauthenticated POST /api/setup/answer gets 401" \
+                       || bad "unauthenticated /api/setup/answer returned $code (want 401)"
+
+# a mutating call must carry JSON (the same cross-site guard as the rest —
+# authenticated, like the suite's other 415 checks: auth runs first)
+code="$(http_code POST "$BASE/api/setup/skip" -H "$AUTH_WIZ" -H 'Content-Type: text/plain' --data 'step=engine')"
+[[ "$code" == "415" ]] && ok "wizard mutation without a JSON body gets 415" \
+                       || bad "wizard mutation without JSON returned $code (want 415)"
+
+# fresh state: the engine reports the whole catalog and starts at step 1
+setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
+if [[ "$setup_get" == *'"ok":true'* && "$setup_get" == *'"total":7'* \
+   && "$setup_get" == *'"current":"welcome"'* ]]; then
+  ok "authenticated GET /api/setup reports the 7-step catalog at step 1"
+else
+  bad "GET /api/setup wrong on fresh state: $(printf '%s' "$setup_get" | head -c 200)"
+fi
+
+# the same doc feeds the entry card on the General screen (doop frame 12):
+# four status rows, the unset count and the resume pointer — the card's only
+# source, so a doc that drops them breaks the card silently.
+if [[ "$setup_get" == *'"rows"'* && "$setup_get" == *'"badge":"missing"'* \
+   && "$setup_get" == *'"badge":"defaults"'* && "$setup_get" == *'"unset":3'* \
+   && "$setup_get" == *'"resume":"Resume — step 1 of 7"'* ]]; then
+  ok "the setup doc carries the entry card's rows, unset count and resume pointer"
+else
+  bad "the setup doc lacks the entry card data: $(printf '%s' "$setup_get" | head -c 200)"
+fi
+
+# CLI -> GUI: an unattended terminal run records welcome, and the browser face
+# sees exactly that (one state file, no parallel status source).
+# AGENTY_VLLM_URL points at a dead port on purpose: the suite is hermetic and
+# the host really does run an engine — the step must refuse against a dead URL.
+WIZ_CLI_ENV=(env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" AGENTY_VLLM_URL="http://127.0.0.1:1")
+cli_out="$("${WIZ_CLI_ENV[@]}" "$SUITE/agenty" setup --yes 2>&1)"; cli_rc=$?
+setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
+if (( cli_rc == 1 )) && [[ "$cli_out" == *"refused"* || "$cli_out" == *"unreachable"* ]]; then
+  ok "terminal run refuses at the unreachable engine (state keeps welcome done)"
+else
+  bad "terminal --yes run behaved unexpectedly (rc=$cli_rc): $(printf '%s' "$cli_out" | head -c 200)"
+fi
+if [[ "$setup_get" == *'"name":"welcome"'*'"status":"done"'* \
+   && "$setup_get" == *'"current":"engine"'* ]]; then
+  ok "the browser face sees the terminal run's progress (CLI->GUI handoff)"
+else
+  bad "GUI did not see the CLI run's state: $(printf '%s' "$setup_get" | head -c 200)"
+fi
+
+# GUI -> CLI: a skip recorded in the browser shows up in the terminal's
+# read-only status render.
+skip_resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"step":"engine"}' "$BASE/api/setup/skip")"
+setup_status="$("${WIZ_CLI_ENV[@]}" "$SUITE/agenty" setup --status 2>&1)"
+if [[ "$skip_resp" == *'"ok":true'* && "$setup_status" == *"skipped"* ]]; then
+  ok "a browser skip is visible in the terminal status (GUI->CLI handoff)"
+else
+  bad "GUI skip not visible to the CLI: $(printf '%s' "$setup_status" | head -c 200)"
+fi
+
+# validation over the API: an unreachable engine is refused with the engine's
+# own message and writes nothing — and a refusal moves no cursor. (Engine is
+# already skipped above, so the current step is still board.)
+ans_resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"step":"engine","answers":{"url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
+ans_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" \
+  -H 'Content-Type: application/json' \
+  --data '{"step":"engine","answers":{"url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
+setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
+if [[ "$ans_code" == "400" && "$ans_resp" == *"unreachable"* \
+   && "$setup_get" == *'"current":"board"'* ]]; then
+  ok "wizard answer over the API validates live and refuses without writing"
+else
+  bad "wizard answer refusal wrong (code=$ans_code): $(printf '%s' "$ans_resp" | head -c 200)"
+fi
+
+# concurrency: while a terminal run holds setup.lock, a GUI write is refused —
+# the lock file is the one guard both faces share (PLAN §10).
+python3 -c '
+import fcntl, sys, time
+f = open(sys.argv[1], "w")
+fcntl.flock(f, fcntl.LOCK_EX)
+time.sleep(4)
+' "$SETUP_LOCK" &
+WIZ_LOCK_PID=$!
+sleep 0.5
+code="$(http_code POST "$BASE/api/setup/answer" -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"step":"watcher","answers":{"WATCH_POLL":"30"}}')"
+wait "$WIZ_LOCK_PID" 2>/dev/null || true
+[[ "$code" == "409" ]] && ok "wizard write refused (409) while a terminal run holds the lock" \
+                      || bad "wizard write under lock returned $code (want 409)"
+
 # ------------------------------------------------------------ log hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW" "$FAKE_KEY" "$FAKE_DOOP" "$ROTATED_KEY"; do

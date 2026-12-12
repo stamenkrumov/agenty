@@ -1529,14 +1529,16 @@ time.sleep(6)
       bad "setup: lock refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
 
-    # w9 — --gui before LOCA-51: a note, then the terminal run continues —
-    # never an error, never a dead end (the plan's headless-fallback rule).
+    # w9 — LOCA-51: --gui on a headless machine prints the plan's fallback
+    # ("no display — continuing in the terminal") and the terminal run
+    # continues — never an error, never a dead end. wrun runs under env -i,
+    # so this check is the headless path by construction on any host.
     H="$WIZ6/h9"; mkdir -p "$H"
     wiz_seed_mcp "$H" "smoke-fixture-key" "$STUB_URL"
     WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
     out="$(wrun "$H" --gui --yes)"; rc=$?
     WIZ_ENV=()
-    if (( rc == 0 )) && [[ "$out" == *"LOCA-51"* && "$out" == *"wizard run complete"* ]]; then
+    if (( rc == 0 )) && [[ "$out" == *"no display — continuing in the terminal"* && "$out" == *"wizard run complete"* ]]; then
       ok "setup: --gui falls back to the terminal run with a note (exit 0)"
     else
       bad "setup: --gui fallback wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"

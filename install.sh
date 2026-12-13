@@ -29,6 +29,9 @@
 #   templates/prompt-pull.md              -> ~/.config/agenty/ (seed if missing)
 #   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
 #   watchers/maintenance/maintenance.conf -> ~/.config/agenty/maintenance.conf (seed)
+#   ~/.config/agenty/watchers.d/           -> created EMPTY (LOCA-57: custom
+#                                   watcher definitions are always user-created;
+#                                   the framework ships none)
 #   config/paca-projects.json              -> ~/.config/agenty/ (seed if missing)
 #   config/tools.json                      -> ~/.config/agenty/ (seed if missing; LOCA-40)
 #   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
@@ -38,6 +41,10 @@
 #   systemd/agenty-maintenance.{service,timer}
 #                            -> ~/.config/systemd/user/ + daemon-reload; only the
 #                                           TIMER is enabled (weekly, Sun 04:00)
+#   systemd/agenty-custom.{service,timer}
+#                            -> ~/.config/systemd/user/ + daemon-reload; only the
+#                                           TIMER is enabled (every minute →
+#                                           `agenty watchers check-due`)
 #   systemd/agenty-panel.service
 #                            -> ~/.config/systemd/user/ ONLY with the
 #                                           AGENTY_ENABLE_PANEL=1 opt-in
@@ -92,7 +99,7 @@ Options:
   --link        symlink the live code paths at this repo (development mode)
   --dry-run,-n  print what would happen, change nothing
   --no-enable   skip `systemctl --user enable agenty-watch` (and the
-                maintenance timer)
+                maintenance + custom watcher timers)
   --wizard      run the setup wizard right after the deploy (LOCA-52).
                 Safety rides the wizard's own guards: under --dry-run only
                 the plan is printed; a non-TTY start (CI, scripts) prints
@@ -565,6 +572,17 @@ seed_config "$REPO/config/paca-projects.json"     "$CONF_DIR/paca-projects.json"
 # refusal, no state writes), which is the backward-compat guarantee.
 seed_config "$REPO/config/tools.json"             "$CONF_DIR/tools.json"
 seed_config "$REPO/config/MUTATION-SUSPENDED.md"  "$CONF_DIR/MUTATION-SUSPENDED.md"
+# LOCA-57: the custom-watchers definition dir is created EMPTY — the framework
+# ships no definitions (task-rotation and maintenance stay code, not data);
+# users add their own through `agenty watchers add` or the panel. mkdir -p is
+# idempotent (a no-op once it exists) and never seeds or overwrites a file, so
+# a re-install cannot clobber a user's definitions.
+if [[ $DRY -eq 1 ]]; then
+  note "would create $CONF_DIR/watchers.d/ (empty)"
+else
+  mkdir -p "$CONF_DIR/watchers.d"
+  note "ready $CONF_DIR/watchers.d/ (empty — custom watchers are user-created)"
+fi
 if [[ ! -e "$CONF_DIR/mcp-keep.json" ]]; then
   note "mcp-keep.json NOT seeded (it holds API keys and is never committed)."
   note "On a fresh box, create it from config/mcp-keep.template.json by hand."
@@ -664,11 +682,12 @@ if [[ $PANEL_OPTIN -eq 1 && $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
   fi
 fi
 
-# Dependency-maintenance watcher units (LOCA-4). Same graceful-skip pattern as
-# the rotation watcher above. The SERVICE has no [Install] section on purpose —
-# it is run by the TIMER (weekly, Sun 04:00) or by hand, never at boot — so
-# only the timer is enabled here.
-for u in agenty-maintenance.service agenty-maintenance.timer; do
+# Dependency-maintenance (LOCA-4) and custom-watcher (LOCA-57) units. Same
+# graceful-skip pattern as the rotation watcher above. Each SERVICE has no
+# [Install] section on purpose — it is run by its TIMER or by hand, never at
+# boot — so only the timers are enabled below.
+for u in agenty-maintenance.service agenty-maintenance.timer \
+         agenty-custom.service agenty-custom.timer; do
   unit_dst="$SYSTEMD_DIR/$u"
   if [[ $HAVE_BUS -eq 0 ]]; then
     note "warning: no user bus — $u NOT installed (code+config above are fine)"
@@ -700,6 +719,18 @@ if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
 elif [[ $ENABLE -eq 1 && $DRY -eq 1 ]]; then
   note "would run: systemctl --user enable agenty-maintenance.timer"
 fi
+# LOCA-57: the custom-watchers timer — the same enable pattern as the
+# maintenance timer (only the timer is enabled; the service has no [Install] and
+# is started by the timer or by hand).
+if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
+  if systemctl --user enable agenty-custom.timer >/dev/null 2>&1; then
+    note "enabled agenty-custom.timer — custom watchers fire every minute"
+  else
+    note "warning: timer enable failed — run: systemctl --user enable agenty-custom.timer"
+  fi
+elif [[ $ENABLE -eq 1 && $DRY -eq 1 ]]; then
+  note "would run: systemctl --user enable agenty-custom.timer"
+fi
 
 # ---------------------------------------------------------------------- summary
 step "Done"
@@ -725,6 +756,7 @@ Next steps:
   * use the wrapper:     cd <project> && agenty
   * list sessions:        agenty --list
   * maintenance status:  ~/.local/share/agenty/maintenance.sh --status
+  * custom watchers:    agenty watchers list   (defs: ~/.config/agenty/watchers.d/)
 EOF
 
 # ------------------------------------------------------------------ wizard hook

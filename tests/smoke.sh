@@ -619,7 +619,11 @@ echo "== panel service packaging (LOCA-33, sandboxed HOME #4) =="
 # the real manager.
 TMPHOME4="$(mktemp -d)"
 PANEL_SHIM="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+# LOCA-57: the custom-watcher systemd-wiring checks get their own sandbox HOME
+# (they reuse the systemctl shim defined above). Defined here — next to the
+# other sandbox HOMEs — so every EXIT trap below cleans it up.
+TMPHOME6="$(mktemp -d)"
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME6" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
 cat > "$PANEL_SHIM/systemctl" <<'EOF'
 #!/usr/bin/env bash
 # fake systemctl for the hermetic panel-packaging checks (LOCA-33)
@@ -736,6 +740,154 @@ grep -q 'disable agenty-panel.service' "$TMPHOME4/systemctl.log" \
 [[ -f "$TMPHOME4/.config/agenty/watch.conf" ]] \
   && ok "panel: uninstall kept the config" || bad "panel: uninstall removed the config"
 
+# LOCA-57: the custom-watcher systemd wiring — the deployment half of
+# docs/PLAN-custom-watchers.md §7. The every-minute timer (agenty-custom.timer)
+# and its oneshot service (agenty-custom.service) are installed + enabled by
+# install.sh exactly like the maintenance timer, and uninstall.sh disables +
+# removes them. The sandbox has no real user bus (the hermetic guard above
+# proves it), so the systemctl shim from the panel block stands in — a test
+# double only, nothing here can reach the real manager.
+echo "== custom watcher systemd wiring (LOCA-57) =="
+CUSTOM_SERVICE="$TMPHOME6/.config/systemd/user/agenty-custom.service"
+CUSTOM_TIMER="$TMPHOME6/.config/systemd/user/agenty-custom.timer"
+sandbox5() {
+  ( export HOME="$TMPHOME6" XDG_RUNTIME_DIR="$TMPHOME6/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    # LOCA-12: same DBUS leak vector as the other sandboxes.
+    unset DBUS_SESSION_BUS_ADDRESS
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    # the shim's call log for this sandbox (the shim binary is shared with panel)
+    export PANEL_SYSCTL_LOG="$TMPHOME6/systemctl.log"
+    # LOCA-24: same toolchain override + shared build cache as the others.
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
+    # the fake systemctl shadows the real one for this sandbox only
+    export PATH="$PANEL_SHIM:$PATH"
+    "$@" )
+}
+
+# static shape of the two templates (house rules): the SERVICE is oneshot,
+# %h-portable, resource-bounded and carries NO [Install] (only the timer or a
+# hand starts it — enabling it standalone would fire a check at every boot);
+# the TIMER fires every minute, does not replay missed fires, and IS
+# install-able. Same no-inline-comment-after-a-value rule as the panel unit.
+if [[ -f "$ROOT/systemd/agenty-custom.service" ]]; then
+  grep -qE '^Type=oneshot$' "$ROOT/systemd/agenty-custom.service" \
+    && ok "custom unit: service is oneshot" || bad "custom unit: service is not oneshot"
+  grep -qE '^ExecStart=%h/\.local/bin/agenty watchers check-due$' "$ROOT/systemd/agenty-custom.service" \
+    && ok "custom unit: service ExecStart runs check-due via the %h binary" \
+    || bad "custom unit: service ExecStart missing or not the %h check-due path"
+  grep -qE '^Nice=19$' "$ROOT/systemd/agenty-custom.service" \
+    && ok "custom unit: service Nice=19" || bad "custom unit: service missing Nice=19"
+  grep -qE '^CPUWeight=10$' "$ROOT/systemd/agenty-custom.service" \
+    && ok "custom unit: service CPUWeight=10" || bad "custom unit: service missing CPUWeight=10"
+  grep -qE '^MemoryMax=' "$ROOT/systemd/agenty-custom.service" \
+    && ok "custom unit: service MemoryMax set" || bad "custom unit: service missing MemoryMax"
+  if grep -q '^\[Install\]' "$ROOT/systemd/agenty-custom.service"; then
+    bad "custom unit: service must carry no [Install] (timer-or-hand start only)"
+  else
+    ok "custom unit: service has no [Install] (never enabled standalone)"
+  fi
+  if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-custom.service"; then
+    bad "custom unit: service has an inline comment after a value (house rule)"
+  else
+    ok "custom unit: service has no inline comments after values"
+  fi
+else
+  bad "custom unit: systemd/agenty-custom.service missing"
+fi
+if [[ -f "$ROOT/systemd/agenty-custom.timer" ]]; then
+  grep -qE '^OnCalendar=\*-\*-\* \*:\*:[0-9]{2}$' "$ROOT/systemd/agenty-custom.timer" \
+    && ok "custom unit: timer fires every minute" || bad "custom unit: timer OnCalendar is not every-minute"
+  grep -qE '^Persistent=false$' "$ROOT/systemd/agenty-custom.timer" \
+    && ok "custom unit: timer Persistent=false (a missed fire is absorbed by due-ness)" \
+    || bad "custom unit: timer missing Persistent=false"
+  if grep -q '^\[Install\]' "$ROOT/systemd/agenty-custom.timer" \
+     && grep -q '^WantedBy=timers.target' "$ROOT/systemd/agenty-custom.timer"; then
+    ok "custom unit: timer [Install] WantedBy=timers.target (enable-able)"
+  else
+    bad "custom unit: timer missing [Install]/WantedBy=timers.target"
+  fi
+  if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-custom.timer"; then
+    bad "custom unit: timer has an inline comment after a value (house rule)"
+  else
+    ok "custom unit: timer has no inline comments after values"
+  fi
+else
+  bad "custom unit: systemd/agenty-custom.timer missing"
+fi
+
+# 1) default install: both units land matching the repo templates, the TIMER is
+#    enabled (the service never is — it has no [Install]), and watchers.d is
+#    seeded EMPTY — the framework ships no definitions.
+: > "$TMPHOME6/systemctl.log"
+sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "custom: install exits 0" || bad "custom: install exited non-zero"
+if [[ -e "$CUSTOM_SERVICE" ]] && cmp -s "$ROOT/systemd/agenty-custom.service" "$CUSTOM_SERVICE"; then
+  ok "custom: service installed (identical to the repo template)"
+else
+  bad "custom: service missing or differs from the repo template"
+fi
+if [[ -e "$CUSTOM_TIMER" ]] && cmp -s "$ROOT/systemd/agenty-custom.timer" "$CUSTOM_TIMER"; then
+  ok "custom: timer installed (identical to the repo template)"
+else
+  bad "custom: timer missing or differs from the repo template"
+fi
+grep -q 'enable agenty-custom.timer' "$TMPHOME6/systemctl.log" \
+  && ok "custom: timer enabled" || bad "custom: timer not enabled"
+if grep -q 'enable agenty-custom.service' "$TMPHOME6/systemctl.log"; then
+  bad "custom: the service was enabled (no [Install] — timer-or-hand start only)"
+else
+  ok "custom: service never enabled standalone"
+fi
+[[ -d "$TMPHOME6/.config/agenty/watchers.d" ]] \
+  && ok "custom: watchers.d seeded" || bad "custom: watchers.d not seeded"
+if [[ -d "$TMPHOME6/.config/agenty/watchers.d" ]] \
+   && [[ -z "$(ls -A "$TMPHOME6/.config/agenty/watchers.d" 2>/dev/null)" ]]; then
+  ok "custom: watchers.d empty (no definitions shipped)"
+else
+  bad "custom: watchers.d not empty — the framework must ship no definitions"
+fi
+
+# 2) idempotence: re-running the install is a no-op (no new unit backups)
+bk_before="$(find "$TMPHOME6" -name 'agenty-custom.*.bak-pre-repo-*' 2>/dev/null | wc -l)"
+sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "custom: re-run exits 0" || bad "custom: re-run exited non-zero"
+bk_after="$(find "$TMPHOME6" -name 'agenty-custom.*.bak-pre-repo-*' 2>/dev/null | wc -l)"
+[[ "$bk_before" == "$bk_after" ]] \
+  && ok "custom: re-run idempotent (no new backups)" \
+  || bad "custom: re-run created backups — not idempotent"
+
+# 3) the DEPLOYED engine is a clean no-op on the seeded-empty watchers.d — the
+#    "empty watchers.d / timer disabled" acceptance criterion, exercised
+#    against the actual deployed binary (Go mode only; the engine suite's CW1
+#    proves the same no-op hermetically with the fixture binary).
+if [[ -n "$SMOKE_GO" && -x "$TMPHOME6/.local/bin/agenty" ]]; then
+  cw_rc=0
+  timeout 30 env HOME="$TMPHOME6" PATH=/usr/bin:/bin \
+    "$TMPHOME6/.local/bin/agenty" watchers check-due >/dev/null 2>&1 || cw_rc=$?
+  if (( cw_rc == 0 )); then
+    ok "custom: deployed check-due is a clean no-op on empty watchers.d"
+  else
+    bad "custom: deployed check-due was not a clean no-op (rc=$cw_rc)"
+  fi
+fi
+
+# 4) uninstall disables + removes both units (with backups) and keeps the
+#    config — watchers.d is machine config and is never touched.
+sandbox5 "$ROOT/uninstall.sh" >/dev/null 2>&1 \
+  && ok "custom: uninstall exits 0" || bad "custom: uninstall exited non-zero"
+[[ ! -e "$CUSTOM_TIMER" ]] \
+  && ok "custom: uninstall removed the timer" || bad "custom: uninstall left the timer in place"
+[[ ! -e "$CUSTOM_SERVICE" ]] \
+  && ok "custom: uninstall removed the service" || bad "custom: uninstall left the service in place"
+grep -q 'disable agenty-custom.timer' "$TMPHOME6/systemctl.log" \
+  && ok "custom: uninstall disabled the timer" || bad "custom: uninstall did not disable the timer"
+[[ -d "$TMPHOME6/.config/agenty/watchers.d" ]] \
+  && ok "custom: uninstall kept watchers.d (config untouched)" \
+  || bad "custom: uninstall removed watchers.d"
+
 echo "== live probes (optional) =="
 if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then
   if bash bin/agenty --list-models >/dev/null 2>&1; then
@@ -816,7 +968,7 @@ if [[ -z "$SMOKE_GO" ]]; then
   skip "go unit tests + tools CLI" "no Go toolchain reachable"
 else
   TMPHOME5="$(mktemp -d)"
-  trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME5" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+  trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME5" "$TMPHOME6" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
   TOOLS_CONF5="$TMPHOME5/.config/agenty/tools.json"
   TOOLS_BUILT=0
   TOOLS_BIN="$TMPHOME5/agenty-tools"

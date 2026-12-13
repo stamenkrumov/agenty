@@ -10,6 +10,16 @@ package main
 //	agenty watchers status [name]   read-only state + live panes + log tail
 //	agenty watchers run <name> [--dry-run]   run now, guards intact
 //
+// The authoring face (LOCA-55, PLAN §5) creates and maintains definitions
+// through the same validator the loader runs:
+//
+//	agenty watchers add <name> --dir <d> --schedule <spec> [--prompt-file <f> | --prompt - | $EDITOR]
+//	agenty watchers edit <name> [--set KEY=VALUE ...] [--prompt-file <f> | --prompt - | $EDITOR]
+//	agenty watchers remove <name>
+//
+// A scripted (non-TTY) add/edit with no prompt source is refused with the
+// usage line — the framework never prompts from a script.
+//
 // The engine never does the watcher's work — that is the spawned session's
 // job, exactly as the rotation watcher's rule says. Spawn reuses the
 // rotation watcher's session path (runAgenty-style launch of the wrapper in
@@ -287,12 +297,86 @@ func cwParseConf(text string) map[string]string {
 	return vals
 }
 
+// cwValidateVals is THE one validator (PLAN-custom-watchers §5): the
+// load-time path (cwLoadDefs), the CLI authoring face (add/edit) and — from
+// LOCA-56 — the panel's POST/PUT all run through it, so no face can drift
+// from another. It takes the parsed conf map for definition `name` (defDir
+// resolves a relative PROMPT and builds the .conf path) and returns the
+// filled definition plus the refusal reason ("" when valid). Validation is
+// name, schedule and DIR shape (absolute, non-empty) + the knobs; DIR
+// existence and prompt readability are checked at spawn time (a definition
+// whose DIR disappears between add and fire records the error and retries —
+// PLAN §11). The authoring faces additionally require the DIR to exist at
+// add time — a typo is caught before anything is written.
+func cwValidateVals(name string, vals map[string]string, defDir string) (cwDef, string) {
+	d := cwDef{
+		Name:     name,
+		Path:     filepath.Join(defDir, name+".conf"),
+		Enabled:  true,
+		RetryMin: 30,
+		MaxLive:  1,
+	}
+	if r := cwValidateName(name); r != "" {
+		return d, r
+	}
+	schedRaw := strings.TrimSpace(vals["SCHEDULE"])
+	_, reason := cwParseSchedule(schedRaw)
+	if reason != "" {
+		return d, "SCHEDULE: " + reason
+	}
+	d.Schedule = schedRaw
+	dirVal := strings.TrimSpace(vals["DIR"])
+	if dirVal == "" {
+		return d, "DIR is required"
+	}
+	if !filepath.IsAbs(dirVal) {
+		return d, "DIR must be an absolute path"
+	}
+	d.Dir = dirVal
+	p := strings.TrimSpace(vals["PROMPT"])
+	if p == "" {
+		p = name + ".prompt.md"
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(defDir, p)
+	}
+	d.Prompt = p
+	d.Model = strings.TrimSpace(vals["MODEL"])
+	if v, ok := vals["ENABLED"]; ok {
+		switch v {
+		case "1":
+			d.Enabled = true
+		case "0":
+			d.Enabled = false
+		default:
+			return d, "ENABLED must be 1 or 0"
+		}
+	}
+	for _, knob := range []struct {
+		key string
+		dst *int
+		min int
+	}{
+		{"RETRY_MIN", &d.RetryMin, 0},
+		{"MAX_LIVE", &d.MaxLive, 1},
+		{"TIMEOUT_MIN", &d.TimeoutMin, 0},
+	} {
+		if v, ok := vals[knob.key]; ok {
+			n, err := atoiSafe(v)
+			if err != nil || n < knob.min {
+				return d, fmt.Sprintf("%s must be an integer >= %d", knob.key, knob.min)
+			}
+			*knob.dst = n
+		}
+	}
+	return d, ""
+}
+
 // cwLoadDefs reads every <name>.conf in dir, sorted by name. Every .conf
 // becomes a definition — an invalid one is loaded WITH its refusal reason so
-// list/status can show why it never fires. Load-time validation is name,
-// schedule and DIR shape (absolute, non-empty); DIR existence and prompt
-// readability are checked at spawn time (a definition whose DIR disappears
-// between add and fire records the error and retries — PLAN §11).
+// list/status can show why it never fires. Validation runs through
+// cwValidateVals — the same validator the authoring faces run (one
+// validator, both faces; PLAN §5).
 func cwLoadDefs(dir string) []cwDef {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -320,72 +404,14 @@ func cwLoadDefs(dir string) []cwDef {
 			defs = append(defs, d)
 			continue
 		}
-		vals := cwParseConf(string(b))
-		if r := cwValidateName(name); r != "" {
-			d.Invalid = r
-			defs = append(defs, d)
-			continue
-		}
-		_, reason := cwParseSchedule(vals["SCHEDULE"])
+		vd, reason := cwValidateVals(name, cwParseConf(string(b)), dir)
+		vd.MTime = d.MTime
 		if reason != "" {
-			d.Invalid = "SCHEDULE: " + reason
-			defs = append(defs, d)
+			vd.Invalid = reason
+			defs = append(defs, vd)
 			continue
 		}
-		d.Schedule = strings.TrimSpace(vals["SCHEDULE"])
-		dirVal := strings.TrimSpace(vals["DIR"])
-		if dirVal == "" {
-			d.Invalid = "DIR is required"
-			defs = append(defs, d)
-			continue
-		}
-		if !filepath.IsAbs(dirVal) {
-			d.Invalid = "DIR must be an absolute path"
-			defs = append(defs, d)
-			continue
-		}
-		d.Dir = dirVal
-		p := strings.TrimSpace(vals["PROMPT"])
-		if p == "" {
-			p = name + ".prompt.md"
-		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
-		}
-		d.Prompt = p
-		d.Model = strings.TrimSpace(vals["MODEL"])
-		if v, ok := vals["ENABLED"]; ok {
-			switch v {
-			case "1":
-				d.Enabled = true
-			case "0":
-				d.Enabled = false
-			default:
-				d.Invalid = "ENABLED must be 1 or 0"
-				defs = append(defs, d)
-				continue
-			}
-		}
-		for _, knob := range []struct {
-			key string
-			dst *int
-			min int
-		}{
-			{"RETRY_MIN", &d.RetryMin, 0},
-			{"MAX_LIVE", &d.MaxLive, 1},
-			{"TIMEOUT_MIN", &d.TimeoutMin, 0},
-		} {
-			if v, ok := vals[knob.key]; ok {
-				n, err := atoiSafe(v)
-				if err != nil || n < knob.min {
-					d.Invalid = fmt.Sprintf("%s must be an integer >= %d", knob.key, knob.min)
-					defs = append(defs, d)
-					continue
-				}
-				*knob.dst = n
-			}
-		}
-		defs = append(defs, d)
+		defs = append(defs, vd)
 	}
 	sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
 	return defs
@@ -1031,6 +1057,12 @@ func watchersMain(args []string) {
 		os.Exit(cwStatus(c, args[1:]))
 	case "run":
 		os.Exit(cwRun(c, args[1:]))
+	case "add":
+		os.Exit(cwAdd(c, args[1:]))
+	case "edit":
+		os.Exit(cwEdit(c, args[1:]))
+	case "remove":
+		os.Exit(cwRemove(c, args[1:]))
 	default:
 		fmt.Fprintf(os.Stderr, "agenty watchers: unknown subcommand %q\n", args[0])
 		cwUsage()
@@ -1046,6 +1078,14 @@ func cwUsage() {
   status [name]          state, live panes, log tail (read-only)
   run <name> [--dry-run] run one now — schedule bypassed, guards intact
                          (--dry-run decides and logs, writes nothing)
+
+Authoring (writes ~/.config/agenty/watchers.d/, refuses on any bad input):
+  add <name> --dir <dir> --schedule <spec>
+                       [--prompt-file <f> | --prompt - (stdin) | $EDITOR]
+  edit <name>          [--set KEY=VALUE ...] [--prompt-file <f> | --prompt - | $EDITOR]
+                       (keys: ENABLED SCHEDULE PROMPT DIR MODEL
+                            TIMEOUT_MIN MAX_LIVE RETRY_MIN)
+  remove <name>        delete the definition; state kept for audit
 
 Definitions: ~/.config/agenty/watchers.d/<name>.conf + <name>.prompt.md
 State/logs/locks: ~/.local/state/agenty/watchers/

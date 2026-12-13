@@ -1,0 +1,14 @@
+[Unit]
+Description=every-minute timer for the agenty custom-watchers runner
+
+[Timer]
+# Fire every minute; check-due decides which definitions are due from their
+# state files, so a fire that finds nothing due is a cheap no-op.
+OnCalendar=*-*-* *:*:00
+# A missed fire (box off/asleep) is NOT replayed at boot: due-ness is computed
+# from each watcher's state file, so the next minute's fire still sees a watcher
+# that is overdue — replaying could fire a storm of catch-ups all at once.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

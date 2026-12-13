@@ -6,7 +6,8 @@
 #   * Removes only symlinks that point into this repo (link mode), or asks
 #     before touching plain-file copies.
 #   * Disables the systemd user services (rotation watcher, settings panel,
-#     maintenance timer + service) and stops them unless --keep-running.
+#     maintenance timer + service, custom-watcher timer + service) and stops
+#     them unless --keep-running.
 #   * NEVER touches ~/.config/agenty (machine config) or
 #     ~/.local/state/agenty (watcher state, logs, locks).
 #
@@ -24,6 +25,8 @@ SERVICE="agenty-watch.service"
 PANEL_SERVICE="agenty-panel.service"
 MAINT_SERVICE="agenty-maintenance.service"
 MAINT_TIMER="agenty-maintenance.timer"
+CUSTOM_SERVICE="agenty-custom.service"
+CUSTOM_TIMER="agenty-custom.timer"
 TS="$(date +%Y%m%d-%H%M%S)"
 
 DRY=0; KEEP_RUNNING=0
@@ -63,7 +66,7 @@ step "systemd user services"
 # below reports "service not installed" and skips it, exactly like the
 # other units. When installed, it is disabled, stopped, backed up and
 # removed like the rest.
-for unit in "$SERVICE" "$PANEL_SERVICE" "$MAINT_TIMER" "$MAINT_SERVICE"; do
+for unit in "$SERVICE" "$PANEL_SERVICE" "$MAINT_TIMER" "$MAINT_SERVICE" "$CUSTOM_TIMER" "$CUSTOM_SERVICE"; do
   if systemctl --user list-unit-files "$unit" >/dev/null 2>&1; then
     if [[ $DRY -eq 1 ]]; then
       note "would disable $unit$([[ $KEEP_RUNNING -eq 0 ]] && echo ' and stop it')"

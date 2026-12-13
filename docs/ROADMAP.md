@@ -118,3 +118,20 @@ Implementation awaits operator activation.
   real copies (backed up first); the old "already in place" check silently
   kept the repo tree live. New smoke check covers the link→copy transition
   (written red first, then green).
+
+## Custom watchers — shipped (story LOCA-48; outcomes LOCA-54…57, v0.22.0–0.25.0)
+
+A **third, user-defined watcher tier** (`docs/PLAN-custom-watchers.md`): routines
+users define — their prompt, their timing — run by one generic engine
+(`agenty watchers`) on an every-minute systemd timer. Definitions are plain files
+in `~/.config/agenty/watchers.d/` (`<name>.conf` + `<name>.prompt.md`), so no new
+config format; the framework ships none — the installer seeds the dir empty and
+users add their own. Two faces author the same definitions — the CLI
+(`agenty watchers add|edit|remove|list|status|run`) and the panel's **Custom
+watchers** screen — through one shared validator; every spawn passes the rotation
+watcher's guard chain (engine probe, memory guard, live-session cap, retry pace)
+and carries the `.agenty-custom-<name>` marker namespace the rotation scan
+ignores. Outcome order: LOCA-54 engine, LOCA-55 CLI authoring face, LOCA-56 panel
+API + screen, LOCA-57 systemd timer wiring + user guide (this release — the half
+that makes the feature live on the machine). Full guide:
+`watchers/README.md` § "Custom watchers".

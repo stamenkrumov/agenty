@@ -943,6 +943,210 @@ else
   fi
 fi
 
+echo "== custom watchers engine (LOCA-54) =="
+# User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
+# <name>.prompt.md) and the generic engine that runs them (`agenty watchers
+# check-due|list|status|run`). Go-only subcommand (the LOCA-30 panel
+# precedent — the bash oracle and the parity harnesses never invoke it); the
+# runtime paths run hermetically here: throwaway HOMEs under env -i, a stub
+# engine server (python3, port 0), a fake wrapper — no live daemon, no real
+# engine, no credential-shaped files. The marker-namespace acceptance
+# criterion (a custom spawn inside a scanned repo is never adopted by the
+# rotation watcher) is pinned by TestCWMarkerNamespace in the unit tests
+# above. Reuses the fixture binary and GOCACHE the tools section warmed.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "custom watchers engine" "no Go toolchain reachable"
+elif [[ "${TOOLS_BUILT:-0}" != "1" ]]; then
+  skip "custom watchers engine" "fixture binary not built"
+else
+  CW6="$TMPHOME5/cw6"
+  mkdir -p "$CW6"
+  cwrun() { # $1 = HOME, rest = argv — env -i so nothing leaks in
+    local h="$1"; shift
+    env -i HOME="$h" PATH=/usr/bin:/bin "$TOOLS_BIN" watchers "$@"
+  }
+
+  # CW1 — no watchers.d at all: check-due is a clean no-op and writes nothing.
+  CW6H1="$CW6/h1"
+  mkdir -p "$CW6H1"
+  out="$(cwrun "$CW6H1" check-due 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ ! -e "$CW6H1/.local" ]]; then
+    ok "watchers: empty watchers.d — check-due exit 0, nothing written"
+  else
+    bad "watchers: empty watchers.d — rc=$rc, wrote: $(find "$CW6H1" -mindepth 1 2>/dev/null | tr '\n' ';')"
+  fi
+
+  # CW2 — invalid definitions: listed with their refusal reason, refused by
+  # run (exit 1, nothing written), invisible to check-due (stderr only, exit
+  # 0); a disabled def is never fired and run refuses it too.
+  CW6H2="$CW6/h2"
+  mkdir -p "$CW6H2/.config/agenty/watchers.d"
+  printf 'SCHEDULE=30x\nDIR=/tmp\n' > "$CW6H2/.config/agenty/watchers.d/badsched.conf"
+  printf 'SCHEDULE=6h\nDIR=/tmp\n' > "$CW6H2/.config/agenty/watchers.d/task-rotation.conf"
+  printf 'ENABLED=0\nSCHEDULE=6h\nDIR=/tmp\n' > "$CW6H2/.config/agenty/watchers.d/off.conf"
+  out="$(cwrun "$CW6H2" list 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"badsched"* && "$out" == *"INVALID"* && "$out" == *"reserved"* ]]; then
+    ok "watchers: invalid defs listed with reasons (schedule + reserved name)"
+  else
+    bad "watchers: list — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(cwrun "$CW6H2" run badsched 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ ! -e "$CW6H2/.local" ]]; then
+    ok "watchers: run refuses an invalid def (exit 1, no state written)"
+  else
+    bad "watchers: run invalid — rc=$rc, wrote: $(find "$CW6H2/.local" -mindepth 1 2>/dev/null | tr '\n' ';')"
+  fi
+  out="$(cwrun "$CW6H2" run off 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"disabled"* ]]; then
+    ok "watchers: run refuses a disabled def"
+  else
+    bad "watchers: run disabled — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(cwrun "$CW6H2" check-due 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"badsched"* && "$out" == *"reserved"* ]] \
+     && [[ ! -e "$CW6H2/.local" ]]; then
+    ok "watchers: check-due reports invalid defs on stderr, fires nothing"
+  else
+    bad "watchers: check-due invalid — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # CW3 — a due def with a dead engine: the guard chain skips, logs with the
+  # retry pace and records last_attempt; the NEXT check-due is silent (paced —
+  # never spin). The def is hand-written with a past mtime (the first-fire
+  # anchor: a stateless def never fires immediately because it was added).
+  CW6H3="$CW6/h3"
+  mkdir -p "$CW6H3/.config/agenty/watchers.d" "$CW6H3/proj"
+  printf 'SCHEDULE=30m\nDIR=%s\n' "$CW6H3/proj" > "$CW6H3/.config/agenty/watchers.d/nightly.conf"
+  printf 'do the thing\n' > "$CW6H3/.config/agenty/watchers.d/nightly.prompt.md"
+  touch -d '2 days ago' "$CW6H3/.config/agenty/watchers.d/nightly.conf"
+  cw3run() {
+    env -i HOME="$CW6H3" PATH=/usr/bin:/bin AGENTY_VLLM_URL="http://127.0.0.1:1" \
+      WATCH_MIN_FREE_MEM_KB=1 "$TOOLS_BIN" watchers check-due
+  }
+  cw3run >"$CW6/out3.txt" 2>&1
+  st3="$CW6H3/.local/state/agenty/watchers/nightly.json"
+  log3="$CW6H3/.local/state/agenty/watchers/nightly.log"
+  if [[ -f "$st3" ]] && jq -e '.created > 0 and .last_attempt > 0' "$st3" >/dev/null 2>&1 \
+     && grep -q 'engine unreachable' "$st3" \
+     && grep -q 'engine unreachable' "$log3" && grep -q 'retry in 30m' "$log3"; then
+    ok "watchers: due + dead engine — skip logged with pace, last_attempt recorded"
+  else
+    bad "watchers: dead-engine skip — state: $(cat "$st3" 2>/dev/null | tr '\n' ';') log: $(cat "$log3" 2>/dev/null | tr '\n' ';')"
+  fi
+  before3="$(wc -l < "$log3" 2>/dev/null)"
+  cw3run >"$CW6/out3b.txt" 2>&1
+  after3="$(wc -l < "$log3" 2>/dev/null)"
+  if [[ "$before3" == "$after3" ]] && [[ ! -s "$CW6/out3b.txt" ]]; then
+    ok "watchers: paced skip is silent (no spin, no extra log line)"
+  else
+    bad "watchers: pace — log $before3→$after3, stdout: $(printf '%s' "$(cat "$CW6/out3b.txt" 2>/dev/null)" | tr '\n' ';')"
+  fi
+
+  # CW4 — the full spawn path: a stub engine (python3, port 0) passes the
+  # probe; the memory guard and live cap are clear; the fake wrapper records
+  # its argv. The state records last_run + the agcw- session name; the
+  # wrapper saw --new --session (never the attach path — a live rotation
+  # session in the same DIR must not be hijacked). The interactive tail
+  # (typed prompt) is guarded by tmuxHasSession — with the stub wrapper
+  # there is no session, so it is skipped deterministically; the headless
+  # (-p) path below carries the prompt as an argument.
+  if ! command -v python3 >/dev/null 2>&1; then
+    skip "watchers: full spawn path" "no python3 for the stub engine"
+  else
+    CW6H4="$CW6/h4"
+    mkdir -p "$CW6H4/.config/agenty/watchers.d" "$CW6H4/proj"
+    printf 'SCHEDULE=30m\nDIR=%s\n' "$CW6H4/proj" > "$CW6H4/.config/agenty/watchers.d/nightly.conf"
+    printf 'do the nightly thing\n' > "$CW6H4/.config/agenty/watchers.d/nightly.prompt.md"
+    touch -d '2 days ago' "$CW6H4/.config/agenty/watchers.d/nightly.conf"
+    cat > "$CW6/fake-wrapper.sh" <<'FW'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$CW4_ARGS_FILE"
+exit 0
+FW
+    chmod +x "$CW6/fake-wrapper.sh"
+    CW4_PORT_FILE="$CW6/engine-port"
+    python3 - "$CW4_PORT_FILE" <<'PY' &
+import http.server, socketserver, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *a):
+        pass
+srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+with open(sys.argv[1], "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+    CW4_SRV_PID=$!
+    for i in $(seq 1 50); do
+      [[ -s "$CW4_PORT_FILE" ]] && break
+      sleep 0.1
+    done
+    CW4_PORT="$(cat "$CW4_PORT_FILE" 2>/dev/null)"
+    cw4run() {
+      env -i HOME="$CW6H4" PATH=/usr/bin:/bin \
+        AGENTY_VLLM_URL="http://127.0.0.1:$CW4_PORT" \
+        WATCH_MIN_FREE_MEM_KB=1 \
+        AGENTY_BIN="$CW6/fake-wrapper.sh" \
+        CW4_ARGS_FILE="$CW6/wrapper-args.txt" \
+        "$TOOLS_BIN" watchers "$@"
+    }
+    cw4run check-due >"$CW6/out4.txt" 2>&1
+    st4="$CW6H4/.local/state/agenty/watchers/nightly.json"
+    log4="$CW6H4/.local/state/agenty/watchers/nightly.log"
+    sess4="$(jq -r '.session // ""' "$st4" 2>/dev/null)"
+    if [[ "$sess4" == agcw-nightly-* ]] && jq -e '.last_run > 0' "$st4" >/dev/null 2>&1 \
+       && grep -q '^--new$' "$CW6/wrapper-args.txt" \
+       && grep -q '^--session$' "$CW6/wrapper-args.txt" \
+       && grep -q "spawn rc=0 session=$sess4" "$log4"; then
+      ok "watchers: full spawn — last_run recorded, agcw- session, wrapper got --new --session"
+    else
+      bad "watchers: spawn — state: $(cat "$st4" 2>/dev/null | tr '\n' ';') args: $(cat "$CW6/wrapper-args.txt" 2>/dev/null | tr '\n' ';') log: $(cat "$log4" 2>/dev/null | tr '\n' ';')"
+    fi
+    # the second check-due: the def is no longer due (anchor = last_run) →
+    # silent, and the wrapper is NOT invoked again.
+    args4="$(cat "$CW6/wrapper-args.txt" 2>/dev/null)"
+    cw4run check-due >"$CW6/out4b.txt" 2>&1
+    if [[ "$(cat "$CW6/wrapper-args.txt" 2>/dev/null)" == "$args4" ]] && [[ ! -s "$CW6/out4b.txt" ]]; then
+      ok "watchers: after a spawn the def is not due again (no re-spawn)"
+    else
+      bad "watchers: re-spawn — wrapper re-invoked or stdout not silent: $(printf '%s' "$(cat "$CW6/out4b.txt" 2>/dev/null)" | tr '\n' ';')"
+    fi
+    # --dry-run: decides and reports, spawns nothing, writes nothing.
+    st4_before="$(cat "$st4" 2>/dev/null)"
+    env -i HOME="$CW6H4" PATH=/usr/bin:/bin \
+      AGENTY_VLLM_URL="http://127.0.0.1:$CW4_PORT" \
+      WATCH_MIN_FREE_MEM_KB=1 \
+      AGENTY_BIN="$CW6/fake-wrapper.sh" \
+      CW4_ARGS_FILE="$CW6/wrapper-args-dry.txt" \
+      "$TOOLS_BIN" watchers run nightly --dry-run >"$CW6/out4d.txt" 2>&1
+    if grep -q 'would spawn' "$CW6/out4d.txt" \
+       && [[ "$(cat "$st4" 2>/dev/null)" == "$st4_before" ]] \
+       && [[ ! -e "$CW6/wrapper-args-dry.txt" ]]; then
+      ok "watchers: --dry-run decides and reports without spawning or writing"
+    else
+      bad "watchers: --dry-run — out: $(printf '%s' "$(cat "$CW6/out4d.txt" 2>/dev/null)" | tr '\n' ';')"
+    fi
+    # headless mode: WATCH_NEW_SESSION_MODE=-p passes the rendered prompt as
+    # an argument (no REPL to type into) — `run` bypasses the schedule.
+    env -i HOME="$CW6H4" PATH=/usr/bin:/bin \
+      AGENTY_VLLM_URL="http://127.0.0.1:$CW4_PORT" \
+      WATCH_MIN_FREE_MEM_KB=1 \
+      AGENTY_BIN="$CW6/fake-wrapper.sh" \
+      CW4_ARGS_FILE="$CW6/wrapper-args.txt" \
+      WATCH_NEW_SESSION_MODE="-p" \
+      "$TOOLS_BIN" watchers run nightly >"$CW6/out4c.txt" 2>&1
+    if grep -q '^-p$' "$CW6/wrapper-args.txt" && grep -q '^do the nightly thing$' "$CW6/wrapper-args.txt"; then
+      ok "watchers: headless (-p) passes the prompt as an argument"
+    else
+      bad "watchers: headless prompt — args: $(cat "$CW6/wrapper-args.txt" 2>/dev/null | tr '\n' ';') out: $(printf '%s' "$(cat "$CW6/out4c.txt" 2>/dev/null)" | tr '\n' ';')"
+    fi
+    kill "$CW4_SRV_PID" 2>/dev/null; wait "$CW4_SRV_PID" 2>/dev/null
+  fi
+fi
+
 echo "== adapters registry & prompt rendering (LOCA-41) =="
 # adapters/<tool-id>/{meta.json,rules.md} are the SOURCE OF TRUTH for the
 # known tool ids and the prose each category renders into worker prompts

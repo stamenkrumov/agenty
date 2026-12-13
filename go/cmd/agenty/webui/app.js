@@ -1130,6 +1130,203 @@ async function renderSetup(v) {
   await load('');
 }
 
+// ------------------------------------------------------ custom watchers
+// LOCA-56 (doop frame 13): the browser face over watchers.d. The panel
+// holds no state of its own — every row is one definition as /api/watchers
+// serializes it, every refusal is the validator's message, and every write
+// lands through the same cwValidateVals the CLI and the engine run.
+async function renderCustomWatchers(v) {
+  const r = await api('/api/watchers');
+  if (!r.ok || !r.body.ok) throw new Error((r.body && r.body.error) || `watchers list failed (${r.status})`);
+  const data = r.body;
+  const list = data.watchers || [];
+  const stats = data.stats || {};
+
+  v.innerHTML = '';
+  v.appendChild(h(`<header class="screen-head">
+    <div>
+      <p class="screen-over">Watchers</p>
+      <h1 class="screen-title">Custom watchers</h1>
+      <p class="screen-sub">declarative definitions in <span class="mono">${esc(data.dir)}</span> — the timer runs whichever are due</p>
+    </div>
+    <div class="screen-actions">
+      <button class="btn btn-secondary btn-sm" id="cw-refresh" type="button">Refresh</button>
+    </div>
+  </header>`));
+
+  // --- stat row
+  const le = stats.last_error || {};
+  v.appendChild(h(`<div class="stat-grid">
+    ${statCard('ink', 'Defined', stats.defined !== undefined ? stats.defined : 0, 'definitions in watchers.d')}
+    ${statCard('ok', 'Enabled', stats.enabled !== undefined ? stats.enabled : 0, 'the timer will fire these')}
+    ${statCard('accent', 'Live now', stats.live !== undefined ? stats.live : 0, 'custom sessions running')}
+    ${statCard(le.error ? 'danger' : 'ink', 'Last error', le.error ? esc(le.name) : '—',
+      le.error ? `${esc(le.error)} · ${esc(le.ago || '')}` : 'nothing recorded yet')}
+  </div>`));
+
+  // --- the definitions
+  const stateOf = (w) => {
+    if (!w.enabled) return ['neutral', 'DISABLED'];
+    if (w.invalid || w.error) return ['danger', w.invalid ? 'INVALID' : 'ERROR'];
+    if (w.live > 0) return ['accent', 'RUNNING'];
+    return ['ok', 'IDLE'];
+  };
+  const dotOf = (w) => {
+    const [tone] = stateOf(w);
+    return tone === 'accent' ? 'running' : tone === 'danger' ? 'danger' : tone === 'neutral' ? 'neutral' : 'ok';
+  };
+  const metaOf = (w) => {
+    const bits = [];
+    if (w.invalid) bits.push(`<span class="err-text">${esc(w.invalid)}</span>`);
+    else if (w.error) bits.push(`<span class="err-text">${esc(w.error)}</span>`);
+    if (w.last_run_ago) bits.push(w.last_run ? `last ${esc(w.last_run_ago)}` : 'never run');
+    if (w.next) bits.push(`next ${esc(w.next)}`);
+    if (w.session) bits.push(`session ${esc(w.session)}`);
+    return bits.join(' · ');
+  };
+  const rows = list.map((w) => {
+    const [tone, label] = stateOf(w);
+    return `<div class="cw-row">
+      <span class="cw-dot cw-dot-${dotOf(w)}"></span>
+      <div class="cw-id">
+        <div class="cw-name">${esc(w.name)}</div>
+        <div class="cw-sched">${esc(w.schedule)}${w.model ? ` · ${esc(w.model)}` : ''}</div>
+        ${metaOf(w) ? `<div class="cw-meta">${metaOf(w)}</div>` : ''}
+      </div>
+      <div class="cw-state">
+        ${badge(tone === 'accent' ? 'info' : tone, label)}
+        <div class="cw-actions">
+          <button class="btn btn-secondary btn-sm" data-cw-run="${esc(w.name)}" type="button">Run</button>
+          <button class="btn btn-secondary btn-sm" data-cw-edit="${esc(w.name)}" type="button">Edit</button>
+          <button class="btn btn-danger btn-sm" data-cw-del="${esc(w.name)}" type="button">Remove</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  const listCard = card('Your watchers', 'run now, edit in place, or remove — the state file survives a removal for audit',
+    list.length ? rows : '<p class="empty">No definitions yet — add the first one below, or run <span class="mono">agenty watchers add</span> in a terminal.</p>',
+    { actions: '<span class="badge badge-neutral">timer · every minute</span>', tight: true });
+  v.appendChild(listCard);
+
+  // --- add a watcher (the fields mirror `agenty watchers add`)
+  const addCard = card('Add a watcher', 'saved as a definition + prompt file pair, validated before anything is written',
+    `<div class="cw-form-grid">
+       ${fieldInput('cw-name', 'name', '', 'slug — a–z, 0–9, dash; reserved names refused')}
+       ${fieldInput('cw-schedule', 'schedule', '', '30m · 6h · daily 04:00 · weekly Mon 08:00')}
+       ${fieldInput('cw-dir', 'directory', '', 'absolute path — must exist')}
+       ${fieldInput('cw-model', 'model', '', 'engine model for the session — empty = wrapper default')}
+     </div>
+     <label class="field" for="cw-prompt">
+       <span class="field-label">prompt</span>
+       <textarea class="textarea" id="cw-prompt" spellcheck="false"></textarea>
+       <span class="field-hint">saved as watchers.d/&lt;name&gt;.prompt.md — the full session prompt</span>
+     </label>
+     <div class="cw-foot">
+       <button class="btn btn-primary" id="cw-add" type="button">Add watcher</button>
+       <span class="cw-clinote">or: agenty watchers add &lt;name&gt; --dir … --schedule … --prompt-file …</span>
+     </div>`);
+  v.appendChild(addCard);
+
+  // --- wiring
+  $('#cw-refresh').addEventListener('click', () => go('custom-watchers'));
+
+  v.querySelectorAll('[data-cw-run]').forEach((btn) => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const rr = await api(`/api/watchers/${encodeURIComponent(btn.dataset.cwRun)}/run`,
+      { method: 'POST', body: { dry_run: false } });
+    if (rr.ok && rr.body.action === 'spawn') { go('custom-watchers'); return; }
+    btn.disabled = false;
+    // only an actual spawn is good news: skip and spawn-failed both mean
+    // the run did not happen, and the row says why in the validator's words
+    statusLine(listCard, (rr.body && (rr.body.message || rr.body.error)) || `run failed (${rr.status})`,
+      false);
+  }));
+
+  v.querySelectorAll('[data-cw-del]').forEach((btn) => btn.addEventListener('click', async () => {
+    const name = btn.dataset.cwDel;
+    if (!window.confirm(`Remove ${name}? The conf and prompt are deleted; the state file stays for audit.`)) return;
+    btn.disabled = true;
+    const rr = await api(`/api/watchers/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    if (!rr.ok) { btn.disabled = false; statusLine(listCard, (rr.body && rr.body.error) || `remove failed (${rr.status})`, false); return; }
+    go('custom-watchers');
+  }));
+
+  // Edit: fetch the definition (with its prompt text) and swap in a form
+  v.querySelectorAll('[data-cw-edit]').forEach((btn) => btn.addEventListener('click', async () => {
+    const name = btn.dataset.cwEdit;
+    const row = btn.closest('.cw-row');
+    if (row.querySelector('.cw-form')) { row.querySelector('.cw-form').remove(); btn.textContent = 'Edit'; return; }
+    btn.disabled = true;
+    const rr = await api(`/api/watchers/${encodeURIComponent(name)}`);
+    btn.disabled = false;
+    if (!rr.ok) { statusLine(listCard, (rr.body && rr.body.error) || `read failed (${rr.status})`, false); return; }
+    const w = rr.body.watcher || {};
+    const pr = rr.body.prompt || {};
+    const form = h(`<div class="cw-form">
+      <div class="cw-form-grid">
+        ${fieldInput(`cwe-sched-${name}`, 'schedule', w.schedule || '', '30m · 6h · daily 04:00 · weekly Mon 08:00')}
+        ${fieldInput(`cwe-dir-${name}`, 'directory', w.dir || '', 'absolute path — must exist')}
+        ${fieldInput(`cwe-model-${name}`, 'model', w.model || '', 'empty = wrapper default')}
+        ${fieldInput(`cwe-timeout-${name}`, 'timeout (min)', w.timeout_min || 0, '0 = uncapped', 'number')}
+        ${fieldInput(`cwe-maxlive-${name}`, 'max live', w.max_live !== undefined ? w.max_live : 1, 'concurrent sessions', 'number')}
+        ${fieldInput(`cwe-retry-${name}`, 'retry (min)', w.retry_min !== undefined ? w.retry_min : 30, 'pace between skipped attempts', 'number')}
+      </div>
+      <label class="toggle" for="cwe-en-${name}">
+        <input type="checkbox" id="cwe-en-${name}"${w.enabled ? ' checked' : ''}>
+        <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        <span class="toggle-text"><span class="toggle-label">enabled</span>
+        <span class="toggle-desc">a disabled definition is listed but never fired</span></span>
+      </label>
+      <label class="field" for="cwe-prompt-${name}">
+        <span class="field-label">prompt${pr.exists ? '' : ' (file missing)'}</span>
+        <textarea class="textarea" id="cwe-prompt-${name}" spellcheck="false">${esc(pr.content || '')}</textarea>
+      </label>
+      <div class="cw-foot">
+        <button class="btn btn-primary btn-sm" data-cw-save="${esc(name)}" type="button">Save</button>
+        <button class="btn btn-ghost btn-sm" data-cw-cancel type="button">Cancel</button>
+      </div>
+    </div>`);
+    row.appendChild(form);
+    btn.textContent = 'Close';
+    form.querySelector('[data-cw-cancel]').addEventListener('click', () => { form.remove(); btn.textContent = 'Edit'; });
+    form.querySelector('[data-cw-save]').addEventListener('click', async (ev) => {
+      const saveBtn = ev.currentTarget;
+      saveBtn.disabled = true;
+      const body = {
+        schedule: form.querySelector(`#cwe-sched-${CSS.escape(name)}`).value.trim(),
+        dir: form.querySelector(`#cwe-dir-${CSS.escape(name)}`).value.trim(),
+        model: form.querySelector(`#cwe-model-${CSS.escape(name)}`).value.trim(),
+        enabled: form.querySelector(`#cwe-en-${CSS.escape(name)}`).checked,
+        timeout_min: parseInt(form.querySelector(`#cwe-timeout-${CSS.escape(name)}`).value, 10) || 0,
+        max_live: parseInt(form.querySelector(`#cwe-maxlive-${CSS.escape(name)}`).value, 10) || 1,
+        retry_min: parseInt(form.querySelector(`#cwe-retry-${CSS.escape(name)}`).value, 10) || 0,
+        prompt: form.querySelector(`#cwe-prompt-${CSS.escape(name)}`).value,
+      };
+      const pr2 = await api(`/api/watchers/${encodeURIComponent(name)}`, { method: 'PUT', body });
+      if (!pr2.ok) { saveBtn.disabled = false; statusLine(listCard, (pr2.body && pr2.body.error) || `save failed (${pr2.status})`, false); return; }
+      go('custom-watchers');
+    });
+  }));
+
+  $('#cw-add').addEventListener('click', async () => {
+    const btn = $('#cw-add');
+    const name = $('#cw-name').value.trim();
+    if (!name) { statusLine(addCard, 'a name is required', false); return; }
+    btn.disabled = true;
+    const body = {
+      name,
+      schedule: $('#cw-schedule').value.trim(),
+      dir: $('#cw-dir').value.trim(),
+      prompt: $('#cw-prompt').value,
+    };
+    const model = $('#cw-model').value.trim();
+    if (model) body.model = model;
+    const rr = await api('/api/watchers', { method: 'POST', body });
+    if (!rr.ok) { btn.disabled = false; statusLine(addCard, (rr.body && rr.body.error) || `add failed (${rr.status})`, false); return; }
+    go('custom-watchers');
+  });
+}
+
 // --------------------------------------------------------------- renderers
 const renderers = {
   overview: renderOverview,
@@ -1137,6 +1334,7 @@ const renderers = {
   setup: renderSetup,
   prompts: renderPrompts,
   watcher: renderWatcher,
+  'custom-watchers': renderCustomWatchers,
   mcp: renderMcp,
   tools: renderTools,
 };

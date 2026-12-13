@@ -14,7 +14,7 @@ package main
 // Surface (all JSON except the shell document and its two assets):
 //
 //	GET  /                 the shell (login card until /api/session says yes)
-//	GET  /ui/<screen>      overview | general | prompts | watcher | mcp | tools
+//	GET  /ui/<screen>      overview | general | setup | prompts | watcher | custom-watchers | mcp | tools
 //	GET  /ui/app.css, .js   the embedded design system + app logic
 //	GET  /api/health        liveness, unauthenticated
 //	POST /api/login         {username,password} → {token,expires_at} + cookie
@@ -31,6 +31,12 @@ package main
 //	PUT  /api/tools              {category, tools[], force?} — one ordered list
 //	GET  /api/tools/catalog      the committed catalog + local overlay (browse)
 //	POST /api/tools/refresh      {category?} — re-collect into the overlay
+//	GET    /api/watchers             custom watcher definitions + stats (LOCA-56)
+//	POST   /api/watchers             create {name, schedule, dir, prompt, …}
+//	GET    /api/watchers/<name>       one definition + its prompt text
+//	PUT    /api/watchers/<name>       edit keys in place (revalidated)
+//	DELETE /api/watchers/<name>       remove the definition (state kept)
+//	POST   /api/watchers/<name>/run   run now; {dry_run} decides
 //
 // Security posture (LOCA-30/31, hardened by LOCA-32): loopback bind by
 // default — a non-loopback bind is REFUSED unless PANEL_ALLOW_NON_LOOPBACK=1
@@ -364,6 +370,16 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("POST /api/setup/answer", p.requireAuth(p.jsonGuard(p.handleSetupAnswer)))
 	mux.HandleFunc("POST /api/setup/skip", p.requireAuth(p.jsonGuard(p.handleSetupSkip)))
 	mux.HandleFunc("POST /api/setup/probe", p.requireAuth(p.jsonGuard(p.handleSetupProbe)))
+	// LOCA-56: the custom watchers face — the engine's store and the one
+	// validator (cwValidateVals), serialized for the browser
+	// (panel_watchers.go). DELETE carries no body, so it rides requireAuth
+	// alone; jsonGuard exists for mutations that do.
+	mux.HandleFunc("GET /api/watchers", p.requireAuth(p.handleCwList))
+	mux.HandleFunc("POST /api/watchers", p.requireAuth(p.jsonGuard(p.handleCwCreate)))
+	mux.HandleFunc("GET /api/watchers/{name}", p.requireAuth(p.handleCwGet))
+	mux.HandleFunc("PUT /api/watchers/{name}", p.requireAuth(p.jsonGuard(p.handleCwPut)))
+	mux.HandleFunc("DELETE /api/watchers/{name}", p.requireAuth(p.handleCwDelete))
+	mux.HandleFunc("POST /api/watchers/{name}/run", p.requireAuth(p.jsonGuard(p.handleCwRun)))
 	mux.HandleFunc("/ui/", p.handleUI)
 	mux.HandleFunc("/", p.handleRoot)
 	return logging(mux)

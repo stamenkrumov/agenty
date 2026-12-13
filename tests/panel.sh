@@ -1160,6 +1160,166 @@ wait "$WIZ_LOCK_PID" 2>/dev/null || true
 [[ "$code" == "409" ]] && ok "wizard write refused (409) while a terminal run holds the lock" \
                       || bad "wizard write under lock returned $code (want 409)"
 
+# ------------------------------------- LOCA-56: custom watchers panel face
+# The UI-config face of the custom-watchers story (PLAN-custom-watchers §6):
+# /api/watchers* rides the panel's session + JSON guard unchanged, every
+# write goes through the CLI's one validator before anything lands, backups
+# carry the panel's tag, and the screen is a real route with the design's
+# nav entry (doop frame 13). The run checks below are engine-neutral: with
+# no engine reachable the decision is a skip, with one it is a spawn — both
+# record the attempt, and the dry run records nothing either way.
+CW_CONF="$CONF_DIR/watchers.d/nightly-digest.conf"
+CW_PROMPT="$CONF_DIR/watchers.d/nightly-digest.prompt.md"
+CW_STATE="$HOME_DIR/.local/state/agenty/watchers/nightly-digest.json"
+
+# the screen is a real route, and the shell carries the nav entry (the
+# clock glyph between Watcher and MCP Servers, as designed)
+cw_shell="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/ui/custom-watchers")"
+if [[ "$(http_code GET "$BASE/ui/custom-watchers" -H "$AUTH_WIZ")" == "200" \
+      && "$cw_shell" == *'data-screen="custom-watchers"'* \
+      && "$cw_shell" == *'data-nav="custom-watchers"'* ]]; then
+  ok "GET /ui/custom-watchers serves the shell with the Custom watchers nav entry"
+else
+  bad "GET /ui/custom-watchers did not serve the custom-watchers screen (LOCA-56 route missing?)"
+fi
+cw_css="$(curl -s --max-time 5 "$BASE/ui/app.css")"
+cw_navpat='body\[data-screen="custom-watchers"\][[:space:]]+\.nav-item\[data-nav="custom-watchers"\]'
+if [[ "$cw_css" =~ $cw_navpat ]]; then
+  ok "the nav active-state CSS highlights the custom-watchers screen"
+else
+  bad "the nav active-state CSS misses the custom-watchers screen (its nav item never highlights)"
+fi
+
+# auth gate: every watchers endpoint, unauthenticated (the session guard
+# carries over untouched — LOCA-30/31)
+code="$(http_code GET "$BASE/api/watchers")"
+[[ "$code" == "401" ]] && ok "unauthenticated GET /api/watchers gets 401" \
+                       || bad "unauthenticated /api/watchers returned $code (want 401)"
+code="$(http_code POST "$BASE/api/watchers" -H 'Content-Type: application/json' --data '{}')"
+[[ "$code" == "401" ]] && ok "unauthenticated POST /api/watchers gets 401" \
+                       || bad "unauthenticated POST /api/watchers returned $code (want 401)"
+code="$(http_code DELETE "$BASE/api/watchers/nightly-digest")"
+[[ "$code" == "401" ]] && ok "unauthenticated DELETE /api/watchers/<name> gets 401" \
+                       || bad "unauthenticated DELETE /api/watchers/<name> returned $code (want 401)"
+
+# the cross-site guard covers the new mutations too (auth runs first)
+code="$(http_code POST "$BASE/api/watchers" -H "$AUTH_WIZ" -H 'Content-Type: text/plain' --data 'name=x')"
+[[ "$code" == "415" ]] && ok "watchers create without a JSON body gets 415" \
+                       || bad "watchers create without JSON returned $code (want 415)"
+
+# fresh host: no definitions, the list is an empty document with zero stats
+cw_list="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/watchers")"
+if [[ "$cw_list" == *'"ok":true'* && "$cw_list" == *'"watchers":[]'* \
+      && "$cw_list" == *'"defined":0'* ]]; then
+  ok "GET /api/watchers on a fresh host reports an empty list and zero stats"
+else
+  bad "fresh GET /api/watchers wrong: $(printf '%s' "$cw_list" | head -c 200)"
+fi
+
+# refusals land BEFORE anything is written, with the CLI's own reasons:
+# reserved name, invalid schedule, missing DIR, nonexistent DIR, empty prompt
+cw_refuse() { # $1 = label, $2 = json body, $3 = expected error fragment
+  local label="$1" body="$2" frag="$3" resp code
+  resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' --data "$body" "$BASE/api/watchers")"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' --data "$body" "$BASE/api/watchers")"
+  if [[ "$code" == "400" && "$resp" == *"$frag"* && ! -e "$CW_CONF" ]]; then
+    ok "refusal: $label — 400 with a clear error, nothing written"
+  else
+    bad "refusal $label wrong (code=$code): $(printf '%s' "$resp" | head -c 160)"
+  fi
+}
+cw_refuse "reserved name" \
+  '{"name":"task-rotation","schedule":"6h","dir":"'"$HOME_DIR"'/work/alpha","prompt":"x"}' 'reserved'
+cw_refuse "invalid schedule" \
+  '{"name":"nightly-digest","schedule":"every tuesday","dir":"'"$HOME_DIR"'/work/alpha","prompt":"x"}' 'SCHEDULE'
+cw_refuse "missing DIR" \
+  '{"name":"nightly-digest","schedule":"6h","prompt":"x"}' 'DIR'
+cw_refuse "nonexistent DIR" \
+  '{"name":"nightly-digest","schedule":"6h","dir":"'"$HOME_DIR"'/work/nowhere","prompt":"x"}' 'does not exist'
+cw_refuse "empty prompt" \
+  '{"name":"nightly-digest","schedule":"6h","dir":"'"$HOME_DIR"'/work/alpha","prompt":"   "}' 'prompt'
+
+# create → list → read → run (dry) → run → edit → delete: the round trip
+cw_create="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data "{\"name\":\"nightly-digest\",\"schedule\":\"daily 04:00\",\"dir\":\"$HOME_DIR/work/alpha\",\"prompt\":\"Summarize overnight changes.\n\"}" \
+  "$BASE/api/watchers")"
+if [[ "$cw_create" == *'"ok":true'* && -e "$CW_CONF" && -e "$CW_PROMPT" ]] \
+   && grep -q '^SCHEDULE="daily 04:00"' "$CW_CONF" && grep -q "^DIR=$HOME_DIR/work/alpha" "$CW_CONF"; then
+  ok "POST /api/watchers creates the conf + prompt, validated before writing"
+else
+  bad "create did not round-trip: $(printf '%s' "$cw_create" | head -c 200)"
+fi
+
+cw_list="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/watchers")"
+if [[ "$cw_list" == *'"name":"nightly-digest"'* && "$cw_list" == *'"defined":1'* \
+      && "$cw_list" == *'"enabled":1'* && "$cw_list" == *'"next":'* ]]; then
+  ok "GET /api/watchers lists the definition with schedule, next-due and stats"
+else
+  bad "list after create wrong: $(printf '%s' "$cw_list" | head -c 200)"
+fi
+
+cw_one="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/watchers/nightly-digest")"
+if [[ "$cw_one" == *'"ok":true'* && "$cw_one" == *'Summarize overnight changes.'* ]]; then
+  ok "GET /api/watchers/<name> returns the definition with its prompt"
+else
+  bad "GET one did not return the prompt: $(printf '%s' "$cw_one" | head -c 200)"
+fi
+
+cw_dry="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"dry_run":true}' "$BASE/api/watchers/nightly-digest/run")"
+if [[ "$cw_dry" == *'"ok":true'* && ! -e "$CW_STATE" ]] \
+   && { [[ "$cw_dry" == *'"action":"skip"'* ]] || [[ "$cw_dry" == *'"action":"would-spawn"'* ]]; }; then
+  ok "run (dry) decides and writes nothing — the state file stays absent"
+else
+  bad "dry run wrong (state written or no decision): $(printf '%s' "$cw_dry" | head -c 200)"
+fi
+
+cw_run="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"dry_run":false}' "$BASE/api/watchers/nightly-digest/run")"
+if [[ "$cw_run" == *'"ok":true'* && -e "$CW_STATE" ]]; then
+  ok "run records the attempt in the watcher's state file"
+else
+  bad "run left no state: $(printf '%s' "$cw_run" | head -c 200)"
+fi
+
+cw_put="$(curl -s --max-time 5 -X PUT -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"schedule":"daily 05:30"}' "$BASE/api/watchers/nightly-digest")"
+if [[ "$cw_put" == *'"ok":true'* && "$cw_put" == *'"changed":["SCHEDULE"]'* ]] \
+   && grep -q 'daily 05:30' "$CW_CONF" \
+   && ls "$CONF_DIR/watchers.d/"nightly-digest.conf.bak-pre-panel-* >/dev/null 2>&1; then
+  ok "PUT edits in place, revalidates and leaves a .bak-pre-panel-* backup"
+else
+  bad "PUT edit wrong: $(printf '%s' "$cw_put" | head -c 200)"
+fi
+
+# the untouched-conf baseline is taken AFTER the valid edit above — the
+# check is "the invalid PUT changes nothing", so the reference has to be
+# the file as the valid edit left it
+cw_hash="$(sha256sum "$CW_CONF" | cut -d' ' -f1)"
+cw_bad="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X PUT -H "$AUTH_WIZ" \
+  -H 'Content-Type: application/json' --data '{"schedule":"every tuesday"}' \
+  "$BASE/api/watchers/nightly-digest")"
+cw_hash2="$(sha256sum "$CW_CONF" | cut -d' ' -f1)"
+if [[ "$cw_bad" == "400" && "$cw_hash" == "$cw_hash2" ]]; then
+  ok "PUT with an invalid schedule is 400 and the conf is untouched"
+else
+  bad "invalid PUT returned $cw_bad (want 400) or changed the conf"
+fi
+code="$(http_code PUT "$BASE/api/watchers/nightly-digest" -H "$AUTH_WIZ" \
+  -H 'Content-Type: application/json' --data '{"bogus":1}')"
+[[ "$code" == "400" ]] && ok "PUT with an unknown key is 400" \
+                       || bad "unknown-key PUT returned $code (want 400)"
+
+cw_del="$(curl -s --max-time 5 -X DELETE -H "$AUTH_WIZ" "$BASE/api/watchers/nightly-digest")"
+if [[ "$cw_del" == *'"ok":true'* && ! -e "$CW_CONF" && ! -e "$CW_PROMPT" && -e "$CW_STATE" ]]; then
+  ok "DELETE removes conf + prompt and keeps the state file for audit"
+else
+  bad "delete wrong: $(printf '%s' "$cw_del" | head -c 200)"
+fi
+code="$(http_code GET "$BASE/api/watchers/nightly-digest" -H "$AUTH_WIZ")"
+[[ "$code" == "404" ]] && ok "GET of a removed watcher is 404" \
+                       || bad "GET removed watcher returned $code (want 404)"
+
 # ------------------------------------------------------------ log hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW" "$FAKE_KEY" "$FAKE_DOOP" "$ROTATED_KEY"; do

@@ -8,6 +8,31 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.22.0 — 2026-12-13
+
+- **Custom watcher engine** (LOCA-54): the runtime half of
+  `docs/PLAN-custom-watchers.md` — `agenty watchers` with `check-due`,
+  `list`, `status [name]` and `run <name> [--dry-run]` (Go-only dispatch,
+  same precedent as `panel`/`tools`/`setup`). Definitions are plain files in
+  `~/.config/agenty/watchers.d/` — `<name>.conf` (KEY=VALUE, the same conf
+  engine as `watch.conf`) plus `<name>.prompt.md` — so no new config format;
+  schedules are durations (`30m`/`6h`/`2d`) or wall-clock times
+  (`daily HH:MM`, `weekly DAY HH:MM`). Every spawn is gated by the guard
+  chain — engine probe, MemAvailable, MAX_LIVE cap, RETRY_MIN retry pace
+  (paced skips are silent, never spinning) — and goes through the wrapper
+  `--new --session agcw-<name>-<epoch>` in the definition's own DIR with the
+  `.agenty-custom-<name>` marker namespace, which the rotation scan ignores
+  by construction, so a custom session in a scanned repo can never be
+  adopted as a project session. Per-watcher state, log and lock live under
+  `~/.local/state/agenty/watchers/`; `run --dry-run` decides and logs
+  without writing anything; `TIMEOUT_MIN` is enforced by check-due with a
+  graceful-first kill. Slug + reserved-name validation is shared with the
+  authoring face to come. New smoke section
+  `== custom watchers engine (LOCA-54) ==` pins CW1–CW4 (empty no-op,
+  invalid defs refused, dead engine + retry pace, full spawn) hermetically
+  in throwaway HOME sandboxes; `TestCWMarkerNamespace` pins the rotation
+  isolation criterion in the unit tests.
+
 ## 0.21.0 — 2026-12-12
 
 - **Install-time wizard hook — TTY hint and `--wizard` flag** (LOCA-52):

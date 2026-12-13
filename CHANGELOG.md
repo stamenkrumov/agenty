@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.25.0 — 2026-12-13
+
+- **Custom watchers — systemd timer wiring + user guide** (LOCA-57): the
+  deployment half that makes the custom-watcher tier live on the machine. Two
+  new user units — `agenty-custom.service` (oneshot; `ExecStart` runs `agenty
+  watchers check-due` through the `%h`-portable binary, Nice=19 / CPUWeight=10 /
+  MemoryMax, and no `[Install]`: only the timer or a hand starts it) and
+  `agenty-custom.timer` (every minute, `Persistent=false` — a missed fire is
+  absorbed by due-ness) — installed and enabled by install.sh with the
+  maintenance timer's exact pattern, and disabled + removed by uninstall.sh. The
+  installer seeds `~/.config/agenty/watchers.d/` **empty** (the framework ships
+  no definitions; `mkdir -p` is idempotent and never overwrites a user's
+  definitions). `watchers/README.md` grows a **Custom watchers** user guide —
+  definition keys, schedule syntax, the first-fire rule, one complete example
+  definition and the CLI face — and the ROADMAP records the story (LOCA-48…57) as
+  shipped. 26 new smoke checks drive the sandboxed installer round trip through
+  the systemctl shim: both units land matching the repo templates, the timer is
+  enabled while the service never is, `watchers.d/` is seeded empty, a re-run is
+  idempotent, the deployed `check-due` is a clean no-op on the empty dir, and
+  uninstall disables + removes the units while keeping the config.
+
 ## 0.24.0 — 2026-12-13
 
 - **Custom watchers — panel API + Custom watchers screen** (LOCA-56): the

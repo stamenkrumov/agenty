@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.24.0 — 2026-12-13
+
+- **Custom watchers — panel API + Custom watchers screen** (LOCA-56): the
+  settings panel grows a browser face over `watchers.d`. Six JSON endpoints
+  (`GET/POST /api/watchers`, `GET/PUT/DELETE /api/watchers/<name>`,
+  `POST /api/watchers/<name>/run`) ride the panel's session and JSON guards
+  unchanged, and every write runs through the one validator the CLI and the
+  engine share (`cwValidateVals`) before anything lands — refusals (reserved
+  name, bad schedule, missing or nonexistent DIR, empty prompt, unknown
+  key) arrive as 400s with the CLI's own reasons and leave no file behind.
+  Creates and edits write the conf + prompt pair atomically with
+  `.bak-pre-panel-*` backups tagged like every other conf-writing face;
+  removal keeps the state file for audit; `run` mirrors `agenty watchers
+  run` (dry decides and writes nothing, a real run records the attempt,
+  a failed spawn reports why in the body). The screen (doop frame 13) shows
+  the stat row, one row per definition with state chip and
+  Run/Edit/Remove, an inline edit form and the add form whose fields mirror
+  `agenty watchers add`. 21 new smoke checks in `tests/panel.sh`.
+
 ## 0.23.0 — 2026-12-13
 
 - **Custom watchers — CLI authoring face** (LOCA-55): `agenty watchers

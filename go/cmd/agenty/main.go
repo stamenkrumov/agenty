@@ -75,6 +75,14 @@ func main() {
 		setupMain(args[1:])
 		return
 	}
+	// LOCA-54: same Go-only precedent — the custom-watchers engine (PLAN-
+	// custom-watchers §3–4) is the generic runner for user-defined watcher
+	// definitions; it exists only here, and the parity harnesses keep
+	// ignoring `agenty watchers`.
+	if len(args) > 0 && args[0] == "watchers" {
+		watchersMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

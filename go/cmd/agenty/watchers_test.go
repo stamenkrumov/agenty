@@ -269,16 +269,16 @@ func TestCWFmtAgo(t *testing.T) {
 
 func TestCWFmtUntil(t *testing.T) {
 	now := cwT(2026, 12, 12, 12, 0)
-	if got := cwFmtUntil(now + 4*3600, now); got != "in 4h" {
+	if got := cwFmtUntil(now+4*3600, now); got != "in 4h" {
 		t.Errorf("4h = %q, want 'in 4h'", got)
 	}
-	if got := cwFmtUntil(now + 1800, now); got != "in 30m" {
+	if got := cwFmtUntil(now+1800, now); got != "in 30m" {
 		t.Errorf("30m = %q, want 'in 30m'", got)
 	}
 	if got := cwFmtUntil(cwT(2026, 12, 15, 8, 0), now); got != "Dec 15 08:00" {
 		t.Errorf("dated = %q, want 'Dec 15 08:00'", got)
 	}
-	if got := cwFmtUntil(now - 60, now); got != "now" {
+	if got := cwFmtUntil(now-60, now); got != "now" {
 		t.Errorf("past = %q, want 'now'", got)
 	}
 }

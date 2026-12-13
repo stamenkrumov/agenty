@@ -63,7 +63,7 @@ func TestToolsCatalogPathEnvOverride(t *testing.T) {
 
 func TestToolsCatalogMerge(t *testing.T) {
 	committed := &catalogDoc{Generated: "2026-12-01", Categories: map[string][]catalogEntry{
-		"design": {catalogEntryFor("a", 100), catalogEntryFor("b", 50)},
+		"design":  {catalogEntryFor("a", 100), catalogEntryFor("b", 50)},
 		"browser": {catalogEntryFor("c", 900)},
 	}}
 	overlay := &catalogDoc{Generated: "2026-12-11", Categories: map[string][]catalogEntry{

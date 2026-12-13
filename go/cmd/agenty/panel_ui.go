@@ -63,8 +63,11 @@ var uiScreens = map[string]bool{
 	"setup":    true, // LOCA-51: the setup wizard's browser face
 	"prompts":  true,
 	"watcher":  true,
-	"mcp":      true,
-	"tools":    true,
+	// LOCA-56: custom watchers — the browser face over the watchers.d
+	// engine (doop canvas MgQy45lKWS, frame 13)
+	"custom-watchers": true,
+	"mcp":             true,
+	"tools":           true,
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the
@@ -110,7 +113,7 @@ func (p *panel) ttlLabel() string {
 	}
 }
 
-// handleUI serves the embedded assets and the six screens.
+// handleUI serves the embedded assets and the screens.
 func (p *panel) handleUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		jsonError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -144,7 +147,7 @@ func (p *panel) serveAsset(w http.ResponseWriter, fsPath, ctype string) {
 }
 
 // renderShell executes the single shell document for a route. screen is
-// "" on `/` and one of the six names on /ui/<screen>; the JS reads it
+// "" on `/` and one of the uiScreens names on /ui/<screen>; the JS reads it
 // back from <body data-screen>.
 func (p *panel) renderShell(w http.ResponseWriter, screen string) {
 	host, _ := os.Hostname()

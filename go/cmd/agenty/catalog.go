@@ -45,13 +45,13 @@ import (
 
 // catalogEntry is one committed/overlay catalog entry (the collector's shape).
 type catalogEntry struct {
-	ID        string `json:"id"`
-	Repo      string `json:"repo"`
-	Stars     int    `json:"stars"`
-	MCPServer string `json:"mcp-server"`
-	Summary   string `json:"summary"`
+	ID        string  `json:"id"`
+	Repo      string  `json:"repo"`
+	Stars     int     `json:"stars"`
+	MCPServer string  `json:"mcp-server"`
+	Summary   string  `json:"summary"`
 	License   *string `json:"license"` // null = no license detected → "unknown"
-	Verified  string `json:"verified"`
+	Verified  string  `json:"verified"`
 }
 
 // catalogDoc is a parsed tool-catalog.json.
@@ -150,8 +150,8 @@ type toolsCatalogView struct {
 	Committed     *catalogDoc
 	Overlay       *catalogDoc // nil when absent or unreadable
 	Categories    []string    // union of both sources, sorted by name
-	OverlayCats    map[string]bool
-	ByCat          map[string][]catalogEntry
+	OverlayCats   map[string]bool
+	ByCat         map[string][]catalogEntry
 }
 
 // toolsCatalogBuild merges committed + overlay per the file header's rule.
@@ -162,7 +162,7 @@ func toolsCatalogBuild(committedPath, overlayPath string, committed, overlay *ca
 		Committed:     committed,
 		Overlay:       overlay,
 		OverlayCats:   map[string]bool{},
-		ByCat:          map[string][]catalogEntry{},
+		ByCat:         map[string][]catalogEntry{},
 	}
 	names := map[string]bool{}
 	if committed != nil {

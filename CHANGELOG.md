@@ -8,6 +8,16 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.25.1 — 2026-12-13
+
+- **gofmt-clean invariant** (LOCA-61): the Go tree is now formatting-checked
+  at commit time. `tests/smoke.sh` gains a fast gofmt cleanliness check (the
+  pre-commit hook runs it; it skips cleanly when no Go toolchain is
+  reachable), and the eight drifted files in `go/cmd/agenty/` — the four the
+  task named (adapters, catalog) plus the watchers files that drifted in
+  LOCA-54…57 after the task was filed — were formatted with `gofmt -w`.
+  `go vet` and `go test ./...` stay green; no behavior changes.
+
 ## 0.25.0 — 2026-12-13
 
 - **Custom watchers — systemd timer wiring + user guide** (LOCA-57): the

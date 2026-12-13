@@ -67,9 +67,9 @@ type adaptersBundle struct {
 // toolsAdaptersDir resolves the adapters tree. Lookup order (mirrors the
 // bash oracle's tools_adapt_dir):
 //
-//	1. $AGENTY_ADAPTERS_DIR             explicit override (tests, dev layouts)
-//	2. <exe>/../share/agenty/adapters    deployed tree (copy mode: XDG share)
-//	3. <exe>/../adapters                 repo dev layout (go/agenty → repo/adapters)
+//  1. $AGENTY_ADAPTERS_DIR             explicit override (tests, dev layouts)
+//  2. <exe>/../share/agenty/adapters    deployed tree (copy mode: XDG share)
+//  3. <exe>/../adapters                 repo dev layout (go/agenty → repo/adapters)
 func toolsAdaptersDir() string {
 	if d := os.Getenv("AGENTY_ADAPTERS_DIR"); d != "" {
 		return d

@@ -237,6 +237,27 @@ elif command -v go >/dev/null 2>&1; then SMOKE_GO="$(command -v go)"
 elif [[ -x "$HOME/.local/go/bin/go" ]]; then SMOKE_GO="$HOME/.local/go/bin/go"
 elif [[ -x /usr/local/go/bin/go ]]; then SMOKE_GO="/usr/local/go/bin/go"
 fi
+
+# LOCA-61: gofmt cleanliness is a checked invariant of the tree — formatting
+# drift is caught at commit time (the pre-commit hook runs this fast check)
+# instead of by hand inside an unrelated diff. Mirrors the other Go checks'
+# toolchain convention: silently skipped when no toolchain is reachable.
+echo "== gofmt cleanliness (LOCA-61) =="
+if [[ -n "$SMOKE_GO" ]]; then
+  SMOKE_GOFMT="$(dirname "$SMOKE_GO")/gofmt"
+  [[ -x "$SMOKE_GOFMT" ]] || SMOKE_GOFMT="$(command -v gofmt || true)"
+  if [[ -z "$SMOKE_GOFMT" || ! -x "$SMOKE_GOFMT" ]]; then
+    bad "gofmt not found next to the Go toolchain"
+  else
+    gofmt_drift="$("$SMOKE_GOFMT" -l go/ 2>/dev/null)"
+    if [[ -z "$gofmt_drift" ]]; then
+      ok "go tree is gofmt-clean"
+    else
+      bad "go tree not gofmt-clean: $(echo "$gofmt_drift" | tr '\n' ' ')"
+    fi
+  fi
+fi
+
 SMOKE_GOCACHE="$(mktemp -d)"
 TMPHOME="$(mktemp -d)"
 trap 'rm -rf "$TMPHOME" "$SMOKE_GOCACHE"' EXIT

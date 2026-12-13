@@ -127,8 +127,8 @@ func cwValidateName(name string) string {
 }
 
 var (
-	cwDurRe   = regexp.MustCompile(`^([1-9][0-9]*)([mhd])$`)
-	cwDailyRe = regexp.MustCompile(`^daily (\d{2}):(\d{2})$`)
+	cwDurRe    = regexp.MustCompile(`^([1-9][0-9]*)([mhd])$`)
+	cwDailyRe  = regexp.MustCompile(`^daily (\d{2}):(\d{2})$`)
 	cwWeeklyRe = regexp.MustCompile(`^weekly ([A-Za-z]+) (\d{2}):(\d{2})$`)
 )
 
@@ -429,8 +429,8 @@ func cwWatchersDir(c cfg) string { return filepath.Join(c.PromptDir, "watchers.d
 func cwStateDir(c cfg) string { return filepath.Join(c.LCState, "watchers") }
 
 func cwStatePath(c cfg, name string) string { return filepath.Join(cwStateDir(c), name+".json") }
-func cwLogPath(c cfg, name string) string  { return filepath.Join(cwStateDir(c), name+".log") }
-func cwLockPath(c cfg, name string) string { return filepath.Join(cwStateDir(c), name+".lock") }
+func cwLogPath(c cfg, name string) string   { return filepath.Join(cwStateDir(c), name+".log") }
+func cwLockPath(c cfg, name string) string  { return filepath.Join(cwStateDir(c), name+".lock") }
 
 // cwAnchor is the due-ness anchor: the last run, else the creation, else the
 // definition's mtime (the first-fire anchor for a stateless hand-written

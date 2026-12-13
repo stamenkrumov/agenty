@@ -1147,6 +1147,165 @@ PY
   fi
 fi
 
+echo "== custom watchers CLI authoring (LOCA-55) =="
+# The authoring face for the engine above: `agenty watchers add|edit|remove`
+# writes the same watchers.d definitions the engine reads, through the SAME
+# validator (cwValidateVals — loader, CLI and, from LOCA-56, the panel all run
+# through it): no parallel storage, no second format. Hermetic like the engine
+# section: throwaway HOMEs under env -i. stdin is /dev/null so the non-TTY
+# contract is deterministic — a scripted add/edit never prompts (the setup
+# wizard's guard), it is refused with the usage line.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "watchers CLI authoring" "no Go toolchain reachable"
+elif [[ "${TOOLS_BUILT:-0}" != "1" ]]; then
+  skip "watchers CLI authoring" "fixture binary not built"
+else
+  CW7="$TMPHOME5/cw7"
+  mkdir -p "$CW7"
+  cw7run() { # $1 = HOME, rest = argv — env -i, stdin /dev/null (non-TTY)
+    local h="$1"; shift
+    env -i HOME="$h" PATH=/usr/bin:/bin "$TOOLS_BIN" watchers "$@" < /dev/null
+  }
+  CW7H="$CW7/h1"
+  mkdir -p "$CW7H/proj"          # the DIR add points at (must exist)
+  printf 'check the logs\n' > "$CW7/seed.prompt.md"
+  CW7D="$CW7H/.config/agenty/watchers.d"
+
+  # A1 — add: conf + prompt written and validated; nothing else touched (no
+  # state — a fresh def never fires immediately, first fire is the next
+  # scheduled time). watchers.d is created on demand.
+  out="$(cw7run "$CW7H" add nightly-digest --dir "$CW7H/proj" --schedule 'daily 04:00' --prompt-file "$CW7/seed.prompt.md" 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ -f "$CW7D/nightly-digest.conf" && -f "$CW7D/nightly-digest.prompt.md" ]] \
+     && grep -qx 'SCHEDULE="daily 04:00"' "$CW7D/nightly-digest.conf" \
+     && grep -qx "DIR=$CW7H/proj" "$CW7D/nightly-digest.conf" \
+     && [[ "$(cat "$CW7D/nightly-digest.prompt.md")" == "check the logs" ]] \
+     && [[ ! -e "$CW7H/.local" ]]; then
+    ok "watchers add: conf + prompt written, validated, nothing else touched"
+  else
+    bad "watchers add — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # A2 — non-TTY add without a prompt source: refused with the usage line,
+  # nothing written (never prompts from a script).
+  out="$(cw7run "$CW7H" add no-source --dir "$CW7H/proj" --schedule 6h 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"no prompt source"* && "$out" == *usage* ]] \
+     && [[ ! -e "$CW7D/no-source.conf" ]]; then
+    ok "watchers add: non-TTY without a prompt source — refused, nothing written"
+  else
+    bad "watchers add non-TTY — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # A3 — refusals that write nothing: reserved name, invalid schedule,
+  # missing --dir, DIR that does not exist.
+  ref_ok=1
+  out="$(cw7run "$CW7H" add task-rotation --dir "$CW7H/proj" --schedule 6h --prompt-file "$CW7/seed.prompt.md" 2>&1)"; rc=$?
+  if ! (( rc == 1 )) || [[ "$out" != *reserved* ]] || [[ -e "$CW7D/task-rotation.conf" ]]; then
+    ref_ok=0; bad "watchers add reserved — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(cw7run "$CW7H" add badsched --dir "$CW7H/proj" --schedule 30x --prompt-file "$CW7/seed.prompt.md" 2>&1)"; rc=$?
+  if ! (( rc == 1 )) || [[ "$out" != *"unrecognised schedule"* ]] || [[ -e "$CW7D/badsched.conf" ]]; then
+    ref_ok=0; bad "watchers add bad schedule — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(cw7run "$CW7H" add nodir --schedule 6h --prompt-file "$CW7/seed.prompt.md" 2>&1)"; rc=$?
+  if ! (( rc == 1 )) || [[ "$out" != *required* ]] || [[ -e "$CW7D/nodir.conf" ]]; then
+    ref_ok=0; bad "watchers add missing --dir — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(cw7run "$CW7H" add missdir --dir "$CW7H/nowhere" --schedule 6h --prompt-file "$CW7/seed.prompt.md" 2>&1)"; rc=$?
+  if ! (( rc == 1 )) || [[ "$out" != *"does not exist"* ]] || [[ -e "$CW7D/missdir.conf" ]]; then
+    ref_ok=0; bad "watchers add missing DIR — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  if (( ref_ok )); then
+    ok "watchers add: reserved name / bad schedule / missing DIR refused, nothing written"
+  fi
+
+  # A4 — stdin prompt source: --prompt - reads the prompt from stdin.
+  out="$(printf 'from stdin\n' | env -i HOME="$CW7H" PATH=/usr/bin:/bin "$TOOLS_BIN" watchers add stdin-w --dir "$CW7H/proj" --schedule 30m --prompt - 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$(cat "$CW7D/stdin-w.prompt.md" 2>/dev/null)" == "from stdin" ]]; then
+    ok "watchers add: --prompt - takes the prompt from stdin"
+  else
+    bad "watchers add stdin — rc=$rc: $(printf '%s' "$out" | tr '\n' ';') prompt: $(cat "$CW7D/stdin-w.prompt.md" 2>/dev/null | tr '\n' ';')"
+  fi
+
+  # A5 — edit --set: a changed key is revalidated on save; the edit is backed
+  # up like every other conf-writing face (*.bak-pre-cli-*).
+  out="$(cw7run "$CW7H" edit nightly-digest --set SCHEDULE='6h' 2>&1)"; rc=$?
+  if (( rc == 0 )) && grep -qx 'SCHEDULE=6h' "$CW7D/nightly-digest.conf" \
+     && ls "$CW7D"/nightly-digest.conf.bak-pre-cli-* >/dev/null 2>&1; then
+    ok "watchers edit: --set revalidated on save, conf backed up"
+  else
+    bad "watchers edit --set — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # A6 — edit refusals leave the conf byte-identical: unknown key, a value
+  # that fails validation, a schedule that fails validation.
+  snap5="$(cat "$CW7D/nightly-digest.conf" 2>/dev/null)"
+  out="$(cw7run "$CW7H" edit nightly-digest --set BOGUS=1 2>&1)"; rc1=$?
+  out2="$(cw7run "$CW7H" edit nightly-digest --set MAX_LIVE=abc 2>&1)"; rc2=$?
+  out3="$(cw7run "$CW7H" edit nightly-digest --set SCHEDULE='30x' 2>&1)"; rc3=$?
+  after5="$(cat "$CW7D/nightly-digest.conf" 2>/dev/null)"
+  if (( rc1 == 1 && rc2 == 1 && rc3 == 1 )) \
+     && [[ "$out" == *"unknown key"* && "$out2" == *MAX_LIVE* && "$out3" == *"unrecognised schedule"* ]] \
+     && [[ "$snap5" == "$after5" ]]; then
+    ok "watchers edit: unknown key / invalid value / invalid schedule refused, conf untouched"
+  else
+    bad "watchers edit refusals — rc=$rc1/$rc2/$rc3: $(printf '%s' "$out;$out2;$out3" | tr '\n' ';')"
+  fi
+
+  # A7 — non-TTY edit without a source: refused with the usage line (never
+  # opens $EDITOR from a script).
+  out="$(cw7run "$CW7H" edit nightly-digest 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"no edit source"* && "$out" == *usage* ]] \
+     && [[ "$(cat "$CW7D/nightly-digest.conf")" == "$snap5" ]]; then
+    ok "watchers edit: non-TTY without a source — refused, conf untouched"
+  else
+    bad "watchers edit non-TTY — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # A8 — remove: conf + prompt deleted, the state file kept for audit;
+  # an unknown name is refused.
+  mkdir -p "$CW7H/.local/state/agenty/watchers"
+  printf '{"created":1700000000}' > "$CW7H/.local/state/agenty/watchers/nightly-digest.json"
+  out="$(cw7run "$CW7H" remove nightly-digest 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ ! -e "$CW7D/nightly-digest.conf" && ! -e "$CW7D/nightly-digest.prompt.md" ]] \
+     && [[ -f "$CW7H/.local/state/agenty/watchers/nightly-digest.json" ]]; then
+    ok "watchers remove: conf + prompt deleted, state kept for audit"
+  else
+    bad "watchers remove — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(cw7run "$CW7H" remove nosuch 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"unknown watcher"* ]]; then
+    ok "watchers remove: unknown name refused"
+  else
+    bad "watchers remove unknown — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # A9 — the round trip leaves the tree clean: add → edit → remove on one
+  # name leaves no definition behind (audit backups aside).
+  out="$(cw7run "$CW7H" add roundtrip --dir "$CW7H/proj" --schedule 2d --prompt-file "$CW7/seed.prompt.md" 2>&1)"; rcA=$?
+  out="$(cw7run "$CW7H" edit roundtrip --set TIMEOUT_MIN=45 2>&1)"; rcB=$?
+  out="$(cw7run "$CW7H" remove roundtrip 2>&1)"; rcC=$?
+  if (( rcA == 0 && rcB == 0 && rcC == 0 )) \
+     && [[ ! -e "$CW7D/roundtrip.conf" && ! -e "$CW7D/roundtrip.prompt.md" ]]; then
+    ok "watchers: add → edit → remove round trip leaves the tree clean"
+  else
+    bad "watchers round trip — rc=$rcA/$rcB/$rcC, left: $(find "$CW7D" -name 'roundtrip*' 2>/dev/null | tr '\n' ';')"
+  fi
+
+  # A10 — run --dry-run on a CLI-added def: the decision is the output,
+  # nothing is written (state/log untouched) — the engine side is pinned by
+  # CW4; this pins it for a definition the authoring face created.
+  cw7run "$CW7H" add drycheck --dir "$CW7H/proj" --schedule 30m --prompt-file "$CW7/seed.prompt.md" >/dev/null 2>&1
+  out="$(env -i HOME="$CW7H" PATH=/usr/bin:/bin AGENTY_VLLM_URL="http://127.0.0.1:1" WATCH_MIN_FREE_MEM_KB=1 \
+    "$TOOLS_BIN" watchers run drycheck --dry-run 2>&1 < /dev/null)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *skip* ]] \
+     && [[ ! -e "$CW7H/.local/state/agenty/watchers/drycheck.json" ]] \
+     && [[ ! -e "$CW7H/.local/state/agenty/watchers/drycheck.log" ]]; then
+    ok "watchers run --dry-run on a CLI-added def — decides, writes nothing"
+  else
+    bad "watchers dry-run — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+fi
+
 echo "== adapters registry & prompt rendering (LOCA-41) =="
 # adapters/<tool-id>/{meta.json,rules.md} are the SOURCE OF TRUTH for the
 # known tool ids and the prose each category renders into worker prompts

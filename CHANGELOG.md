@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.23.0 — 2026-12-13
+
+- **Custom watchers — CLI authoring face** (LOCA-55): `agenty watchers
+  add|edit|remove` completes the custom-watcher tier — definitions are
+  created and maintained through the same validator the engine loads them
+  with (`cwValidateVals`, the one validator shared by both faces; LOCA-56's
+  panel runs through it too). `add <name> --dir <d> --schedule <spec>`
+  writes `<name>.conf` + `<name>.prompt.md`, the prompt coming from
+  `--prompt-file`, `--prompt -` (stdin) or `$EDITOR`; a scripted (non-TTY)
+  call with no prompt source is refused with the usage line — the
+  framework never prompts from a script. `edit <name>` applies
+  `--set KEY=VALUE` (allowlisted keys, revalidated on save, conf backed up
+  under `.bak-pre-cli-*` like every other conf-writing face) or `$EDITOR`
+  on a temp copy; `remove <name>` deletes conf + prompt but keeps the state
+  file for audit. Reserved names, invalid schedules and missing DIRs are
+  refused before anything is written. Also fixes a latent double-append in
+  `cwLoadDefs` when a knob value is invalid. 11 new smoke checks.
+
 ## 0.22.0 — 2026-12-13
 
 - **Custom watcher engine** (LOCA-54): the runtime half of

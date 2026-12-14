@@ -119,12 +119,15 @@ func resolveObservationAgent() (agentAdapter, string) {
 
 // resolveLaunchAgent is the wrapper's resolve: defaults with no config, a
 // hard die naming the reason on any config error or refusal (wDie exits).
-func resolveLaunchAgent() *agentAdapter {
+// The bool reports a CONFIG-DRIVEN resolution — a seeded agents.json drove
+// the answer. The startup banner (LOCA-68) prints only then, so an unseeded
+// machine (the parity harnesses' world) keeps today's byte-identical output.
+func resolveLaunchAgent() (*agentAdapter, bool) {
 	confDir := agentsConfDir()
 	if _, err := os.Stat(filepath.Join(confDir, "agents.json")); err != nil {
 		if os.IsNotExist(err) {
 			a := defaultAgentAdapter()
-			return &a
+			return &a, false
 		}
 	}
 	outcome, err := agentsResolveAgent(confDir)
@@ -135,7 +138,7 @@ func resolveLaunchAgent() *agentAdapter {
 		wDie(outcome.Reason)
 	}
 	a := *outcome.Adapter
-	return &a
+	return &a, true
 }
 
 // processAgent is the process-wide resolved adapter (observation surfaces);

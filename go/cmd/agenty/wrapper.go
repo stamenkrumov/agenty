@@ -364,6 +364,7 @@ func wrapperMain(args []string) {
 
 	// ---- flag parse (bin/agenty:178–189): everything else goes to the agent.
 	inSession, forceNew, listModels, listSessions := false, false, false, false
+	listAgents := false
 	sessionOverride := ""
 	var agentArgs []string
 	for i := 0; i < len(args); i++ {
@@ -376,6 +377,11 @@ func wrapperMain(args []string) {
 			listModels = true
 		case "--list":
 			listSessions = true
+		case "--list-agents":
+			// LOCA-68 (PLAN §9): the catalog view without resolving — works
+			// on a refusing or unseeded machine too, exactly like
+			// `agenty agents list`. Handled before the resolve below.
+			listAgents = true
 		case "--session":
 			if i+1 >= len(args) {
 				wDie("--session requires a value")
@@ -387,12 +393,20 @@ func wrapperMain(args []string) {
 		}
 	}
 
+	// ---- --list-agents (LOCA-68): the agents catalog — same surface as the
+	// subcommand, no resolve needed (availability is config-independent).
+	if listAgents {
+		agentsCmdList(agentsConfDir())
+		os.Exit(0)
+	}
+
 	// ---- agent adapter (LOCA-65): every agent-shaped fact below comes from
 	// the resolved adapter — the compiled-in claude-code defaults when no
 	// agents.json is seeded (an unseeded machine is today's world), the
 	// registry's answer when one is. A config error or a refusal dies here,
-	// naming the reason: a launch surface never guesses.
-	agent := resolveLaunchAgent()
+	// naming the reason: a launch surface never guesses. The bool reports a
+	// CONFIG-DRIVEN resolution — the startup banner below prints only then.
+	agent, configDriven := resolveLaunchAgent()
 
 	// ---- --list-models (bin/agenty:196–206)
 	if listModels {
@@ -786,6 +800,15 @@ func wrapperMain(args []string) {
 		wDie("cannot write marker " + marker + ": " + err.Error())
 	}
 
+	// LOCA-68: the startup banner — the active agent at session start, so
+	// "which agent is running and why" is visible without opening a screen.
+	// Only when a SEEDED agents.json drove the resolution: an unseeded
+	// machine (no config — the parity harnesses' world) keeps today's
+	// byte-identical output. A refusal never reaches here: the resolve above
+	// dies naming the reason (the spawn gate's honesty, PLAN §7).
+	if configDriven {
+		fmt.Printf("agent: %s (%s)\n", agent.ID, agent.DisplayName)
+	}
 	fmt.Printf("Started tmux session '%s' in %s (model: %s, mode: %s, mcp: %s, subagents<=%s).\n",
 		session, projectRoot, wBold(model), mode, mcpTag, maxSubagents)
 	attachSession(session)

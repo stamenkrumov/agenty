@@ -1200,6 +1200,200 @@ else
   bad "agents: id-keyed conditional(s) in watcher paths (PLAN §2 — branch on capabilities, never on id):${idkey_hits}"
 fi
 
+echo "== agents CLI (LOCA-68) =="
+# The operator-facing surface of the agent registry (docs/PLAN-plugin-agents.md
+# §7): `agenty agents list|select|current|check [--probe]` plus the wrapper's
+# startup banner. Go-only subcommand (the LOCA-30 panel / LOCA-40 tools
+# precedent — the bash oracle and the parity harnesses never invoke it). Every
+# check runs the REAL fixture binary under env -i with a throwaway HOME, a
+# stub agent PATH (claude + opencode answer --version; pi is absent — the
+# missing case; failprobe exists but never answers — the probe-failure case),
+# a plugin adapter under the config dir, and a stub tmux (has-session says
+# "not alive", everything else succeeds) so the banner check reaches the
+# start report without a real tmux server, a live agent or a live engine.
+# Reuses the tools section's binary + GOCACHE — fast on the pre-commit path.
+if [[ -z "$SMOKE_GO" || "${TOOLS_BUILT:-0}" != 1 ]]; then
+  skip "agents CLI" "no Go toolchain reachable"
+else
+  AGHOME="$TMPHOME5/agents-cli"
+  AGCONF="$AGHOME/.config/agenty"
+  mkdir -p "$AGHOME/bin" "$AGHOME/proj" "$AGHOME/proj2"
+  # Stub agent binaries: --version answers a version line (the --probe path);
+  # anything else exits 0. failprobe answers nothing and exits non-zero —
+  # the honest probe-failure case (a binary on PATH that will not report).
+  for stub in "claude:claude 2.1.4" "opencode:opencode 0.9.2"; do
+    n="${stub%%:*}"; v="${stub#*:}"
+    printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "%s"; fi\nexit 0\n' "$v" > "$AGHOME/bin/$n"
+    chmod +x "$AGHOME/bin/$n"
+  done
+  printf '#!/bin/sh\nexit 1\n' > "$AGHOME/bin/failprobe"
+  chmod +x "$AGHOME/bin/failprobe"
+  # Stub tmux: has-session reports "not alive" (the spawn path proceeds),
+  # every other call succeeds.
+  printf '#!/bin/sh\ncase "$1" in has-session) exit 1;; *) exit 0;; esac\n' > "$AGHOME/bin/tmux"
+  chmod +x "$AGHOME/bin/tmux"
+  # Plugin adapters under the config dir: stub-plugin adds a new id (binary
+  # never on PATH → missing) proving the source column; probe-fail proves
+  # the probe-failure report.
+  mkdir -p "$AGCONF/agents/stub-plugin" "$AGCONF/agents/probe-fail"
+  printf '{"id":"stub-plugin","display-name":"Stub Plugin","binary":"stub-plugin"}\n' > "$AGCONF/agents/stub-plugin/meta.json"
+  printf '{"id":"probe-fail","display-name":"Probe Fail","binary":"failprobe"}\n' > "$AGCONF/agents/probe-fail/meta.json"
+  seed_agents_cfg() { # $1 = selected id
+    printf '{"$schema-note":"selected pins an agent; candidates = priority order; first available wins","candidates":["claude-code","opencode","pi"],"selected":"%s"}\n' "$1" > "$AGCONF/agents.json"
+  }
+  # agRun's env is inert once `agents` dispatches in main() — but pre-
+  # implementation (the red state) it keeps the fall-through into wrapperMain
+  # from reaching a live engine: MCP off + an unreachable URL that fails fast.
+  agRun() { env -i HOME="$AGHOME" PATH="$AGHOME/bin:/usr/bin:/bin" AGENTY_AGENTS_DIR="$ROOT/agents" \
+              AGENTY_MCP=off AGENTY_VLLM_URL="http://127.0.0.1:1" "$TOOLS_BIN" agents "$@"; }
+  # The spawn-path runs: MCP off (no mcp-keep.json in the sandbox), a model
+  # pinned so the unreachable stub engine only warns, and an unreachable URL
+  # that fails fast (connection refused — never the live machine's engine).
+  agSpawn() { # $1 = project dir, rest = wrapper args
+    local d="$1"; shift
+    ( cd "$d" && env -i HOME="$AGHOME" PATH="$AGHOME/bin:/usr/bin:/bin" \
+        AGENTY_AGENTS_DIR="$ROOT/agents" AGENTY_MCP=off AGENTY_MODEL=fixture-model \
+        AGENTY_VLLM_URL="http://127.0.0.1:1" "$TOOLS_BIN" "$@" 2>&1 )
+  }
+  seed_agents_cfg claude-code
+
+  # 1) list: id, display name, availability, the selected mark, the source.
+  out="$(agRun list 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"claude-code"* && "$out" == *"Claude Code"* \
+                        && "$out" == *"selected"* && "$out" == *"opencode"* \
+                        && "$out" == *"pi"* && "$out" == *"missing"* \
+                        && "$out" == *"shipped"* && "$out" == *"stub-plugin"* \
+                        && "$out" == *"plugin"* ]]; then
+    ok "agents CLI: list shows id, name, availability, selected mark and source"
+  else
+    bad "agents CLI: list — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 2) select: pins the agent, keeps the candidates, writes agents.json.
+  out="$(agRun select opencode 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"selected = opencode"* ]] \
+     && jq -e '.selected == "opencode" and (.candidates | index("claude-code") != null)' \
+        "$AGCONF/agents.json" >/dev/null 2>&1; then
+    ok "agents CLI: select pins the agent, keeps candidates, writes agents.json"
+  else
+    bad "agents CLI: select — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 3) select refuses an unknown id — and leaves the file untouched.
+  out="$(agRun select zzz 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"unknown agent id"* ]] \
+     && jq -e '.selected == "opencode"' "$AGCONF/agents.json" >/dev/null 2>&1; then
+    ok "agents CLI: select refuses an unknown id, file untouched"
+  else
+    bad "agents CLI: select unknown — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 4) select refuses an unavailable agent (on the registry, binary not on PATH).
+  out="$(agRun select pi 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"not available"* ]] \
+     && jq -e '.selected == "opencode"' "$AGCONF/agents.json" >/dev/null 2>&1; then
+    ok "agents CLI: select refuses an unavailable agent, file untouched"
+  else
+    bad "agents CLI: select unavailable — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 5) current: the resolved agent and the resolution reason (the resolver's
+  # own wording — the CLI shares the watcher's resolve call, never a copy).
+  out="$(agRun current 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"opencode (OpenCode)"* && "$out" == *"selected agent"* ]]; then
+    ok "agents CLI: current reports the resolved agent and the reason"
+  else
+    bad "agents CLI: current — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 6) current refusal: nothing available — the reason names every candidate.
+  printf '{"candidates":["pi"],"selected":"pi"}\n' > "$AGCONF/agents.json"
+  out="$(agRun current 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"no agent available"* && "$out" == *"pi"* \
+                        && "$out" == *"not found on PATH"* ]]; then
+    ok "agents CLI: current refusal names every candidate, exits non-zero"
+  else
+    bad "agents CLI: current refusal — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 7) current config error: an unknown selected id is fatal, naming the id.
+  printf '{"candidates":["claude-code"],"selected":"zzz"}\n' > "$AGCONF/agents.json"
+  out="$(agRun current 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"unknown agent id"* && "$out" == *"zzz"* ]]; then
+    ok "agents CLI: current reports an unknown selected id as a config error"
+  else
+    bad "agents CLI: current config error — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 8) check: per-agent availability; a missing CANDIDATE is noted as skipped
+  # in the fallback chain (a missing non-candidate is not — it never was).
+  seed_agents_cfg claude-code
+  out="$(agRun check 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"claude-code · ok"* && "$out" == *"opencode · ok"* \
+                        && "$out" == *"pi · missing"* \
+                        && "$out" == *'pi · missing · binary "pi" not found on PATH (skipped in the fallback chain)'* ]] \
+     && ! grep -q 'stub-plugin.*fallback' <<<"$out"; then
+    ok "agents CLI: check reports per-agent availability with the fallback note"
+  else
+    bad "agents CLI: check — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 9) check --probe: the version probe for found binaries, an honest
+  # "not probed" for missing ones, and a reported failure for a binary that
+  # is on PATH but never answers --version.
+  out="$(agRun check --probe 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"claude-code · ok · claude 2.1.4"* \
+                        && "$out" == *"opencode · ok · opencode 0.9.2"* \
+                        && "$out" == *"pi · not probed — missing"* \
+                        && "$out" == *"probe-fail · probe failed"* ]]; then
+    ok "agents CLI: check --probe reports versions, not-probed and probe failures honestly"
+  else
+    bad "agents CLI: check --probe — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 10) startup banner: a seeded config drives the resolution, so the start
+  # report names the active agent (id + display name).
+  seed_agents_cfg claude-code
+  out="$(agSpawn "$AGHOME/proj" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"agent: claude-code (Claude Code)"* \
+                        && "$out" == *"Started tmux session"* ]]; then
+    ok "agents CLI: startup banner names the active agent at session start"
+  else
+    bad "agents CLI: startup banner — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 11) no banner without a seeded agents.json: an unseeded machine (the
+  # parity harnesses' world) keeps today's byte-identical output.
+  rm -f "$AGCONF/agents.json"
+  out="$(agSpawn "$AGHOME/proj2" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"Started tmux session"* ]] && ! grep -q '^agent: ' <<<"$out"; then
+    ok "agents CLI: no startup banner without a seeded agents.json"
+  else
+    bad "agents CLI: unseeded banner — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 12) wrapper refusal honesty: with nothing available the wrapper dies
+  # naming the reason — the spawn gate's refusal, never silence.
+  printf '{"candidates":["pi"],"selected":"pi"}\n' > "$AGCONF/agents.json"
+  out="$(agSpawn "$AGHOME/proj2" --new)"; rc=$?
+  if (( rc != 0 )) && [[ "$out" == *"no agent available"* && "$out" == *"pi"* \
+                        && "$out" == *"not found on PATH"* ]]; then
+    ok "agents CLI: wrapper refusal names every candidate and exits non-zero"
+  else
+    bad "agents CLI: wrapper refusal — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 13) usage: bare `agents` and an unknown verb both print usage, exit 1.
+  seed_agents_cfg claude-code
+  out="$(agRun 2>&1)"; rc1=$?
+  out2="$(agRun bogus 2>&1)"; rc2=$?
+  if (( rc1 == 1 && rc2 == 1 )) && [[ "$out" == *"usage:"* && "$out2" == *"usage:"* ]]; then
+    ok "agents CLI: usage on a missing or unknown verb"
+  else
+    bad "agents CLI: usage — got rc=$rc1/$rc2: $(printf '%s%s' "$out" "$out2" | tr '\n' ';')"
+  fi
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers

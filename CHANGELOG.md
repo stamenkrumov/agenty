@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.30.0 — 2026-12-14
+
+- **opencode and pi adapters — researched against the real CLIs** (LOCA-66):
+  the two agent ids the registry has named since LOCA-64 now ship as
+  first-class adapters, encoding only live-verified facts (opencode 1.19.6,
+  pi 1.10.0 — tmux pane captures, `pstree -p` and the on-disk storage trees,
+  2026-12-14). Each declares its process-tree and ready patterns and its
+  work marker; opencode keeps its history in SQLite, so it honestly declares
+  no conversation-log directory (session verify degrades instead of
+  faking), while pi's JSONL session directory is encoded as a template that
+  expands onto the real on-disk layout. Both take prompts file-mode (typed
+  into the TUI) and declare no launch flags or env contract yet — the
+  engine wiring lands with LOCA-73. Red-first proofs: `TestAgentsShipped*`
+  pins every fact and runs the patterns against the recorded evidence;
+  `tests/go-agent-defaults.sh` case 3 proves the launch path consumes the
+  shipped metas (bare exec, no claude-shaped leakage); the smoke registry
+  block pins the tree's presence.
+
 ## 0.29.0 — 2026-12-14
 
 - **Pluggable coding agents — the claude-code extraction** (LOCA-65, second

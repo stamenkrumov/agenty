@@ -2355,6 +2355,55 @@ EOF
   fi
 }
 
+# S41 — a degraded adapter's replacement spawn must not treat "cannot judge"
+# as "no live session" (LOCA-84; the spawn-side sibling of S39/LOCA-82).
+# Pass 1 spawns the live session (NONE — tmux has-session is direct evidence,
+# so even a degraded adapter spawns). Pass 2 looks at the SAME live session
+# again: the degraded adapter (no proc-pattern) reports EXITED — absence of
+# evidence, not evidence of death — and the spawn cooldown is long past (base
+# WATCH_SPAWN_COOLDOWN=0). The replacement spawn (PULL here) must be SKIPPED
+# with one honest log line and the stub wrapper must NOT be invoked a second
+# time: in production the wrapper's live-session pre-check attaches and
+# reports with rc=0, so a replacement attempt records a FALSE spawn success
+# every cooldown period and, in interactive mode, types the prompt into the
+# live pane. Pass 3 (a fast re-poll) pins the once-per-episode logging — a
+# skipped spawn is noted once, never spammed into watch.log.
+s41_degraded_no_replacement_spawn() {
+  echo "== S41 degraded stub adapter — a live session is never replacement-spawned across the cooldown (LOCA-84) =="
+  if ! ensure_go_bin; then skipnote "s41_degraded_no_replacement_spawn" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s41
+  local proj now sess rec lf n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_stub_registry degraded
+  rec="$SB/prompts-received.log"
+  make_stub_repl record 0 "$rec" ""
+  # ---- pass 1: the PULL spawn creates the live session (NONE — direct
+  # evidence, so the spawn proceeds even under a degraded adapter).
+  run_watch_go "$SB/out.txt"
+  sess=$(sed -n 's/^session=//p' "$proj/.agenty-session")
+  assert_sess_alive "$sess" "the stub REPL session is alive after the spawn"
+  # ---- pass 2: the SAME live session, EXITED under the degraded adapter,
+  # cooldown elapsed → the replacement spawn is skipped, never attempted.
+  run_watch_go "$SB/out2.txt"
+  assert_sess_alive "$sess" "the live session survives the second pass (no proc-pattern → cannot judge → no replacement)"
+  assert_log "replacement spawn skipped" "the skipped replacement spawn is LOGGED, not silent (LOCA-84, LOCA-67 pattern)"
+  assert_spawn_count 1 "the replacement spawn was never attempted (stub invoked once across passes 1–2)"
+  # ---- pass 3: a fast re-poll — the skip stays logged exactly once.
+  run_watch_go "$SB/out3.txt"
+  assert_spawn_count 1 "pass 3 spawns nothing either (stub still invoked exactly once)"
+  lf="$SB/home/.local/state/agenty/watch.log"
+  n=$(grep -cF "replacement spawn skipped" "$lf" 2>/dev/null || true); n=${n:-0}
+  if [[ "$n" == "1" ]]; then
+    ok "the skip is logged exactly once per session episode (no watch.log spam)"
+  else
+    bad "the skip was logged $n times — expected 1 (once per episode)"
+  fi
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -2827,6 +2876,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s38_endpoint_refusal_falls_back
   s39_degraded_no_zombie_reclaim
   s40_cw_engine_consumes_registry
+  s41_degraded_no_replacement_spawn
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

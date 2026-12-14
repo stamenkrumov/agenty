@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.36.0 — 2026-12-14
+
+- **Endpoint-driven agent environment** (LOCA-73, outcome 2 of the
+  configurable-endpoint story): the wrapper's spawn environment is now
+  fed by the *resolved* LLM endpoint — the registry's one resolve call
+  (LOCA-72) — instead of a raw `AGENTY_VLLM_URL` read. The agent
+  adapter's env-roles still own the variable *names*; the resolved
+  endpoint supplies the *values*: the base URL, the key read from the
+  env var the endpoint names at resolve time (never stored in the file,
+  so no new exposure surface), and the model pin — which stands in for
+  an explicit `AGENTY_MODEL` and is validated against the served list
+  like any explicit choice, never guessed. An unseeded machine (no
+  `endpoints.json`) is today's machine and keeps the compiled-in
+  default; a seeded registry that refuses kills the launch naming every
+  candidate and why; `--list` is an observation surface and degrades
+  honestly; and the `AGENTY_VLLM_URL` override still wins before any
+  file is read. Both parity harnesses pass unmodified. New gate suite
+  `tests/go-endpoint-env.sh`: a stub endpoint drives the env block end
+  to end (URL, key, pin into every model-var and the context caps), a
+  refusal is honest, the override wins, and a key-less endpoint is
+  refused by name.
+
 ## 0.35.0 — 2026-12-14
 
 - **LLM endpoint registry** (LOCA-72, outcome 1 of the configurable-

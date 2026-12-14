@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.34.0 — 2026-12-14
+
+- **Agent plugin docs and worked example** (LOCA-70): the plugin
+  contract is documented field for field in `docs/AGENT-PLUGINS.md`
+  — every `meta.json` key, the strict validation rules, the merge
+  order (the plugin tree merges after the shipped one and may add or
+  override ids), the `_template` walkthrough and the honesty rules a
+  degraded adapter gets for free — and `agents/_template/` ships as
+  the worked example users copy and fill in. Registry loading now
+  skips `_`-prefixed directories before reading them, so the example
+  stays inert wherever it ships and a half-filled template can never
+  break loading; a Go test pins the template to the schema and the
+  doc to the contract field for field, and the smoke and panel suites
+  load the filled-in example as a fixture plugin (catalog rows on the
+  CLI and the panel, and the bad-meta error naming the offending
+  file).
+
 ## 0.33.0 — 2026-12-14
 
 - **Wizard Agent step and panel Agents screen** (LOCA-69): the setup

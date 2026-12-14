@@ -92,8 +92,8 @@ func setupStepCatalog() []setupStep {
 		{1, "welcome", "Run the guided setup",
 			"the overview, the resume/lock rules and the mode choice",
 			true, stepWelcomeRun},
-		{2, "engine", "vLLM endpoint + model",
-			"every session talks to this endpoint; the wrapper reads AGENTY_VLLM_URL / AGENTY_MODEL at start",
+		{2, "engine", "LLM endpoint + model",
+			"where the sessions' LLM API lives — pick a registered endpoint or add one; AGENTY_VLLM_URL still overrides everything",
 			true, stepEngineRun},
 		{3, "agent", "Agent — which CLI the framework drives",
 			"the pick is pinned into agents.json; the registry decides availability, resolution walks the candidates",
@@ -329,7 +329,12 @@ func stepWelcomeRun(c *setupRun, s setupStep) error {
 }
 
 // ---------------------------------------------------------------------------
-// step 2 — engine (vLLM endpoint + model)
+// step 2 — engine (LLM endpoint + model)
+//
+// LOCA-76: the step is endpoint-aware. With AGENTY_VLLM_URL set the resolver
+// never reads the registry, so the step keeps the legacy URL+model contract
+// below (stepEngineOverrideRun); without the override it is the registry's
+// face — catalog, pick or add (setup_endpoints.go).
 // ---------------------------------------------------------------------------
 
 // engineDefaultURL is the resume chain: a recorded answer (an earlier wizard
@@ -354,7 +359,19 @@ func engineHint(url, model string) {
 	fmt.Printf("  export AGENTY_VLLM_URL=%s\n  export AGENTY_MODEL=%s\n", url, model)
 }
 
+// stepEngineRun picks the world the step lives in: the escape hatch
+// (AGENTY_VLLM_URL set) keeps the legacy contract, everything else is the
+// endpoint registry.
 func stepEngineRun(c *setupRun, s setupStep) error {
+	if os.Getenv("AGENTY_VLLM_URL") != "" {
+		return stepEngineOverrideRun(c, s)
+	}
+	return stepEngineEndpointRun(c, s)
+}
+
+// stepEngineOverrideRun is the legacy URL+model contract — the escape-hatch
+// world where AGENTY_VLLM_URL is set and the registry is never consulted.
+func stepEngineOverrideRun(c *setupRun, s setupStep) error {
 	prev := c.state.Steps[s.Name]
 	recorded := prev.Answers
 	c.header(s)

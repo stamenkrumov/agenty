@@ -368,6 +368,11 @@ func (p *panel) routes() http.Handler {
 	// own write path (panel_agents.go; doop frame 16).
 	mux.HandleFunc("GET /api/agents", p.requireAuth(p.handleAgentsGet))
 	mux.HandleFunc("POST /api/agents/select", p.requireAuth(p.jsonGuard(p.handleAgentsSelect)))
+	// LOCA-76: the endpoints face — the catalog and the pin through the CLI's
+	// own write path (panel_endpoints.go; doop frame 20).
+	mux.HandleFunc("GET /api/endpoints", p.requireAuth(p.handleEndpointsGet))
+	mux.HandleFunc("POST /api/endpoints/select", p.requireAuth(p.jsonGuard(p.handleEndpointsSelect)))
+	mux.HandleFunc("POST /api/endpoints/add", p.requireAuth(p.jsonGuard(p.handleEndpointsAdd)))
 	// LOCA-51: the setup wizard's face — same lock and refusal rules as
 	// the CLI, serialized for the browser (panel_setup.go).
 	mux.HandleFunc("GET /api/setup", p.requireAuth(p.handleSetupGet))

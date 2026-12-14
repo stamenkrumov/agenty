@@ -3036,6 +3036,154 @@ time.sleep(6)
     else
       bad "setup: agent refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
+
+    # ------------------------------------- LOCA-76: engine step, endpoint-aware
+    # The step stops asking for a bare URL and becomes the registry's face
+    # (doop frames 20–21): catalog with live reachability, pick or add, pinned
+    # through the one write path (endpointsPinSelection). AGENTY_VLLM_URL is
+    # UNSET in every check below — the override world keeps its legacy
+    # contract (w4/w6/w7/w12 pin it); these checks are the registry world.
+    # seed_wiz_ep HOME SELECTED — a registry with two reachable rows (same stub
+    # engine on two ids) and one anthropic row (unprobed — dial-only, never
+    # faked). The e2 refusal check does NOT use this seed: it needs a registry
+    # where nothing is reachable (the resolver only falls through to a
+    # candidate when one IS reachable), so it seeds an all-dead file inline.
+    seed_wiz_ep() {
+      mkdir -p "$1/.config/agenty"
+      printf '{\n  "$schema-note": "selected pins the endpoint; candidates = priority order; first reachable wins",\n  "candidates": ["stub-vllm", "mirror-gw", "anthropic-x", "dead-gw"],\n  "selected": "%s",\n  "endpoints": {\n    "stub-vllm": {"name": "Local vLLM", "flavor": "vllm", "base_url": "%s", "api_key_env": "", "model": ""},\n    "mirror-gw": {"name": "Mirror gateway", "flavor": "openai", "base_url": "%s", "api_key_env": "", "model": ""},\n    "anthropic-x": {"name": "Anthropic API", "flavor": "anthropic", "base_url": "https://api.anthropic.com", "api_key_env": "", "model": ""},\n    "dead-gw": {"name": "Dead gateway", "flavor": "openai", "base_url": "http://127.0.0.1:9", "api_key_env": "", "model": ""}\n  }\n}\n' "$2" "$STUB_URL" "$STUB_URL" \
+        > "$1/.config/agenty/endpoints.json"
+    }
+    # wpty HOME INPUT ARGS... — the interactive face under a PTY, fed INPUT's
+    # lines (the non-TTY guard is what makes wrun safe; the pty is what makes
+    # an interactive run possible). Output comes back on stdout.
+    wpty() {
+      local h="$1" input="$2"; shift 2
+      printf '%s' "$input" | env -i HOME="$h" PATH="$WIZ6/bin:/usr/bin:/bin" \
+        AGENTY_AGENTS_DIR="$ROOT/agents" "${WIZ_ENV[@]+"${WIZ_ENV[@]}"}" \
+        python3 -c '
+import os, pty, select, signal, sys, time
+inp = sys.stdin.buffer.read()
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(sys.argv[1], sys.argv[1:], os.environ)
+time.sleep(0.4)
+os.write(fd, inp)
+out = b""
+# hard cap (LOCA-76 red run): a wizard that keeps re-prompting — the legacy
+# engine step did exactly that on unexpected input — must never hang the
+# suite; the deadline SIGKILLs the child and the check fails on its own.
+deadline = time.time() + 25
+while True:
+    if time.time() > deadline:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        break
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(out)
+try:
+    code = os.waitstatus_to_exitcode(status)
+except AttributeError:
+    code = os.WEXITSTATUS(status)
+sys.exit(code)
+' "$TOOLS_BIN" setup "$@" 2>&1
+    }
+
+    # e1 — --yes over a seeded registry: the selection is re-confirmed through
+    # the pin path and recorded as endpoint=<id>; nothing else in the file moves.
+    H="$WIZ6/h15"; mkdir -p "$H"
+    seed_wiz_ep "$H" "stub-vllm"
+    cp "$H/.config/agenty/endpoints.json" "$H/ep.before"
+    out="$(wrun "$H" --step engine --yes)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"Endpoint OK: stub-vllm"* && "$out" == *"pinned into"* ]] \
+       && jq -e '.selected == "stub-vllm" and (.candidates | length == 4)' \
+            "$H/.config/agenty/endpoints.json" >/dev/null 2>&1 \
+       && jq -e '.steps.engine.status == "done" and .steps.engine.answers.endpoint == "stub-vllm"' \
+            "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
+      ok "setup: engine step (--yes, registry) — selection pinned, recorded as endpoint id"
+    else
+      bad "setup: engine --yes (registry) wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # e2 — refusal: NOTHING is reachable (every candidate dead), so the
+    # resolver refuses instead of falling through. Nothing is written — not
+    # even the pin (the file stays byte-identical) and no state appears.
+    H="$WIZ6/h16"; mkdir -p "$H/.config/agenty"
+    printf '{\n  "$schema-note": "selected pins the endpoint; candidates = priority order; first reachable wins",\n  "candidates": ["dead-gw", "dead-gw2"],\n  "selected": "dead-gw",\n  "endpoints": {\n    "dead-gw": {"name": "Dead gateway", "flavor": "openai", "base_url": "http://127.0.0.1:9", "api_key_env": "", "model": ""},\n    "dead-gw2": {"name": "Dead mirror", "flavor": "vllm", "base_url": "http://127.0.0.1:9", "api_key_env": "", "model": ""}\n  }\n}\n' \
+        > "$H/.config/agenty/endpoints.json"
+    cp "$H/.config/agenty/endpoints.json" "$H/ep.before"
+    out="$(wrun "$H" --step engine --yes)"; rc=$?
+    if (( rc == 1 )) && [[ "$out" == *"engine step refused"* && "$out" == *"unreachable"* && "$out" == *"nothing written"* ]] \
+       && cmp -s "$H/ep.before" "$H/.config/agenty/endpoints.json" \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
+      ok "setup: engine step with nothing reachable — refused, registry untouched"
+    else
+      bad "setup: engine refusal (registry) wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # e3 — refusal on a machine with no registry: the message names the path
+    # (the installer seeds it), and the file is never silently created.
+    H="$WIZ6/h17"; mkdir -p "$H"
+    out="$(wrun "$H" --step engine --yes)"; rc=$?
+    if (( rc == 1 )) && [[ "$out" == *"engine step refused"* && "$out" == *"no endpoints.json"* && "$out" == *"nothing written"* ]] \
+       && [[ ! -e "$H/.config/agenty/endpoints.json" ]] \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
+      ok "setup: engine step with no registry — refused naming the path, nothing created"
+    else
+      bad "setup: engine no-registry refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # e4 — interactive pick over a PTY: the second catalog row is chosen and
+    # pinned (the pin path validates usability before it writes).
+    H="$WIZ6/h18"; mkdir -p "$H"
+    seed_wiz_ep "$H" "stub-vllm"
+    out="$(wpty "$H" '2
+' --step engine)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"Endpoint OK: mirror-gw"* ]] \
+       && jq -e '.selected == "mirror-gw"' "$H/.config/agenty/endpoints.json" >/dev/null 2>&1 \
+       && jq -e '.steps.engine.status == "done" and .steps.engine.answers.endpoint == "mirror-gw"' \
+            "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
+      ok "setup: engine step (interactive) — catalog pick pinned through the pin path"
+    else
+      bad "setup: engine interactive pick wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # e5 — interactive add over a PTY: a new endpoint is validated live, merged
+    # into the registry (appended to candidates) AND pinned — the wizard's job
+    # is to leave the system configured, so the add selects what it added.
+    H="$WIZ6/h19"; mkdir -p "$H"
+    seed_wiz_ep "$H" "stub-vllm"
+    out="$(wpty "$H" "a
+wiz-new
+
+vllm
+$STUB_URL
+
+
+" --step engine)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"Endpoint OK: wiz-new"* ]] \
+       && jq -e '.selected == "wiz-new"
+         and (.endpoints["wiz-new"].base_url == "'"$STUB_URL"'")
+         and (.candidates | index("wiz-new") != null)
+         and (.candidates | length == 5)' \
+            "$H/.config/agenty/endpoints.json" >/dev/null 2>&1 \
+       && jq -e '.steps.engine.answers.endpoint == "wiz-new"' \
+            "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
+      ok "setup: engine step (interactive add) — new endpoint validated, merged and pinned"
+    else
+      bad "setup: engine interactive add wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
   fi
   kill "$WIZ6_SRV" 2>/dev/null || true
   rm -rf "$WIZ6"

@@ -9,6 +9,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +23,11 @@ import (
 func wizRun(t *testing.T) (*setupRun, string) {
 	t.Helper()
 	home := t.TempDir()
+	// LOCA-76: align the environment with the throwaway HOME. The endpoint
+	// registry (agentsConfDir) resolves through the env — without this a
+	// unit test would read and pin the REAL ~/.config/agenty (the leak this
+	// fix exists for: a pre-LOCA-76 run re-marshalled the live registry).
+	t.Setenv("HOME", home)
 	conf := filepath.Join(home, ".config", "agenty")
 	state := filepath.Join(home, ".local", "state", "agenty")
 	for _, d := range []string{conf, state} {
@@ -52,12 +60,16 @@ func wizStep(t *testing.T, name string) setupStep {
 	return setupStep{}
 }
 
-// TestSetupApplyEngineRefusal pins the refusal contract: an unreachable
-// engine refuses the step with the engine's own message and records
-// nothing — the step stays current, exactly as the CLI runner refuses.
+// TestSetupApplyEngineRefusal pins the refusal contract in both worlds: the
+// override world refuses an unreachable URL with the engine's own message;
+// the registry world refuses a pick against a missing endpoints.json —
+// naming the path, never silently seeding it (LOCA-76).
 func TestSetupApplyEngineRefusal(t *testing.T) {
 	c, _ := wizRun(t)
 	s := wizStep(t, "engine")
+
+	// --- override world: AGENTY_VLLM_URL set, the registry is never read
+	t.Setenv("AGENTY_VLLM_URL", "http://127.0.0.1:9")
 	err := setupApplyAnswers(c, s, map[string]string{"url": "http://127.0.0.1:1"})
 	if err == nil || !strings.Contains(err.Error(), "unreachable") {
 		t.Fatalf("unreachable engine must refuse with 'unreachable', got: %v", err)
@@ -68,17 +80,31 @@ func TestSetupApplyEngineRefusal(t *testing.T) {
 	if _, err := os.Stat(c.statePath); err == nil {
 		t.Fatal("a refused step must not write the state file")
 	}
+
+	// --- registry world, missing file: the refusal names the path
+	t.Setenv("AGENTY_VLLM_URL", "")
+	err = setupApplyAnswers(c, s, map[string]string{"endpoint": "whatever"})
+	if err == nil || !strings.Contains(err.Error(), "endpoints.json") {
+		t.Fatalf("a missing registry must refuse naming endpoints.json, got: %v", err)
+	}
+	if c.state.Steps["engine"].Status != "" {
+		t.Fatalf("a refused pick must record nothing, got %q", c.state.Steps["engine"].Status)
+	}
 }
 
-// TestSetupApplyEngineRecords pins the success path: the probe decides, the
-// served model is recorded, and the state file carries the outcome (no
-// secret — the engine step has none).
+// TestSetupApplyEngineRecords pins the success path in both worlds: the
+// override world probes and records url+model (the LOCA-51 contract); the
+// registry world pins the picked endpoint through the shared write path —
+// the pin swaps only "selected" in endpoints.json (LOCA-76).
 func TestSetupApplyEngineRecords(t *testing.T) {
+	s := wizStep(t, "engine")
+
+	// --- override world: the stubbed probe decides, the model is recorded
 	c, _ := wizRun(t)
+	t.Setenv("AGENTY_VLLM_URL", "http://127.0.0.1:9")
 	c.fetchModels = func(url string) string {
 		return `{"data":[{"id":"fixture-a","max_model_len":8192},{"id":"fixture-b"}]}`
 	}
-	s := wizStep(t, "engine")
 	if err := setupApplyAnswers(c, s, map[string]string{
 		"url": "http://127.0.0.1:9", "model": "fixture-b"}); err != nil {
 		t.Fatal(err)
@@ -89,11 +115,42 @@ func TestSetupApplyEngineRecords(t *testing.T) {
 	}
 	// an unserved model refuses even when the engine answers.
 	c2, _ := wizRun(t)
+	t.Setenv("AGENTY_VLLM_URL", "http://127.0.0.1:9")
 	c2.fetchModels = c.fetchModels
 	if err := setupApplyAnswers(c2, s, map[string]string{
 		"url": "http://127.0.0.1:9", "model": "nope"}); err == nil ||
 		!strings.Contains(err.Error(), "not served") {
 		t.Fatalf("unserved model must refuse, got: %v", err)
+	}
+
+	// --- registry world: a live stub endpoint, picked through the pin
+	t.Setenv("AGENTY_VLLM_URL", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"fixture-served"}]}`))
+	}))
+	defer srv.Close()
+	c3, conf := wizRun(t)
+	fixture := fmt.Sprintf(`{
+  "$schema-note": "test fixture",
+  "candidates": ["fixture-a"],
+  "selected": "",
+  "endpoints": {
+    "fixture-a": {"name": "Fixture A", "flavor": "vllm", "base_url": %q, "api_key_env": "", "model": ""}
+  }
+}`, srv.URL)
+	if err := os.WriteFile(filepath.Join(conf, "endpoints.json"), []byte(fixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := setupApplyAnswers(c3, s, map[string]string{"endpoint": "fixture-a"}); err != nil {
+		t.Fatal(err)
+	}
+	e3 := c3.state.Steps["engine"]
+	if e3.Status != "done" || e3.Answers["endpoint"] != "fixture-a" {
+		t.Fatalf("the registry world must record the pinned endpoint, got %+v", e3)
+	}
+	data, _ := os.ReadFile(filepath.Join(conf, "endpoints.json"))
+	if !strings.Contains(string(data), `"selected": "fixture-a"`) {
+		t.Fatalf("the pin must swap selected in endpoints.json, got: %s", data)
 	}
 }
 

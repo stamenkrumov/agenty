@@ -124,8 +124,12 @@ naming the offending file — a half-loaded adapter is never acceptable.
 Users add agents the catalog does not have yet under
 `~/.config/agenty/agents/<id>/` in the same format. The plugin tree merges
 AFTER this one, so a plugin may add a new id or override a shipped one.
-The plugin contract and a worked example land with LOCA-70
-(`docs/AGENT-PLUGINS.md`, `agents/_template/`).
+The full contract — every meta.json field, the validation rules, the merge
+order — is `docs/AGENT-PLUGINS.md` (LOCA-70); `agents/_template/` is the
+worked example users copy and fill in. A directory whose name starts with
+`_` is NEVER loaded — the loader skips it before reading its meta.json —
+which is what keeps `_template/` itself inert in this tree (and a
+half-filled template in a user's plugin tree from breaking loading).
 
 ## What ships today
 

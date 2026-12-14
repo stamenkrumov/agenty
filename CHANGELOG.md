@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.38.0 — 2026-12-14
+
+- **Endpoints CLI + startup endpoint banner** (LOCA-75, outcome 4 of
+  the configurable-endpoint story): `agenty endpoints
+  list|add|select|current|check [--probe]` gives the operator the
+  registry from the terminal — the same ONE resolve call (LOCA-72)
+  the wrapper and watcher use, so the surfaces can never disagree.
+  `add` validates the shape and probes the endpoint live before
+  writing (the served model count is reported; the API key is stored
+  as the env var NAME only, never its value, and an add never
+  selects); `select` pins through the one write path (the agents
+  CLI's LOCA-68 contract, copied) and refuses unknown, unreachable
+  or key-less ids before writing anything; `current` reports the
+  resolver's own reason, the key source and the model pin; `check`
+  gives per-flavor honest facts — a dial-only flavor is "unprobed"
+  (never faked), a flavor without metrics says so in the LOCA-74
+  wording. The startup banner names the resolved endpoint
+  (`endpoint: <id> (<name>, <flavor>)`) beside the agent banner,
+  ONLY when the seeded registry drove the resolution — the override
+  and unseeded worlds keep byte-identical output, and both parity
+  harnesses pass unmodified.
+
 ## 0.37.0 — 2026-12-14
 
 - **Watcher probes the resolved endpoint, degrades honestly** (LOCA-74,

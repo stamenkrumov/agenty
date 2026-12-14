@@ -110,8 +110,7 @@ LOCA-6/LOCA-9; see `docs/ROADMAP.md` §4).** This repo is in `WATCH_SCAN_DIRS`
 sibling projects. Prepared tasks live in the product **Backlog** until
 activated; **Sprint 1** is the first active sprint. Worker rule (sibling
 projects, unchanged): pull only from active (non-completed) sprints, newest
-first — In Progress lane before Todo, highest importance first, then task
-number — and never from the product backlog. Activating work (moving a task
+first — In Progress lane before Todo, highest importance (priority) first, then oldest by date — and never from the product backlog. Activating work (moving a task
 into the newest active sprint) is the operator's step. The watcher never
 rotates a session a human started by hand (external/manual sessions are
 left alone).

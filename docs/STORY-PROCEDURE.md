@@ -21,7 +21,7 @@ multi-session story. Regular `Task`/`Bug` items keep the normal per-task loop.
    description: where / what / impact / suggested fix + acceptance criteria,
    referencing the plan document's section). Create them in dependency order —
    task numbers ascend with pull order, so the watcher's normal selection
-   (highest importance, then task number) implements them in the right order.
+   (highest importance (priority), then oldest by date) implements them in the right order.
    Each outcome task carries its own dependency line.
 4. **Final verification task, created last.** One verification task per story,
    in the same Todo lane with the highest task number (so it is pulled only

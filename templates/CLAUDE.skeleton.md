@@ -135,7 +135,7 @@ sprint** — its `sprintId` is set to that sprint and its status set to `Todo`
 sessions and this board workflow) only ever works tasks that are in an active
 (non-completed) sprint AND in `Todo` or `In Progress`**, scanning **all**
 active sprints **newest first** (In Progress lane before Todo; within a lane,
-highest importance first, then task-number order) and taking the first
+highest importance (priority) first, then oldest by date) and taking the first
 workable item — it **never pulls from the product backlog**. An **active
 sprint** is any sprint whose status is **not** `completed` — find them with
 `list_sprints` (a freshly created sprint is `planned`; a finished one is
@@ -302,7 +302,7 @@ product lanes are empty** — a Backlog maintenance task while product work is
 still open is expected, not broken. The watcher activates only tasks it
 created itself (each carries a `MAINT-FP:` fingerprint in its description) and
 never touches human tasks. Pulling follows the normal sprint rules: newest
-active sprint, In Progress before Todo, highest importance first.
+active sprint, In Progress before Todo, highest importance (priority) first, then oldest by date.
 
 **Critical maintenance reaches production through the full git flow.** Every
 filed task carries its own workflow guidance; the rule behind it: **verify

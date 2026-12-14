@@ -170,6 +170,43 @@ done
 rm -f "$dt_bc" "$dt_bp"
 [[ $dt_fail -eq 0 ]] && ok "all prompt sources carry the doop design-tool rule (LOCA-38)"
 
+echo "== task-selection priority rule (LOCA-63) =="
+# The worker task-pick rule the rotating sessions follow — encoded in the
+# worker prompts and this repo's CLAUDE.md, not in watcher code (the daemon
+# only detects that work exists; the session picks the task): pick by
+# priority/importance when a priority is set, otherwise oldest by date.
+# LOCA-63 — the old "highest importance first, then task number" had no date
+# fallback, so an operator-set priority could be outranked by task number.
+# Guarded per source (a rule landing in only some sources must still fail)
+# and, for the builtins, per builtin: prompts.go is a verbatim copy of the
+# watch.sh oracle (the parity check above ties them byte-for-byte), but each
+# side is checked here too. Red until the rule lands (TDD, written first).
+sel_fail=0
+sel_marker="then oldest by date"
+for f in CLAUDE.md templates/CLAUDE.skeleton.md templates/prompt-pull.md \
+         templates/prompt-continue.md go/cmd/agenty/prompts.go; do
+  if grep -qF "$sel_marker" "$f"; then
+    ok "task-pick priority rule present: $f"
+  else
+    bad "task-pick priority rule missing in $f (expect: highest importance (priority) first, then oldest by date)"
+    sel_fail=1
+  fi
+done
+sel_bc="$(mktemp)"; sel_bp="$(mktemp)"
+bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
+printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
+printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$sel_bc" "$sel_bp"
+for v in "$sel_bc" "$sel_bp"; do
+  if [[ -s "$v" ]] && grep -qF "$sel_marker" "$v"; then
+    ok "task-pick priority rule present in a watch.sh builtin ($(basename "$v"))"
+  else
+    bad "task-pick priority rule missing in a watch.sh builtin (or failed to extract)"
+    sel_fail=1
+  fi
+done
+rm -f "$sel_bc" "$sel_bp"
+[[ $sel_fail -eq 0 ]] && ok "all task-pick sources carry the priority-then-date rule (LOCA-63)"
+
 echo "== mcp-keep template capability slots (LOCA-22) =="
 # The template a fresh box's mcp-keep.json is created from (install.sh never
 # seeds it — the secret file stays out of the repo) must cover one server per

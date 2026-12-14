@@ -293,7 +293,7 @@ Both prompts carry, beyond the texts below:
   CLI boilerplate, NOT the project flow (it contradicted the vodoravno flow,
   which pushes directly to the current feature branch).
 - a board-pull rule that defers to the project's CLAUDE.md board rules (for
-  vodoravno: Backlog, highest importance, then oldest / task-number order —
+  vodoravno: Backlog, highest importance (priority), then oldest by date —
   "Todo first" was a deviation from CLAUDE.md and is no longer in the prompts).
 - a scoped REST-API ban: the paca REST API via bash/curl is forbidden for board
   operations (statuses, comments, task reads/writes), with the CLAUDE.md
@@ -320,8 +320,7 @@ handoff protocol (reader)" in this project's CLAUDE.md exactly:
    an Epic counts as empty): if a concrete work item is in that sprint's In
    Progress lane, adopt it (first
    verify with git that the work is actually unfinished); otherwise take the next
-   open task from its Todo lane per CLAUDE.md (highest importance first, then
-   oldest / task number) — then move it to In Progress immediately (adopt → In
+   open task from its Todo lane per CLAUDE.md (highest importance (priority) first, then oldest by date) — then move it to In Progress immediately (adopt → In
    Progress before reproducing/inspecting; never leave an adopted task in Todo
    while you work it).
 4. Work strictly one task at a time, following the full per-task loop and Done
@@ -353,8 +352,7 @@ CLAUDE.md) and pick up work if there is any:
 3. Otherwise, if the sprint has open work items, take exactly one from its Todo
    lane (a concrete Task, Story or Bug — never an Epic, a container that does
    not render on the board; a lane with only an Epic counts as empty) per this
-   project's CLAUDE.md board rules (highest importance first, then oldest /
-   task-number order), dropping any Epic from the result — move it to In
+   project's CLAUDE.md board rules (highest importance (priority) first, then oldest by date), dropping any Epic from the result — move it to In
    Progress immediately upon adopting it (before reproducing/inspecting), then
    start the per-task loop per CLAUDE.md.
 4. If there is no active sprint, or it has no open tasks (no In Progress, no

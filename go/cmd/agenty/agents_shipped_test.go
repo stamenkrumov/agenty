@@ -1,0 +1,269 @@
+package main
+
+// LOCA-66 — the shipped opencode/pi adapters: facts researched against the
+// real CLIs and pinned here at unit level. Both adapters were observed live
+// on 2026-12-14 (opencode 1.19.6, pi 1.10.0 — real tmux panes, `pstree -p`,
+// and the on-disk storage trees); the fixture strings below are those
+// recorded observations, shortened only where a pane padded whitespace.
+//
+// The registry mechanism itself is agents_test.go's (LOCA-64); the launch
+// path's consumption of these metas is tests/go-agent-defaults.sh case 3.
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// ---- recorded pane evidence (2026-12-14, live tmux captures) ----
+
+// opencode post-work: the ▣ message-metadata line persists with a frozen
+// duration ("· 1m 1s") — that persistence is exactly why it is NOT an idle
+// marker — and the footer carries the commands hint with no interrupt text.
+const ocIdleCapture = "▣  Build · Big Pickle · 1m 1s\n" +
+	"/tmp/ocprobe                    12.7K (6%)  ctrl+p commands    • OpenCode 1.19.6"
+
+// opencode mid-work: the spinner + "Thinking:" line, and the footer's left
+// slot turns into "esc interrupt" — present while a request is in flight,
+// ABSENT once it finishes (verified both directions). The commands hint is
+// in every state: empty, working, post-work — the ready gate is persistent
+// chrome, the same class as claude's footer pattern.
+const ocWorkCapture = "⠼ Thinking: Planning the essay\n" +
+	"▣  Build · Big Pickle\n" +
+	"⬝⬝⬝⬝⬝⬝⬝⬝  esc interrupt                    9.1K (5%)  ctrl+p commands    • OpenCode 1.19.6"
+
+// pi idle: both editor borders bare, status line carries the context use.
+const piIdleCapture = "────────────────────────────────────────\n" +
+	"\n" +
+	"────────────────────────────────────────\n" +
+	"/tmp/piprobe\n" +
+	"0.0%/128k (auto)          local-inference-lab/Qwen4-35B-A3B-NVFP4"
+
+// pi mid-work: the TOP border carries the spinner + "Working" label; the
+// BOTTOM border stays BARE (verified: a ^─{10,} line is present mid-work).
+// The ready pattern is therefore "the editor chrome is drawn" — persistent
+// chrome like the other adapters' footers, never an idle gate; the Working
+// MARKER is what separates work from rest.
+const piWorkCapture = "── ⠧ Working ────────────────────────────────\n" +
+	"typed prompt text\n" +
+	"────────────────────────────────────────\n" +
+	"/tmp/piprobe\n" +
+	"↑3.1k ↓1.4k 2.2%/128k (auto)"
+
+// pi post-work (research capture): bare borders restored, "Working" gone.
+const piDoneCapture = "────────────────────────────────────────\n" +
+	"\n" +
+	"────────────────────────────────────────\n" +
+	"/tmp/piprobe\n" +
+	"↑3.1k ↓1.4k 2.2%/128k (auto)"
+
+// ---- recorded process evidence (`pstree -p <pane_pid>`, 2026-12-14) ----
+
+const pstreeOpencode = "opencode(459864)"
+
+const pstreePi = "pi(653785)-+-{pi}(653790)\n" +
+	"           |-{pi}(653791)\n" +
+	"           `-{pi}(653881)"
+
+func shippedMeta(t *testing.T, id string) *agentAdapter {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "agents", id, "meta.json"))
+	if err != nil {
+		t.Fatalf("reading the shipped %s meta.json: %v", id, err)
+	}
+	a, err := agentsParseMeta(raw, "agents/"+id+"/meta.json")
+	if err != nil {
+		t.Fatalf("shipped %s meta.json must parse: %v", id, err)
+	}
+	return &a
+}
+
+// TestAgentsShippedOpencodeMeta pins the opencode adapter's researched facts.
+func TestAgentsShippedOpencodeMeta(t *testing.T) {
+	a := shippedMeta(t, "opencode")
+	if a.ID != "opencode" || a.DisplayName != "OpenCode" || a.Binary != "opencode" {
+		t.Errorf("identity: got %+v", a)
+	}
+	if a.ReadyPattern != `ctrl\+p commands` {
+		t.Errorf("ready-pattern: got %q", a.ReadyPattern)
+	}
+	if a.ProcPattern != `(?m)(^|[^A-Za-z0-9_])opencode\(` {
+		t.Errorf("proc-pattern: got %q", a.ProcPattern)
+	}
+	if len(a.IdleMarkers) != 1 || a.IdleMarkers[0] != "esc interrupt" {
+		t.Errorf("idle-markers: got %q", a.IdleMarkers)
+	}
+	// SQLite storage (~/.local/share/opencode/opencode.db + wal/shm, no JSONL
+	// tree) — declaring a conv-log-dir would make verify scan a directory
+	// that does not exist; empty is the honest fact.
+	if a.ConvLogDir != "" {
+		t.Errorf("conv-log-dir must be empty (SQLite storage): got %q", a.ConvLogDir)
+	}
+	if a.PromptMode != "file" || a.StripPasted {
+		t.Errorf("prompt-mode/strip-pasted: got %q/%v", a.PromptMode, a.StripPasted)
+	}
+	// Every undeclared capability must stay undeclared — a missing role means
+	// "no flag/export", never a guess (the honesty rule).
+	lf := a.LaunchFlags
+	if lf.Bare != "" || lf.MCPStrict != "" || lf.MCPConfig != "" || lf.Tools != "" ||
+		lf.DisallowedTools != "" || lf.NoSkills != "" || lf.ExcludeDynamic != "" || lf.SkipPermissions != "" {
+		t.Errorf("launch-flags must declare no roles: got %+v", lf)
+	}
+	er := a.EnvRoles
+	if er.BaseURLVar != "" || er.APIKeyVar != "" || er.APIKeyDefault != "" ||
+		len(er.ModelVars) != 0 || len(er.Caps) != 0 {
+		t.Errorf("env-roles must be undeclared: got %+v", er)
+	}
+	if len(a.LaunchArgs) != 0 || len(a.LaunchEnv) != 0 || len(a.UnsetEnv) != 0 ||
+		a.IdlePrompt != "" || len(a.IdleBlankRests) != 0 || a.McpCacheDir != "" ||
+		a.McpSettleMarker != "" || a.TrustPrompt != "" {
+		t.Errorf("undeclared capabilities must stay empty: got %+v", a)
+	}
+}
+
+// TestAgentsShippedPiMeta pins the pi adapter's researched facts.
+func TestAgentsShippedPiMeta(t *testing.T) {
+	a := shippedMeta(t, "pi")
+	if a.ID != "pi" || a.DisplayName != "Pi" || a.Binary != "pi" {
+		t.Errorf("identity: got %+v", a)
+	}
+	if a.ReadyPattern != `(?m)^──{10,}` {
+		t.Errorf("ready-pattern: got %q", a.ReadyPattern)
+	}
+	if a.ProcPattern != `(?m)(^|[^A-Za-z0-9_])pi\(` {
+		t.Errorf("proc-pattern: got %q", a.ProcPattern)
+	}
+	if len(a.IdleMarkers) != 1 || a.IdleMarkers[0] != "Working" {
+		t.Errorf("idle-markers: got %q", a.IdleMarkers)
+	}
+	// pi keeps one JSONL per session under ~/.pi/agent/sessions/--<cwd>--/ —
+	// flat files, exactly what convDirFingerprint scans. The template's
+	// leading "-" completes pi's own leading-dash convention: the watcher's
+	// {{PROJECT_ESC}} for /tmp/piprobe is "-tmp-piprobe" (every "/" folded),
+	// so "-{{PROJECT_ESC}}--" expands to "--tmp-piprobe--" verbatim.
+	// KNOWN EDGE: pi also folds "\" and ":" into the directory name;
+	// {{PROJECT_ESC}} folds only "/" — a project path containing those
+	// characters diverges (never seen on this framework's projects).
+	if a.ConvLogDir != `{{HOME}}/.pi/agent/sessions/-{{PROJECT_ESC}}--` {
+		t.Errorf("conv-log-dir: got %q", a.ConvLogDir)
+	}
+	if a.PromptMode != "file" || a.StripPasted {
+		t.Errorf("prompt-mode/strip-pasted: got %q/%v", a.PromptMode, a.StripPasted)
+	}
+	lf := a.LaunchFlags
+	if lf.Bare != "" || lf.MCPStrict != "" || lf.MCPConfig != "" || lf.Tools != "" ||
+		lf.DisallowedTools != "" || lf.NoSkills != "" || lf.ExcludeDynamic != "" || lf.SkipPermissions != "" {
+		t.Errorf("launch-flags must declare no roles: got %+v", lf)
+	}
+	er := a.EnvRoles
+	if er.BaseURLVar != "" || er.APIKeyVar != "" || er.APIKeyDefault != "" ||
+		len(er.ModelVars) != 0 || len(er.Caps) != 0 {
+		t.Errorf("env-roles must be undeclared: got %+v", er)
+	}
+	if len(a.LaunchArgs) != 0 || len(a.LaunchEnv) != 0 || len(a.UnsetEnv) != 0 ||
+		a.IdlePrompt != "" || len(a.IdleBlankRests) != 0 || a.McpCacheDir != "" ||
+		a.McpSettleMarker != "" || a.TrustPrompt != "" {
+		t.Errorf("undeclared capabilities must stay empty: got %+v", a)
+	}
+}
+
+// TestAgentsShippedPatternBehavior runs the shipped patterns against the
+// recorded pane/process evidence — the facts the watcher's probes consume.
+func TestAgentsShippedPatternBehavior(t *testing.T) {
+	oc := shippedMeta(t, "opencode")
+	pi := shippedMeta(t, "pi")
+
+	t.Run("opencode ready pattern is the persistent footer", func(t *testing.T) {
+		if !oc.ReadyRe.MatchString(ocIdleCapture) {
+			t.Error("the post-work footer must read as ready")
+		}
+		if !oc.ReadyRe.MatchString(ocWorkCapture) {
+			t.Error("the mid-work footer carries the same hint — ready is persistent chrome")
+		}
+		if oc.ReadyRe.MatchString("bash-5.1$ ") {
+			t.Error("a bare shell prompt is not the agent TUI")
+		}
+	})
+
+	t.Run("opencode esc interrupt separates work from rest", func(t *testing.T) {
+		marker := oc.IdleMarkers[0]
+		if !strings.Contains(ocWorkCapture, marker) {
+			t.Fatal("fixture sanity: the work capture must carry the marker")
+		}
+		if strings.Contains(ocIdleCapture, marker) {
+			t.Error("the interrupt hint must be gone once work finishes")
+		}
+		// The ▣ line persists post-work — that persistence is the reason it
+		// is not a marker; the idle fixture keeps it to pin the fact.
+		if !strings.Contains(ocIdleCapture, "▣") {
+			t.Error("fixture drift: the ▣ metadata line persists after work")
+		}
+	})
+
+	t.Run("pi ready pattern is the drawn editor border", func(t *testing.T) {
+		if !pi.ReadyRe.MatchString(piIdleCapture) {
+			t.Error("the idle chrome must read as ready")
+		}
+		if !pi.ReadyRe.MatchString(piWorkCapture) {
+			t.Error("the bottom border stays bare mid-work — ready is persistent chrome, not an idle gate")
+		}
+		if pi.ReadyRe.MatchString("node:internal/bootstrap\nbooting…\n") {
+			t.Error("a pane before first paint must not read as ready")
+		}
+	})
+
+	t.Run("pi Working marker separates work from rest", func(t *testing.T) {
+		marker := pi.IdleMarkers[0]
+		if !strings.Contains(piWorkCapture, marker) {
+			t.Fatal("fixture sanity: the work capture must carry the marker")
+		}
+		if strings.Contains(piDoneCapture, marker) {
+			t.Error("the post-work capture must be marker-free")
+		}
+	})
+
+	t.Run("proc patterns match the recorded trees and reject lookalikes", func(t *testing.T) {
+		if !oc.ProcRe.MatchString(pstreeOpencode) {
+			t.Errorf("opencode proc-pattern must match %q", pstreeOpencode)
+		}
+		if !pi.ProcRe.MatchString(pstreePi) {
+			t.Error("pi proc-pattern must match the recorded tree")
+		}
+		for _, tc := range []struct {
+			re     *regexp.Regexp
+			s, why string
+		}{
+			{oc.ProcRe, "xopencode(3100)", "a longer comm name must not match"},
+			{oc.ProcRe, "node(1)-+-{node}(2)", "another agent's tree must not match"},
+			{pi.ProcRe, "pipi(12)", "pi( inside a longer comm must not match"},
+			{pi.ProcRe, "xpi(5)", "a longer comm name must not match"},
+			{pi.ProcRe, "node(1)-+-{node}(2)", "another agent's tree must not match"},
+		} {
+			if tc.re.MatchString(tc.s) {
+				t.Errorf("%q must not match (%s)", tc.s, tc.why)
+			}
+		}
+	})
+
+	t.Run("pi conversation dir expands onto the live session directory", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		// projEsc for /tmp/piprobe is "-tmp-piprobe"; verified live on
+		// 2026-12-14: ~/.pi/agent/sessions/ held --tmp-piprobe--/ with flat
+		// <timestamp>_<session-id>.jsonl files — exactly what the verify
+		// probes scan.
+		got := agentConvDir(pi, "-tmp-piprobe")
+		want := filepath.Join(home, ".pi", "agent", "sessions", "--tmp-piprobe--")
+		if got != want {
+			t.Errorf("expansion: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("opencode declares no conversation dir — verify skips honestly", func(t *testing.T) {
+		if got := agentConvDir(oc, "-tmp-ocprobe"); got != "" {
+			t.Errorf("must expand to nothing (SQLite storage): got %q", got)
+		}
+	})
+}

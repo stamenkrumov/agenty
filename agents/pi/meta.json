@@ -1,0 +1,11 @@
+{
+  "id": "pi",
+  "display-name": "Pi",
+  "binary": "pi",
+  "ready-pattern": "(?m)^──{10,}",
+  "proc-pattern": "(?m)(^|[^A-Za-z0-9_])pi\\(",
+  "idle-markers": ["Working"],
+  "conv-log-dir": "{{HOME}}/.pi/agent/sessions/-{{PROJECT_ESC}}--",
+  "prompt-mode": "file",
+  "strip-pasted": false
+}

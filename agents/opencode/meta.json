@@ -1,0 +1,10 @@
+{
+  "id": "opencode",
+  "display-name": "OpenCode",
+  "binary": "opencode",
+  "ready-pattern": "ctrl\\+p commands",
+  "proc-pattern": "(?m)(^|[^A-Za-z0-9_])opencode\\(",
+  "idle-markers": ["esc interrupt"],
+  "prompt-mode": "file",
+  "strip-pasted": false
+}

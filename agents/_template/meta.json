@@ -1,0 +1,6 @@
+{
+  "id": "my-agent",
+  "display-name": "My Agent",
+  "binary": "my-agent",
+  "prompt-mode": "file"
+}

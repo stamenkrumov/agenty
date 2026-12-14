@@ -1166,6 +1166,14 @@ for aid in claude-code opencode pi; do
     bad "agents: shipped adapter $aid missing (LOCA-66)"
   fi
 done
+# LOCA-70: the worked example users copy and fill in — ships inert (the
+# loader never reads a `_`-prefixed directory), and its meta.json is pinned
+# schema-valid by TestAgentsTemplateMetaValid in the unit block below.
+if [[ -f "$ROOT/agents/_template/meta.json" ]]; then
+  ok "agents: the worked example agents/_template/ ships (LOCA-70)"
+else
+  bad "agents: agents/_template/ missing (LOCA-70)"
+fi
 if [[ -z "$SMOKE_GO" ]]; then
   skip "agents: registry unit tests" "no Go toolchain reachable"
 else
@@ -1391,6 +1399,40 @@ else
     ok "agents CLI: usage on a missing or unknown verb"
   else
     bad "agents CLI: usage — got rc=$rc1/$rc2: $(printf '%s%s' "$out" "$out2" | tr '\n' ';')"
+  fi
+
+  # 14) LOCA-70 AC1: the SHIPPED worked example, copied into the test HOME's
+  # plugin tree and filled in (id + an available stub binary), loads,
+  # validates and shows in the catalog as a plugin row — and the example's
+  # own directory stays inert in the shipped tree the CLI reads
+  # (AGENTY_AGENTS_DIR=$ROOT/agents holds agents/_template/, which must not
+  # appear: the loader skips `_`-prefixed directories before reading them).
+  printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "tplagent 0.0.0"; fi\nexit 0\n' > "$AGHOME/bin/tplagent"
+  chmod +x "$AGHOME/bin/tplagent"
+  mkdir -p "$AGCONF/agents/template-fixture"
+  # bracket syntax for the hyphenated key: jq reads `.display-name=` as
+  # subtraction (.display minus the name/0 function), not a key assignment
+  jq --arg id template-fixture --arg bin tplagent --arg name "Template Fixture" \
+     '.id=$id | .binary=$bin | .["display-name"]=$name' \
+     "$ROOT/agents/_template/meta.json" > "$AGCONF/agents/template-fixture/meta.json"
+  out="$(agRun list 2>&1)"; rc=$?
+  if (( rc == 0 )) && grep -qE 'template-fixture +Template Fixture +tplagent +ok +plugin' <<<"$out" \
+     && ! grep -q '_template' <<<"$out"; then
+    ok "agents CLI: the _template example fills in as a plugin and shows in list (LOCA-70)"
+  else
+    bad "agents CLI: template fixture — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 15) LOCA-70 AC2: a bad meta.json in the plugin tree is a hard error that
+  # NAMES THE OFFENDING FILE — the list refuses instead of half-loading
+  # (runs last: it poisons the plugin tree for every later call in the sandbox).
+  mkdir -p "$AGCONF/agents/broken-plugin"
+  printf '{"id":"broken-plugin"}\n' > "$AGCONF/agents/broken-plugin/meta.json"
+  out="$(agRun list 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"broken-plugin/meta.json"* && "$out" == *"missing required key"* ]]; then
+    ok "agents CLI: a bad plugin meta.json errors naming the offending file (LOCA-70)"
+  else
+    bad "agents CLI: bad plugin meta — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
   fi
 fi
 

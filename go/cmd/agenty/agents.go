@@ -538,6 +538,12 @@ type agentRegistry struct {
 // meta.json is a hard error naming the file — the shipped contract is
 // strict on both sides, so a typo'd plugin can never half-load. A missing
 // tree is normal (no plugins installed yet) and yields no adapters.
+//
+// LOCA-70: a directory whose name starts with "_" is a template/scratch
+// entry and is NEVER loaded — the skip happens BEFORE meta.json is read,
+// so the shipped agents/_template/ example stays inert on every machine
+// and a half-filled template in a user's plugin tree can never break
+// registry loading (TestAgentsLoadRegistrySkipsUnderscoreDirs).
 func agentsLoadRegistry(shippedDir, pluginDir string) (*agentRegistry, error) {
 	reg := &agentRegistry{byID: map[string]agentAdapter{}}
 	for _, src := range []struct {
@@ -560,6 +566,9 @@ func agentsLoadRegistry(shippedDir, pluginDir string) (*agentRegistry, error) {
 		for _, e := range ents {
 			if !e.IsDir() {
 				continue
+			}
+			if strings.HasPrefix(e.Name(), "_") {
+				continue // `_`-prefixed = template/scratch, never an adapter (LOCA-70)
 			}
 			metaPath := filepath.Join(src.dir, e.Name(), "meta.json")
 			raw, err := os.ReadFile(metaPath)

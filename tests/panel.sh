@@ -1275,6 +1275,39 @@ else
   bad "agents select pin wrong: $(printf '%s' "$ag_sel" | head -c 240)"
 fi
 
+# ------------------------------------- LOCA-70: plugin fixture on the panel face
+# The panel's catalog is the SAME registry the CLI reads (agentStepLoadView):
+# a plugin dropped into the config dir shows with source "plugin" (AC1), and
+# the shipped worked example stays inert even when present in the tree (the
+# `_` rule — skipped before its meta.json is read). The fixture meta IS the
+# shipped agents/_template/meta.json, filled in — the example doubles as the
+# validation fixture (the CLI face of the same flow: tests/smoke.sh LOCA-68).
+cp -r "$ROOT/agents/_template" "$SUITE/agents/_template"
+ag_tpl="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/agents")"
+if [[ "$ag_tpl" == *'"ok":true'* ]] && ! grep -q 'my-agent\|_template' <<<"$ag_tpl"; then
+  ok "GET /api/agents: the inert _template example never enters the catalog (LOCA-70)"
+else
+  bad "GET /api/agents leaked the _template example: $(printf '%s' "$ag_tpl" | head -c 240)"
+fi
+mkdir -p "$CONF_DIR/agents/template-fixture"
+printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "tplagent 0.0.0"; fi\nexit 0\n' > "$SUITE/bin/tplagent"
+chmod +x "$SUITE/bin/tplagent"
+python3 - "$ROOT/agents/_template/meta.json" "$CONF_DIR/agents/template-fixture/meta.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+m["id"] = "template-fixture"
+m["binary"] = "tplagent"
+m["display-name"] = "Template Fixture"
+json.dump(m, open(sys.argv[2], "w"), indent=2)
+PY
+ag_plug="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/agents")"
+if [[ "$ag_plug" == *'"id":"template-fixture"'* && "$ag_plug" == *'"source":"plugin"'* \
+      && "$ag_plug" == *'"available":true'* ]]; then
+  ok "GET /api/agents reports the filled-in template as a plugin row (LOCA-70)"
+else
+  bad "GET /api/agents plugin row wrong: $(printf '%s' "$ag_plug" | head -c 240)"
+fi
+
 # ------------------------------------- LOCA-56: custom watchers panel face
 # The UI-config face of the custom-watchers story (PLAN-custom-watchers §6):
 # /api/watchers* rides the panel's session + JSON guard unchanged, every

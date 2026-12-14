@@ -60,6 +60,10 @@ func buildStatusDoc(p *panel) map[string]any {
 	w.quiet = 1
 	w.dry = 1
 	w.simState = 0
+	// LOCA-74: the engine contract from the registry's ONE resolve call, as
+	// the CLI does — the panel never recomputes resolution. A refusal warns on
+	// stderr (quiet only gates the log FILE, not stderr) and falls back.
+	w.resolveEngine()
 	w.onePass()
 
 	projects := []map[string]any{}
@@ -91,9 +95,21 @@ func buildStatusDoc(p *panel) map[string]any {
 
 	// Engine: best-effort served-model lookup — never fatal, the probes in
 	// the pass already answered up/busy; this only adds the model name.
+	// LOCA-74: only a flavor whose profile lists models is asked — a
+	// connect-only endpoint has no served list to look up (never invented).
 	model := ""
-	if models, err := parseModels(fetchModelsJSON(cfg.VLLMURL)); err == nil {
-		model = defaultModelID(models)
+	if w.engine.listsModels {
+		if models, err := parseModels(fetchModelsJSON(w.engine.url)); err == nil {
+			model = defaultModelID(models)
+		}
+	}
+
+	// busy is an int only when the engine exposes metrics; JSON null when the
+	// resolved flavor declares none — the panel never shows a fabricated zero
+	// (LOCA-74's honesty rule, same as the decision lines).
+	var busy any
+	if w.engine.metrics != "" {
+		busy = w.vllmBusy
 	}
 
 	host, _ := os.Hostname()
@@ -106,14 +122,20 @@ func buildStatusDoc(p *panel) map[string]any {
 		"ok":       true,
 		"projects": projects,
 		"engine": map[string]any{
-			"url":       cfg.VLLMURL,
-			"up":        w.vllmUp == 1,
-			"busy":      w.vllmBusy,
-			"model":     model,
-			"kv_max":    w.vllmMaxConc,
-			"kv_seqs":   w.vllmMaxSeqs,
-			"cap":       w.sessCap,
-			"free_slot": w.freeSlot,
+			"url":     w.engine.url,
+			"up":      w.vllmUp == 1,
+			"busy":    busy,
+			"model":   model,
+			"kv_max":  w.vllmMaxConc,
+			"kv_seqs": w.vllmMaxSeqs,
+			"cap":     w.sessCap,
+			// LOCA-74: the engine block names the resolved endpoint — id,
+			// flavor and probe label ("" / "" / "" for the override and the
+			// unseeded default: today's world, nothing invented).
+			"endpoint_id": w.engine.id,
+			"flavor":      w.engine.flavor,
+			"probe":       w.engine.probeLabel(),
+			"free_slot":   w.freeSlot,
 		},
 		"watcher": map[string]any{
 			// live = what the CONFIGURED daemon does (WATCH_DRY_RUN), not

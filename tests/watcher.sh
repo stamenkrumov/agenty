@@ -159,6 +159,17 @@ class H(http.server.BaseHTTPRequestHandler):
             else:
                 self._raw(200, t, "text/plain")
             return
+        if u.path == "/v1/models":
+            # LOCA-74: the registry's reachability probe for the OpenAI-
+            # compatible flavors. Served from a per-scenario control file;
+            # ABSENT (the default for every pre-LOCA-74 scenario) → 404,
+            # exactly the unknown-path answer the stub always gave.
+            t = self._ctl("models.txt")
+            if t is None:
+                self._raw(404, "{}")
+            else:
+                self._raw(200, t)
+            return
         parts = [p for p in u.path.split("/") if p]
         # /api/v1/projects/<pid>/{sprints,task-statuses,task-types,tasks}
         if len(parts) >= 5 and parts[0] == "api" and parts[1] == "v1" and parts[2] == "projects":
@@ -333,6 +344,15 @@ write_metrics() { # $1=running $2=waiting
 vllm:num_requests_running{model_name="stub"} $1
 vllm:num_requests_waiting{model_name="stub"} $2
 vllm:cache_config_info{kv_cache_max_concurrency="4.0",model_name="stub"} 1
+EOF
+}
+
+# The /v1/models answer for the registry's reachability probe (LOCA-74).
+# A valid served-model envelope; the probe itself only needs a 2xx, but the
+# panel's model lookup parses the body, so keep it honest.
+write_models() { # $1=model id (default stub-model)
+  cat > "$SUITE/live/models.txt" <<EOF
+{"object":"list","data":[{"id":"${1:-stub-model}","object":"model"}]}
 EOF
 }
 
@@ -931,6 +951,33 @@ run_watch_go() { # $1=out-file, rest = env overrides
     "$@" "$GO_BIN" watch --once > "$out" 2>&1 || rc=$?
   if (( rc != 0 )); then
     bad "go watcher --once exited $rc (output: $out)"
+    tail -n 5 "$out" | sed 's/^/    | /'
+  fi
+  return 0
+}
+
+# The REGISTRY runner (LOCA-74): same isolation as run_watch_go WITHOUT the
+# AGENTY_VLLM_URL pin — the env override short-circuits the registry before
+# the file is even read, so the S36–S38 scenarios omit it and let the sandbox
+# HOME's endpoints.json decide the engine (the resolve path). AGENTY_BIN is
+# the recording wrapper stub: these scenarios assert the probe/decision
+# surface, not a REPL spawn, so no fake REPL fixture is needed.
+run_watch_registry() { # $1=out-file, rest = env overrides
+  local out="$1" rc=0
+  shift
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap.json" \
+    WATCH_SCAN_DIRS="$SB/projects" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_ROTATE_COOLDOWN=0 WATCH_ROTATE_GRACE=0 WATCH_SPAWN_COOLDOWN=0 \
+    WATCH_DONE_COOLDOWN=0 WATCH_BOARD_EMPTY_COOLDOWN=900 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@" "$GO_BIN" watch --once > "$out" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    bad "go watcher --once (registry) exited $rc (output: $out)"
     tail -n 5 "$out" | sed 's/^/    | /'
   fi
   return 0
@@ -2049,6 +2096,105 @@ s35_verify_skip_logged() {
   fi
 }
 
+# S36–S38 — the watcher probes the RESOLVED endpoint (LOCA-74). The registry
+# (endpoints.json in the sandbox HOME) decides the engine; run_watch_registry
+# omits the AGENTY_VLLM_URL pin so the resolve path runs (the override would
+# short-circuit it before the file is read). What the family proves — the
+# honesty rule from LOCA-67, applied to the engine:
+#   S36  an openai-flavor endpoint (reachable via /v1/models, NO /metrics):
+#        the capacity gate falls back to the CONFIGURED cap with a LOGGED
+#        skip, the header and the decision line name the endpoint id, and no
+#        vLLM-shaped fact is ever claimed for it (never a fake busy=0)
+#   S37  an anthropic-flavor endpoint: reachability is a connect check only —
+#        the status shows *unprobed*, never an invented probe result
+#   S38  a seeded registry whose only candidate is unreachable: the watcher is
+#        an OBSERVATION surface — it warns (naming the candidate and why),
+#        falls back to the compiled-in default and never dies
+# All three SKIP cleanly with no Go toolchain (same semantics as S33–S35).
+
+s36_endpoint_no_metrics_logged_skip() {
+  echo "== S36 endpoint without /metrics → logged skip + configured cap (LOCA-74) =="
+  if ! ensure_go_bin; then skipnote "s36_endpoint_no_metrics_logged_skip" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s36
+  local proj now
+  proj=$(new_project alpha)
+  now=$(date +%s)
+  write_marker "$proj" $((now - 600)) >/dev/null   # stale session marker:
+                                        # discovery + PULL decision (S01's shape)
+  write_metrics 0 0   # present but UNREAD: the openai profile declares no
+                      # metrics path — if the watcher reads it anyway, the
+                      # assertions below catch the fabricated facts.
+  write_models
+  board_fixtures work
+  write_boardmap "$proj"
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"candidates":["gw"],"selected":"gw","endpoints":{"gw":{"name":"Remote gateway","flavor":"openai","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_watch_registry "$SB/out.txt" WATCH_MAX_SESSIONS_FALLBACK=5
+  # the status header names the resolved endpoint and degrades honestly
+  assert_out "$SB/out.txt" "endpoint=gw" "the status header names the resolved endpoint id"
+  assert_out "$SB/out.txt" "metrics unavailable — using configured cap" "the header shows metrics unavailable, never a fabricated metric"
+  assert_out "$SB/out.txt" "cap=5" "the capacity gate falls back to the configured cap"
+  # the skipped read is LOGGED (once per run) and the cap line says why
+  assert_log "endpoint gw (openai): metrics unavailable — capacity gate falls back to the configured cap" "the skipped metrics read is logged"
+  assert_log "concurrency cap -> 5 session(s) (endpoint gw: no metrics (flavor openai), using configured cap)" "the cap line names the fallback source"
+  # the decision line names the endpoint instead of a fabricated busy count
+  assert_out "$SB/out.txt" "spawned PULL" "the PULL decision still renders"
+  assert_out "$SB/out.txt" "endpoint gw, load unmeasured" "the decision line names the endpoint, load unmeasured"
+  assert_no_out "$SB/out.txt" "busy 0/" "never a fake busy=0 anywhere in the output"
+  assert_no_out "$SB/out.txt" "kv_cache_max_concurrency" "no vLLM-shaped metric is claimed for a flavor without metrics"
+  assert_spawn_count 1 "the spawn ran through the stub wrapper once"
+}
+
+s37_anthropic_unprobed() {
+  echo "== S37 anthropic endpoint → *unprobed*, never an invented probe result (LOCA-74) =="
+  if ! ensure_go_bin; then skipnote "s37_anthropic_unprobed" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s37
+  local proj now
+  proj=$(new_project alpha)
+  now=$(date +%s)
+  write_marker "$proj" $((now - 600)) >/dev/null   # stale session marker:
+                                        # discovery + PULL decision (S01's shape)
+  write_metrics 0 0   # present but UNREAD: the anthropic profile declares no
+                      # metrics path and no HTTP probe at all.
+  board_fixtures work
+  write_boardmap "$proj"
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"candidates":["ant"],"selected":"ant","endpoints":{"ant":{"name":"Anthropic API","flavor":"anthropic","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_watch_registry "$SB/out.txt" WATCH_MAX_SESSIONS_FALLBACK=4
+  assert_out "$SB/out.txt" "endpoint=ant" "the status header names the resolved endpoint id"
+  assert_out "$SB/out.txt" "unprobed — using configured cap" "the header shows *unprobed* for a connect-only flavor"
+  assert_out "$SB/out.txt" "cap=4" "the capacity gate falls back to the configured cap"
+  assert_log "endpoint ant (anthropic): metrics unavailable — capacity gate falls back to the configured cap" "the skipped probe is logged"
+  assert_out "$SB/out.txt" "spawned PULL" "the PULL decision still renders"
+  assert_out "$SB/out.txt" "endpoint ant, load unmeasured" "the decision line names the endpoint, load unmeasured"
+  assert_no_out "$SB/out.txt" "busy 0/" "never an invented busy count"
+  assert_no_out "$SB/out.txt" "kv_cache_max_concurrency" "no vLLM-shaped metric is claimed"
+  assert_spawn_count 1 "the spawn ran through the stub wrapper once"
+}
+
+s38_endpoint_refusal_falls_back() {
+  echo "== S38 seeded registry, nothing reachable → warn + fall back, never die (LOCA-74) =="
+  if ! ensure_go_bin; then skipnote "s38_endpoint_refusal_falls_back" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s38
+  # NO project on purpose: the assertions are about the engine surface only.
+  # An empty scan dir keeps every decision out of the picture, so the fallback
+  # probe (the compiled-in default's /metrics — outcome not asserted) cannot
+  # move a single check. Port 1 is guaranteed-closed: the candidate probe is
+  # a fast, hermetic connection refusal.
+  cat > "$SB/home/.config/agenty/endpoints.json" <<'EOF'
+{"candidates":["dead"],"selected":"dead","endpoints":{"dead":{"name":"Dead gateway","flavor":"openai","base_url":"http://127.0.0.1:1","api_key_env":"","model":""}}}
+EOF
+  run_watch_registry "$SB/out.txt"
+  assert_out "$SB/out.txt" "endpoint resolution refused" "the refusal is announced (observation surface: warn, never die)"
+  assert_out "$SB/out.txt" "dead (unreachable" "the refusal names every candidate and why"
+  assert_out "$SB/out.txt" "falling back to http://localhost:8000" "the fallback is the compiled-in default"
+  assert_out "$SB/out.txt" "agenty watch —" "the status table still renders"
+  assert_no_out "$SB/out.txt" "endpoint=" "no endpoint id is invented when nothing resolved"
+  assert_no_out "$SB/out.txt" "spawned" "an empty scan dir decides nothing"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -2516,6 +2662,9 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s33_nonclaude_stub_e2e
   s34_degraded_stub_never_fakes
   s35_verify_skip_logged
+  s36_endpoint_no_metrics_logged_skip
+  s37_anthropic_unprobed
+  s38_endpoint_refusal_falls_back
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

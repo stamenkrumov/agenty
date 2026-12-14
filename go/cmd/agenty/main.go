@@ -241,6 +241,13 @@ func watchMain(args []string) {
 	w := newWatcher(cfg)
 	w.simState = 1 // the oracle's SIM_STATE defaults to 1 at source time; --status forces 0
 
+	// LOCA-74: derive the engine probe contract ONCE from the registry's ONE
+	// resolve call (the watcher consumes resolution, never recomputes it —
+	// the LOCA-72 contract). Observation surface: a refusal or a config error
+	// warns on stderr and falls back to the compiled-in default, never dies.
+	// A registry edit is picked up on watcher restart (watch.conf precedent).
+	w.resolveEngine()
+
 	// watch.sh main() line 2339: mkdir -p "$WATCH_STATE_DIR" before anything.
 	if err := os.MkdirAll(cfg.WatchStateDir, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "agenty watch: error: cannot create state dir: %v\n", err)
@@ -524,12 +531,12 @@ func runDaemon(w *watcher) {
 	if mode == "" {
 		mode = "interactive"
 	}
-	kv := w.vllmMaxConc
-	if kv == "" {
-		kv = "?"
-	}
-	w.log("*", fmt.Sprintf("watcher started (poll=%ds dry=%d mode=%s concurrency cap=%d [vllm kv_cache_max_concurrency=%s])",
-		w.cfg.Poll, w.dry, mode, w.sessCap, kv))
+	// LOCA-74: the engine tail is shared with the status table — the endpoint
+	// field names the resolved registry id (only when one resolved); the
+	// override/default paths keep today's byte-identical startup line.
+	epField, bracket := w.statusEngineParts()
+	w.log("*", fmt.Sprintf("watcher started (poll=%ds dry=%d mode=%s%s concurrency cap=%d %s)",
+		w.cfg.Poll, w.dry, mode, epField, w.sessCap, bracket))
 	for {
 		w.onePass()
 		if w.cfg.Poll > 0 {

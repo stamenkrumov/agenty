@@ -36,6 +36,17 @@ type watcher struct {
 	sessCap     int
 	freeSlot    int
 
+	// LOCA-74: the engine probe contract — derived ONCE per watcher run from
+	// the registry's ONE resolve call (resolveEngine; the watcher consumes
+	// resolution, never recomputes it — the LOCA-72 contract). Every consumer
+	// branches on its FIELDS (metrics / probe / dialHost / listsModels), never
+	// on a flavor-name string (the LOCA-67 capability rule).
+	engine engineProbe
+	// metricsSkipLogged: the configured-cap fallback for a flavor without
+	// metrics is logged once per run, never on every pass (the cap-change
+	// log's precedent).
+	metricsSkipLogged bool
+
 	globalSpawned int
 
 	scanState    map[string]string
@@ -75,7 +86,12 @@ type watcher struct {
 
 func newWatcher(c cfg) *watcher {
 	return &watcher{
-		cfg:          c,
+		cfg: c,
+		// LOCA-74: the engine contract STARTS at today's shape (the configured
+		// URL, vLLM-shaped) — resolveEngine() replaces it at every real entry
+		// point; a watcher built without one behaves exactly like pre-LOCA-74
+		// instead of probing an empty URL.
+		engine:       engineProbeDefault(c.VLLMURL),
 		scanState:    map[string]string{},
 		scanSess:     map[string]string{},
 		scanPrio:     map[string]string{},
@@ -133,17 +149,28 @@ func (w *watcher) updateIdleRun() {
 	}
 	w.vllmUp = 0
 	w.vllmBusy = 0
-	if m, err := w.httpGet(w.cfg.VLLMURL+"/metrics", 5*time.Second); err == nil {
-		running := metricSum("num_requests_running", m)
-		waiting := metricSum("num_requests_waiting", m)
-		w.vllmBusy = running + waiting
-		w.vllmUp = 1
-		if running == 0 && waiting == 0 {
-			curN++
+	if w.engine.metrics != "" {
+		if m, err := w.httpGet(w.engine.url+w.engine.metrics, 5*time.Second); err == nil {
+			running := metricSum("num_requests_running", m)
+			waiting := metricSum("num_requests_waiting", m)
+			w.vllmBusy = running + waiting
+			w.vllmUp = 1
+			if running == 0 && waiting == 0 {
+				curN++
+			} else {
+				curN = 0
+			}
 		} else {
 			curN = 0
 		}
 	} else {
+		// LOCA-74: a flavor whose profile declares NO metrics path (openai,
+		// anthropic) — the only honest read is reachability (the profile's
+		// probe path, else a TCP dial), and the load stays UNMEASURED: never
+		// a fabricated busy count, never an idle_run claim we cannot evidence.
+		if w.engineReachable() {
+			w.vllmUp = 1
+		}
 		curN = 0
 	}
 	w.idleRun = curN
@@ -179,6 +206,42 @@ func isFloat(s string) bool {
 }
 
 func (w *watcher) computeSessCap() {
+	// LOCA-74: a flavor without a metrics path gets NO vLLM-shaped facts — no
+	// kv number, no pgrep read of `vllm serve`. The capacity gate falls back
+	// to the CONFIGURED cap (logged once, naming the endpoint and why) and the
+	// free slot is reachability alone — load unmeasured, never a fake busy 0.
+	if w.engine.metrics == "" {
+		name := w.endpointName()
+		w.vllmMaxConc = ""
+		w.vllmMaxSeqs = ""
+		if !w.metricsSkipLogged {
+			w.metricsSkipLogged = true
+			w.log("*", fmt.Sprintf("endpoint %s (%s): metrics unavailable — capacity gate falls back to the configured cap", name, w.engine.flavor))
+		}
+		v, err := strconv.Atoi(w.cfg.MaxSessionsFallback)
+		if err != nil {
+			v = 0
+		}
+		if v < 1 {
+			v = 1
+		}
+		// the operator ceiling can only lower — same rule as the metrics path
+		if isNonNegInt(w.cfg.MaxSessions) {
+			if n, _ := strconv.Atoi(w.cfg.MaxSessions); n > 0 && n < v {
+				v = n
+			}
+		}
+		w.sessCap = v
+		w.freeSlot = 0
+		if w.vllmUp == 1 {
+			w.freeSlot = 1
+		}
+		if w.lastSessCap != strconv.Itoa(w.sessCap) {
+			w.log("*", fmt.Sprintf("concurrency cap -> %d session(s) (endpoint %s: no metrics (flavor %s), using configured cap)", w.sessCap, name, w.engine.flavor))
+			w.lastSessCap = strconv.Itoa(w.sessCap)
+		}
+		return
+	}
 	conc := w.vllmKVCacheMaxConcurrency()
 	seq := w.vllmMaxNumSeqs()
 	w.vllmMaxConc = conc
@@ -231,6 +294,53 @@ func (w *watcher) computeSessCap() {
 		w.log("*", fmt.Sprintf("concurrency cap -> %d session(s) (%s%s)", w.sessCap, base, ceilNote))
 		w.lastSessCap = strconv.Itoa(w.sessCap)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// endpoint naming + honest load notes (LOCA-74)
+// ---------------------------------------------------------------------------
+
+// endpointName names the resolved endpoint in output: the registry id when
+// one resolved, else the URL (the override/default carry no id).
+func (w *watcher) endpointName() string {
+	if w.engine.id != "" {
+		return w.engine.id
+	}
+	return w.engine.url
+}
+
+// loadNote is the load annotation on decision lines: today's busy count when
+// the engine exposes metrics, an honest "load unmeasured" note for a flavor
+// that declares none (LOCA-74 — never a fabricated busy count).
+func (w *watcher) loadNote() string {
+	if w.engine.metrics == "" {
+		return fmt.Sprintf("endpoint %s, load unmeasured", w.endpointName())
+	}
+	return fmt.Sprintf("busy %d/%d", w.vllmBusy, w.sessCap)
+}
+
+// statusEngineParts renders the header's engine tail, shared by the status
+// table and the daemon's startup line: the endpoint field (" endpoint=<id>",
+// present ONLY when a registry endpoint resolved — the override and the
+// unseeded default keep today's byte-identical header, the parity contract)
+// and the bracket (today's kv annotation for a metrics-shaped engine; an
+// honest degradation note for a flavor without metrics — the wording follows
+// the profile's FIELDS, never a flavor-name string).
+func (w *watcher) statusEngineParts() (epField, bracket string) {
+	if w.engine.id != "" {
+		epField = " endpoint=" + w.engine.id
+	}
+	if w.engine.metrics != "" {
+		kv := w.vllmMaxConc
+		if kv == "" {
+			kv = "?"
+		}
+		return epField, fmt.Sprintf(" [vllm kv_cache_max_concurrency=%s]", kv)
+	}
+	if w.engine.probeLabel() == "unprobed" {
+		return epField, " [unprobed — using configured cap]"
+	}
+	return epField, " [metrics unavailable — using configured cap]"
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +815,13 @@ func (w *watcher) passProject(proj string) {
 	gateWhy := ""
 	if w.freeSlot == 0 {
 		gateOK = 0
-		gateWhy = fmt.Sprintf("no free slot (busy %d/%d)", w.vllmBusy, w.sessCap)
+		if w.engine.metrics == "" {
+			// LOCA-74: no metrics — the slot gate is reachability alone; the
+			// reason names the endpoint, never a fabricated busy count.
+			gateWhy = fmt.Sprintf("no free slot (endpoint %s unreachable)", w.endpointName())
+		} else {
+			gateWhy = fmt.Sprintf("no free slot (busy %d/%d)", w.vllmBusy, w.sessCap)
+		}
 	}
 	// LOCA-40: the tools-config gate (PLAN-pluggable-tools §3/§5). An
 	// unresolved required category behaves exactly like a full box — kills
@@ -995,10 +1111,10 @@ func (w *watcher) passProject(proj string) {
 			} else if brc == 2 {
 				w.log(base, fmt.Sprintf("PULL: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
 				w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
-				nextAction = fmt.Sprintf("spawned PULL unverified (busy %d/%d)", w.vllmBusy, w.sessCap)
+				nextAction = fmt.Sprintf("spawned PULL unverified (%s)", w.loadNote())
 			} else {
 				w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
-				nextAction = fmt.Sprintf("spawned PULL (REST %s, busy %d/%d)", bv, w.vllmBusy, w.sessCap)
+				nextAction = fmt.Sprintf("spawned PULL (REST %s, %s)", bv, w.loadNote())
 			}
 		} else {
 			why := ""
@@ -1379,13 +1495,13 @@ func (w *watcher) printStatus() {
 	if mode == "" {
 		mode = "interactive"
 	}
-	kv := w.vllmMaxConc
-	if kv == "" {
-		kv = "?"
-	}
-	fmt.Printf("agenty watch — %s (live=%d idle_run=%d/%d top_idle=%d vllm=%s mode=%s cap=%d [vllm kv_cache_max_concurrency=%s])\n",
+	// LOCA-74: the engine tail (endpoint field + bracket) is rendered by
+	// statusEngineParts — shared with the daemon's startup line; the
+	// override/default paths stay byte-identical to the pre-LOCA-74 header.
+	epField, bracket := w.statusEngineParts()
+	fmt.Printf("agenty watch — %s (live=%d idle_run=%d/%d top_idle=%d vllm=%s mode=%s cap=%d%s%s)\n",
 		time.Now().Format("2006-01-02 15:04:05"), live, w.idleRun, w.cfg.IdleSamples,
-		w.cfg.TopIdleSamples, w.cfg.VLLMURL, mode, w.sessCap, kv)
+		w.cfg.TopIdleSamples, w.engine.url, mode, w.sessCap, epField, bracket)
 	fmt.Printf("%-14s %-5s %-9s %-24s %-36s %s\n", "PROJECT", "PRIO", "STATE", "SESSION", "HANDOFF", "NEXT ACTION")
 	for _, line := range w.ordered {
 		p := line.proj

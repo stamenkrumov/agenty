@@ -160,6 +160,26 @@ cat > "$SUITE/adapters/playwright/meta.json" <<'JSON'
 JSON
 printf 'Use playwright for browser checks.\n' > "$SUITE/adapters/playwright/rules.md"
 
+# LOCA-69: the agent registry fixture — three adapters, one of them
+# deliberately UNAVAILABLE (stub-missing-agent is never on PATH), so the
+# suite can pin availability refusals. The two available binaries are stubs
+# in $SUITE/bin (already on the panel's PATH); availability is a PATH fact,
+# the stubs never need to do anything but exist.
+mkdir -p "$SUITE/agents/claude-code" "$SUITE/agents/stub-alt" "$SUITE/agents/stub-missing"
+cat > "$SUITE/agents/claude-code/meta.json" <<'JSON'
+{"id": "claude-code", "display-name": "Claude Code", "binary": "claude"}
+JSON
+cat > "$SUITE/agents/stub-alt/meta.json" <<'JSON'
+{"id": "stub-alt", "display-name": "Stub Alt", "binary": "stub-alt"}
+JSON
+cat > "$SUITE/agents/stub-missing/meta.json" <<'JSON'
+{"id": "stub-missing", "display-name": "Stub Missing", "binary": "stub-missing-agent"}
+JSON
+for stub in claude stub-alt; do
+  printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "%s-stub 0.0.0"; fi\nexit 0\n' "$stub" > "$SUITE/bin/$stub"
+  chmod +x "$SUITE/bin/$stub"
+done
+
 cat > "$HOME_DIR/.claude.json" <<'JSON'
 {
   "mcpServers": {
@@ -238,6 +258,7 @@ launch_panel() { # $1 = port (always the same here; a second launch must FAIL)
   env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
     PANEL_PORT="$1" PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
     AGENTY_ADAPTERS_DIR="$SUITE/adapters" \
+    AGENTY_AGENTS_DIR="$SUITE/agents" \
     AGENTY_TOOL_CATALOG="$SUITE/tool-catalog.json" \
     AGENTY_COLLECT_TOOL_CATALOG="$SUITE/bin/collect-tool-catalog" \
     "$SUITE/agenty" panel > "$SUITE/panel.log" 2>&1 &
@@ -1080,9 +1101,9 @@ code="$(http_code POST "$BASE/api/setup/skip" -H "$AUTH_WIZ" -H 'Content-Type: t
 
 # fresh state: the engine reports the whole catalog and starts at step 1
 setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
-if [[ "$setup_get" == *'"ok":true'* && "$setup_get" == *'"total":7'* \
+if [[ "$setup_get" == *'"ok":true'* && "$setup_get" == *'"total":8'* \
    && "$setup_get" == *'"current":"welcome"'* ]]; then
-  ok "authenticated GET /api/setup reports the 7-step catalog at step 1"
+  ok "authenticated GET /api/setup reports the 8-step catalog at step 1"
 else
   bad "GET /api/setup wrong on fresh state: $(printf '%s' "$setup_get" | head -c 200)"
 fi
@@ -1092,7 +1113,7 @@ fi
 # source, so a doc that drops them breaks the card silently.
 if [[ "$setup_get" == *'"rows"'* && "$setup_get" == *'"badge":"missing"'* \
    && "$setup_get" == *'"badge":"defaults"'* && "$setup_get" == *'"unset":3'* \
-   && "$setup_get" == *'"resume":"Resume — step 1 of 7"'* ]]; then
+   && "$setup_get" == *'"resume":"Resume — step 1 of 8"'* ]]; then
   ok "the setup doc carries the entry card's rows, unset count and resume pointer"
 else
   bad "the setup doc lacks the entry card data: $(printf '%s' "$setup_get" | head -c 200)"
@@ -1102,7 +1123,7 @@ fi
 # sees exactly that (one state file, no parallel status source).
 # AGENTY_VLLM_URL points at a dead port on purpose: the suite is hermetic and
 # the host really does run an engine — the step must refuse against a dead URL.
-WIZ_CLI_ENV=(env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" AGENTY_VLLM_URL="http://127.0.0.1:1")
+WIZ_CLI_ENV=(env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" AGENTY_VLLM_URL="http://127.0.0.1:1" AGENTY_AGENTS_DIR="$SUITE/agents")
 cli_out="$("${WIZ_CLI_ENV[@]}" "$SUITE/agenty" setup --yes 2>&1)"; cli_rc=$?
 setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
 if (( cli_rc == 1 )) && [[ "$cli_out" == *"refused"* || "$cli_out" == *"unreachable"* ]]; then
@@ -1130,7 +1151,8 @@ fi
 
 # validation over the API: an unreachable engine is refused with the engine's
 # own message and writes nothing — and a refusal moves no cursor. (Engine is
-# already skipped above, so the current step is still board.)
+# already skipped above, so the cursor sits at the AGENT step — LOCA-69 put
+# it between engine and board.)
 ans_resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
   --data '{"step":"engine","answers":{"url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
 ans_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" \
@@ -1138,7 +1160,7 @@ ans_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUT
   --data '{"step":"engine","answers":{"url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
 setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
 if [[ "$ans_code" == "400" && "$ans_resp" == *"unreachable"* \
-   && "$setup_get" == *'"current":"board"'* ]]; then
+   && "$setup_get" == *'"current":"agent"'* ]]; then
   ok "wizard answer over the API validates live and refuses without writing"
 else
   bad "wizard answer refusal wrong (code=$ans_code): $(printf '%s' "$ans_resp" | head -c 200)"
@@ -1159,6 +1181,99 @@ code="$(http_code POST "$BASE/api/setup/answer" -H "$AUTH_WIZ" -H 'Content-Type:
 wait "$WIZ_LOCK_PID" 2>/dev/null || true
 [[ "$code" == "409" ]] && ok "wizard write refused (409) while a terminal run holds the lock" \
                       || bad "wizard write under lock returned $code (want 409)"
+
+# ------------------------------------- LOCA-69: agents panel face
+# The browser face of the pluggable-agents story (doop frame 16): the catalog
+# with live availability, the pin through the CLI's own write path
+# (agentsPinSelection — pin-only), and the wizard's agent step over the API.
+# Auth + JSON guards carry over unchanged; the fixture tree carries one
+# deliberately unavailable adapter so the availability refusal is provable.
+ag_shell="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/ui/agents")"
+if [[ "$(http_code GET "$BASE/ui/agents" -H "$AUTH_WIZ")" == "200" \
+      && "$ag_shell" == *'data-screen="agents"'* \
+      && "$ag_shell" == *'data-nav="agents"'* ]]; then
+  ok "GET /ui/agents serves the shell with the Agents nav entry"
+else
+  bad "GET /ui/agents did not serve the agents screen (LOCA-69 route missing?)"
+fi
+ag_css="$(curl -s --max-time 5 "$BASE/ui/app.css")"
+ag_navpat='body\[data-screen="agents"\][[:space:]]+\.nav-item\[data-nav="agents"\]'
+if [[ "$ag_css" =~ $ag_navpat ]]; then
+  ok "the nav active-state CSS highlights the agents screen"
+else
+  bad "the nav active-state CSS misses the agents screen (its nav item never highlights)"
+fi
+
+# auth gate + cross-site guard on both endpoints (auth runs first, as always)
+code="$(http_code GET "$BASE/api/agents")"
+[[ "$code" == "401" ]] && ok "unauthenticated GET /api/agents gets 401" \
+                      || bad "unauthenticated /api/agents returned $code (want 401)"
+code="$(http_code POST "$BASE/api/agents/select" -H 'Content-Type: application/json' --data '{"id":"claude-code"}')"
+[[ "$code" == "401" ]] && ok "unauthenticated POST /api/agents/select gets 401" \
+                       || bad "unauthenticated /api/agents/select returned $code (want 401)"
+code="$(http_code POST "$BASE/api/agents/select" -H "$AUTH_WIZ" -H 'Content-Type: text/plain' --data 'id=claude-code')"
+[[ "$code" == "415" ]] && ok "agents select without a JSON body gets 415" \
+                       || bad "agents select without JSON returned $code (want 415)"
+
+# the catalog on a fresh host: the three fixture adapters, availability live
+# (stub-missing's binary is never on PATH), no pin yet
+ag_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/agents")"
+if [[ "$ag_get" == *'"ok":true'* && "$ag_get" == *'"configured":false'* \
+      && "$ag_get" == *'"id":"claude-code","name":"Claude Code"'* \
+      && "$ag_get" == *'"id":"stub-alt"'* && "$ag_get" == *'"id":"stub-missing"'* \
+      && "$ag_get" == *'"available":false'* && "$ag_get" == *'stub-missing-agent'* ]]; then
+  ok "GET /api/agents reports the fixture catalog with live availability"
+else
+  bad "fresh GET /api/agents wrong: $(printf '%s' "$ag_get" | head -c 240)"
+fi
+
+# the wizard's agent step over the API: the pick seeds agents.json (the
+# wizard is the one surface allowed to create it) and records the step done
+ag_ans="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"step":"agent","answers":{"agent":"stub-alt"}}' "$BASE/api/setup/answer")"
+ag_state="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
+if [[ "$ag_ans" == *'"ok":true'* \
+      && "$ag_state" == *'"name":"agent"'*'"status":"done"'* ]] \
+   && grep -q '"selected": "stub-alt"' "$CONF_DIR/agents.json" \
+   && grep -q '"claude-code",' "$CONF_DIR/agents.json" \
+   && grep -q '"\$schema-note"' "$CONF_DIR/agents.json"; then
+  ok "wizard agent step over the API seeds agents.json and records done"
+else
+  bad "wizard agent answer wrong: $(printf '%s' "$ag_ans" | head -c 240)"
+fi
+
+# refusals land with the validator's own wording — the same refusals
+# `agenty agents select` prints; nothing is written on either
+ag_refuse() { # $1 = label, $2 = id, $3 = expected error fragment
+  local label="$1" id="$2" frag="$3" resp code
+  resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+    --data "{\"id\":\"$id\"}" "$BASE/api/agents/select")"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" \
+    -H 'Content-Type: application/json' --data "{\"id\":\"$id\"}" "$BASE/api/agents/select")"
+  if [[ "$code" == "400" && "$resp" == *"$frag"* ]]; then
+    ok "refusal: agents select $label — 400 with a clear error"
+  else
+    bad "refusal agents select $label wrong (code=$code): $(printf '%s' "$resp" | head -c 160)"
+  fi
+}
+ag_refuse "unknown id" "nope" "unknown agent id"
+ag_refuse "unavailable id" "stub-missing" "not available"
+
+# the happy pin: only "selected" changes — the candidates order and the note
+# survive (the pin-only contract, LOCA-68, through the panel's face)
+ag_sel="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"id":"claude-code"}' "$BASE/api/agents/select")"
+ag_get2="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/agents")"
+if [[ "$ag_sel" == *'"ok":true'* && "$ag_sel" == *'"id":"claude-code"'* \
+      && "$ag_get2" == *'"selected":"claude-code"'* && "$ag_get2" == *'"resolved":"claude-code"'* ]] \
+   && grep -q '"selected": "claude-code"' "$CONF_DIR/agents.json" \
+   && grep -q '"stub-alt",' "$CONF_DIR/agents.json" \
+   && grep -q '"stub-missing"' "$CONF_DIR/agents.json" \
+   && grep -q '"\$schema-note"' "$CONF_DIR/agents.json"; then
+  ok "POST /api/agents/select pins — only selected changes, candidates preserved"
+else
+  bad "agents select pin wrong: $(printf '%s' "$ag_sel" | head -c 240)"
+fi
 
 # ------------------------------------- LOCA-56: custom watchers panel face
 # The UI-config face of the custom-watchers story (PLAN-custom-watchers §6):

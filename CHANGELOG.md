@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.0 — 2026-12-15
+
+- **Custom-watchers engine gate consumes the endpoint registry** (LOCA-83):
+  the custom-watchers engine check judged "is the engine up?" with a
+  hardcoded read of `/metrics` at the configured URL — a vLLM-shaped probe
+  that ignored the endpoint registry entirely. With the registry pointing at
+  an openai endpoint (which serves no `/metrics` at all) the gate misjudged
+  silently: it probed a URL the registry never named. The gate now reuses the
+  LOCA-74 engine contract — the contract derives from the registry's ONE
+  resolve call, once per run and lazily (the every-minute check-due timer
+  never touches the registry when nothing is due; the CLI run and the
+  panel's run-now each resolve once per request) — and reachability is judged
+  by the profile's FIELDS: the profile's HTTP probe path when it has one
+  (2xx = reachable), else a TCP dial of the URL's host. Never a hardcoded
+  `/metrics` read, never a flavor-name string (the LOCA-67 capability rule);
+  a registry refusal or misconfiguration is journalled once to stderr and
+  the run falls back to the compiled-in default instead of dying. New smoke
+  scenario S40 proves it with the stub server's request log as the witness:
+  the engine check probes the registry endpoint's own path — red on the
+  unfixed binary, green after, across both the openai probe branch and the
+  anthropic dial branch.
+
 ## 0.40.2 — 2026-12-14
 
 - **Zombie reclaim never fires for adapters without a proc-pattern**

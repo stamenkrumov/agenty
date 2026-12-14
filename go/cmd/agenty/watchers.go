@@ -46,6 +46,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -623,19 +624,36 @@ func cwLiveSessions(c cfg, name string) []string {
 	return live
 }
 
-// cwEngineReachable is the engine probe: a short GET against the engine's
-// metrics endpoint (the same reachability shape as the rotation watcher's
-// vLLM probes). A dead engine means skip + retry pace, never a queued pile.
-func cwEngineReachable(c cfg) bool {
+// cwEngineReachable is the engine gate (LOCA-83): reachability judged by the
+// RESOLVED contract's FIELDS — the profile's HTTP probe path when it has one
+// (2xx = reachable), else a TCP dial of the URL's host — the LOCA-74 engine
+// contract reused as-is (engineReachable), never a hardcoded /metrics read
+// and never a flavor-name string (the LOCA-67 capability rule). A dead engine
+// means skip + retry pace, never a queued pile.
+func cwEngineReachable(c cfg, ep engineProbe) bool {
 	w := newWatcher(c)
-	_, err := w.httpGet(c.VLLMURL+"/metrics", 5*time.Second)
-	return err == nil
+	w.engine = ep
+	return w.engineReachable()
+}
+
+// cwResolveEngine resolves the engine contract ONCE for a run — the LOCA-74
+// contract (no surface recomputes resolution; the registry's ONE resolve
+// call) extended to the custom-watchers engine by LOCA-83. A note (a refusal
+// or a misconfiguration) goes to stderr once — the journal, the channel
+// invalid definitions already use — and the run falls back to the compiled-in
+// default and never dies (the observation-surface rule, LOCA-67/LOCA-73).
+func cwResolveEngine(c cfg) engineProbe {
+	ep, note := resolveEngineProbe(c.VLLMURL, agentsConfDir(), os.Getenv, defaultEndpointProbe)
+	if note != "" {
+		fmt.Fprintf(os.Stderr, "agenty watchers: %s\n", note)
+	}
+	return ep
 }
 
 // cwDecide runs the guard chain for one due watcher: engine probe → memory
 // guard → live-session cap. Returns the action ("spawn") or the skip reason.
-func cwDecide(c cfg, d cwDef) (string, string) {
-	if !cwEngineReachable(c) {
+func cwDecide(c cfg, d cwDef, ep engineProbe) (string, string) {
+	if !cwEngineReachable(c, ep) {
 		return "skip", "engine unreachable"
 	}
 	if avail, ok := memAvailableKB(); ok && avail < c.MinFreeMemKB {
@@ -1134,6 +1152,11 @@ State/logs/locks: ~/.local/state/agenty/watchers/
 func cwCheckDue(c cfg) int {
 	now := nowEpoch()
 	defs := cwLoadDefs(cwWatchersDir(c))
+	// LOCA-83: the engine contract resolves ONCE per run, lazily — the
+	// every-minute timer must not touch the registry when nothing is due,
+	// and a resolve that did happen is never recomputed for the next due
+	// watcher (the LOCA-72 contract).
+	resolveEngine := sync.OnceValue(func() engineProbe { return cwResolveEngine(c) })
 	for _, d := range defs {
 		if d.Invalid != "" {
 			fmt.Fprintf(os.Stderr, "agenty watchers: %s: %s\n", d.Name, d.Invalid)
@@ -1158,7 +1181,7 @@ func cwCheckDue(c cfg) int {
 		if lock == nil {
 			continue // a run of this watcher is already in flight
 		}
-		action, reason := cwDecide(c, d)
+		action, reason := cwDecide(c, d, resolveEngine())
 		if action == "skip" {
 			cwLog(c, d.Name, fmt.Sprintf("skip (%s) — retry in %dm", reason, d.RetryMin), false)
 			st.LastAttempt = now
@@ -1362,7 +1385,7 @@ func cwRun(c cfg, args []string) int {
 		}
 		cwLog(c, name, m, true)
 	}
-	action, reason := cwDecide(c, *d)
+	action, reason := cwDecide(c, *d, cwResolveEngine(c))
 	if action == "skip" {
 		logf(fmt.Sprintf("skip (%s) — retry in %dm", reason, d.RetryMin))
 		if dry == 1 {

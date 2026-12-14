@@ -91,6 +91,14 @@ func main() {
 		agentsMain(args[1:])
 		return
 	}
+	// LOCA-75: same Go-only precedent — the endpoints CLI (PLAN-llm-api
+	// §3–4) is the operator's terminal surface for the endpoint registry; it
+	// exists only here, and the bash oracle and the parity harnesses keep
+	// ignoring `agenty endpoints`.
+	if len(args) > 0 && args[0] == "endpoints" {
+		endpointsMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

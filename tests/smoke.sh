@@ -1491,6 +1491,492 @@ else
   fi
 fi
 
+echo "== endpoints CLI (LOCA-75) =="
+# The operator-facing surface of the endpoint registry (docs/PLAN-llm-api.md
+# §4): `agenty endpoints list|add|select|current|check [--probe]` plus the
+# wrapper's startup endpoint banner. Go-only subcommand (the LOCA-68 agents
+# CLI precedent — the bash oracle and the parity harnesses never invoke it).
+# Hermetic like the agents section: throwaway HOME under env -i, a python3
+# stub engine serving /v1/models (TWO models on purpose) and /metrics on an
+# ephemeral port, a stub agent and a stub tmux (has-session says "not alive",
+# everything else succeeds) so the banner check reaches the start report —
+# no live engine, no real tmux server, no credential-shaped files. Reuses the
+# tools section's binary + GOCACHE; runs on the pre-commit path (NOT behind
+# the watcher-suite skip flag, like the agents section).
+if [[ -z "$SMOKE_GO" || "${TOOLS_BUILT:-0}" != 1 ]]; then
+  skip "endpoints CLI" "no Go toolchain reachable"
+elif ! command -v python3 >/dev/null 2>&1; then
+  skip "endpoints CLI" "python3 missing — stub engine not run"
+else
+  EPHOME="$TMPHOME5/endpoints-cli"
+  EPCFG="$EPHOME/.config/agenty"
+  mkdir -p "$EPHOME/bin" "$EPHOME/proj" "$EPHOME/proj2" "$EPHOME/proj3" \
+           "$EPHOME/www/v1" "$EPCFG"
+  # Stub agent (--version answers) + stub tmux — the agents section's shapes.
+  printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "claude 2.1.4"; fi\nexit 0\n' \
+    > "$EPHOME/bin/claude"
+  chmod +x "$EPHOME/bin/claude"
+  printf '#!/bin/sh\ncase "$1" in has-session) exit 1;; *) exit 0;; esac\n' \
+    > "$EPHOME/bin/tmux"
+  chmod +x "$EPHOME/bin/tmux"
+  # Stub engine: serves $EPHOME/www per request (same shape as the parity
+  # harness's stub), ephemeral port in $EPHOME/port.
+  cat > "$EPHOME/ep-stub.py" <<'PYEOF'
+import http.server, socketserver, os, sys
+root, portfile = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        p = os.path.normpath(os.path.join(root, self.path.lstrip("/")))
+        if not p.startswith(root) or not os.path.isfile(p):
+            self.send_error(404); return
+        body = open(p, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+srv = S(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYEOF
+  printf '{"data":[{"id":"small-model","max_model_len":131072},{"id":"qwen-stub-7b","max_model_len":32768}]}\n' \
+    > "$EPHOME/www/v1/models"
+  printf 'vllm_kv_cache_usage 0.5\n' > "$EPHOME/www/metrics"
+  python3 "$EPHOME/ep-stub.py" "$EPHOME/www" "$EPHOME/port" &
+  EP_SERVER_PID=$!
+  i=0
+  while (( i < 50 )) && [[ ! -s "$EPHOME/port" ]]; do sleep 0.1; i=$((i+1)); done
+  if [[ ! -s "$EPHOME/port" ]]; then
+    bad "endpoints CLI: stub engine server did not start"
+    kill "$EP_SERVER_PID" 2>/dev/null
+  else
+  EP_URL="http://127.0.0.1:$(cat "$EPHOME/port")"
+  EP_DEAD_URL="http://127.0.0.1:1"   # instantly refused — deterministic
+  # The fixture's key env NAME (the file stores the name, never a value);
+  # the value is deliberately NOT credential-shaped (hygiene rule).
+  EP_KEY_ENV="AGENTY_EP_TEST_KEY"
+  EP_KEY_VALUE="stub-key-42"
+  # epRun: the CLI under env -i — the key env is exported so key-gated
+  # fixture endpoints are usable; NO AGENTY_VLLM_URL (the registry must
+  # resolve, not the override). epRunNoKey: the same run without the key.
+  epRun() { env -i HOME="$EPHOME" PATH="$EPHOME/bin:/usr/bin:/bin" \
+              AGENTY_MCP=off "$EP_KEY_ENV=$EP_KEY_VALUE" \
+              "$TOOLS_BIN" endpoints "$@"; }
+  epRunNoKey() { env -i HOME="$EPHOME" PATH="$EPHOME/bin:/usr/bin:/bin" \
+                   AGENTY_MCP=off "$TOOLS_BIN" endpoints "$@"; }
+  # epSpawn: the wrapper's spawn path (stub tmux, MCP off). The model is a
+  # stub-served id: the registry points at the stub, whose list must contain
+  # the pin — a model the resolved engine does not serve is a hard refusal
+  # (the LOCA-73 validation), which would mask the banner under test. The
+  # fixture key env is exported too: the seeded registry's selected endpoint
+  # is key-gated, and without the key the resolution would fall through to
+  # the next candidate — a different endpoint than the banner under test.
+  epSpawn() { # $1 = project dir, rest = env assignments, then wrapper args
+    local d="$1"; shift
+    local envs=()
+    while [[ $# -gt 0 && "$1" == *=* ]]; do envs+=("$1"); shift; done
+    ( cd "$d" && env -i HOME="$EPHOME" PATH="$EPHOME/bin:/usr/bin:/bin" \
+        AGENTY_AGENTS_DIR="$ROOT/agents" AGENTY_MCP=off AGENTY_MODEL=qwen-stub-7b \
+        "$EP_KEY_ENV=$EP_KEY_VALUE" \
+        "${envs[@]}" "$TOOLS_BIN" "$@" 2>&1 )
+  }
+  # The fixture registry: stub-gw (openai, live, key-gated, selected),
+  # stub-vllm (vllm, live), anthropic-x (anthropic — reachability is a dial,
+  # which reaches the stub server: hermetic, never the network).
+  seed_ep_registry() {
+    cat > "$EPCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — LOCA-75 endpoints CLI check",
+  "candidates": ["stub-gw", "stub-vllm", "anthropic-x"],
+  "selected": "stub-gw",
+  "endpoints": {
+    "stub-gw": {
+      "name": "Spark Gateway",
+      "flavor": "openai",
+      "base_url": "$EP_URL",
+      "api_key_env": "$EP_KEY_ENV",
+      "model": ""
+    },
+    "stub-vllm": {
+      "name": "Local vLLM",
+      "flavor": "vllm",
+      "base_url": "$EP_URL",
+      "api_key_env": "",
+      "model": "qwen-stub-7b"
+    },
+    "anthropic-x": {
+      "name": "Anthropic Native",
+      "flavor": "anthropic",
+      "base_url": "$EP_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  }
+  seed_agents_cfg_ep() {
+    printf '{"$schema-note":"fixture","candidates":["claude-code"],"selected":"claude-code"}\n' \
+      > "$EPCFG/agents.json"
+  }
+
+  # 1) usage: bare `endpoints` and an unknown verb both print usage, exit 1.
+  out="$(epRun 2>&1)"; rc1=$?
+  out2="$(epRun bogus 2>&1)"; rc2=$?
+  if (( rc1 == 1 && rc2 == 1 )) && [[ "$out" == *"usage:"* && "$out2" == *"usage:"* ]]; then
+    ok "endpoints CLI: usage on a missing or unknown verb"
+  else
+    bad "endpoints CLI: usage — got rc=$rc1/$rc2: $(printf '%s%s' "$out" "$out2" | tr '\n' ';')"
+  fi
+
+  # 2) list: the catalog — id, name, flavor, base URL, reachability, the
+  # selected mark, the model pin. The anthropic row is *unprobed* (its
+  # flavor declares no HTTP probe — never faked); the openai row is the live
+  # probe's answer, selected-marked.
+  seed_ep_registry
+  out="$(epRun list 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"ID"* && "$out" == *"FLAVOR"* && "$out" == *"BASE URL"* \
+                        && "$out" == *"STATE"* && "$out" == *"MODEL"* ]] \
+     && [[ "$out" == *"stub-gw"* && "$out" == *"Spark Gateway"* && "$out" == *"openai"* ]] \
+     && grep -qE 'stub-gw .*ok · selected' <<<"$out" \
+     && grep -qE 'stub-vllm .*ok' <<<"$out" \
+     && grep -qE 'anthropic-x .*unprobed' <<<"$out" \
+     && grep -qE 'stub-vllm .*qwen-stub-7b' <<<"$out" \
+     && grep -qE 'stub-gw .*default' <<<"$out"; then
+    ok "endpoints CLI: list shows the catalog with reachability, selected mark and model pin"
+  else
+    bad "endpoints CLI: list — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 3) add: validated live against the flavor's probe BEFORE anything is
+  # written; the key is stored as the env var NAME only (the value must not
+  # appear in the file); the id joins candidates, the selection is untouched.
+  # The jq program spans raw newlines on purpose: a literal backslash followed
+  # by a newline INSIDE the quoted program is a jq syntax error (rc=3) — the
+  # shell continuation must stay outside the quotes (LOCA-75).
+  out="$(epRun add extra-gw --url "$EP_URL" --flavor openai \
+           --key-env "$EP_KEY_ENV" --model qwen-stub-7b --name "Extra Gateway" 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"validated against /v1/models"* && "$out" == *"(2 models served)"* \
+                        && "$out" == *"added to"* ]] \
+     && jq -e '.endpoints["extra-gw"].api_key_env == "'"$EP_KEY_ENV"'"
+          and .endpoints["extra-gw"].model == "qwen-stub-7b"
+          and .endpoints["extra-gw"].name == "Extra Gateway"
+          and (.candidates | index("extra-gw") != null)
+          and .selected == "stub-gw"' "$EPCFG/endpoints.json" >/dev/null 2>&1 \
+     && ! grep -q "$EP_KEY_VALUE" "$EPCFG/endpoints.json"; then
+    ok "endpoints CLI: add validates live, writes the key as an env reference only, keeps the selection"
+  else
+    bad "endpoints CLI: add — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 4) add refusals — unknown flavor, duplicate id, unreachable URL, bad
+  # key-env name: each exits 1 and leaves the file EXACTLY as it was.
+  before="$(cat "$EPCFG/endpoints.json")"
+  out="$(epRun add extra-gw --url "$EP_URL" --flavor openai 2>&1)"; rc=$?
+  out2="$(epRun add badfl --url "$EP_URL" --flavor gemini 2>&1)"; rc2=$?
+  out3="$(epRun add dead-gw --url "$EP_DEAD_URL" --flavor openai 2>&1)"; rc3=$?
+  out4="$(epRun add badkey --url "$EP_URL" --flavor openai --key-env "sk-$(printf 'x%.0s' {1..24})" 2>&1)"; rc4=$?
+  after="$(cat "$EPCFG/endpoints.json")"
+  if (( rc == 1 && rc2 == 1 && rc3 == 1 && rc4 == 1 )) \
+     && [[ "$out" == *"already exists"* && "$out2" == *"unknown flavor"* \
+        && "$out3" == *"unreachable"* && "$out4" == *"env var"* ]] \
+     && [[ "$before" == "$after" ]]; then
+    ok "endpoints CLI: add refuses duplicate, unknown flavor, unreachable URL and bad key-env — file untouched"
+  else
+    bad "endpoints CLI: add refusals — got rc=$rc/$rc2/$rc3/$rc4: $(printf '%s;%s;%s;%s' "$out" "$out2" "$out3" "$out4" | tr '\n' ';')"
+  fi
+
+  # 5) select: pins through the one write path (candidates and every other
+  # key preserved), refuses an unknown id, refuses an unreachable id and a
+  # missing file (naming the path) — each refusal leaves the file untouched.
+  out="$(epRun select extra-gw 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"selected = extra-gw"* && "$out" == *"written to"* ]] \
+     && jq -e '.selected == "extra-gw" and (.candidates | index("stub-gw") != null)' \
+        "$EPCFG/endpoints.json" >/dev/null 2>&1; then
+    ok "endpoints CLI: select pins the endpoint, keeps candidates, writes endpoints.json"
+  else
+    bad "endpoints CLI: select — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  before="$(cat "$EPCFG/endpoints.json")"
+  out="$(epRun select zzz 2>&1)"; rc=$?
+  out2="$(epRun select dead-gw 2>&1)"; rc2=$?   # dead-gw never made it in (add refused it)
+  after="$(cat "$EPCFG/endpoints.json")"
+  if (( rc == 1 && rc2 == 1 )) && [[ "$out" == *"unknown endpoint id"* && "$out2" == *"unknown endpoint id"* ]] \
+     && [[ "$before" == "$after" ]]; then
+    ok "endpoints CLI: select refuses an unknown id, file untouched"
+  else
+    bad "endpoints CLI: select unknown — got rc=$rc/$rc2: $(printf '%s;%s' "$out" "$out2" | tr '\n' ';')"
+  fi
+  # An unreachable id IS in the registry: hand-write it (add would refuse
+  # it live), then select must refuse it by reachability, file untouched.
+  cat > "$EPCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — unreachable select",
+  "candidates": ["stub-gw", "dead-gw"],
+  "selected": "stub-gw",
+  "endpoints": {
+    "stub-gw": {
+      "name": "Spark Gateway",
+      "flavor": "openai",
+      "base_url": "$EP_URL",
+      "api_key_env": "$EP_KEY_ENV",
+      "model": ""
+    },
+    "dead-gw": {
+      "name": "Dead Gateway",
+      "flavor": "openai",
+      "base_url": "$EP_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  before="$(cat "$EPCFG/endpoints.json")"
+  out="$(epRun select dead-gw 2>&1)"; rc=$?
+  after="$(cat "$EPCFG/endpoints.json")"
+  if (( rc == 1 )) && [[ "$out" == *"dead-gw"* && ( "$out" == *"unreachable"* || "$out" == *"not usable"* )]] \
+     && [[ "$before" == "$after" ]]; then
+    ok "endpoints CLI: select refuses an unreachable id, file untouched"
+  else
+    bad "endpoints CLI: select unreachable — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # A missing endpoints.json is a refusal naming the path — never a silent
+  # create from the CLI (the agents CLI's LOCA-68 rule, copied).
+  rm -f "$EPCFG/endpoints.json"
+  out="$(epRun select stub-gw 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"endpoints.json"* && "$out" == *"no endpoints.json"* ]]; then
+    ok "endpoints CLI: select on a missing registry refuses, naming the path"
+  else
+    bad "endpoints CLI: select missing file — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 6) current: the resolved endpoint and the resolver's OWN reason (the CLI
+  # shares the watcher's and the panel's resolve call — it can never
+  # disagree with them), plus the key and model facts.
+  seed_ep_registry
+  out="$(epRun current 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"stub-gw (Spark Gateway)"* && "$out" == *"selected endpoint"* \
+                        && "$out" == *"key from $EP_KEY_ENV"* && "$out" == *"model: engine default"* ]]; then
+    ok "endpoints CLI: current reports the resolved endpoint, the reason, key and model"
+  else
+    bad "endpoints CLI: current — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # A refusal is a report, not a crash: every candidate named with its why,
+  # exit 1 (the resolver's wording, shared with every surface).
+  cat > "$EPCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — refusal",
+  "candidates": ["dead-a", "dead-b"],
+  "selected": "dead-a",
+  "endpoints": {
+    "dead-a": {
+      "name": "Dead A",
+      "flavor": "openai",
+      "base_url": "$EP_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    },
+    "dead-b": {
+      "name": "Dead B",
+      "flavor": "vllm",
+      "base_url": "$EP_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  out="$(epRun current 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"no endpoint reachable"* && "$out" == *"dead-a"* && "$out" == *"dead-b"* ]]; then
+    ok "endpoints CLI: current refusal names every candidate, exits non-zero"
+  else
+    bad "endpoints CLI: current refusal — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # The fallback reason tells the whole story (the pin fell through, then the
+  # first reachable candidate won), and the override is reported as such.
+  seed_ep_registry
+  cat > "$EPCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — fallback",
+  "candidates": ["dead-a", "stub-gw"],
+  "selected": "dead-a",
+  "endpoints": {
+    "dead-a": {
+      "name": "Dead A",
+      "flavor": "openai",
+      "base_url": "$EP_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    },
+    "stub-gw": {
+      "name": "Spark Gateway",
+      "flavor": "openai",
+      "base_url": "$EP_URL",
+      "api_key_env": "$EP_KEY_ENV",
+      "model": ""
+    }
+  }
+}
+EOF
+  out="$(epRun current 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"stub-gw"* && "$out" == *"unusable"* && "$out" == *"first reachable candidate"* ]]; then
+    ok "endpoints CLI: current reports the fallback reason (pin fell through)"
+  else
+    bad "endpoints CLI: current fallback — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(env -i HOME="$EPHOME" PATH="$EPHOME/bin:/usr/bin:/bin" AGENTY_MCP=off \
+          AGENTY_VLLM_URL="$EP_URL" "$TOOLS_BIN" endpoints current 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"env override wins"* ]]; then
+    ok "endpoints CLI: current reports the override reason"
+  else
+    bad "endpoints CLI: current override — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 7) check: per-candidate reachability, honest per flavor — the openai and
+  # vllm rows carry the probe's answer, the anthropic row is *unprobed*
+  # (connect check only — no models endpoint, never faked), and a key-less
+  # run shows the key gate by name.
+  seed_ep_registry
+  cat > "$EPCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — check",
+  "candidates": ["stub-vllm", "stub-gw", "anthropic-x", "dead-gw"],
+  "selected": "stub-gw",
+  "endpoints": {
+    "stub-vllm": {
+      "name": "Local vLLM",
+      "flavor": "vllm",
+      "base_url": "$EP_URL",
+      "api_key_env": "",
+      "model": ""
+    },
+    "stub-gw": {
+      "name": "Spark Gateway",
+      "flavor": "openai",
+      "base_url": "$EP_URL",
+      "api_key_env": "$EP_KEY_ENV",
+      "model": ""
+    },
+    "anthropic-x": {
+      "name": "Anthropic Native",
+      "flavor": "anthropic",
+      "base_url": "$EP_URL",
+      "api_key_env": "",
+      "model": ""
+    },
+    "dead-gw": {
+      "name": "Dead Gateway",
+      "flavor": "openai",
+      "base_url": "$EP_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  out="$(epRun check 2>&1)"; rc=$?
+  if (( rc == 0 )) && grep -qE 'stub-vllm · ok · /v1/models answers$' <<<"$out" \
+     && grep -qE 'stub-gw · ok · /v1/models answers$' <<<"$out" \
+     && grep -qE 'anthropic-x · unprobed · .*no models endpoint' <<<"$out" \
+     && grep -qE 'dead-gw · unreachable' <<<"$out"; then
+    ok "endpoints CLI: check reports reachability per candidate, anthropic unprobed"
+  else
+    bad "endpoints CLI: check — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(epRun check --probe 2>&1)"; rc=$?
+  if (( rc == 0 )) && grep -qE 'stub-vllm · ok · /v1/models answers \(2 models\) · /metrics ok' <<<"$out" \
+     && grep -qE 'stub-gw · ok · /v1/models answers \(2 models\) · no metrics for flavor openai \(capacity gate falls back — logged\)' <<<"$out" \
+     && grep -qE 'anthropic-x · unprobed' <<<"$out"; then
+    ok "endpoints CLI: check --probe reports model counts and metrics facts per flavor"
+  else
+    bad "endpoints CLI: check --probe — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(epRunNoKey check 2>&1)"; rc=$?
+  if (( rc == 0 )) && grep -qE "stub-gw · missing · key env var $EP_KEY_ENV is not set" <<<"$out"; then
+    ok "endpoints CLI: check shows the key gate by name when the env var is unset"
+  else
+    bad "endpoints CLI: check key gate — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 8) startup banner: a seeded registry drives the resolution, so the start
+  # report names the active endpoint (id + name + flavor) beside the agent
+  # banner — the LOCA-68 config-driven rule, applied to endpoints.
+  seed_ep_registry
+  seed_agents_cfg_ep
+  out="$(epSpawn "$EPHOME/proj" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"agent: claude-code (Claude Code)"* ]] \
+     && [[ "$out" == *"endpoint: stub-gw (Spark Gateway, openai)"* ]] \
+     && [[ "$out" == *"Started tmux session"* ]]; then
+    ok "endpoints CLI: startup banner names the resolved endpoint at session start"
+  else
+    bad "endpoints CLI: startup banner — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 9) banner honesty: the endpoint banner prints ONLY when the seeded
+  # registry drove the resolution. The dead-override run is the unseeded /
+  # parity world (the override short-circuits BEFORE any file is read — the
+  # registry can never answer, so the output stays today's byte-identical);
+  # the seeded run proves a seeded registry under the override still prints
+  # nothing (the override won, not the file). Both stay hermetic: the dead
+  # override's unreachable engine only WARNS on a pinned model (the agents
+  # section's shape) — never the live machine's engine.
+  seed_agents_cfg_ep
+  rm -f "$EPCFG/endpoints.json"
+  out="$(epSpawn "$EPHOME/proj2" "AGENTY_VLLM_URL=$EP_DEAD_URL" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"Started tmux session"* ]] && ! grep -q '^endpoint: ' <<<"$out"; then
+    ok "endpoints CLI: no endpoint banner on the override path (unseeded/parity world)"
+  else
+    bad "endpoints CLI: unseeded banner — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  seed_ep_registry
+  out="$(epSpawn "$EPHOME/proj3" "AGENTY_VLLM_URL=$EP_URL" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"Started tmux session"* ]] && ! grep -q '^endpoint: ' <<<"$out"; then
+    ok "endpoints CLI: no endpoint banner under the env override (registry not consulted)"
+  else
+    bad "endpoints CLI: override banner — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 10) wrapper refusal honesty: a seeded registry whose candidates are all
+  # unreachable dies naming EVERY candidate and why — never silence (the
+  # LOCA-73 spawn gate, now with more than one candidate on the record).
+  cat > "$EPCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — wrapper refusal",
+  "candidates": ["dead-a", "dead-b"],
+  "selected": "dead-a",
+  "endpoints": {
+    "dead-a": {
+      "name": "Dead A",
+      "flavor": "openai",
+      "base_url": "$EP_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    },
+    "dead-b": {
+      "name": "Dead B",
+      "flavor": "vllm",
+      "base_url": "$EP_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  out="$(epSpawn "$EPHOME/proj3" --new)"; rc=$?
+  if (( rc != 0 )) && [[ "$out" == *"no endpoint reachable"* && "$out" == *"dead-a"* && "$out" == *"dead-b"* ]]; then
+    ok "endpoints CLI: wrapper refusal names every candidate and exits non-zero"
+  else
+    bad "endpoints CLI: wrapper refusal — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  kill "$EP_SERVER_PID" 2>/dev/null
+  fi
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers

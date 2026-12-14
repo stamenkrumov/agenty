@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.31.0 — 2026-12-14
+
+- **Watcher honesty — capability-driven operations proven end to end**
+  (LOCA-67): the rotation watcher's spawn, verify and reclaim operations are
+  now proven honest on a foreign agent. New `tests/watcher.sh` scenarios
+  S33–S35 drive the Go watcher with a plugin-only stub adapter (its own
+  ready/process/idle/conversation facts, no claude directory anywhere)
+  through the full loop — spawn, ready, Monitor C idle reclaim, CONTINUE
+  rotate — plus the two degraded shapes: required keys only, and ready but
+  no conversation-log directory. Since the bash oracle has no adapter
+  support, these scenarios run against the Go binary (SKIP cleanly without
+  a toolchain). Two honesty fixes land with them: a verify the adapter
+  cannot support is logged once per spawn ("submission verify skipped —
+  agent … declares no conversation-log dir") instead of failing silently,
+  and the not-submitted error names the missing capability instead of
+  promising a stuck-guard reclaim that cannot see the adapter — the
+  claude-default wording stays byte-identical. A static smoke guard pins
+  that no id-keyed conditionals remain in the watcher paths: operations
+  branch on capabilities, never on agent ids.
+
 ## 0.30.0 — 2026-12-14
 
 - **opencode and pi adapters — researched against the real CLIs** (LOCA-66):

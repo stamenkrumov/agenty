@@ -1,4 +1,4 @@
-# agents — the agent adapter registry (LOCA-64 mechanism; LOCA-65 claude-code; LOCA-66 opencode + pi)
+# agents — the agent adapter registry (LOCA-64 mechanism; LOCA-65 claude-code; LOCA-66 opencode + pi; LOCA-67 capability-driven operations)
 
 One directory per known coding agent. This tree is the SOURCE OF TRUTH for
 the agent ids the framework can run — `~/.config/agenty/agents.json` lists
@@ -92,7 +92,9 @@ invocation).
 - `conv-log-dir` — OPTIONAL capability: where the agent keeps its
   conversation log. `{{HOME}}` and `{{PROJECT_ESC}}` are the only accepted
   placeholders (an unknown one is a validation error). An agent without one
-  makes session verify degrade honestly, never a fake ready.
+  makes session verify degrade honestly, never a fake ready — and since
+  LOCA-67 the spawn LOGS the gap once ("submission verify skipped — agent
+  … declares no conversation-log dir"), never silently.
 - `mcp-cache-dir` / `mcp-settle-marker` — OPTIONAL capabilities: where the
   agent caches its per-server MCP logs and what "connected" looks like
   inside them (same placeholders as `conv-log-dir`). Without them the spawn
@@ -152,9 +154,22 @@ on 2026-12-14; pinned by `TestAgentsShipped*` and harness case 3):
   project path containing those characters diverges (never seen on this
   framework's projects; revisit if one appears).
 
+LOCA-67 made the honesty rule operational: the watcher's operations branch
+on capabilities, never on agent ids (a static smoke guard pins the watcher
+paths), and a verify the adapter cannot support is logged once per spawn —
+"submission verify skipped" — instead of failing silently or promising a
+stuck-guard reclaim that cannot see the adapter. The non-claude end-to-end
+proof is `tests/watcher.sh` S33–S35: a plugin-only stub adapter (its own
+ready/proc/idle/conv facts, no claude directory anywhere) driven through
+the Go watcher — spawn, ready, Monitor C idle reclaim, CONTINUE rotate —
+plus the two degraded shapes (required keys only; ready but no conv-log-dir).
+
 Both declare `prompt-mode: file` (the spawn types the prompt into the TUI)
 and nothing else: no launch flags and no env contract yet (the engine
 wiring lands with LOCA-73), and no idle-prompt/blank-rests — their input
-boxes do not fit the fixed 3rd-from-bottom idle geometry, so both are
-honestly "never idle" until LOCA-67 makes the watcher's operations
-capability-driven.
+boxes do not fit the fixed 3rd-from-bottom idle geometry. Since LOCA-67 the
+watcher's operations are proven capability-driven end to end (the S33–S35
+stub-adapter scenarios drive a foreign REPL through spawn, ready, idle
+reclaim and CONTINUE rotation), so "never idle" for opencode and pi is now
+purely adapter data: declare the geometry once their input boxes are
+researched and the watcher picks it up with no code change.

@@ -289,10 +289,11 @@ func isDirPath(p string) bool {
 // promptMatches) and both sides are compared whitespace-normalised.
 func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
 	a := currentAgent()
-	// LOCA-65: an adapter that declares no conv-log-dir has no evidence to
-	// check — "not fresh", silently (this runs in a 30-iteration verify loop
-	// up to 3× per spawn; a log line here would be spam, and the capability
-	// gap is already visible in the spawn's not-submitted logs).
+	// LOCA-65/67: an adapter that declares no conv-log-dir has no evidence to
+	// check — "not fresh", silently HERE, because this runs in a 30-iteration
+	// verify loop up to 3× per spawn and a per-iteration line would be spam.
+	// The skip itself is announced ONCE per spawn by spawnInteractive's
+	// "submission verify skipped" line (LOCA-67 AC#3).
 	if a.ConvLogDir == "" {
 		return false
 	}
@@ -575,6 +576,17 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	}
 	promptOne := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(rendered)
 	w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] prompt flattened to %d chars from %s (tmux ~16 KiB command cap → chunked at %d B, max %d B)", label, len(promptOne), pf, w.cfg.SendChunk, lcSendChunkMax))
+	// LOCA-67 AC#3: a skipped verify is LOGGED, never silent. An adapter that
+	// declares no conv-log-dir gives the verify loop below no evidence to
+	// check (opencode keeps its history in SQLite — a shipped fact, not a
+	// gap). ONE line per spawn, before the attempts: the capability gap is a
+	// spawn fact, not a per-iteration one — inside the loop (30 polls × up to
+	// 3 attempts) a line would be spam, and convPromptFresh's comment points
+	// here. The busy-REPL guard stays the safety net either way.
+	verifyAgent := currentAgent()
+	if verifyAgent.ConvLogDir == "" {
+		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", label, verifyAgent.Binary))
+	}
 	subOK, subBusy := false, false
 	lastSendOK := true
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -639,7 +651,16 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 		}
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] typed + VERIFIED %dB prompt into %s (submitted, session-scoped check)", label, sz, newSess))
 	} else if !subBusy {
-		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] ERROR: prompt not confirmed submitted after 3 attempts — session may be idling at the input box; the stuck-session guard (Monitor A) will reclaim it", label))
+		if verifyAgent.ConvLogDir == "" {
+			// LOCA-67: honest failure wording for a capability-less adapter —
+			// the default message below promises a stuck-guard reclaim, but
+			// with no conversation evidence NO guard can see this session's
+			// submission (the stuck guard fails open on it), so the claim
+			// would be false for exactly the adapters that hit this branch.
+			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] ERROR: prompt not confirmed submitted after 3 attempts — agent %q declares no conversation-log dir, so the submission has no verifiable evidence; inspect the session manually", label, verifyAgent.Binary))
+		} else {
+			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] ERROR: prompt not confirmed submitted after 3 attempts — session may be idling at the input box; the stuck-session guard (Monitor A) will reclaim it", label))
+		}
 	}
 }
 

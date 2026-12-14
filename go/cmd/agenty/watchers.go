@@ -747,6 +747,12 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	rendered, _ := toolsRenderPrompt(promptRaw, os.Getenv("HOME"), c.PromptDir)
 	promptOne := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(rendered)
 	cwLog(c, d.Name, fmt.Sprintf("spawn prompt flattened to %d chars from %s", len(promptOne), d.Prompt), false)
+	// LOCA-67 AC#3: the same honest skip line as spawnInteractive — a skipped
+	// verify is LOGGED once per spawn, never silent (an adapter declaring no
+	// conv-log-dir gives the verify loop no evidence to check).
+	if currentAgent().ConvLogDir == "" {
+		cwLog(c, d.Name, fmt.Sprintf("spawn submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", currentAgent().Binary), false)
+	}
 	subOK, lastSendOK := false, true
 	for attempt := 1; attempt <= 3; attempt++ {
 		switch attempt {
@@ -909,9 +915,11 @@ func cwConvFingerprint(projEsc string) string {
 // timestamp.
 func cwConvPromptFresh(projEsc, prompt, base string, win int) bool {
 	a := currentAgent()
-	// LOCA-65: an adapter with no conv-log-dir has no evidence to check —
-	// "not fresh", silently (same reasoning as convPromptFresh: this runs in
-	// a verify loop; a log line would be spam).
+	// LOCA-65/67: an adapter with no conv-log-dir has no evidence to check —
+	// "not fresh", silently HERE (same reasoning as convPromptFresh: this runs
+	// in a verify loop; a per-iteration line would be spam). The skip itself is
+	// announced ONCE per spawn by cwInteractive's "submission verify skipped"
+	// line (LOCA-67 AC#3).
 	if a.ConvLogDir == "" {
 		return false
 	}

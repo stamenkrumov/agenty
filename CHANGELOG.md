@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.1 — 2026-12-15
+
+- **Watcher task-pick respects priority, then oldest by date** (LOCA-63):
+  the worker task-pick rule — the natural-language rule a rotating session
+  follows when it adopts a task (the daemon only detects that work exists;
+  the session picks the task through the board MCP) — read "highest
+  importance first, then task number", so an operator-set priority could be
+  outranked by task number, and the no-priority fallback was task order
+  rather than date. The rule now reads "highest importance (priority) first,
+  then oldest by date": priority wins where it is set, otherwise the oldest
+  task by date. Updated in every source that states it — CLAUDE.md, the
+  shared skeleton, both worker prompt templates and both builtin prompts
+  (the watch.sh oracle and its Go verbatim copies in prompts.go, kept
+  byte-identical) — plus the DESIGN.md and STORY-PROCEDURE.md references. A
+  new LOCA-63 smoke check guards the rule in each source (red before, green
+  after).
+
 ## 0.41.0 — 2026-12-15
 
 - **Custom-watchers engine gate consumes the endpoint registry** (LOCA-83):

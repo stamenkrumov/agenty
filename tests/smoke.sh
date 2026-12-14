@@ -3375,6 +3375,26 @@ else
   fi
 fi
 
+echo "== endpoints e2e journey (tests/go-endpoints-e2e.sh) =="
+# LOCA-78: the configurable-endpoint story's end-to-end verification. ONE stub
+# openai-compatible endpoint, added and selected through the CLI in a throwaway
+# sandbox, then every surface proves it resolves and uses THAT registry — the
+# spawn env through the agent adapter, the watcher probe with its honest
+# degradation for a flavor without metrics, the wizard engine step, the panel
+# Endpoints screen, and `endpoints current` / `check`. Then the negative
+# control: stub DOWN, every surface refuses naming every candidate and why,
+# and the anthropic row still reads *unprobed*. Same gate block as the parity
+# suites; SKIPs cleanly without the toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "endpoints e2e journey" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/go-endpoints-e2e.sh; then
+    ok "endpoints e2e journey green"
+  else
+    bad "endpoints e2e journey failed (its output is above)"
+  fi
+fi
+
 echo "== panel behavior suite (tests/panel.sh) =="
 # LOCA-30: hermetic behavior suite for the `agenty panel` settings-panel
 # backend (sandboxed HOME, fake sudo on PATH, throwaway port — never the live

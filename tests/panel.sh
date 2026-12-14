@@ -1149,21 +1149,29 @@ else
   bad "GUI skip not visible to the CLI: $(printf '%s' "$setup_status" | head -c 200)"
 fi
 
-# validation over the API: an unreachable engine is refused with the engine's
-# own message and writes nothing — and a refusal moves no cursor. (Engine is
-# already skipped above, so the cursor sits at the AGENT step — LOCA-69 put
-# it between engine and board.)
+# validation over the API: the engine step answers in its endpoint shape
+# (LOCA-76 — the step is the registry's face, not a bare URL). Two refusals,
+# both writing nothing and moving no cursor: an id the registry does not know,
+# and an add whose URL is dead (the live probe refuses before any write).
+# (Engine is already skipped above, so the cursor sits at the AGENT step —
+# LOCA-69 put it between engine and board.)
 ans_resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
-  --data '{"step":"engine","answers":{"url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
+  --data '{"step":"engine","answers":{"endpoint":"no-such-ep"}}' "$BASE/api/setup/answer")"
 ans_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" \
   -H 'Content-Type: application/json' \
-  --data '{"step":"engine","answers":{"url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
+  --data '{"step":"engine","answers":{"endpoint":"no-such-ep"}}' "$BASE/api/setup/answer")"
+add_resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"step":"engine","answers":{"add_id":"x","add_flavor":"vllm","add_url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
+add_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" \
+  -H 'Content-Type: application/json' \
+  --data '{"step":"engine","answers":{"add_id":"x","add_flavor":"vllm","add_url":"http://127.0.0.1:1"}}' "$BASE/api/setup/answer")"
 setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
-if [[ "$ans_code" == "400" && "$ans_resp" == *"unreachable"* \
+if [[ "$ans_code" == "400" && "$ans_resp" == *"endpoints.json"* \
+   && "$add_code" == "400" && "$add_resp" == *"unreachable"* \
    && "$setup_get" == *'"current":"agent"'* ]]; then
   ok "wizard answer over the API validates live and refuses without writing"
 else
-  bad "wizard answer refusal wrong (code=$ans_code): $(printf '%s' "$ans_resp" | head -c 200)"
+  bad "wizard answer refusal wrong (codes=$ans_code/$add_code): $(printf '%s' "$ans_resp|$add_resp" | head -c 240)"
 fi
 
 # concurrency: while a terminal run holds setup.lock, a GUI write is refused —
@@ -1467,6 +1475,199 @@ fi
 code="$(http_code GET "$BASE/api/watchers/nightly-digest" -H "$AUTH_WIZ")"
 [[ "$code" == "404" ]] && ok "GET of a removed watcher is 404" \
                        || bad "GET removed watcher returned $code (want 404)"
+
+# ------------------------------------- LOCA-76: endpoints panel face
+# The browser face of the endpoint registry (doop frame 20): the catalog with
+# live reachability (the anthropic row is "unprobed" — a dial-only flavor is
+# never faked), the pin through the CLI's own write path
+# (endpointsPinSelection, allowCreate=false), the add through the CLI's add
+# write (endpointsAddWrite — add never selects), and the wizard's engine step
+# over the API in its endpoint shape. The registry is seeded HERE — after
+# every earlier check — so nothing before this section sees a registry it did
+# not ask for. A stub engine gives two rows an honest "ok" reach state (the
+# suite is hermetic: no network, no live engine).
+EP_PORT="$(python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()')"
+python3 -c '
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def do_GET(self):
+        b = json.dumps({"data": [{"id": "fixture-model-a"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H)
+srv.serve_forever()
+' "$EP_PORT" > "$SUITE/ep-stub.log" 2>&1 &
+EP_STUB_PID=$!
+for _ in $(seq 1 50); do
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$EP_PORT/v1/models")" == "200" ]] && break
+  sleep 0.1
+done
+EP_URL="http://127.0.0.1:$EP_PORT"
+
+printf '{\n  "$schema-note": "selected pins the endpoint; candidates = priority order; first reachable wins",\n  "candidates": ["stub-vllm", "mirror-gw", "keyed-gw", "dead-gw", "anthropic-x"],\n  "selected": "stub-vllm",\n  "endpoints": {\n    "stub-vllm": {"name": "Local vLLM", "flavor": "vllm", "base_url": "%s", "api_key_env": "", "model": ""},\n    "mirror-gw": {"name": "Mirror gateway", "flavor": "openai", "base_url": "%s", "api_key_env": "", "model": ""},\n    "keyed-gw": {"name": "Keyed gateway", "flavor": "openai", "base_url": "%s", "api_key_env": "SMOKE_EP_KEY", "model": ""},\n    "dead-gw": {"name": "Dead gateway", "flavor": "openai", "base_url": "http://127.0.0.1:9", "api_key_env": "", "model": ""},\n    "anthropic-x": {"name": "Anthropic API", "flavor": "anthropic", "base_url": "https://api.anthropic.com", "api_key_env": "", "model": ""}\n  }\n}\n' "$EP_URL" "$EP_URL" "$EP_URL" \
+  > "$CONF_DIR/endpoints.json"
+
+# the screen is a real route with its nav entry and active-state CSS
+ep_shell="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/ui/endpoints")"
+if [[ "$(http_code GET "$BASE/ui/endpoints" -H "$AUTH_WIZ")" == "200" \
+      && "$ep_shell" == *'data-screen="endpoints"'* \
+      && "$ep_shell" == *'data-nav="endpoints"'* ]]; then
+  ok "GET /ui/endpoints serves the shell with the Endpoints nav entry"
+else
+  bad "GET /ui/endpoints did not serve the endpoints screen (LOCA-76 route missing?)"
+fi
+ep_css="$(curl -s --max-time 5 "$BASE/ui/app.css")"
+ep_navpat='body\[data-screen="endpoints"\][[:space:]]+\.nav-item\[data-nav="endpoints"\]'
+if [[ "$ep_css" =~ $ep_navpat ]]; then
+  ok "the nav active-state CSS highlights the endpoints screen"
+else
+  bad "the nav active-state CSS misses the endpoints screen (its nav item never highlights)"
+fi
+
+# auth gate + cross-site guard on all three endpoints (auth runs first)
+code="$(http_code GET "$BASE/api/endpoints")"
+[[ "$code" == "401" ]] && ok "unauthenticated GET /api/endpoints gets 401" \
+                      || bad "unauthenticated /api/endpoints returned $code (want 401)"
+code="$(http_code POST "$BASE/api/endpoints/select" -H 'Content-Type: application/json' --data '{"id":"mirror-gw"}')"
+[[ "$code" == "401" ]] && ok "unauthenticated POST /api/endpoints/select gets 401" \
+                      || bad "unauthenticated /api/endpoints/select returned $code (want 401)"
+code="$(http_code POST "$BASE/api/endpoints/add" -H 'Content-Type: application/json' --data '{}')"
+[[ "$code" == "401" ]] && ok "unauthenticated POST /api/endpoints/add gets 401" \
+                      || bad "unauthenticated /api/endpoints/add returned $code (want 401)"
+code="$(http_code POST "$BASE/api/endpoints/select" -H "$AUTH_WIZ" -H 'Content-Type: text/plain' --data 'id=mirror-gw')"
+[[ "$code" == "415" ]] && ok "endpoints select without a JSON body gets 415" \
+                      || bad "endpoints select without JSON returned $code (want 415)"
+
+# the catalog document: every reach state the registry can hold, the selected
+# mark and the candidate order — the screen renders from this doc alone
+ep_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/endpoints")"
+if [[ "$ep_get" == *'"ok":true'* && "$ep_get" == *'"selected":"stub-vllm"'* \
+      && "$ep_get" == *'"reach":"ok"'* && "$ep_get" == *'"reach":"missing"'* \
+      && "$ep_get" == *'"reach":"unreachable"'* && "$ep_get" == *'"reach":"unprobed"'* \
+      && "$ep_get" == *'"id":"anthropic-x"'* \
+      && "$ep_get" == *'"candidates":["stub-vllm","mirror-gw","keyed-gw","dead-gw","anthropic-x"]'* ]]; then
+  ok "GET /api/endpoints reports the catalog with honest reach states"
+else
+  bad "fresh GET /api/endpoints wrong: $(printf '%s' "$ep_get" | head -c 300)"
+fi
+
+# refusals land with the pin path's own wording — the same refusals
+# `agenty endpoints select` prints; nothing is written on any of them
+ep_select_refuse() { # $1 = label, $2 = id, $3 = expected fragment
+  local label="$1" id="$2" frag="$3" resp code
+  resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+    --data "{\"id\":\"$id\"}" "$BASE/api/endpoints/select")"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" \
+    -H 'Content-Type: application/json' --data "{\"id\":\"$id\"}" "$BASE/api/endpoints/select")"
+  [[ "$code" == "400" && "$resp" == *"$frag"* ]] \
+    && ok "$label" \
+    || bad "$label wrong (code=$code): $(printf '%s' "$resp" | head -c 200)"
+}
+EP_BEFORE="$SUITE/ep.before"
+cp "$CONF_DIR/endpoints.json" "$EP_BEFORE"
+ep_select_refuse "endpoints select with an unknown id is refused" "no-such-ep" "unknown endpoint id"
+ep_select_refuse "endpoints select with an unreachable id is refused" "dead-gw" "not usable"
+ep_select_refuse "endpoints select with a missing key env is refused" "keyed-gw" "key env var"
+if cmp -s "$EP_BEFORE" "$CONF_DIR/endpoints.json"; then
+  ok "endpoints select refusals leave the registry byte-identical"
+else
+  bad "a refused select still touched endpoints.json"
+fi
+
+# the pin: mirror-gw (reachable, key-free) becomes the selection — the file
+# and the re-rendered doc agree
+ep_sel="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"id":"mirror-gw"}' "$BASE/api/endpoints/select")"
+ep_sel_file_ok=1
+grep -q '"selected": "mirror-gw"' "$CONF_DIR/endpoints.json" || ep_sel_file_ok=0
+grep -q '"stub-vllm",' "$CONF_DIR/endpoints.json" || ep_sel_file_ok=0
+grep -q '"\$schema-note"' "$CONF_DIR/endpoints.json" || ep_sel_file_ok=0
+if [[ "$ep_sel" == *'"ok":true'* && "$ep_sel" == *'"selected":"mirror-gw"'* \
+      && "$ep_sel_file_ok" == "1" ]]; then
+  ok "endpoints select pins through the CLI write path (pin-only, file agrees)"
+else
+  bad "endpoints select wrong: $(printf '%s' "$ep_sel" | head -c 240)"
+fi
+
+# the add: shape refusals first (the registry parser's own patterns), then a
+# duplicate, then a live add — merged into the registry, NOT selected
+ep_add_refuse() { # $1 = label, $2 = body, $3 = expected fragment
+  local label="$1" body="$2" frag="$3" resp code
+  resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+    --data "$body" "$BASE/api/endpoints/add")"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$AUTH_WIZ" \
+    -H 'Content-Type: application/json' --data "$body" "$BASE/api/endpoints/add")"
+  [[ "$code" == "400" && "$resp" == *"$frag"* ]] \
+    && ok "$label" \
+    || bad "$label wrong (code=$code): $(printf '%s' "$resp" | head -c 200)"
+}
+ep_add_refuse "endpoints add with an unknown flavor is refused" \
+  '{"id":"x","flavor":"gemini","base_url":"http://127.0.0.1:1"}' "unknown flavor"
+# The key-env value must be invalid as an env var name WITHOUT being
+# credential-shaped: the secrets-hygiene check scans tracked files for
+# sk-… literals, so a realistic fake would fail that gate itself (2026-12-14,
+# LOCA-76 red run). A space makes it plainly not-an-env-var.
+ep_add_refuse "endpoints add with an invalid key env name is refused" \
+  '{"id":"x","flavor":"vllm","base_url":"http://127.0.0.1:1","key_env":"MY KEY"}' "env var name"
+ep_add_refuse "endpoints add with a dead URL is refused (live probe)" \
+  '{"id":"x","flavor":"vllm","base_url":"http://127.0.0.1:1"}' "unreachable"
+ep_add_refuse "endpoints add with a duplicate id is refused" \
+  '{"id":"stub-vllm","flavor":"vllm","base_url":"'"$EP_URL"'"}' "already exists"
+
+ep_added="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"id":"panel-added","flavor":"openai","base_url":"'"$EP_URL"'"}' "$BASE/api/endpoints/add")"
+ep_cand_ok=1
+python3 - "$CONF_DIR/endpoints.json" <<'PY' || ep_cand_ok=0
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+c = cfg["candidates"]
+sys.exit(0 if (c[-1] == "panel-added" and len(c) == 6 and cfg["selected"] == "mirror-gw") else 1)
+PY
+ep_added_file_ok=1
+grep -q '"panel-added"' "$CONF_DIR/endpoints.json" || ep_added_file_ok=0
+grep -q '"selected": "mirror-gw"' "$CONF_DIR/endpoints.json" || ep_added_file_ok=0
+if [[ "$ep_added" == *'"ok":true'* \
+      && "$ep_added_file_ok" == "1" && "$ep_cand_ok" == "1" ]]; then
+  ok "endpoints add merges the entry (appended to candidates) and never selects"
+else
+  bad "endpoints add wrong: $(printf '%s' "$ep_added" | head -c 240)"
+fi
+
+# the wizard's engine step over the API in its endpoint shape: the pick pins
+# and records the step done (the wizard is the one surface allowed to create
+# the file — here it already exists, so this is the pin path proper)
+ep_wiz="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
+  --data '{"step":"engine","answers":{"endpoint":"stub-vllm"}}' "$BASE/api/setup/answer")"
+ep_wiz_state="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
+ep_wiz_file_ok=1
+grep -q '"selected": "stub-vllm"' "$CONF_DIR/endpoints.json" || ep_wiz_file_ok=0
+if [[ "$ep_wiz" == *'"ok":true'* \
+      && "$ep_wiz_file_ok" == "1" \
+      && "$ep_wiz_state" == *'"name":"engine"'*'"status":"done"'* \
+      && "$ep_wiz_state" == *'"endpoint":"stub-vllm"'* ]]; then
+  ok "wizard engine step over the API pins the endpoint and records done"
+else
+  bad "wizard engine answer wrong: $(printf '%s' "$ep_wiz" | head -c 240)"
+fi
+
+# one file, one resolver: the status screen's engine block names the same
+# endpoint the panel just pinned (the doc has carried endpoint_id since LOCA-74)
+ep_status="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/status")"
+if [[ "$ep_status" == *'"endpoint_id":"stub-vllm"'* && "$ep_status" == *'"flavor":"vllm"'* ]]; then
+  ok "the status screen names the resolved endpoint the panel pinned (one resolver)"
+else
+  bad "status engine block does not name the pinned endpoint: $(printf '%s' "$ep_status" | head -c 200)"
+fi
+kill "$EP_STUB_PID" 2>/dev/null || true
 
 # ------------------------------------------------------------ log hygiene
 leak=""

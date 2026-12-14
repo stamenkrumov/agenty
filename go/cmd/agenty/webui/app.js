@@ -220,8 +220,13 @@ async function renderOverview(v) {
     { foot: 'Full path per row lives in the Watcher screen.' });
   v.appendChild(projCard);
 
-  v.appendChild(card('Engine', 'the vLLM endpoint the sessions talk to',
-    settingRow('URL', 'from the watcher environment (AGENTY_VLLM_URL)',
+  v.appendChild(card('Engine', 'the endpoint the sessions talk to',
+    settingRow('Endpoint', 'the resolved registry endpoint — the AGENTY_VLLM_URL override wins when set',
+                st.engine.endpoint_id
+                  ? `<span class="mono dim">${esc(st.engine.endpoint_id)}</span>` +
+                    (st.engine.flavor ? ` <span class="dim">· ${esc(st.engine.flavor)}</span>` : '')
+                  : '<span class="dim">—</span>') +
+    settingRow('URL', 'the endpoint URL the wrapper exports (AGENTY_VLLM_URL)',
                 `<span class="mono dim">${esc(st.engine.url)}</span>`) +
     settingRow('State', 'liveness probe of the endpoint',
                 st.engine.up ? badge('ok', 'reachable') : badge('danger', 'down')) +
@@ -231,7 +236,7 @@ async function renderOverview(v) {
                 `<span class="mono dim">${esc(st.engine.kv_max) || '?'}</span>`) +
     settingRow('Max sequences', 'engine cap (--max-num-seqs)',
                 `<span class="mono dim">${esc(st.engine.kv_seqs) || '?'}</span>`),
-    { foot: 'Engine settings are environment-only — the panel shows them read-only; the watcher owns them.' }));
+    { foot: 'The catalog and the pin live on the Endpoints screen; the engine environment stays the watcher\'s.' }));
 
   v.appendChild(logTailCard(st));
   $('#ov-refresh').addEventListener('click', () => go('overview'));
@@ -1009,13 +1014,39 @@ async function renderSetup(v) {
         ${hint ? `<span class="field-hint">${hint}</span>` : ''}
       </div>`;
     }
+    if (f.type === 'endpoints') {
+      // LOCA-76: one radio per registry endpoint with its live reach state
+      // (doop frame 21). The states are honest: "unprobed" is the dial-only
+      // flavor's fact, never dressed up as ok. The hidden input carries the
+      // pick so collect() stays generic; wireEndpointPick keeps it in sync.
+      const rows = (f.endpoint_rows || []).map((r) => {
+        const chk = (r.id === f.value) ? ' checked' : '';
+        let reach;
+        if (r.reach === 'ok') reach = badge('ok', 'ok');
+        else if (r.reach === 'unreachable' || r.reach === 'missing') reach = badge('danger', r.reach);
+        else reach = badge('neutral', 'unprobed');
+        const marks = [r.selected ? badge('neutral', 'selected') : '',
+          (r.id === f.value && f.value) ? badge('info', 'default') : ''].filter(Boolean).join(' ');
+        return `<label class="agent-pick-row"><input type="radio" name="wiz-f-endpoint-radio" value="${esc(r.id)}"${chk}>
+          <span class="mono">${esc(r.id)}</span> · ${esc(r.name)} ${reach} ${marks}
+          <span class="field-hint">${esc(r.note)}</span></label>`;
+      }).join('');
+      return `<div class="field">
+        <span class="field-label">${esc(f.label)}</span>
+        <div class="agent-pick" id="wiz-endpoint-pick">${rows || '<p class="empty">No endpoints registered yet — add one below.</p>'}</div>
+        <input type="hidden" id="${esc(id)}" value="${esc(f.value || '')}">
+        ${hint ? `<span class="field-hint">${hint}</span>` : ''}
+      </div>`;
+    }
     return fieldInput(id, f.label, f.value || '', hint, f.type === 'password' ? 'password' : 'text');
   }
 
   function cardBody(step) {
     const fields = doc.view === step.name ? (doc.fields || []) : [];
     let html = '';
-    if (step.name === 'engine') {
+    // LOCA-76: the probe strip belongs to the override world's URL field —
+    // the registry world (endpoint catalog) has no URL to probe.
+    if (step.name === 'engine' && fields.some((f) => f.key === 'url')) {
       html += '<div class="wiz-probe" id="wiz-probe"><span class="faint">probe the URL for the served models</span></div>';
     }
     for (const f of fields) html += fieldHtml(f);
@@ -1062,7 +1093,12 @@ async function renderSetup(v) {
     backBtn.disabled = idx <= 0;
     skipBtn.disabled = doc.complete;
     nextBtn.disabled = doc.complete && !viewName;
-    if (step.name === 'engine' && !doc.complete) probeEngine();
+    if (step.name === 'engine' && !doc.complete) {
+      // probeEngine() no-ops without the URL field (the registry world has
+      // none); wireEndpointPick is that world's radio sync.
+      probeEngine();
+      wireEndpointPick();
+    }
     if (step.name === 'agent' && !doc.complete) wireAgentPick();
   }
 
@@ -1071,6 +1107,16 @@ async function renderSetup(v) {
   function wireAgentPick() {
     const hidden = document.getElementById('wiz-f-agent');
     const pick = document.getElementById('wiz-agent-pick');
+    if (!hidden || !pick) return;
+    pick.querySelectorAll('input[type="radio"]').forEach((r) =>
+      r.addEventListener('change', () => { if (r.checked) hidden.value = r.value; }));
+  }
+
+  // wireEndpointPick is the LOCA-76 twin: the hidden endpoint input follows
+  // the catalog's radio group (collect() reads wiz-f-endpoint.value).
+  function wireEndpointPick() {
+    const hidden = document.getElementById('wiz-f-endpoint');
+    const pick = document.getElementById('wiz-endpoint-pick');
     if (!hidden || !pick) return;
     pick.querySelectorAll('input[type="radio"]').forEach((r) =>
       r.addEventListener('change', () => { if (r.checked) hidden.value = r.value; }));
@@ -1423,6 +1469,139 @@ async function renderAgents(v) {
     { cls: 'info-card' }));
 }
 
+// ---------------------------------------------------------------- endpoints
+// LOCA-76: the endpoints face (doop frame 20) — the registry catalog with
+// live reachability, the pin through the CLI's own write path, and the add
+// form. The screen renders from the server's document only: every reach
+// state shown here is the resolver's own fact, never a client-side guess.
+async function renderEndpoints(v) {
+  const t = await api('/api/endpoints');
+  if (!t.ok) throw new Error((t.body && t.body.error) || 'endpoints failed');
+  const b = t.body;
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Endpoints',
+    'Where the sessions\' LLM API lives. Reachability is checked live; pinning writes <code>endpoints.json</code> and takes effect at the next spawn.'));
+
+  const rows = b.endpoints || [];
+  const reachCount = rows.filter((r) => r.reach === 'ok').length;
+  const activeNote = !b.resolved ? 'nothing resolves — sessions refuse'
+    : !b.selected ? 'no pin — first reachable candidate'
+      : b.resolved === b.selected ? 'the pinned selection'
+        : 'pinned is unusable — fallback won';
+  v.appendChild(h(`<div class="stat-grid">
+    ${statCard(b.resolved ? 'ok' : 'danger', 'Active endpoint', b.resolved || '—', activeNote)}
+    ${statCard(reachCount ? 'ok' : 'danger', 'Reachable', `${reachCount} / ${rows.length}`, 'probed live just now')}
+    ${statCard('ink', 'Flavors', String((b.flavors || []).length), (b.flavors || []).join(' · '))}
+  </div>`));
+
+  let topNote = '';
+  if (b.reason && !b.resolved) topNote = `<p class="err-text">${esc(b.reason)}</p>`;
+  else if (!b.configured) topNote = `<p class="note">No endpoints.json at <code>${esc(b.conf_path)}</code> yet — the wizard and <code>agenty endpoints add</code> seed it; an add here is validated live before it saves.</p>`;
+  else if (b.resolved) {
+    const skip = (b.skipped || []).length ? ` · skipped unknown candidate ids: ${esc(b.skipped.join(', '))}` : '';
+    topNote = `<p class="note">Resolved: <strong>${esc(b.resolved)}</strong>${b.reason ? ` — ${esc(b.reason)}` : ''}${skip}.</p>`;
+  }
+
+  const chips = (b.candidates || []).map((id) =>
+    `<span class="ep-chip${id === b.selected ? ' ep-chip-on' : ''}">${esc(id)}</span>`).join('');
+
+  const rowHtml = (r) => {
+    let reach;
+    if (r.reach === 'ok') reach = badge('ok', 'ok');
+    else if (r.reach === 'unreachable' || r.reach === 'missing') reach = badge('danger', r.reach);
+    else reach = badge('neutral', 'unprobed');
+    const marks = [r.selected ? badge('neutral', 'selected') : '',
+      r.id === b.resolved ? badge('info', 'resolved') : ''].filter(Boolean).join(' ');
+    // every row keeps its Select button: the server validates the pin live,
+    // and a row that is missing-key or unreachable now may be fine in a
+    // minute — a dead button would hide that.
+    const btn = r.selected
+      ? '<button class="btn btn-ghost btn-sm" type="button" disabled>pinned</button>'
+      : `<button class="btn btn-primary btn-sm" data-ep-select="${esc(r.id)}" type="button">Select</button>`;
+    const facts = [];
+    if (r.api_key_env) facts.push(`key from ${r.api_key_env}`); else facts.push('no key needed');
+    if (r.model) facts.push(`model ${r.model}`);
+    return `<div class="ep-entry">
+      <div class="ep-row">
+        <span class="ep-id">${esc(r.id)}</span>
+        <span class="ep-name">${esc(r.name)}</span>
+        <span class="ep-flavor">${esc(r.flavor)}</span>
+        <span class="ep-meta">${esc(r.base_url)}</span>
+        <span>${reach} ${marks}</span>
+        <span class="ep-act">${btn}</span>
+      </div>
+      <div class="ep-note">${esc(facts.join(' · '))}</div>
+    </div>`;
+  };
+
+  const catalogCard = card('Endpoint catalog',
+    `<code>${esc(b.conf_path)}</code> — the pick is pinned; the resolver walks the candidates`,
+    (chips ? `<div class="ep-chips">${chips}</div>` : '') + topNote +
+    (rows.map(rowHtml).join('') || '<p class="empty-note">No endpoints registered — add one below.</p>'),
+    { actions: badge('neutral', `${rows.length} endpoints`),
+      foot: 'Same write path as the CLI: <code>agenty endpoints select &lt;id&gt;</code> — only <code>selected</code> changes, the candidates order is preserved.' });
+  v.appendChild(catalogCard);
+
+  catalogCard.querySelectorAll('[data-ep-select]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const rr = await api('/api/endpoints/select', { method: 'POST', body: { id: btn.dataset.epSelect } });
+      if (!rr.ok) { btn.disabled = false; statusLine(catalogCard, (rr.body && rr.body.error) || `select failed (${rr.status})`, false); return; }
+      go('endpoints');
+    });
+  });
+
+  // --- the add form: shape-gated server-side, probed live, never a key value
+  const addCard = card('Add an endpoint',
+    'validated live before it saves — an unreachable add is refused, and the file never carries a key value',
+    `<div class="grid-2">
+       ${fieldInput('ep-add-id', 'id', '', 'lowercase, no spaces — the registry\'s handle', 'text')}
+       ${fieldInput('ep-add-name', 'display name', '', 'blank = the id', 'text')}
+     </div>
+     ${fieldInput('ep-add-url', 'base URL', '', 'absolute http(s) URL — the endpoint the sessions talk to', 'text')}
+     <label class="field" for="ep-add-flavor">
+       <span class="field-label">flavor</span>
+       <select class="input" id="ep-add-flavor">
+         ${(b.flavors || []).map((fl) =>
+           `<option value="${esc(fl)}"${fl === 'vllm' ? ' selected' : ''}>${esc(fl)}</option>`).join('')}
+       </select>
+       <span class="field-hint">the probe profile — vllm and openai probe /v1/models; anthropic dials the host only</span>
+     </label>
+     <div class="grid-2">
+       ${fieldInput('ep-add-keyenv', 'key env var', '', 'the env var holding the key — blank = none; never a credential value', 'text')}
+       ${fieldInput('ep-add-model', 'model pin', '', 'blank = the engine default', 'text')}
+     </div>`,
+    { actions: '<button class="btn btn-primary btn-sm" id="ep-add-btn" type="button">Add endpoint</button>',
+      foot: 'Same write path as the CLI: <code>agenty endpoints add</code> — merges the entry and never selects it.' });
+  v.appendChild(addCard);
+
+  const addBtn = addCard.querySelector('#ep-add-btn');
+  addBtn.addEventListener('click', async () => {
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const body = {
+      id: val('ep-add-id'), name: val('ep-add-name'), flavor: val('ep-add-flavor'),
+      base_url: val('ep-add-url'), key_env: val('ep-add-keyenv'), model: val('ep-add-model'),
+    };
+    if (!body.id || !body.base_url) { statusLine(addCard, 'id and base URL are required', false); return; }
+    addBtn.disabled = true;
+    const rr = await api('/api/endpoints/add', { method: 'POST', body });
+    if (!rr.ok) { addBtn.disabled = false; statusLine(addCard, (rr.body && rr.body.error) || `add failed (${rr.status})`, false); return; }
+    go('endpoints');
+  });
+
+  // --- the two explainer cards (design: grid-2 of info cards)
+  const grid = h('<div class="grid-2"></div>');
+  grid.appendChild(card('How fallback works', '',
+    '<p><strong>1.</strong> The pinned <code>selected</code> endpoint wins when it is usable.<br>' +
+    '<strong>2.</strong> Otherwise the first reachable candidate in the order wins.<br>' +
+    '<strong>3.</strong> Nothing reachable is a refusal that names every candidate — sessions never guess.</p>',
+    { cls: 'info-card' }));
+  grid.appendChild(card('Keys stay in the environment', '',
+    '<p>An endpoint never carries a credential: the file names the <em>env var</em> that holds the key, and the resolver reads it from the environment at resolve time. A row whose key env var is unset shows <strong>missing</strong> — that is the fact, not a failure to probe.</p>',
+    { cls: 'info-card' }));
+  v.appendChild(grid);
+}
+
 // --------------------------------------------------------------- renderers
 const renderers = {
   overview: renderOverview,
@@ -1434,6 +1613,7 @@ const renderers = {
   mcp: renderMcp,
   tools: renderTools,
   agents: renderAgents,
+  endpoints: renderEndpoints,
 };
 
 // ------------------------------------------------------------------- boot

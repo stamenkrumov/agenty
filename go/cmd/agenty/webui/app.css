@@ -125,7 +125,8 @@ body[data-screen="watcher"] .nav-item[data-nav="watcher"],
 body[data-screen="custom-watchers"] .nav-item[data-nav="custom-watchers"],
 body[data-screen="mcp"]     .nav-item[data-nav="mcp"],
 body[data-screen="tools"]   .nav-item[data-nav="tools"],
-body[data-screen="agents"]  .nav-item[data-nav="agents"] {
+body[data-screen="agents"]  .nav-item[data-nav="agents"],
+body[data-screen="endpoints"] .nav-item[data-nav="endpoints"] {
   color: var(--color-accent);
   background: rgba(232, 163, 61, 0.08);
   box-shadow: inset 2px 0 0 var(--color-accent);
@@ -389,6 +390,23 @@ body[data-screen="agents"]  .nav-item[data-nav="agents"] {
 .agent-why { font-size: var(--text-xs); color: var(--color-faint); padding: 0 0 10px; }
 .agent-act { justify-self: end; }
 @media (max-width: 900px) { .agent-row { grid-template-columns: 1fr; gap: 4px; padding: 9px 0; } }
+
+/* endpoints screen (LOCA-76): one entry per registry endpoint — id, name,
+   flavor, reach badge, meta line, selected mark and the pin action (doop
+   frame 20). The candidate chips above the rows read as the fallback chain. */
+.ep-entry { border-bottom: 1px solid var(--color-line); }
+.ep-entry:last-of-type { border-bottom: none; }
+.ep-row { display: grid; grid-template-columns: 120px 150px 84px minmax(160px, 1fr) minmax(150px, auto) 90px; align-items: center; gap: 12px; padding: 10px 0 2px; }
+.ep-id { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-name { font-size: var(--text-sm); color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-flavor { font-family: var(--font-mono); font-size: 11px; color: var(--color-accent); text-transform: uppercase; letter-spacing: var(--tracking-label); white-space: nowrap; }
+.ep-meta { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-act { justify-self: end; }
+.ep-note { font-size: var(--text-xs); color: var(--color-faint); padding: 0 0 9px; }
+.ep-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.ep-chip { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-muted); border: 1px solid var(--color-line); border-radius: 999px; padding: 2px 9px; }
+.ep-chip-on { color: var(--color-accent); border-color: var(--color-accent); background: rgba(232, 163, 61, 0.08); }
+@media (max-width: 900px) { .ep-row { grid-template-columns: 1fr; gap: 4px; padding: 9px 0 2px; } }
 
 /* add-tool picker (opened from a category's "Add tool" button) */
 .add-slot { margin-top: 10px; }

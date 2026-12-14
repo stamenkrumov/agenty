@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.39.0 — 2026-12-14
+
+- **Wizard engine step + panel Endpoints screen** (LOCA-76, outcome 5 of
+  the configurable-endpoint story): the setup wizard's engine step stops
+  asking for a bare URL and becomes endpoint-aware — it lists the
+  registered endpoints with reachability, lets the operator pick one or
+  add a new one (name, flavor, base URL, the env var holding the key,
+  optional model pin) with live validation, and pins through the same
+  one resolver and `endpoints.json` write path the CLI uses, so wizard,
+  panel and CLI can never disagree (one file, one resolver — LOCA-72).
+  The step's internal key stays `engine`, so recorded wizard state and
+  the step catalog do not churn. The panel gains an Endpoints screen in
+  the existing design language: catalog rows with flavor badge, base
+  URL, reachability badge (honest "unprobed" for dial-only flavors),
+  the selected mark, an add action, and the fallback explanation in
+  plain language — reached by a nav item carrying the new `endpoint`
+  glyph; the status screen's engine stats now name the resolved
+  endpoint id.
+- **Test hermeticity**: the wizard unit tests run against a throwaway
+  HOME (a unit run could otherwise pin the live `endpoints.json`), and
+  the suites' `wpty` helper carries a 25s deadline + SIGKILL, so a
+  re-prompting legacy wizard no longer deadlocks the suite.
+
 ## 0.38.0 — 2026-12-14
 
 - **Endpoints CLI + startup endpoint banner** (LOCA-75, outcome 4 of

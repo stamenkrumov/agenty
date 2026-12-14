@@ -69,6 +69,7 @@ var uiScreens = map[string]bool{
 	"mcp":             true,
 	"tools":           true,
 	"agents":          true, // LOCA-69: the agents face (doop frame 16)
+	"endpoints":       true, // LOCA-76: the endpoints face (doop frame 20)
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the

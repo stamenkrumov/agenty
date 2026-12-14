@@ -44,14 +44,15 @@ import (
 // whether a credential is already set (the CLI's masked-entry contract, in
 // GUI form).
 type setupField struct {
-	Key     string     `json:"key"`
-	Label   string     `json:"label"`
-	Type    string     `json:"type"`
-	Hint    string     `json:"hint,omitempty"`
-	Value   string     `json:"value,omitempty"`
-	Options []string   `json:"options,omitempty"`
-	Secret  bool       `json:"secret,omitempty"`
-	Choices []agentRow `json:"choices,omitempty"` // "agents" type (LOCA-69)
+	Key          string        `json:"key"`
+	Label        string        `json:"label"`
+	Type         string        `json:"type"`
+	Hint         string        `json:"hint,omitempty"`
+	Value        string        `json:"value,omitempty"`
+	Options      []string      `json:"options,omitempty"`
+	Secret       bool          `json:"secret,omitempty"`
+	Choices      []agentRow    `json:"choices,omitempty"`       // "agents" type (LOCA-69)
+	EndpointRows []endpointRow `json:"endpoint_rows,omitempty"` // "endpoints" type (LOCA-76)
 }
 
 // setHint is the "already set, blank keeps it" voice of a secret field.
@@ -82,13 +83,44 @@ func setupStepFields(c *setupRun, s setupStep) []setupField {
 	recorded := c.state.Steps[s.Name].Answers
 	switch s.Name {
 	case "engine":
+		// LOCA-76: endpoint-aware — the AGENTY_VLLM_URL override keeps the
+		// legacy URL+model fields; without it the step is the catalog's face
+		// (doop frame 21): the pick from the registered endpoints plus the add
+		// form, both rendered from the step's own view so the screen and the
+		// CLI runner can never show different reach states.
+		if os.Getenv("AGENTY_VLLM_URL") != "" {
+			return []setupField{
+				{Key: "url", Label: "vLLM URL", Type: "text",
+					Value: engineDefaultURL(recorded, os.Getenv),
+					Hint:  "probed live — the wizard refuses an unreachable URL"},
+				{Key: "model", Label: "Model", Type: "select",
+					Value: recorded["model"],
+					Hint:  "the model the wrapper exports as AGENTY_MODEL — probe the URL for the served list"},
+			}
+		}
+		view, err := endpointStepLoadView(agentsConfDir(), recorded)
+		if err != nil {
+			return []setupField{{Key: "endpoint", Label: "Endpoint", Type: "text",
+				Hint: "the endpoint registry could not be loaded: " + err.Error()}}
+		}
 		return []setupField{
-			{Key: "url", Label: "vLLM URL", Type: "text",
-				Value: engineDefaultURL(recorded, os.Getenv),
-				Hint:  "probed live — the wizard refuses an unreachable URL"},
-			{Key: "model", Label: "Model", Type: "select",
-				Value: recorded["model"],
-				Hint:  "the model the wrapper exports as AGENTY_MODEL — probe the URL for the served list"},
+			{Key: "endpoint", Label: "Endpoint", Type: "endpoints",
+				Value:        view.DefaultID,
+				EndpointRows: view.Rows,
+				Hint:         "the pick is pinned into endpoints.json — reachability is checked live; the first reachable candidate wins at resolve"},
+			{Key: "add_id", Label: "Add — id", Type: "text",
+				Hint: "add a new endpoint instead — id and base URL are required; validated live before it saves"},
+			{Key: "add_name", Label: "Add — display name", Type: "text",
+				Hint: "blank = the id"},
+			{Key: "add_flavor", Label: "Add — flavor", Type: "select",
+				Options: strings.Split(endpointFlavorNames(), ", "),
+				Value:   "vllm"},
+			{Key: "add_url", Label: "Add — base URL", Type: "text",
+				Hint: "absolute http(s) URL"},
+			{Key: "add_key_env", Label: "Add — key env var", Type: "text",
+				Hint: "the env var holding the key — blank = none; never a credential value"},
+			{Key: "add_model", Label: "Add — model pin", Type: "text",
+				Hint: "blank = the engine default"},
 		}
 	case "agent":
 		// LOCA-69: the catalog with live availability (doop frame 17). A
@@ -212,7 +244,93 @@ func setupSkipStep(c *setupRun, s setupStep) error {
 	return c.recordStep(s, "skipped", nil)
 }
 
+// applyEngineAnswers is the GUI's slice of the engine step — the same two
+// worlds as the CLI runner (stepEngineRun): the override keeps the legacy
+// URL+model contract, the registry world picks or adds through the shared
+// write path (endpointsPinSelection — the one pin write).
 func applyEngineAnswers(c *setupRun, s setupStep, answers map[string]string) error {
+	if os.Getenv("AGENTY_VLLM_URL") != "" {
+		return applyEngineOverrideAnswers(c, s, answers)
+	}
+	confDir := agentsConfDir()
+	// The add form: an id or a base URL submitted turns the form in — the
+	// flavor select always carries a default, so it can never trigger the
+	// flow alone.
+	addID := strings.TrimSpace(answers["add_id"])
+	addURL := strings.TrimSpace(answers["add_url"])
+	if addID != "" || addURL != "" {
+		return applyEngineAdd(c, s, confDir, answers, addID, addURL)
+	}
+	recorded := c.state.Steps[s.Name].Answers
+	view, err := endpointStepLoadView(confDir, recorded)
+	if err != nil {
+		return err // a broken registry is a refusal, not a guess
+	}
+	id := strings.TrimSpace(answers["endpoint"])
+	if id == "" {
+		id = recorded["endpoint"]
+	}
+	if !view.Configured {
+		// the picker's own refusal voice — a missing endpoints.json is named,
+		// never silently seeded by a pick.
+		return fmt.Errorf("%s", view.refusal())
+	}
+	if id == "" {
+		id = view.DefaultID
+	}
+	if id == "" {
+		return fmt.Errorf("%s", view.refusal())
+	}
+	if view.rowByID(id) == nil {
+		return fmt.Errorf("unknown endpoint id %q (known ids: %s)", id, view.knownIDs())
+	}
+	if _, err := endpointsPinSelection(confDir, id, true, os.Getenv, defaultEndpointProbe); err != nil {
+		return err
+	}
+	return c.recordStep(s, "done", map[string]string{"endpoint": id})
+}
+
+// applyEngineAdd is the GUI's add flow: shape gate with the registry parser's
+// own patterns, duplicate check, live probe, then the add write and the pin —
+// the wizard leaves the system configured, so the add selects what it added
+// (the CLI's add-not-select contract belongs to `agenty endpoints add` alone).
+func applyEngineAdd(c *setupRun, s setupStep, confDir string, answers map[string]string, addID, addURL string) error {
+	addName := strings.TrimSpace(answers["add_name"])
+	addFlavor := strings.TrimSpace(answers["add_flavor"])
+	if addFlavor == "" {
+		addFlavor = "vllm"
+	}
+	addKeyEnv := strings.TrimSpace(answers["add_key_env"])
+	addModel := strings.TrimSpace(answers["add_model"])
+	if addName == "" {
+		addName = addID // the CLI's contract: a name is optional, the id stands in
+	}
+	if err := endpointsAddShapeValidate(addID, addURL, addFlavor, addKeyEnv); err != nil {
+		return err
+	}
+	view, err := endpointStepLoadView(confDir, c.state.Steps[s.Name].Answers)
+	if err != nil {
+		return err
+	}
+	if view.rowByID(addID) != nil {
+		return fmt.Errorf("endpoint %q already exists (known ids: %s)", addID, view.knownIDs())
+	}
+	ep := endpointEntry{ID: addID, Name: addName, Flavor: addFlavor, BaseURL: addURL, APIKeyEnv: addKeyEnv, Model: addModel}
+	if ok, why := endpointsUsable(ep, os.Getenv, defaultEndpointProbe); !ok {
+		return fmt.Errorf("endpoint %q is not usable — %s", addID, why)
+	}
+	if err := endpointsAddWrite(confDir, ep); err != nil {
+		return err
+	}
+	if _, err := endpointsPinSelection(confDir, addID, true, os.Getenv, defaultEndpointProbe); err != nil {
+		return err
+	}
+	return c.recordStep(s, "done", map[string]string{"endpoint": addID})
+}
+
+// applyEngineOverrideAnswers is the legacy URL+model contract — the
+// escape-hatch world where AGENTY_VLLM_URL is set.
+func applyEngineOverrideAnswers(c *setupRun, s setupStep, answers map[string]string) error {
 	recorded := c.state.Steps[s.Name].Answers
 	url := strings.TrimSpace(answers["url"])
 	if url == "" {
@@ -546,18 +664,21 @@ func setupEntryStatus(c *setupRun, steps []setupStep) setupEntry {
 
 	eng := c.state.Steps["engine"]
 	if eng.Status == "done" {
-		v := eng.Answers["url"]
-		if m := eng.Answers["model"]; m != "" {
-			if v != "" {
-				v += " · "
+		v := eng.Answers["endpoint"] // LOCA-76: registry world — the pinned id
+		if v == "" {
+			v = eng.Answers["url"] // the override world's legacy answer
+			if m := eng.Answers["model"]; m != "" {
+				if v != "" {
+					v += " · "
+				}
+				v += m
 			}
-			v += m
 		}
 		e.Rows = append(e.Rows, setupEntryRow{Key: "engine", Label: "Engine",
 			Value: v, Tone: "ok", Badge: "ok", BadgeTone: "ok"})
 	} else {
 		e.Rows = append(e.Rows, setupEntryRow{Key: "engine", Label: "Engine",
-			Hint: "the agent's brain — local model server", Tone: "neutral",
+			Hint: "the LLM endpoint the sessions talk to", Tone: "neutral",
 			Badge: "not set", BadgeTone: "neutral"})
 	}
 

@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.35.0 — 2026-12-14
+
+- **LLM endpoint registry** (LOCA-72, outcome 1 of the configurable-
+  endpoint story): `~/.config/agenty/endpoints.json` is now the
+  framework's persistent list of LLM API endpoints — each entry an id,
+  display name, flavor (`vllm` / `openai` / `anthropic`), base URL,
+  optional model pin and the *name* of the env var holding its key,
+  never the key itself. The shipped seed is exactly one endpoint
+  (`local-vllm`), so a machine that never touches the feature behaves
+  byte-identically to today; `install.sh` seeds the file only when
+  missing. Flavor profiles (reachability probe, what may be read for
+  metrics) live in one place and code branches on the profile, never on
+  flavor-name strings at call sites. `endpointsResolve` is the one
+  resolution call every surface will use: the `AGENTY_VLLM_URL` /
+  `AGENTY_MODEL` override wins first (backward compat), else the
+  selected endpoint if reachable, else the first reachable candidate,
+  else a refusal naming every candidate and why. Schema validation is
+  strict — unknown keys, missing fields and credential-shaped values
+  where a key env name belongs are errors naming the offending file —
+  pinned by hermetic Go unit tests and smoke checks (template shape,
+  seeding, never-overwrite). No consumer is rewired yet; the watcher,
+  wrapper, CLI and panel adopt the registry in the story's next
+  outcomes (LOCA-73…75), and both parity harnesses pass unmodified.
+
 ## 0.34.0 — 2026-12-14
 
 - **Agent plugin docs and worked example** (LOCA-70): the plugin

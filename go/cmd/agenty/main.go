@@ -533,9 +533,11 @@ func runDaemon(w *watcher) {
 	}
 	// LOCA-74: the engine tail is shared with the status table — the endpoint
 	// field names the resolved registry id (only when one resolved); the
-	// override/default paths keep today's byte-identical startup line.
+	// override/default paths keep today's byte-identical startup line. The
+	// bracket carries its own leading space (statusEngineParts) — no extra
+	// separator here, or the default line would grow a double space.
 	epField, bracket := w.statusEngineParts()
-	w.log("*", fmt.Sprintf("watcher started (poll=%ds dry=%d mode=%s%s concurrency cap=%d %s)",
+	w.log("*", fmt.Sprintf("watcher started (poll=%ds dry=%d mode=%s%s concurrency cap=%d%s)",
 		w.cfg.Poll, w.dry, mode, epField, w.sessCap, bracket))
 	for {
 		w.onePass()

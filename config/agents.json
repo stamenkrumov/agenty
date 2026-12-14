@@ -1,0 +1,5 @@
+{
+  "$schema-note": "selected pins an agent; candidates = priority order; first available wins",
+  "candidates": ["claude-code", "opencode", "pi"],
+  "selected": "claude-code"
+}

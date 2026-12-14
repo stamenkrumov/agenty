@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.28.0 — 2026-12-14
+
+- **Pluggable coding agents — agent registry** (LOCA-64, first outcome of
+  the LOCA-59 story): the mechanism every later outcome builds on. The agent
+  adapter interface lands as data — `agents/<id>/meta.json` carries the
+  capabilities the framework needs from a coding agent (binary plus a
+  no-launch availability check, launch argv/env, ready and process
+  patterns, idle markers, the OPTIONAL conversation-log location, prompt
+  mode and paste handling). The registry loads the shipped `agents/` tree
+  plus user plugins from `~/.config/agenty/agents/<id>/`; plugins merge
+  after shipped and may add or override ids. Resolution lives in ONE place
+  (`agentsResolveAgent`, the algorithm every surface — spawn gate, CLI,
+  wizard, panel — will ask): the selected pin when available, else the first
+  available candidate, else a refusal naming every candidate with its
+  reason. Honesty rules: an unknown selected id, a malformed config or a
+  meta.json that fails validation is a clear error naming the offending
+  file or id — never silence; an unknown candidate id is reported in the
+  outcome, never silently skipped. `~/.config/agenty/agents.json` (ordered
+  candidates + selected pin) is seeded by install.sh only when missing, and
+  the `agents/` tree deploys through the same generic tree refresher as the
+  tool adapters. No runtime behavior changes: nothing consumes the registry
+  yet — LOCA-65 extracts the claude-code facts behind this interface, with
+  the parity harnesses passing unmodified as the proof of no drift.
+
 ## 0.27.0 — 2026-12-14
 
 - **Configurable LLM API endpoints — plan and design** (LOCA-60): the

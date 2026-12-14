@@ -375,6 +375,19 @@ cmp -s "$ROOT/config/tools.json" "$TMPHOME/.config/agenty/tools.json" 2>/dev/nul
   && ok "copy mode: seeded tools.json matches the repo template" \
   || bad "copy mode: seeded tools.json differs from the repo template"
 printf '{"categories":{"design":["doop"]}}\n' > "$TMPHOME/.config/agenty/tools.json"
+# LOCA-64: the pluggable-agents config is seeded like the other machine
+# config — only when missing, never overwritten — and the shipped agents
+# registry tree deploys with the code. The marker below (a user-edited
+# agents.json) must survive every later install run in this sandbox,
+# exactly like the tools.json marker above.
+[[ -f "$TMPHOME/.config/agenty/agents.json" ]] \
+  && ok "copy mode: agents.json seeded" || bad "copy mode: agents.json not seeded"
+cmp -s "$ROOT/config/agents.json" "$TMPHOME/.config/agenty/agents.json" 2>/dev/null \
+  && ok "copy mode: seeded agents.json matches the repo template" \
+  || bad "copy mode: seeded agents.json differs from the repo template"
+[[ -d "$TMPHOME/.local/share/agenty/agents" ]] \
+  && ok "copy mode: agents registry tree deployed" || bad "copy mode: agents registry tree missing"
+printf '{"candidates":["claude-code"],"selected":"claude-code"}\n' > "$TMPHOME/.config/agenty/agents.json"
 
 # LOCA-34: the copy-mode deploy stamps the framework version (VERSION file)
 # into the binary — install.sh injects `-ldflags -X main.frameworkVersion`,
@@ -425,6 +438,13 @@ grep -q '"design"' "$TMPHOME/.config/agenty/tools.json" 2>/dev/null \
   && ! grep -q 'project-management' "$TMPHOME/.config/agenty/tools.json" 2>/dev/null \
   && ok "second run: user tools.json not overwritten (seed only when missing)" \
   || bad "second run overwrote the user's tools.json"
+# LOCA-64: the user-edited agents.json marker survived the second run —
+# seed_config never overwrites existing machine config (the template lists
+# opencode/pi; the marker lists claude-code only, so an overwrite shows).
+grep -q '"claude-code"' "$TMPHOME/.config/agenty/agents.json" 2>/dev/null \
+  && ! grep -q 'opencode' "$TMPHOME/.config/agenty/agents.json" 2>/dev/null \
+  && ok "second run: user agents.json not overwritten (seed only when missing)" \
+  || bad "second run overwrote the user's agents.json"
 
 sandbox "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
   && ok "link-mode install exits 0" || bad "link-mode install exited non-zero"
@@ -1113,6 +1133,36 @@ else
   else
     bad "tools: bare invocation — expected usage/exit 1, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
   fi
+  fi
+fi
+
+echo "== agents registry (LOCA-64) =="
+# The pluggable-agents mechanism (docs/PLAN-plugin-agents.md §2/§4/§5):
+# agents/<id>/ adapters behind one interface, the ~/.config/agenty/agents.json
+# registry config and its resolution algorithm. The binary-facing CLI lands
+# in LOCA-68, so this section pins the three LOCA-64 surfaces that exist
+# today: the shipped template's shape, the shipped adapters tree, and the
+# registry's Go unit tests (meta.json schema validation, shipped+plugin
+# merge, resolution: selected/fallback/refusal/unknown ids — hermetic, via
+# t.TempDir fixtures and stub PATHs). The seeding contract (seed only when
+# missing, never overwritten) is pinned by the installer checks above.
+if jq -e '."$schema-note" != null
+          and (.candidates | type == "array")
+          and (.selected | type == "string")' "$ROOT/config/agents.json" >/dev/null 2>&1; then
+  ok "agents: template carries the PLAN §4 shape (note, candidates, selected)"
+else
+  bad "agents: config/agents.json missing or not the PLAN §4 shape"
+fi
+[[ -d "$ROOT/agents" ]] \
+  && ok "agents: shipped agents/ tree present" || bad "agents: repo agents/ tree missing"
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "agents: registry unit tests" "no Go toolchain reachable"
+else
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test -count=1 -run 'TestAgents' ./cmd/agenty ) >"$TMPHOME/agents-registry.log" 2>&1; then
+    ok "agents: registry schema + resolution unit tests green"
+  else
+    bad "agents: registry unit tests failed — $(tail -5 "$TMPHOME/agents-registry.log" | tr '\n' ';')"
   fi
 fi
 

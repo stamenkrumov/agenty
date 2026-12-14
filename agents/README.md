@@ -1,4 +1,4 @@
-# agents — the agent adapter registry (LOCA-64, consumed by LOCA-65)
+# agents — the agent adapter registry (LOCA-64 mechanism; LOCA-65 claude-code; LOCA-66 opencode + pi)
 
 One directory per known coding agent. This tree is the SOURCE OF TRUTH for
 the agent ids the framework can run — `~/.config/agenty/agents.json` lists
@@ -131,5 +131,30 @@ LOCA-64 landed the mechanism (interface, registry, resolution, seeding);
 LOCA-65 extracted every Claude-shaped fact into the first shipped adapter,
 `claude-code/` — the wrapper's launch path and the observation path both
 run through it, with the parity harnesses passing UNMODIFIED as the proof.
-`agents.json` (seeded from `config/agents.json`) names the ids the story
-adds: `claude-code` (shipped), `opencode` and `pi` (LOCA-66).
+
+LOCA-66 ships the two remaining ids `agents.json` names, researched against
+the real CLIs (opencode 1.19.6 and pi 1.10.0 — live tmux + `pstree` captures
+on 2026-12-14; pinned by `TestAgentsShipped*` and harness case 3):
+
+- `opencode/` — the persistent-footer ready pattern (`ctrl+p commands`,
+  present in every state) and the `esc interrupt` work marker (present while
+  a request is in flight, gone after). NO `conv-log-dir`: opencode keeps its
+  history in SQLite (`~/.local/share/opencode/opencode.db`), so session
+  verify degrades honestly instead of scanning a log tree that does not
+  exist. Its `▣ agent · model` line is message metadata — it persists after
+  work with a frozen duration — and is deliberately NOT a marker.
+- `pi/` — the editor border as ready chrome (`^──{10,}`: drawn once the TUI
+  is up and present idle AND mid-work, since the bottom border stays bare —
+  it is not an idle gate), the `Working` work marker, and the conversation
+  directory `~/.pi/agent/sessions/--<cwd>--/` (one flat JSONL per session —
+  exactly what the verify probes scan). Known edge: pi folds `\` and `:`
+  into that directory name too, while `{{PROJECT_ESC}}` folds only `/` — a
+  project path containing those characters diverges (never seen on this
+  framework's projects; revisit if one appears).
+
+Both declare `prompt-mode: file` (the spawn types the prompt into the TUI)
+and nothing else: no launch flags and no env contract yet (the engine
+wiring lands with LOCA-73), and no idle-prompt/blank-rests — their input
+boxes do not fit the fixed 3rd-from-bottom idle geometry, so both are
+honestly "never idle" until LOCA-67 makes the watcher's operations
+capability-driven.

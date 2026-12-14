@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# tests/go-agent-defaults.sh — LOCA-65: claude-code adapter extraction check.
+# tests/go-agent-defaults.sh — LOCA-65: claude-code adapter extraction check,
+# extended by LOCA-66 (the shipped opencode/pi adapters).
 #
-# Two behavioral proofs for the agent-adapter extraction (docs/PLAN-plugin-
-# agents.md §3, §9 LOCA-65 row), hermetic like the parity harnesses
-# (throwaway HOME, stub agent binaries on PATH, `env -i` sandboxes — never
-# the live install):
+# Behavioral proofs for the agent-adapter extraction (docs/PLAN-plugin-agents.md
+# §3, §9 LOCA-65/66 rows), hermetic like the parity harnesses (throwaway HOME,
+# stub agent binaries on PATH, `env -i` sandboxes — never the live install):
 #
 #   1 — DEFAULT IDENTITY + DRIFT GUARD. The same `--in-session` run twice:
 #       (A) with NO agents.json anywhere (the unseeded machine = today's
@@ -27,6 +27,15 @@
 #       purely by data (PLAN §2's rule — capabilities, never ids). Before
 #       LOCA-65 this case is red by construction: the launch path hardcoded
 #       LookPath("claude") and the claude env names.
+#   3 — SHIPPED ADAPTERS (LOCA-66). The repo's own agents tree (claude-code
+#       plus the newly shipped opencode and pi) selected one id at a time
+#       through agents.json: a stub binary of that name on the fixture PATH
+#       must be exec'd with exactly the adapter-declared argv/env. Neither
+#       adapter declares launch args, flag roles or an env contract, so the
+#       record must hold zero argv entries and only the wrapper's own
+#       unconditional exports — and never an ANTHROPIC_*/CLAUDE_* name.
+#       Before LOCA-66 this case is red by construction: opencode/pi are
+#       unknown candidate ids and the launch surface dies naming them.
 #
 # SKIPs cleanly (exit 0) when the Go toolchain or the preflight tools are
 # missing — the gate stays green on hosts without them. Wired into
@@ -308,6 +317,52 @@ EOF
     fi
   fi
 fi
+
+# ================================================================= 3 — shipped adapters (LOCA-66)
+# The SHIPPED opencode/pi adapters drive the launch through the real
+# registry: AGENTY_AGENTS_DIR points at the repo's agents tree, agents.json
+# selects one id, and a stub binary of that name on the fixture PATH (the
+# machine's real installs are unreachable under env -i) must be exec'd with
+# exactly the adapter-declared argv/env.
+SB3="$SUITE/sb3"; PROJ3="$SB3/proj"; CFG3="$SB3/home/.config/agenty"
+mkdir -p "$PROJ3" "$CFG3" "$SUITE/bin3"
+write_recorder "$SUITE/bin3/opencode"
+write_recorder "$SUITE/bin3/pi"
+cp "$CFG1/mcp-keep.json" "$CFG3/mcp-keep.json"
+for aid in opencode pi; do
+  printf '{"candidates":["%s"],"selected":"%s"}\n' "$aid" "$aid" > "$CFG3/agents.json"
+  REC3="$SB3/home/agent-rec.txt"; rm -f "$REC3"
+  ( cd "$PROJ3" && env -i PATH="$SUITE/bin3:/usr/bin:/bin" HOME="$SB3/home" SHELL="$BASH_BIN" \
+      LANG=C.UTF-8 AGENTY_VLLM_URL="$VLLM_URL" AGENTY_MODEL="$MODEL" \
+      AGENTY_AGENTS_DIR="$ROOT/agents" \
+      timeout 60 "$GO_BIN" --in-session ) > "$SUITE/d3-$aid.out" 2> "$SUITE/d3-$aid.err"
+  rc3=$?
+  if [[ "$rc3" == "0" && -s "$REC3" ]]; then
+    ok "case 3: shipped $aid adapter consumed — stub exec'd (rc=0, invocation recorded)"
+  else
+    bad "case 3: shipped $aid adapter NOT consumed (rc=$rc3; stderr: $(head -c 200 "$SUITE/d3-$aid.err" | tr '\n' '|'))"
+  fi
+  if [[ -s "$REC3" ]]; then
+    c3fail=0
+    if [[ "$(grep -c '^ARG' "$REC3")" != "0" ]]; then
+      bad "case 3: $aid — an adapter declaring no launch-args/flags still got argv: $(grep '^ARG' "$REC3" | tr '\n' '|')"
+      c3fail=1
+    fi
+    if grep -qE '^ENV (ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE)' "$REC3"; then
+      bad "case 3: $aid — claude-shaped env names exported"
+      c3fail=1
+    fi
+    for line in "ENV MCP_TIMEOUT=120000" "ENV API_TIMEOUT_MS=1200000"; do
+      if ! grep -qxF "$line" "$REC3"; then
+        bad "case 3: $aid — the wrapper's unconditional export is missing: $line"
+        c3fail=1
+      fi
+    done
+    if [[ "$c3fail" == "0" ]]; then
+      ok "case 3: $aid — bare exec: no argv, no claude-shaped names, wrapper exports intact"
+    fi
+  fi
+done
 
 result
 [[ "$FAIL" -eq 0 ]] || exit 1

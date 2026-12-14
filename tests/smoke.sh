@@ -1155,6 +1155,17 @@ else
 fi
 [[ -d "$ROOT/agents" ]] \
   && ok "agents: shipped agents/ tree present" || bad "agents: repo agents/ tree missing"
+# LOCA-66: the tree ships THREE adapters — claude-code plus the two ids the
+# registry config already named. Presence is pinned here; their researched
+# facts by the TestAgentsShipped* unit tests (same block), and the launch
+# path's consumption of them by tests/go-agent-defaults.sh case 3.
+for aid in claude-code opencode pi; do
+  if [[ -f "$ROOT/agents/$aid/meta.json" ]]; then
+    ok "agents: shipped adapter $aid present"
+  else
+    bad "agents: shipped adapter $aid missing (LOCA-66)"
+  fi
+done
 if [[ -z "$SMOKE_GO" ]]; then
   skip "agents: registry unit tests" "no Go toolchain reachable"
 else

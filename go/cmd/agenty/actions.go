@@ -153,15 +153,20 @@ func (w *watcher) sendTextChunked(tgt, txt string) (int, bool) {
 }
 
 // replReady mirrors repl_ready(): the interactive idle-input footer is on
-// screen (case-insensitive, as grep -qiE).
-var replReadyRe = regexp.MustCompile(`(?i)(bypass permissions on|shift\+tab to cycle)`)
-
+// screen (case-insensitive, as grep -qiE). LOCA-65: the pattern is adapter
+// data (ready-pattern); the shipped claude-code default keeps the old regex
+// byte-for-byte. An adapter declaring no ready-pattern is never "ready" —
+// honest, never a guess (callers fall through to their typing-anyway paths).
 func (w *watcher) replReady(sess string) bool {
+	a := currentAgent()
+	if a.ReadyRe == nil {
+		return false
+	}
 	out, ok := w.tmux("capture-pane", "-p", "-t", sess)
 	if !ok {
 		return false
 	}
-	return replReadyRe.MatchString(out)
+	return a.ReadyRe.MatchString(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +219,18 @@ func fileContains(path, sub string) bool {
 // pre-MCP-settle tool pool (no MCP tools; the session idles).
 func (w *watcher) mcpWaitSettled(proj, sess, label string) {
 	esc := strings.ReplaceAll(proj, "/", "-")
-	cache := filepath.Join(os.Getenv("HOME"), ".cache", "claude-cli-nodejs", esc)
+	// LOCA-65: WHERE the agent caches its MCP logs and WHAT "connected" looks
+	// like are adapter data (mcp-cache-dir / mcp-settle-marker). An adapter
+	// declaring neither has nothing to wait for: log once and move on — the
+	// only new log line in the settle path, and it can only fire for an
+	// adapter lacking the capability, never for claude-code or the defaults.
+	a := currentAgent()
+	if a.McpCacheDir == "" || a.McpSettleMarker == "" {
+		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] MCP settle skipped — agent %q declares no MCP log cache; sending the prompt", label, a.Binary))
+		return
+	}
+	cache := agentMcpCacheDir(a, esc)
+	marker := a.McpSettleMarker
 	mk := w.markerForProject(proj)
 	startEpoch := int64(0)
 	if mk != "" {
@@ -227,7 +243,7 @@ func (w *watcher) mcpWaitSettled(proj, sess, label string) {
 			newest := newestJSONL(dir)
 			if newest != "" {
 				fe := pacaLogEpoch(newest)
-				if fe >= startEpoch-3 && fileContains(filepath.Join(dir, newest), "Successfully connected") {
+				if fe >= startEpoch-3 && fileContains(filepath.Join(dir, newest), marker) {
 					pacaOK = true
 					break
 				}
@@ -240,7 +256,7 @@ func (w *watcher) mcpWaitSettled(proj, sess, label string) {
 		d := filepath.Join(cache, "mcp-logs-"+s)
 		if isDirPath(d) {
 			on := newestJSONL(d)
-			if on != "" && pacaLogEpoch(on) >= startEpoch-3 && fileContains(filepath.Join(d, on), "Successfully connected") {
+			if on != "" && pacaLogEpoch(on) >= startEpoch-3 && fileContains(filepath.Join(d, on), marker) {
 				others = append(others, s)
 			}
 		}
@@ -252,7 +268,7 @@ func (w *watcher) mcpWaitSettled(proj, sess, label string) {
 		}
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] MCP settle: paca connected (this session's log, start>=session start)%s — safe to type the prompt", label, note))
 	} else {
-		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] MCP settle TIMEOUT (this session's paca log not 'Successfully connected' within ~20 s) — sending the prompt anyway; mcp-doctor --missing will rotate if the tool pool is missing", label))
+		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] MCP settle TIMEOUT (this session's paca log not '%s' within ~20 s) — sending the prompt anyway; mcp-doctor --missing will rotate if the tool pool is missing", label, marker))
 	}
 }
 
@@ -269,8 +285,17 @@ func isDirPath(p string) bool {
 // prompt prefix in a conversation file that did not exist / did not change
 // before typing (fresh vs the spawn baseline), with a fresh message
 // timestamp. claude ≥ 2.1.337 wraps pasted input in <pasted_content> tags —
-// the wrapper is stripped and both sides compared whitespace-normalised.
+// whether to strip that wrapper is adapter data (strip-pasted; see
+// promptMatches) and both sides are compared whitespace-normalised.
 func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
+	a := currentAgent()
+	// LOCA-65: an adapter that declares no conv-log-dir has no evidence to
+	// check — "not fresh", silently (this runs in a 30-iteration verify loop
+	// up to 3× per spawn; a log line here would be spam, and the capability
+	// gap is already visible in the spawn's not-submitted logs).
+	if a.ConvLogDir == "" {
+		return false
+	}
 	d := w.convDir(projEsc)
 	files, _ := filepath.Glob(filepath.Join(d, "*.jsonl"))
 	type cfile struct {
@@ -339,7 +364,7 @@ func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
 			if !ok || strings.TrimSpace(c) == "" {
 				continue
 			}
-			if !promptMatches(c, prefix) {
+			if !promptMatches(a, c, prefix) {
 				continue
 			}
 			ts := o.Timestamp
@@ -361,12 +386,15 @@ func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
 // promptMatches mirrors the python prompt_matches(): strip a leading
 // <pasted_content …> wrapper, whitespace-normalise both sides, accept the
 // prefix leading the message or appearing within its first 200 chars.
-func promptMatches(c, prefix string) bool {
+// LOCA-65: the wrapper strip is adapter data (strip-pasted — claude ≥
+// 2.1.337 wraps pasted input); an adapter that declares none compares
+// against the raw message, no strip.
+func promptMatches(a *agentAdapter, c, prefix string) bool {
 	if prefix == "" {
 		return true
 	}
 	s := strings.TrimLeft(c, " \t\n\v\f\r") // python lstrip()
-	if strings.HasPrefix(s, "<pasted_content") {
+	if a.StripPasted && strings.HasPrefix(s, "<pasted_content") {
 		if end := strings.IndexByte(s, '>'); end >= 0 {
 			s = s[end+1:]
 		}
@@ -509,7 +537,11 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	baseline := w.convDirFingerprint(projEsc)
 	w.stSet(sf, "conv_baseline", baseline)
 	time.Sleep(5 * time.Second)
-	if pane, ok := w.tmux("capture-pane", "-p", "-t", newSess); ok && strings.Contains(pane, "trust this folder") {
+	// LOCA-65: the trust-prompt text is adapter data (trust-prompt); an
+	// adapter declaring none has no trust menu to accept — the check simply
+	// never fires (claude-code default keeps "trust this folder" exactly).
+	trustAgent := currentAgent()
+	if pane, ok := w.tmux("capture-pane", "-p", "-t", newSess); ok && trustAgent.TrustPrompt != "" && strings.Contains(pane, trustAgent.TrustPrompt) {
 		w.tmux("send-keys", "-t", newSess, "Enter")
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] accepted the folder-trust prompt", label))
 	}

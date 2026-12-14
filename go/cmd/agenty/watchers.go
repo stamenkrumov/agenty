@@ -588,10 +588,15 @@ func cwTmuxHas(sess string) bool {
 func cwTmuxCapture(sess string) (string, bool) { return cwTmux("capture-pane", "-p", "-t", sess) }
 
 // cwReplReady mirrors repl_ready(): the interactive idle-input footer is on
-// screen (same regex as the rotation watcher).
+// screen (same adapter regex as the rotation watcher — LOCA-65; an adapter
+// with no ready-pattern is never ready).
 func cwReplReady(sess string) bool {
+	a := currentAgent()
+	if a.ReadyRe == nil {
+		return false
+	}
 	out, ok := cwTmuxCapture(sess)
-	return ok && replReadyRe.MatchString(out)
+	return ok && a.ReadyRe.MatchString(out)
 }
 
 // cwLiveSessions lists the tmux sessions this watcher holds (the agcw-<name>-
@@ -717,7 +722,10 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	projEsc := strings.ReplaceAll(d.Dir, "/", "-")
 	baseline := cwConvFingerprint(projEsc)
 	time.Sleep(5 * time.Second)
-	if pane, ok := cwTmuxCapture(sess); ok && strings.Contains(pane, "trust this folder") {
+	// LOCA-65: trust-prompt text is adapter data (see spawnInteractive); an
+	// adapter declaring none has no trust menu to accept.
+	trustAgent := currentAgent()
+	if pane, ok := cwTmuxCapture(sess); ok && trustAgent.TrustPrompt != "" && strings.Contains(pane, trustAgent.TrustPrompt) {
 		cwTmux("send-keys", "-t", sess, "Enter")
 		cwLog(c, d.Name, "spawn accepted the folder-trust prompt", false)
 	}
@@ -839,13 +847,21 @@ func cwSendChunked(sess, txt string, win int) (int, bool) {
 // custom engine sets it), so a predecessor's log never matches.
 func cwMcpSettle(dir string, startEpoch int64, logf func(string)) {
 	esc := strings.ReplaceAll(dir, "/", "-")
-	d := filepath.Join(os.Getenv("HOME"), ".cache", "claude-cli-nodejs", esc, "mcp-logs-paca")
+	// LOCA-65: cache location and settle marker are adapter data (see
+	// mcpWaitSettled); an adapter declaring neither has nothing to wait for —
+	// the one new log line here can only fire for that adapter.
+	a := currentAgent()
+	if a.McpCacheDir == "" || a.McpSettleMarker == "" {
+		logf(fmt.Sprintf("MCP settle skipped — agent %q declares no MCP log cache; sending the prompt", a.Binary))
+		return
+	}
+	d := filepath.Join(agentMcpCacheDir(a, esc), "mcp-logs-paca")
 	if isDirPath(d) {
 		for i := 0; i < 40; i++ { // ~20 s bound
 			newest := newestJSONL(d)
 			if newest != "" {
 				fe := pacaLogEpoch(newest)
-				if fe >= startEpoch-3 && fileContains(filepath.Join(d, newest), "Successfully connected") {
+				if fe >= startEpoch-3 && fileContains(filepath.Join(d, newest), a.McpSettleMarker) {
 					logf("MCP settle: paca connected — safe to type the prompt")
 					return
 				}
@@ -858,8 +874,9 @@ func cwMcpSettle(dir string, startEpoch int64, logf func(string)) {
 
 // cwConvDir / cwConvFingerprint mirror convDir / conv_dir_fingerprint() as
 // package-level functions (the custom engine has no *watcher to hang them on).
+// LOCA-65: the directory is the ADAPTER's (conv-log-dir template).
 func cwConvDir(projEsc string) string {
-	return filepath.Join(os.Getenv("HOME"), ".claude", "projects", projEsc)
+	return agentConvDir(currentAgent(), projEsc)
 }
 
 func cwConvFingerprint(projEsc string) string {
@@ -891,6 +908,13 @@ func cwConvFingerprint(projEsc string) string {
 // before typing (fresh vs the spawn baseline), with a fresh message
 // timestamp.
 func cwConvPromptFresh(projEsc, prompt, base string, win int) bool {
+	a := currentAgent()
+	// LOCA-65: an adapter with no conv-log-dir has no evidence to check —
+	// "not fresh", silently (same reasoning as convPromptFresh: this runs in
+	// a verify loop; a log line would be spam).
+	if a.ConvLogDir == "" {
+		return false
+	}
 	d := cwConvDir(projEsc)
 	files, _ := filepath.Glob(filepath.Join(d, "*.jsonl"))
 	type cfile struct {
@@ -956,7 +980,7 @@ func cwConvPromptFresh(projEsc, prompt, base string, win int) bool {
 			if !ok || strings.TrimSpace(c) == "" {
 				continue
 			}
-			if !promptMatches(c, prefix) {
+			if !promptMatches(a, c, prefix) {
 				continue
 			}
 			ts := o.Timestamp

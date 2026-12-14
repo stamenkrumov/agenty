@@ -81,18 +81,24 @@ func (w *watcher) tmuxDisplay(sess, format string) string {
 	return out
 }
 
-var claudeProcRe = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_])claude\(`)
-
-// pstreeHasClaude mirrors `pstree -p "$pid" | grep -qE '(^|[^A-Za-z0-9_])claude\('`
-// — RUNNING ⇔ a `claude` process exists in the pane's process tree.
-func (w *watcher) pstreeHasClaude(pid string) bool {
+// pstreeHasAgentProc mirrors `pstree -p "$pid" | grep -qE '<proc-pattern>'`
+// — RUNNING ⇔ a process matching the ADAPTER's proc-pattern exists in the
+// pane's process tree (LOCA-65: the pattern is adapter data, the shipped
+// claude-code default keeps the old `(^|[^A-Za-z0-9_])claude\(` byte-for-byte).
+// An adapter that declares no proc-pattern has nothing to match: false,
+// never a guess.
+func (w *watcher) pstreeHasAgentProc(pid string) bool {
+	a := currentAgent()
+	if a.ProcRe == nil {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "pstree", "-p", pid).Output()
 	if err != nil {
 		return false
 	}
-	return claudeProcRe.MatchString(string(out))
+	return a.ProcRe.MatchString(string(out))
 }
 
 // sessionState mirrors session_state(): sets the session state and name.
@@ -109,7 +115,7 @@ func (w *watcher) sessionState(proj string) (string, string) {
 		return "NONE", sess
 	}
 	pid := w.tmuxListPanesFirst(sess)
-	if pid != "" && w.pstreeHasClaude(pid) {
+	if pid != "" && w.pstreeHasAgentProc(pid) {
 		return "RUNNING", sess
 	}
 	return "EXITED", sess
@@ -155,14 +161,26 @@ func (w *watcher) paneIdle(sess string) bool {
 	if len(clines) >= 14 {
 		input = clines[13]
 	}
-	rest := strings.TrimPrefix(input, "❯")
-	switch rest {
-	case "", "\xc2\xa0", " ", "\xc2\xa0 ":
-	default:
+	// LOCA-65: the prompt glyph, the accepted "empty input" rests and the
+	// live-activity markers are adapter data (idle-prompt / idle-blank-rests
+	// / idle-markers). The shipped claude-code defaults keep the old literals
+	// byte-for-byte (❯ = U+276F, NBSP = U+00A0). An adapter that declares
+	// no prompt glyph has nothing to TrimPrefix — an adapter with no
+	// blank-rests is never idle (honest, never a guess).
+	a := currentAgent()
+	rest := strings.TrimPrefix(input, a.IdlePrompt)
+	blank := false
+	for _, b := range a.IdleBlankRests {
+		if rest == b {
+			blank = true
+			break
+		}
+	}
+	if !blank {
 		return false
 	}
 	// live-activity markers in the captured window
-	for _, marker := range []string{"✻", "Compacting", "Retrying", "Running…"} {
+	for _, marker := range a.IdleMarkers {
 		if strings.Contains(c, marker) {
 			return false
 		}
@@ -247,8 +265,13 @@ func isAllDigits(s string) bool {
 // conversation-dir probes (session-scoped verification, watch.sh 1281–1411)
 // ---------------------------------------------------------------------------
 
+// convDir is the ADAPTER's conversation-log directory for the project
+// (LOCA-65: conv-log-dir template, {{HOME}}/{{PROJECT_ESC}} placeholders;
+// the shipped claude-code default yields ~/.claude/projects/<esc> exactly
+// as before). An adapter declaring none yields "" — every probe below then
+// fails honestly (no fingerprint, ReadDir error → quiet), never fakes activity.
 func (w *watcher) convDir(projEsc string) string {
-	return filepath.Join(os.Getenv("HOME"), ".claude", "projects", projEsc)
+	return agentConvDir(currentAgent(), projEsc)
 }
 
 // convDirFingerprint mirrors conv_dir_fingerprint(): "<size> <name>" lines of

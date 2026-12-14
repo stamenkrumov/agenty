@@ -148,6 +148,35 @@ var endpointEnvNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // here as well.
 var endpointCredentialRe = regexp.MustCompile(`sk-[A-Za-z0-9]{20,}|paca_[A-Za-z0-9]{20,}|BEGIN [A-Z ]*PRIVATE KEY`)
 
+// endpointTopKeys / endpointEntryKeys — the canonical accepted-key lists,
+// single-sourced (LOCA-77): the parser validates against them, the error
+// messages render them, and the doc-drift guard (TestAgentsEndpointsDocFields)
+// asserts the guide carries the same set — docs and schema can never drift
+// silently (the LOCA-70 doc-matches-code rule).
+var endpointTopKeys = []string{"$schema-note", "candidates", "selected", "endpoints"}
+var endpointEntryKeys = []string{"name", "flavor", "base_url", "api_key_env", "model"}
+
+func endpointKeySet(keys []string) map[string]bool {
+	m := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		m[k] = true
+	}
+	return m
+}
+
+var endpointTopKeySet = endpointKeySet(endpointTopKeys)
+var endpointEntryKeySet = endpointKeySet(endpointEntryKeys)
+
+// endpointKeyList renders the accepted keys the way the error messages have
+// always shown them: quoted, comma-separated, in declaration order.
+func endpointKeyList(keys []string) string {
+	q := make([]string, len(keys))
+	for i, k := range keys {
+		q[i] = fmt.Sprintf("%q", k)
+	}
+	return strings.Join(q, ", ")
+}
+
 // endpointsRequiredString reads a required string field of an object, with
 // the error naming the file and the field. Missing, null and non-strings
 // are all errors — the strict-meta precedent (LOCA-64): a typo can never
@@ -182,10 +211,8 @@ func endpointsParseConfig(raw []byte, path string) (endpointsConfig, error) {
 		return endpointsConfig{}, fmt.Errorf("endpoints: %s: endpoints.json is not an object", path)
 	}
 	for k := range top {
-		switch k {
-		case "$schema-note", "candidates", "selected", "endpoints":
-		default:
-			return endpointsConfig{}, fmt.Errorf("endpoints: %s: unknown key %q (accepted: \"$schema-note\", \"candidates\", \"selected\", \"endpoints\")", path, k)
+		if !endpointTopKeySet[k] {
+			return endpointsConfig{}, fmt.Errorf("endpoints: %s: unknown key %q (accepted: %s)", path, k, endpointKeyList(endpointTopKeys))
 		}
 	}
 	var cfg endpointsConfig
@@ -225,10 +252,8 @@ func endpointsParseConfig(raw []byte, path string) (endpointsConfig, error) {
 		}
 		where := fmt.Sprintf("endpoint %q", id)
 		for k := range fields {
-			switch k {
-			case "name", "flavor", "base_url", "api_key_env", "model":
-			default:
-				return endpointsConfig{}, fmt.Errorf("endpoints: %s: %s: unknown key %q (accepted: \"name\", \"flavor\", \"base_url\", \"api_key_env\", \"model\")", path, where, k)
+			if !endpointEntryKeySet[k] {
+				return endpointsConfig{}, fmt.Errorf("endpoints: %s: %s: unknown key %q (accepted: %s)", path, where, k, endpointKeyList(endpointEntryKeys))
 			}
 		}
 		var ep endpointEntry

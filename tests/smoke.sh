@@ -1973,6 +1973,26 @@ EOF
     bad "endpoints CLI: wrapper refusal — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
   fi
 
+  # 11) LOCA-77's documented journey, end to end: an endpoint ADDED THROUGH
+  # THE CLI (validated live, written by the CLI's own add path — not
+  # hand-written), SELECTED, then RESOLVED BY THE WRAPPER'S SPAWN PATH. The
+  # guide (docs/LLM-ENDPOINTS.md) promises exactly this add→select→spawn
+  # journey; this check proves the promise on the shipped code. (The
+  # doc-matches-code guard is the Go unit test TestAgentsEndpointsDocFields
+  # in the registry block above.)
+  mkdir -p "$EPHOME/proj4"
+  seed_ep_registry
+  out="$(epRun add doc-gw --url "$EP_URL" --flavor openai --key-env "$EP_KEY_ENV" 2>&1)"; rc=$?
+  out2="$(epRun select doc-gw 2>&1)"; rc2=$?
+  out3="$(epSpawn "$EPHOME/proj4" --new)"; rc3=$?
+  if (( rc == 0 && rc2 == 0 && rc3 == 0 )) \
+     && [[ "$out" == *"added to"* ]] && [[ "$out2" == *"selected = doc-gw"* ]] \
+     && [[ "$out3" == *"endpoint: doc-gw"* && "$out3" == *"Started tmux session"* ]]; then
+    ok "endpoints CLI: an endpoint added via the CLI is resolved by the wrapper's spawn path (LOCA-77)"
+  else
+    bad "endpoints CLI: CLI-add wrapper journey — got rc=$rc/$rc2/$rc3: $(printf '%s;%s;%s' "$out" "$out2" "$out3" | tr '\n' ';')"
+  fi
+
   kill "$EP_SERVER_PID" 2>/dev/null
   fi
 fi

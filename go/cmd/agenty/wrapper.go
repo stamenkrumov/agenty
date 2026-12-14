@@ -344,11 +344,18 @@ func attachSession(s string) {
 
 // ---------------------------------------------------------------- main
 
+// defaultEngineURL is the compiled-in engine URL of the unseeded machine —
+// the world before the endpoint registry existed. LOCA-73: the wrapper's
+// engine URL comes from the resolved endpoint (endpoints.go); this literal is
+// only the fallback for a machine with no endpoints.json seeded (the agents
+// precedent — an unseeded machine is today's world), and config/endpoints.json
+// seeds the same value as its single member.
+const defaultEngineURL = "http://localhost:8000"
+
 // wrapperMain is the `agenty` CLI (bin/agenty:86 onward). args is os.Args[1:]
 // with NO subcommand stripped.
 func wrapperMain(args []string) {
 	// ---- env knobs (bin/agenty:88–136)
-	vllmURL := wEnvStrC("AGENTY_VLLM_URL", "http://localhost:8000")
 	skipPerms := wFlag1("AGENTY_SKIP_PERMISSIONS", "1")
 	bare := wFlag1("AGENTY_BARE", "0")
 	normal := wFlag1("AGENTY_NORMAL", "0")
@@ -408,17 +415,64 @@ func wrapperMain(args []string) {
 	// CONFIG-DRIVEN resolution — the startup banner below prints only then.
 	agent, configDriven := resolveLaunchAgent()
 
+	// ---- endpoint resolution (LOCA-73, PLAN-llm-api.md §2/§3): THE one
+	// resolve call (endpoints.go) — every engine-facing surface below takes
+	// its URL, key and model pin from the resolved endpoint, and the
+	// adapter's env-roles (the LOCA-64/65 capability) still own the NAMES the
+	// values land in: the wrapper never names an agent's variables itself,
+	// and there is no agent-id branch anywhere in the path. The env override
+	// short-circuits BEFORE any file is read (the parity contract); a config
+	// error dies here naming the offending file, like the agent resolve above.
+	epOutcome, epErr := endpointsResolve(agentsConfDir(), os.Getenv, defaultEndpointProbe)
+	if epErr != nil {
+		wDie(epErr.Error())
+	}
+	var resolvedURL, endpointKey, modelPin string
+	switch {
+	case epOutcome.Override != nil:
+		resolvedURL = epOutcome.Override.BaseURL
+		modelPin = epOutcome.Override.Model
+	case epOutcome.Endpoint != nil:
+		resolvedURL = epOutcome.Endpoint.BaseURL
+		modelPin = epOutcome.Endpoint.Model
+		if epOutcome.Endpoint.APIKeyEnv != "" {
+			// The key is read from the environment variable the endpoint
+			// names, here at resolve time — never stored in the file, never
+			// written back (PLAN §8: no new exposure surface).
+			endpointKey = os.Getenv(epOutcome.Endpoint.APIKeyEnv)
+		}
+	}
+	// engineURLFor is the URL engine-facing surfaces talk to. A SEEDED
+	// registry that resolved to nothing is a launch-surface refusal: die
+	// naming every candidate and why — never silence, never a guess (PLAN
+	// §2). An UNSEEDED machine (no endpoints.json) is today's world and keeps
+	// the compiled-in default (the agents precedent — agentfacts.go).
+	// allowDefault=true is for display surfaces (--list): they degrade with
+	// the default exactly as today instead of dying (the --list-agents
+	// precedent — a catalog view never resolves).
+	engineURLFor := func(allowDefault bool) string {
+		if resolvedURL != "" {
+			return resolvedURL
+		}
+		if allowDefault || !fileExists(filepath.Join(agentsConfDir(), "endpoints.json")) {
+			return defaultEngineURL
+		}
+		wDie(epOutcome.Reason)
+		return defaultEngineURL // unreachable — wDie exits
+	}
+
 	// ---- --list-models (bin/agenty:196–206)
 	if listModels {
-		body := fetchModelsJSON(vllmURL)
+		modelsURL := engineURLFor(false)
+		body := fetchModelsJSON(modelsURL)
 		if body == "" {
-			wDie("cannot reach vLLM at " + vllmURL)
+			wDie("cannot reach vLLM at " + modelsURL)
 		}
 		models, err := parseModels(body)
 		if err != nil {
 			wDie(err.Error())
 		}
-		fmt.Printf("Models served by vLLM at %s (the first one is the default):\n", vllmURL)
+		fmt.Printf("Models served by vLLM at %s (the first one is the default):\n", modelsURL)
 		for i, m := range models {
 			line := fmt.Sprintf("  [%d]  %s", i, wBold(m.ID))
 			if i == 0 {
@@ -436,13 +490,21 @@ func wrapperMain(args []string) {
 		if len(agentArgs) > 0 {
 			wWarn(agent.Binary + " args are ignored with --list: " + strings.Join(agentArgs, " "))
 		}
-		listTmuxSessions(vllmURL)
+		listTmuxSessions(engineURLFor(true))
 		os.Exit(0)
 	}
 
 	// ---- model selection (bin/agenty:287–304)
+	engineURL := engineURLFor(false)
 	model := wEnvStrC("AGENTY_MODEL", "")
-	body := fetchModelsJSON(vllmURL)
+	if model == "" && modelPin != "" {
+		// LOCA-73: the resolved endpoint's model pin stands in for an
+		// explicit AGENTY_MODEL — the operator's configured decision, validated
+		// against the served list below exactly like one (never a guess). An
+		// explicit AGENTY_MODEL already won over the pin above.
+		model = modelPin
+	}
+	body := fetchModelsJSON(engineURL)
 	var models []vllmModel
 	if body != "" {
 		if ms, err := parseModels(body); err == nil {
@@ -472,11 +534,11 @@ func wrapperMain(args []string) {
 				wDie("set AGENTY_MODEL to one of the above (or drop it to use the default)")
 			}
 		} else {
-			wWarn("vLLM at " + vllmURL + " unreachable - using AGENTY_MODEL='" + model + "' without validation")
+			wWarn("vLLM at " + engineURL + " unreachable - using AGENTY_MODEL='" + model + "' without validation")
 		}
 	} else {
 		if body == "" {
-			wDie("cannot reach vLLM at " + vllmURL + " - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)")
+			wDie("cannot reach vLLM at " + engineURL + " - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)")
 		}
 		// LOCA-29 (operator decision 2026-12-09): an INTERACTIVE start — TTY on
 		// both ends, not watcher-automated (LC_WORKER!=1) — with more than one
@@ -484,12 +546,12 @@ func wrapperMain(args []string) {
 		// (the default large-context model, first wins ties). An explicit
 		// AGENTY_MODEL above is already the user's decision and never prompts.
 		if len(models) >= 2 && wTTY(os.Stdin) && wTTY(os.Stdout) && os.Getenv("LC_WORKER") != "1" {
-			model = pickModelPrompt(models, vllmURL, defaultModelID(models))
+			model = pickModelPrompt(models, engineURL, defaultModelID(models))
 		}
 		if model == "" {
 			model = defaultModelID(models)
 			if model == "" {
-				wDie("vLLM at " + vllmURL + " reports no models")
+				wDie("vLLM at " + engineURL + " reports no models")
 			}
 		}
 	}
@@ -498,20 +560,32 @@ func wrapperMain(args []string) {
 	// agent exec env below; the tmux path passes the subset the pane needs
 	// explicitly with -e (a pane inherits the SERVER's environment, VODO-99).
 	// LOCA-65: the env NAMES are the adapter's (env-roles); the framework
-	// owns the values (engine URL, resolved model, timeouts) and the export
-	// shape — ${VAR:-default} for the URL and key, the resolved model for
-	// every model-var. The adapter's static launch-env lands FIRST, so a
-	// runtime export always wins on conflict.
+	// owns the values (the resolved endpoint's URL and key, the resolved
+	// model, timeouts) and the export shape — ${VAR:-default} for the URL
+	// and key, the resolved model for every model-var. The adapter's static
+	// launch-env lands FIRST, so a runtime export always wins on conflict.
+	// LOCA-73: the URL and key values come from the resolved endpoint (the
+	// one resolve call above) — the mapping follows the registry, never an
+	// agent id, and an exported ${VAR} still wins over the resolved value
+	// exactly as before (the parity contract).
 	envv := os.Environ()
 	for _, k := range sortedEnvKeys(agent.LaunchEnv) {
 		envv = setEnv(envv, k, agent.LaunchEnv[k])
 	}
 	er := agent.EnvRoles
 	if er.BaseURLVar != "" {
-		envv = setEnv(envv, er.BaseURLVar, wEnvStrC(er.BaseURLVar, vllmURL))
+		envv = setEnv(envv, er.BaseURLVar, wEnvStrC(er.BaseURLVar, engineURL))
 	}
 	if er.APIKeyVar != "" {
-		envv = setEnv(envv, er.APIKeyVar, wEnvStrC(er.APIKeyVar, er.APIKeyDefault))
+		// The endpoint's key — read from the env var it names, at resolve
+		// time — replaces the static placeholder as the ${VAR:-default}
+		// fallback; an exported value still wins, and the key travels
+		// nowhere else (no new exposure surface, PLAN §8).
+		keyFallback := er.APIKeyDefault
+		if endpointKey != "" {
+			keyFallback = endpointKey
+		}
+		envv = setEnv(envv, er.APIKeyVar, wEnvStrC(er.APIKeyVar, keyFallback))
 	}
 	for _, mv := range er.ModelVars {
 		envv = setEnv(envv, mv, model)
@@ -711,7 +785,7 @@ func wrapperMain(args []string) {
 				continue
 			}
 			if sessionAlive(cand) {
-				attachOrReport(cand, marker, projectRoot, vllmURL, agentArgs, agent.Binary)
+				attachOrReport(cand, marker, projectRoot, engineURL, agentArgs, agent.Binary)
 			}
 		}
 	}

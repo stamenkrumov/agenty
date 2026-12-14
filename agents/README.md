@@ -1,4 +1,4 @@
-# agents — the agent adapter registry (LOCA-64)
+# agents — the agent adapter registry (LOCA-64, consumed by LOCA-65)
 
 One directory per known coding agent. This tree is the SOURCE OF TRUTH for
 the agent ids the framework can run — `~/.config/agenty/agents.json` lists
@@ -7,6 +7,15 @@ refuses an id the registry does not know. It is deliberately a separate
 tree from the tool adapters' `adapters/`: tool adapters say which MCP tools
 to inject, agent adapters say how to run and observe a coding-agent CLI.
 The two registries never mix.
+
+Since LOCA-65 the wrapper and every observation surface (spawn gating,
+REPL/idle probes, MCP settle, conversation-log checks) read their agent
+facts from the resolved adapter — no agent-shaped literal is hardcoded in
+the launch or observe path anymore. The compiled-in defaults in
+`go/cmd/agenty/agentfacts.go` mirror `claude-code/meta.json` exactly;
+`tests/go-agent-defaults.sh` case 1 is the drift guard (a run against the
+defaults and a run against the shipped tree must record a byte-identical
+invocation).
 
 ## Entry shape — meta.json
 
@@ -17,10 +26,37 @@ The two registries never mix.
   "binary": "claude",
   "launch-args": [],
   "launch-env": {},
+  "launch-flags": {
+    "bare": "--bare",
+    "mcp-strict": "--strict-mcp-config",
+    "mcp-config": "--mcp-config",
+    "tools": "--tools",
+    "disallowed-tools": "--disallowedTools",
+    "no-skills": "--disable-slash-commands",
+    "exclude-dynamic": "--exclude-dynamic-system-prompt-sections",
+    "skip-permissions": "--dangerously-skip-permissions"
+  },
+  "env-roles": {
+    "base-url-var": "ANTHROPIC_BASE_URL",
+    "api-key-var": "ANTHROPIC_API_KEY",
+    "api-key-default": "vllm",
+    "model-vars": ["ANTHROPIC_MODEL"],
+    "caps": [
+      { "var": "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "default": "230000", "clamp": true },
+      { "var": "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "default": "230000", "clamp": true, "model-derived": true },
+      { "var": "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "env-from": "AGENTY_MAX_SUBAGENTS", "default": "2" }
+    ]
+  },
+  "unset-env": [],
   "ready-pattern": "",
   "proc-pattern": "",
   "idle-markers": [],
+  "idle-prompt": "",
+  "idle-blank-rests": [],
   "conv-log-dir": "",
+  "mcp-cache-dir": "",
+  "mcp-settle-marker": "",
+  "trust-prompt": "",
   "prompt-mode": "file",
   "strip-pasted": false
 }
@@ -28,19 +64,58 @@ The two registries never mix.
 
 - `id`, `display-name`, `binary` — REQUIRED, non-empty. The binary is a
   PATH check, never a launch (availability has no side effects).
-- `launch-args` / `launch-env` — optional: the argv pieces and environment
-  the wrapper hands the agent at spawn.
+- `launch-args` / `launch-env` — optional: the argv pieces (before the
+  framework's own flags) and static environment the wrapper hands the
+  agent at spawn. Runtime exports (engine URL, model, timeouts) always win
+  over `launch-env` on a key conflict.
+- `launch-flags` — optional: the flag STRINGS for the roles the wrapper
+  decides on (bare, mcp-strict, mcp-config, tools, disallowed-tools,
+  no-skills, exclude-dynamic, skip-permissions). An unknown role is a
+  validation error; an absent role means "no flag for it" — never a guess.
+- `env-roles` — optional: the agent's environment contract.
+  `base-url-var` / `api-key-var` (+ `api-key-default`) name the variables
+  the engine URL and key are exported under; `model-vars` lists every model
+  variable; `caps` lists the context-window knobs: `var` (required),
+  `default`, `clamp` (an exported value above the model's max_model_len is
+  staleness — clamped with a warning), `model-derived` (the default is
+  computed as max_model_len − max_model_len/8), `env-from` (the value comes
+  from a framework knob instead, e.g. `AGENTY_MAX_SUBAGENTS`).
+- `unset-env` — optional: environment variables stripped before exec (and
+  in the pane's inner shell string — one list, both surfaces).
 - `ready-pattern` / `proc-pattern` / `idle-markers` — optional: how the
   watcher recognizes the agent's REPL ready state, its process tree and its
-  idle prompts.
+  live-activity markers. Both patterns are Go regexps, compiled at parse
+  time (a bad pattern is a validation error naming the file).
+- `idle-prompt` / `idle-blank-rests` — optional: the prompt glyph the idle
+  probe trims and the trailing-rest strings that count as an EMPTY input
+  box. No blank-rests declared → the agent is never idle (honest).
 - `conv-log-dir` — OPTIONAL capability: where the agent keeps its
-  conversation log. An agent without one makes session verify degrade
-  honestly (a logged skip), never a fake ready.
+  conversation log. `{{HOME}}` and `{{PROJECT_ESC}}` are the only accepted
+  placeholders (an unknown one is a validation error). An agent without one
+  makes session verify degrade honestly, never a fake ready.
+- `mcp-cache-dir` / `mcp-settle-marker` — OPTIONAL capabilities: where the
+  agent caches its per-server MCP logs and what "connected" looks like
+  inside them (same placeholders as `conv-log-dir`). Without them the spawn
+  logs one honest skip and sends the prompt.
+- `trust-prompt` — optional: the folder-trust menu text the spawn accepts
+  with Enter. Absent → the check never fires.
 - `prompt-mode` / `strip-pasted` — optional: how prompts reach the agent
   and whether `<pasted_content>` blocks are stripped from them.
 
 Unknown keys, missing required keys and wrong types are validation errors
 naming the offending file — a half-loaded adapter is never acceptable.
+
+## Resolution — two surfaces, one honesty rule
+
+- **Launch** (the wrapper): no `agents.json` seeded → the compiled-in
+  claude-code defaults (an unseeded machine is today's world). A config
+  error or a refusal is a hard die naming the reason — a launch surface
+  never guesses.
+- **Observation** (probes, spawn gating, the custom-watcher engine, the
+  rotation watcher's per-pass refresh): the same defaults with no config,
+  but a broken config or a refusal warns ONCE on stderr and falls back —
+  the watcher must keep observing, and logging honestly about what it
+  cannot see, rather than die.
 
 ## User plugins
 
@@ -52,8 +127,9 @@ The plugin contract and a worked example land with LOCA-70
 
 ## What ships today
 
-LOCA-64 lands the mechanism (interface, registry, resolution, seeding).
-The `claude-code` adapter is extracted from the wrapper in LOCA-65 — until
-then this tree intentionally holds no adapters, and `agents.json` (seeded
-from `config/agents.json`) names the ids the story adds: `claude-code`
-(LOCA-65), `opencode` and `pi` (LOCA-66).
+LOCA-64 landed the mechanism (interface, registry, resolution, seeding);
+LOCA-65 extracted every Claude-shaped fact into the first shipped adapter,
+`claude-code/` — the wrapper's launch path and the observation path both
+run through it, with the parity harnesses passing UNMODIFIED as the proof.
+`agents.json` (seeded from `config/agents.json`) names the ids the story
+adds: `claude-code` (shipped), `opencode` and `pi` (LOCA-66).

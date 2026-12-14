@@ -41,10 +41,13 @@ package main
 // Availability is a no-launch PATH check (exec.LookPath); a version probe
 // is the optional deeper check behind `--probe` (LOCA-68), never here.
 //
-// Nothing in the launch path consumes this registry yet: LOCA-65 extracts
-// the claude-code facts behind this interface, and the parity harnesses
-// passing unmodified is the proof that nothing changes for today's users
-// until then.
+// LOCA-65: the launch and observation paths now consume the registry —
+// wrapper.go, probe.go, actions.go and watchers.go read every claude-shaped
+// fact through the resolved adapter (agentfacts.go), never through inline
+// literals. The parity harnesses passing UNMODIFIED is the proof that
+// nothing changes for today's users: the shipped claude-code adapter and
+// the compiled-in default (agentfacts.go → defaultAgentAdapter) carry the
+// same facts, and tests/go-agent-defaults.sh pins their identity.
 
 import (
 	"encoding/json"
@@ -52,28 +55,77 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
 
+// agentLaunchFlags names the framework's launch-flag ROLES — which argv
+// slot each agent's flag belongs in. An empty role means the agent has no
+// such flag: the framework skips that feature for this agent instead of
+// inventing an argument (capabilities, never ids — PLAN §2).
+type agentLaunchFlags struct {
+	Bare            string // "bare"            — --bare equivalent
+	MCPStrict       string // "mcp-strict"     — strict-mode flag paired with mcp-config
+	MCPConfig       string // "mcp-config"     — takes the config path as its value
+	Tools           string // "tools"          — takes the tool list as its value
+	DisallowedTools string // "disallowed-tools" — takes the denied list as its value
+	NoSkills        string // "no-skills"      — slash-commands off
+	ExcludeDynamic  string // "exclude-dynamic" — dynamic prompt sections off
+	SkipPermissions string // "skip-permissions" — permission prompts off
+}
+
+// agentCap is one context-window cap: an exported env var, where its value
+// comes from, and how a stale exported value is treated against the model's
+// max_model_len.
+type agentCap struct {
+	Var          string // "var" — the exported name (required)
+	EnvFrom      string // "env-from" — read ${ENV_FROM:-default} instead of the var itself
+	Default      string // "default" (required) — the value when nothing is exported
+	Clamp        bool   // "clamp" — an exported value ABOVE max_model_len is clamped to the default, with a warning
+	ModelDerived bool   // "model-derived" — the default is max_model_len - max_model_len/8 when max_model_len is known
+}
+
+// agentEnvRoles maps the framework's runtime facts (engine URL, API key,
+// resolved model, caps) onto the env NAMES this agent reads. Empty names
+// mean the agent has no such knob: the framework skips that export.
+type agentEnvRoles struct {
+	BaseURLVar    string     // "base-url-var" — ${VAR:-engine URL}
+	APIKeyVar     string     // "api-key-var"  — ${VAR:-api-key-default}
+	APIKeyDefault string     // "api-key-default"
+	ModelVars     []string   // "model-vars" — every name the resolved model is exported to
+	Caps          []agentCap // "caps"
+}
+
 // agentAdapter is one agents/<id> entry: exactly the capabilities the
-// framework needs from a coding agent (the PLAN §2 seam table). The first
-// ten fields map 1:1 to meta.json keys; Source and Dir are load-time facts,
-// not file fields.
+// framework needs from a coding agent (the PLAN §2 seam table, extended by
+// LOCA-65 with the launch/env/unset facts the extraction needed). The
+// exported fields map to meta.json keys; ReadyRe/ProcRe are compiled at
+// parse time; Source and Dir are load-time facts, not file fields.
 type agentAdapter struct {
-	ID           string            // meta "id"
-	DisplayName  string            // meta "display-name"
-	Binary       string            // meta "binary" — PATH-resolved, never launched for availability
-	LaunchArgs   []string          // meta "launch-args" (static argv; LOCA-65 may extend the shape for dynamic argv)
-	LaunchEnv    map[string]string // meta "launch-env"
-	ReadyPattern string            // meta "ready-pattern"
-	ProcPattern  string            // meta "proc-pattern"
-	IdleMarkers  []string          // meta "idle-markers"
-	ConvLogDir   string            // meta "conv-log-dir" — OPTIONAL capability; "" = the agent has none (downstream ops skip honestly, never fake success)
-	PromptMode   string            // meta "prompt-mode"
-	StripPasted  bool              // meta "strip-pasted"
-	Source       string            // "shipped" | "plugin" (load-time)
-	Dir          string            // the adapter's directory (load-time; for messages)
+	ID              string            // meta "id"
+	DisplayName     string            // meta "display-name"
+	Binary          string            // meta "binary" — PATH-resolved, never launched for availability
+	LaunchArgs      []string          // meta "launch-args" — static argv, right after the binary
+	LaunchEnv       map[string]string // meta "launch-env" — static env, applied before the runtime exports (those win on conflict)
+	LaunchFlags     agentLaunchFlags  // meta "launch-flags"
+	EnvRoles        agentEnvRoles     // meta "env-roles"
+	UnsetEnv        []string          // meta "unset-env" — scrubbed from the agent's env at exec AND in the pane's inner shell (one list, both places)
+	ReadyPattern    string            // meta "ready-pattern"
+	ProcPattern     string            // meta "proc-pattern"
+	ReadyRe         *regexp.Regexp    // compiled from ReadyPattern (nil = no pattern declared)
+	ProcRe          *regexp.Regexp    // compiled from ProcPattern
+	IdleMarkers     []string          // meta "idle-markers"
+	IdlePrompt      string            // meta "idle-prompt" — the REPL input glyph paneIdle strips
+	IdleBlankRests  []string          // meta "idle-blank-rests" — post-glyph suffixes that mean an EMPTY input box
+	ConvLogDir      string            // meta "conv-log-dir" — OPTIONAL capability; "" = the agent has none (downstream ops skip honestly, never fake success). {{HOME}}/{{PROJECT_ESC}} placeholders
+	McpCacheDir     string            // meta "mcp-cache-dir" — OPTIONAL MCP log cache root ({{HOME}}/{{PROJECT_ESC}}); "" = no MCP-settle gate
+	McpSettleMarker string            // meta "mcp-settle-marker" — the log line that means "connected"
+	TrustPrompt     string            // meta "trust-prompt" — the folder-trust pane text to accept; "" = no trust prompt
+	PromptMode      string            // meta "prompt-mode"
+	StripPasted     bool              // meta "strip-pasted"
+	Source          string            // "shipped" | "plugin" (load-time)
+	Dir             string            // the adapter's directory (load-time; for messages)
 }
 
 // agentMetaKeys is the complete accepted meta.json key set — an unknown key
@@ -81,8 +133,11 @@ type agentAdapter struct {
 var agentMetaKeys = map[string]bool{
 	"id": true, "display-name": true, "binary": true,
 	"launch-args": true, "launch-env": true,
+	"launch-flags": true, "env-roles": true, "unset-env": true,
 	"ready-pattern": true, "proc-pattern": true,
-	"idle-markers": true, "conv-log-dir": true,
+	"idle-markers": true, "idle-prompt": true, "idle-blank-rests": true,
+	"conv-log-dir":  true,
+	"mcp-cache-dir": true, "mcp-settle-marker": true, "trust-prompt": true,
 	"prompt-mode": true, "strip-pasted": true,
 }
 
@@ -142,6 +197,10 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 		{"proc-pattern", &a.ProcPattern},
 		{"conv-log-dir", &a.ConvLogDir},
 		{"prompt-mode", &a.PromptMode},
+		{"idle-prompt", &a.IdlePrompt},
+		{"mcp-cache-dir", &a.McpCacheDir},
+		{"mcp-settle-marker", &a.McpSettleMarker},
+		{"trust-prompt", &a.TrustPrompt},
 	} {
 		if v, ok := top[opt.key]; ok {
 			var s string
@@ -165,12 +224,42 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 		}
 		a.IdleMarkers = markers
 	}
+	// idle-blank-rests: unlike every other list key, EMPTY strings are legal
+	// members — "" is the blank input box itself (the glyph alone on a line).
+	if v, ok := top["idle-blank-rests"]; ok {
+		rests, err := agentsStringList(v, path, "idle-blank-rests")
+		if err != nil {
+			return a, err
+		}
+		a.IdleBlankRests = rests
+	}
 	if v, ok := top["launch-env"]; ok {
 		env := map[string]string{}
 		if err := json.Unmarshal(v, &env); err != nil {
 			return a, fmt.Errorf("agents: %s: key %q must be an object with string values", path, "launch-env")
 		}
 		a.LaunchEnv = env
+	}
+	if v, ok := top["launch-flags"]; ok {
+		lf, err := agentsParseLaunchFlags(v, path)
+		if err != nil {
+			return a, err
+		}
+		a.LaunchFlags = lf
+	}
+	if v, ok := top["env-roles"]; ok {
+		er, err := agentsParseEnvRoles(v, path)
+		if err != nil {
+			return a, err
+		}
+		a.EnvRoles = er
+	}
+	if v, ok := top["unset-env"]; ok {
+		names, err := agentsNonEmptyStringList(v, path, "unset-env")
+		if err != nil {
+			return a, err
+		}
+		a.UnsetEnv = names
 	}
 	if v, ok := top["strip-pasted"]; ok {
 		var b bool
@@ -179,7 +268,251 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 		}
 		a.StripPasted = b
 	}
+	// Path-bearing keys carry {{HOME}} / {{PROJECT_ESC}} placeholders (the
+	// framework expands them at use time — agentfacts.go). An unknown or
+	// unterminated placeholder is a validation error: a path template that
+	// silently mis-expands would point the probes at the wrong directory.
+	for _, pk := range []struct {
+		key string
+		dst *string
+	}{
+		{"conv-log-dir", &a.ConvLogDir},
+		{"mcp-cache-dir", &a.McpCacheDir},
+	} {
+		if err := agentsValidatePlaceholders(*pk.dst, path, pk.key); err != nil {
+			return a, err
+		}
+	}
+	// The two patterns compile at parse time — a bad regex is a load error
+	// naming the file, never a nil dereference in a probe later.
+	if a.ReadyPattern != "" {
+		re, err := regexp.Compile(a.ReadyPattern)
+		if err != nil {
+			return a, fmt.Errorf("agents: %s: key %q is not a valid regular expression: %v", path, "ready-pattern", err)
+		}
+		a.ReadyRe = re
+	}
+	if a.ProcPattern != "" {
+		re, err := regexp.Compile(a.ProcPattern)
+		if err != nil {
+			return a, fmt.Errorf("agents: %s: key %q is not a valid regular expression: %v", path, "proc-pattern", err)
+		}
+		a.ProcRe = re
+	}
 	return a, nil
+}
+
+// agentsNonEmptyStringList is agentsStringList plus the rule that no member
+// is empty (env var names and flag roles never are).
+func agentsNonEmptyStringList(raw json.RawMessage, path, key string) ([]string, error) {
+	out, err := agentsStringList(raw, path, key)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range out {
+		if s == "" {
+			return nil, fmt.Errorf("agents: %s: key %q must not contain an empty string", path, key)
+		}
+	}
+	return out, nil
+}
+
+// agentsValidatePlaceholders rejects any {{...}} placeholder outside the
+// accepted family, and any unterminated one.
+func agentsValidatePlaceholders(s, path, key string) error {
+	for {
+		i := strings.Index(s, "{{")
+		if i < 0 {
+			return nil
+		}
+		j := strings.Index(s[i+2:], "}}")
+		if j < 0 {
+			return fmt.Errorf("agents: %s: key %q: unterminated {{ placeholder in %q", path, key, s)
+		}
+		name := s[i+2 : i+2+j]
+		if name != "HOME" && name != "PROJECT_ESC" {
+			return fmt.Errorf("agents: %s: key %q: unknown placeholder {{%s}} (accepted: {{HOME}}, {{PROJECT_ESC}})", path, key, name)
+		}
+		s = s[i+2+j+2:]
+	}
+}
+
+// agentLaunchFlagKeys is the accepted role set inside "launch-flags".
+var agentLaunchFlagKeys = []string{
+	"bare", "mcp-strict", "mcp-config", "tools",
+	"disallowed-tools", "no-skills", "exclude-dynamic", "skip-permissions",
+}
+
+func agentsParseLaunchFlags(raw json.RawMessage, path string) (agentLaunchFlags, error) {
+	var lf agentLaunchFlags
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return lf, fmt.Errorf("agents: %s: key %q must be an object with string values", path, "launch-flags")
+	}
+	known := map[string]bool{}
+	for _, k := range agentLaunchFlagKeys {
+		known[k] = true
+	}
+	for k := range top {
+		if !known[k] {
+			return lf, fmt.Errorf("agents: %s: key %q: unknown launch-flag role %q (accepted: %s)", path, "launch-flags", k, strings.Join(agentLaunchFlagKeys, ", "))
+		}
+	}
+	get := func(role string) (string, error) {
+		v, ok := top[role]
+		if !ok {
+			return "", nil
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return "", fmt.Errorf("agents: %s: key %q: launch-flag role %q must be a string", path, "launch-flags", role)
+		}
+		return s, nil
+	}
+	var err error
+	if lf.Bare, err = get("bare"); err != nil {
+		return lf, err
+	}
+	if lf.MCPStrict, err = get("mcp-strict"); err != nil {
+		return lf, err
+	}
+	if lf.MCPConfig, err = get("mcp-config"); err != nil {
+		return lf, err
+	}
+	if lf.Tools, err = get("tools"); err != nil {
+		return lf, err
+	}
+	if lf.DisallowedTools, err = get("disallowed-tools"); err != nil {
+		return lf, err
+	}
+	if lf.NoSkills, err = get("no-skills"); err != nil {
+		return lf, err
+	}
+	if lf.ExcludeDynamic, err = get("exclude-dynamic"); err != nil {
+		return lf, err
+	}
+	if lf.SkipPermissions, err = get("skip-permissions"); err != nil {
+		return lf, err
+	}
+	return lf, nil
+}
+
+// agentEnvRoleKeys is the accepted key set inside "env-roles".
+var agentEnvRoleKeys = []string{
+	"base-url-var", "api-key-var", "api-key-default", "model-vars", "caps",
+}
+
+func agentsParseEnvRoles(raw json.RawMessage, path string) (agentEnvRoles, error) {
+	var er agentEnvRoles
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return er, fmt.Errorf("agents: %s: key %q must be an object", path, "env-roles")
+	}
+	known := map[string]bool{}
+	for _, k := range agentEnvRoleKeys {
+		known[k] = true
+	}
+	for k := range top {
+		if !known[k] {
+			return er, fmt.Errorf("agents: %s: key %q: unknown key %q (accepted: %s)", path, "env-roles", k, strings.Join(agentEnvRoleKeys, ", "))
+		}
+	}
+	get := func(key string) (string, error) {
+		v, ok := top[key]
+		if !ok {
+			return "", nil
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return "", fmt.Errorf("agents: %s: key %q: %q must be a string", path, "env-roles", key)
+		}
+		return s, nil
+	}
+	var err error
+	if er.BaseURLVar, err = get("base-url-var"); err != nil {
+		return er, err
+	}
+	if er.APIKeyVar, err = get("api-key-var"); err != nil {
+		return er, err
+	}
+	if er.APIKeyDefault, err = get("api-key-default"); err != nil {
+		return er, err
+	}
+	if v, ok := top["model-vars"]; ok {
+		mv, err := agentsNonEmptyStringList(v, path, "env-roles.model-vars")
+		if err != nil {
+			return er, err
+		}
+		er.ModelVars = mv
+	}
+	if v, ok := top["caps"]; ok {
+		caps, err := agentsParseCaps(v, path)
+		if err != nil {
+			return er, err
+		}
+		er.Caps = caps
+	}
+	return er, nil
+}
+
+// agentCapKeys is the accepted key set of one "caps" entry.
+var agentCapKeys = []string{"var", "env-from", "default", "clamp", "model-derived"}
+
+func agentsParseCaps(raw json.RawMessage, path string) ([]agentCap, error) {
+	var arr []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return nil, fmt.Errorf("agents: %s: key %q: \"caps\" must be an array of objects", path, "env-roles")
+	}
+	known := map[string]bool{}
+	for _, k := range agentCapKeys {
+		known[k] = true
+	}
+	out := make([]agentCap, 0, len(arr))
+	for i, o := range arr {
+		for k := range o {
+			if !known[k] {
+				return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: unknown key %q (accepted: %s)", path, "env-roles", i, k, strings.Join(agentCapKeys, ", "))
+			}
+		}
+		var c agentCap
+		v, ok := o["var"]
+		if !ok {
+			return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: missing required key \"var\"", path, "env-roles", i)
+		}
+		if err := json.Unmarshal(v, &c.Var); err != nil || c.Var == "" {
+			return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: \"var\" must be a non-empty string", path, "env-roles", i)
+		}
+		v, ok = o["default"]
+		if !ok {
+			return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: missing required key \"default\"", path, "env-roles", i)
+		}
+		if err := json.Unmarshal(v, &c.Default); err != nil || c.Default == "" {
+			return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: \"default\" must be a non-empty string", path, "env-roles", i)
+		}
+		if v, ok := o["env-from"]; ok {
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: \"env-from\" must be a string", path, "env-roles", i)
+			}
+			c.EnvFrom = s
+		}
+		if v, ok := o["clamp"]; ok {
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: \"clamp\" must be a boolean", path, "env-roles", i)
+			}
+			c.Clamp = b
+		}
+		if v, ok := o["model-derived"]; ok {
+			var b bool
+			if err := json.Unmarshal(v, &b); err != nil {
+				return nil, fmt.Errorf("agents: %s: key %q: caps[%d]: \"model-derived\" must be a boolean", path, "env-roles", i)
+			}
+			c.ModelDerived = b
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // agentsStringList decodes an optional array-of-strings key.

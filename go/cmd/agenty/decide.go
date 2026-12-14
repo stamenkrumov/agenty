@@ -1292,6 +1292,14 @@ func (w *watcher) gitLogSince(proj string, since int64) string {
 // ---------------------------------------------------------------------------
 
 func (w *watcher) onePass() {
+	// LOCA-65: re-resolve the agent adapter at the top of every pass, so an
+	// agents.json or agents-tree change lands without a restart. Observation
+	// side: a broken config or a refusal warns once on stderr and falls back
+	// to the compiled-in claude-code defaults — the watcher keeps observing,
+	// it never dies. (The custom-watcher engine — cwCheckDue/cwRun — is a
+	// short-lived process per timer tick, so its lazy currentAgent() resolve
+	// is always fresh; no refresh needed there.)
+	refreshAgent()
 	w.updateIdleRun()
 	w.computeSessCap()
 	// LOCA-40: resolve the categorized tools config once per pass — the

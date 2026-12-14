@@ -2306,6 +2306,26 @@ else
   fi
 fi
 
+echo "== go agent defaults (tests/go-agent-defaults.sh) =="
+# LOCA-65: the claude-code extraction's own proof, beyond the parity
+# harnesses — (1) default identity + drift guard: the same --in-session run
+# with no agents.json (compiled-in shipped defaults) and with the shipped
+# agents tree selected must record a byte-identical claude invocation and
+# identical stdout/stderr (resolution adds no output), spot-pinned to today's
+# launch contract; (2) consumption: a fixture adapter with a foreign binary
+# and STUB_* env roles, selected through agents.json on a PATH with no
+# claude at all, must be exec'd with adapter-declared argv/env only. Same
+# gate block as the parity suites; SKIPs cleanly without the toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "go agent defaults" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/go-agent-defaults.sh; then
+    ok "go agent defaults green"
+  else
+    bad "go agent defaults failed (its output is above)"
+  fi
+fi
+
 echo "== panel behavior suite (tests/panel.sh) =="
 # LOCA-30: hermetic behavior suite for the `agenty panel` settings-panel
 # backend (sandboxed HOME, fake sudo on PATH, throwaway port — never the live

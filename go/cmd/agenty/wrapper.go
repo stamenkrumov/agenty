@@ -1,12 +1,17 @@
 // wrapper.go — the `agenty` wrapper CLI, ported from bin/agenty (LOCA-24
 // Phase 2). This is the default path of the single binary: model select
 // against the vLLM OpenAI-compatible endpoint, one tmux session per project,
-// the .agenty-session marker, and the claude argv construction. The contract
-// is wire compatibility with the bash oracle (bin/agenty): same flags, same
-// env exports and clamps, same claude argv order, same marker format, same
+// the .agenty-session marker, and the agent argv construction. LOCA-65:
+// every agent-shaped fact (binary, flag strings, env var names, unset list,
+// process patterns) comes from the resolved agent adapter — the
+// compiled-in claude-code defaults when no agents.json is seeded, the
+// registry's answer when one is; the framework keeps the decisions (which
+// profile, which tools, which values) and the wire format. The contract is
+// wire compatibility with the bash oracle (bin/agenty): same flags, same
+// env exports and clamps, same agent argv order, same marker format, same
 // session naming (ag-<base>-<md5(path)[0:8]> since LOCA-25; the pre-rename
 // lc- form is recognised during the transition, never spawned) — verified by
-// tests/go-wrapper-parity.sh.
+// tests/go-wrapper-parity.sh, which runs UNMODIFIED against the adapter code.
 //
 // Line references below are to bin/agenty as it stood at the port.
 package main
@@ -22,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -289,6 +295,17 @@ func unsetEnv(envv []string, k string) []string {
 	return out
 }
 
+// sortedEnvKeys returns a map's keys sorted, so applying an adapter's static
+// launch-env is deterministic across runs (map iteration order is random).
+func sortedEnvKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // ---------------------------------------------------------------- tmux
 
 func tmuxRun(args ...string) error {
@@ -345,10 +362,10 @@ func wrapperMain(args []string) {
 	tools := wEnvStrS("AGENTY_TOOLS", defaultTools)
 	mcpMode := wEnvStrC("AGENTY_MCP", "on")
 
-	// ---- flag parse (bin/agenty:178–189): everything else goes to claude.
+	// ---- flag parse (bin/agenty:178–189): everything else goes to the agent.
 	inSession, forceNew, listModels, listSessions := false, false, false, false
 	sessionOverride := ""
-	var claudeArgs []string
+	var agentArgs []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
 		case "--in-session":
@@ -366,9 +383,16 @@ func wrapperMain(args []string) {
 			i++
 			sessionOverride = args[i]
 		default:
-			claudeArgs = append(claudeArgs, a)
+			agentArgs = append(agentArgs, a)
 		}
 	}
+
+	// ---- agent adapter (LOCA-65): every agent-shaped fact below comes from
+	// the resolved adapter — the compiled-in claude-code defaults when no
+	// agents.json is seeded (an unseeded machine is today's world), the
+	// registry's answer when one is. A config error or a refusal dies here,
+	// naming the reason: a launch surface never guesses.
+	agent := resolveLaunchAgent()
 
 	// ---- --list-models (bin/agenty:196–206)
 	if listModels {
@@ -395,8 +419,8 @@ func wrapperMain(args []string) {
 
 	// ---- --list: tmux session list, interactive pick on a TTY (bin/agenty:210–285)
 	if listSessions {
-		if len(claudeArgs) > 0 {
-			wWarn("claude args are ignored with --list: " + strings.Join(claudeArgs, " "))
+		if len(agentArgs) > 0 {
+			wWarn(agent.Binary + " args are ignored with --list: " + strings.Join(agentArgs, " "))
 		}
 		listTmuxSessions(vllmURL)
 		os.Exit(0)
@@ -457,15 +481,27 @@ func wrapperMain(args []string) {
 	}
 
 	// ---- model + timeout exports (bin/agenty:309–340). These ride into the
-	// claude exec env below; the tmux path passes the subset the pane needs
+	// agent exec env below; the tmux path passes the subset the pane needs
 	// explicitly with -e (a pane inherits the SERVER's environment, VODO-99).
+	// LOCA-65: the env NAMES are the adapter's (env-roles); the framework
+	// owns the values (engine URL, resolved model, timeouts) and the export
+	// shape — ${VAR:-default} for the URL and key, the resolved model for
+	// every model-var. The adapter's static launch-env lands FIRST, so a
+	// runtime export always wins on conflict.
 	envv := os.Environ()
-	envv = setEnv(envv, "ANTHROPIC_BASE_URL", wEnvStrC("ANTHROPIC_BASE_URL", vllmURL))
-	envv = setEnv(envv, "ANTHROPIC_API_KEY", wEnvStrC("ANTHROPIC_API_KEY", "vllm"))
-	envv = setEnv(envv, "ANTHROPIC_MODEL", model)
-	envv = setEnv(envv, "ANTHROPIC_DEFAULT_SONNET_MODEL", model)
-	envv = setEnv(envv, "ANTHROPIC_DEFAULT_OPUS_MODEL", model)
-	envv = setEnv(envv, "ANTHROPIC_DEFAULT_HAIKU_MODEL", model)
+	for _, k := range sortedEnvKeys(agent.LaunchEnv) {
+		envv = setEnv(envv, k, agent.LaunchEnv[k])
+	}
+	er := agent.EnvRoles
+	if er.BaseURLVar != "" {
+		envv = setEnv(envv, er.BaseURLVar, wEnvStrC(er.BaseURLVar, vllmURL))
+	}
+	if er.APIKeyVar != "" {
+		envv = setEnv(envv, er.APIKeyVar, wEnvStrC(er.APIKeyVar, er.APIKeyDefault))
+	}
+	for _, mv := range er.ModelVars {
+		envv = setEnv(envv, mv, model)
+	}
 	mcpTimeout := wEnvStrC("MCP_TIMEOUT", "120000")
 	apiTimeoutMS := wEnvStrC("API_TIMEOUT_MS", "1200000")
 	envv = setEnv(envv, "MCP_TIMEOUT", mcpTimeout)
@@ -474,36 +510,48 @@ func wrapperMain(args []string) {
 	// ---- context window caps (bin/agenty:359–379): authoritative against
 	// the model's max_model_len. An exported value above the model's limit is
 	// inherited staleness, not intent — clamp it and warn (the deliberate
-	// lowering below the limit is respected).
+	// lowering below the limit is respected). LOCA-65: WHICH vars are caps,
+	// where each value comes from (the var itself, a framework knob via
+	// env-from, or a model-derived default) and whether it clamps are
+	// adapter data (env-roles.caps); the clamp rule and its warning text
+	// stay framework code.
 	mml := 0
 	for _, m := range models {
 		if m.ID == model && m.MaxModelLen != nil && *m.MaxModelLen > mml {
 			mml = *m.MaxModelLen
 		}
 	}
-	clampTo := func(name, def string) string {
-		cur := os.Getenv(name)
-		if cur == "" {
-			return def
-		}
-		if mml > 0 {
-			if n, err := strconv.Atoi(cur); err == nil && n > mml {
-				wWarn(name + "=" + cur + " exceeds max_model_len=" + strconv.Itoa(mml) + " for " + model + "; clamping to " + def)
-				return def
+	capEnv := make([]string, 0, len(er.Caps)) // "VAR=VAL" per cap, meta order — feeds the tmux -e list below
+	for _, c := range er.Caps {
+		var val string
+		if c.EnvFrom != "" {
+			// The framework-knob shape: ${AGENTY_MAX_SUBAGENTS:-2}.
+			val = wEnvStrC(c.EnvFrom, c.Default)
+		} else {
+			cur := os.Getenv(c.Var)
+			if cur == "" {
+				val = c.Default
+				if c.ModelDerived && mml > 0 {
+					val = strconv.Itoa(mml - mml/8)
+				}
+			} else if c.Clamp && mml > 0 {
+				if n, err := strconv.Atoi(cur); err == nil && n > mml {
+					defShown := c.Default
+					if c.ModelDerived {
+						defShown = strconv.Itoa(mml - mml/8)
+					}
+					wWarn(c.Var + "=" + cur + " exceeds max_model_len=" + strconv.Itoa(mml) + " for " + model + "; clamping to " + defShown)
+					val = defShown
+				} else {
+					val = cur
+				}
+			} else {
+				val = cur
 			}
 		}
-		return cur
+		envv = setEnv(envv, c.Var, val)
+		capEnv = append(capEnv, c.Var+"="+val)
 	}
-	autoCompact := clampTo("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "230000")
-	maxCtxDef := "230000"
-	if mml > 0 {
-		maxCtxDef = strconv.Itoa(mml - mml/8)
-	}
-	maxCtx := clampTo("CLAUDE_CODE_MAX_CONTEXT_TOKENS", maxCtxDef)
-	envv = setEnv(envv, "CLAUDE_CODE_AUTO_COMPACT_WINDOW", autoCompact)
-	envv = setEnv(envv, "CLAUDE_CODE_MAX_CONTEXT_TOKENS", maxCtx)
-	// Harmless under --bare (no Task tool there), so exported unconditionally.
-	envv = setEnv(envv, "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", maxSubagents)
 
 	// ---- project root + MCP config (bin/agenty:387–398). The bash oracle
 	// resolves `git rev-parse --show-toplevel` twice (here and in the tmux
@@ -560,47 +608,58 @@ func wrapperMain(args []string) {
 		disallowCSV = disallowedToolsCSV
 	}
 
-	// ---- claude argv (bin/agenty:445–487). Ordering NOTE carried over:
+	// ---- agent argv (bin/agenty:445–487). Ordering NOTE carried over:
 	// --mcp-config and --tools are VARIADIC in Claude Code, so each must be
 	// followed by another --flag, never sit directly before the user's args.
-	claudeBin, err := exec.LookPath("claude")
+	// LOCA-65: every literal here is the adapter's — the binary, the flag
+	// strings, the static launch args and the unset list — while the
+	// framework keeps the decisions (which profile, which tools, where the
+	// MCP config lives) and the ordering contract. An adapter that declares
+	// an empty role simply gets no flag for it: no new output, no guessing.
+	agentBin, err := exec.LookPath(agent.Binary)
 	if err != nil {
-		wDie("claude not found in PATH")
+		wDie(agent.Binary + " not found in PATH")
 	}
 	// Never let an inherited env var decide the mode (bin/agenty:446–449,
-	// VODO-99 class): CLAUDE_CODE_SIMPLE is the env form of --bare.
-	for _, k := range []string{"CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_ENTRYPOINT"} {
+	// VODO-99 class): e.g. CLAUDE_CODE_SIMPLE is the env form of --bare.
+	// One list serves both surfaces — this exec-time unset and the pane's
+	// inner shell string below.
+	for _, k := range agent.UnsetEnv {
 		envv = unsetEnv(envv, k)
 	}
-	cmd := []string{claudeBin}
+	lf := agent.LaunchFlags
+	cmd := []string{agentBin}
+	cmd = append(cmd, agent.LaunchArgs...)
 	if bare {
-		cmd = append(cmd, "--bare")
+		if lf.Bare != "" {
+			cmd = append(cmd, lf.Bare)
+		}
 	} else {
-		if mcpConfig != "" {
-			cmd = append(cmd, "--strict-mcp-config", "--mcp-config", mcpConfig)
+		if mcpConfig != "" && lf.MCPStrict != "" && lf.MCPConfig != "" {
+			cmd = append(cmd, lf.MCPStrict, lf.MCPConfig, mcpConfig)
 		}
-		if !normal && tools != "" {
-			cmd = append(cmd, "--tools", tools)
+		if !normal && tools != "" && lf.Tools != "" {
+			cmd = append(cmd, lf.Tools, tools)
 		}
-		if disallowCSV != "" {
-			cmd = append(cmd, "--disallowedTools", disallowCSV)
+		if disallowCSV != "" && lf.DisallowedTools != "" {
+			cmd = append(cmd, lf.DisallowedTools, disallowCSV)
 		}
 	}
-	if noSkills {
-		cmd = append(cmd, "--disable-slash-commands")
+	if noSkills && lf.NoSkills != "" {
+		cmd = append(cmd, lf.NoSkills)
 	}
-	if excludeDyn {
-		cmd = append(cmd, "--exclude-dynamic-system-prompt-sections")
+	if excludeDyn && lf.ExcludeDynamic != "" {
+		cmd = append(cmd, lf.ExcludeDynamic)
 	}
-	if skipPerms {
-		cmd = append(cmd, "--dangerously-skip-permissions")
+	if skipPerms && lf.SkipPermissions != "" {
+		cmd = append(cmd, lf.SkipPermissions)
 	}
-	cmd = append(cmd, claudeArgs...)
+	cmd = append(cmd, agentArgs...)
 
 	// ---- direct execution inside the managed pane (bin/agenty:490–492)
 	if inSession {
-		syscall.Exec(claudeBin, cmd, envv)
-		wDie("could not exec claude")
+		syscall.Exec(agentBin, cmd, envv)
+		wDie("could not exec " + agent.Binary)
 	}
 
 	// ---- tmux session management (bin/agenty:495–602)
@@ -638,7 +697,7 @@ func wrapperMain(args []string) {
 				continue
 			}
 			if sessionAlive(cand) {
-				attachOrReport(cand, marker, projectRoot, vllmURL, claudeArgs)
+				attachOrReport(cand, marker, projectRoot, vllmURL, agentArgs, agent.Binary)
 			}
 		}
 	}
@@ -660,15 +719,21 @@ func wrapperMain(args []string) {
 	// here (the oracle's double-quoted string does the same); $PATH stays
 	// literal for the pane's shell.
 	inner := "agenty --in-session"
-	if len(claudeArgs) > 0 {
+	if len(agentArgs) > 0 {
 		quoted := ""
-		for _, a := range claudeArgs {
+		for _, a := range agentArgs {
 			quoted += bashQuoted(a) + " "
 		}
 		inner += " " + quoted
 	}
-	inner += "; rc=$?; printf '\\n[agenty] claude exited with code %s\\n' \"$rc\"; read -rp '[agenty] press Enter to close the pane...' _"
-	inner = "unset CLAUDE_CODE_SIMPLE CLAUDE_CODE_CHILD_SESSION CLAUDECODE CLAUDE_CODE_ENTRYPOINT; " +
+	inner += "; rc=$?; printf '\\n[agenty] " + agent.Binary + " exited with code %s\\n' \"$rc\"; read -rp '[agenty] press Enter to close the pane...' _"
+	// The pane's unset prefix is the adapter's list — the same order the
+	// exec-time unset above uses, so both surfaces agree.
+	unsetPrefix := ""
+	if len(agent.UnsetEnv) > 0 {
+		unsetPrefix = "unset " + strings.Join(agent.UnsetEnv, " ") + "; "
+	}
+	inner = unsetPrefix +
 		"export PATH=\"" + os.Getenv("HOME") + "/.local/bin:$PATH\"; " + inner
 
 	// A tmux pane inherits the tmux SERVER's environment, not this process's
@@ -684,11 +749,14 @@ func wrapperMain(args []string) {
 		"-e", "MCP_TIMEOUT=" + mcpTimeout,
 		"-e", "API_TIMEOUT_MS=" + apiTimeoutMS,
 		"-e", "LC_WORKER=" + wEnvStrC("LC_WORKER", "0"),
-		"-e", "AGENTY_MODEL=" + model,
-		"-e", "CLAUDE_CODE_MAX_CONTEXT_TOKENS=" + maxCtx,
-		"-e", "CLAUDE_CODE_AUTO_COMPACT_WINDOW=" + autoCompact,
-		"-e", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=" + maxSubagents,
-		"-c", projectRoot, inner}
+		"-e", "AGENTY_MODEL=" + model}
+	// The adapter's caps ride along as -e entries (LOCA-65): the values are
+	// the ones the exec env above computed — clamp and all — so the pane's
+	// inner re-run derives the same numbers from the same inputs.
+	for _, ce := range capEnv {
+		newArgs = append(newArgs, "-e", ce)
+	}
+	newArgs = append(newArgs, "-c", projectRoot, inner)
 	if err := tmuxRun(newArgs...); err != nil {
 		wDie("could not create tmux session '" + session + "' (is the tmux server running?)")
 	}
@@ -759,8 +827,10 @@ func isWritableDir(p string) bool {
 }
 
 // attachOrReport is bin/agenty:518–536 — report a live session and attach.
-// Never returns (attachSession exits).
-func attachOrReport(s, marker, projectRoot, vllmURL string, claudeArgs []string) {
+// Never returns (attachSession exits). LOCA-65: the ignored-args warning
+// names the adapter's binary, so the message tracks whichever agent the
+// registry resolved.
+func attachOrReport(s, marker, projectRoot, vllmURL string, agentArgs []string, agentName string) {
 	mInfo := markerGet(marker, "model")
 	sInfo := markerGet(marker, "started")
 	mDisp := ""
@@ -775,8 +845,8 @@ func attachOrReport(s, marker, projectRoot, vllmURL string, claudeArgs []string)
 	}
 	fmt.Printf("tmux session '%s' for %s is already running (model: %s, started: %s).\n",
 		s, projectRoot, orUnknown(mDisp), orUnknown(sInfo))
-	if len(claudeArgs) > 0 {
-		wWarn("reloading the live session - these claude args are ignored: " + strings.Join(claudeArgs, " "))
+	if len(agentArgs) > 0 {
+		wWarn("reloading the live session - these " + agentName + " args are ignored: " + strings.Join(agentArgs, " "))
 	}
 	attachSession(s)
 }

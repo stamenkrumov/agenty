@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -380,4 +381,145 @@ func TestAgentsResolveAlgorithm(t *testing.T) {
 			t.Fatalf("got (%+v, %v)", out, err)
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// LOCA-65 keys — launch-flags, env-roles/caps, unset-env, idle-prompt,
+// idle-blank-rests, mcp-cache-dir, mcp-settle-marker, trust-prompt, and the
+// parse-time rules they carry (known role/key sets, non-empty members,
+// placeholder validation, regex compilation).
+// ---------------------------------------------------------------------------
+
+func TestAgentsParseMetaLOCA65Keys(t *testing.T) {
+	const path = "/fixtures/agents/x/meta.json"
+
+	// Full valid — every new key parses into its field.
+	full := `{"id":"x","display-name":"X","binary":"xb",` +
+		`"launch-flags":{"bare":"--bare","mcp-strict":"--strict-mcp-config","mcp-config":"--mcp-config",` +
+		`"tools":"--tools","disallowed-tools":"--disallowedTools","no-skills":"--no-skill",` +
+		`"exclude-dynamic":"--exclude-dynamic","skip-permissions":"--skip-perms"},` +
+		`"env-roles":{"base-url-var":"BASE_URL_VAR","api-key-var":"API_KEY_VAR","api-key-default":"vllm",` +
+		`"model-vars":["M1","M2"],` +
+		`"caps":[{"var":"C1","default":"10","clamp":true},` +
+		`{"var":"C2","default":"20","clamp":true,"model-derived":true},` +
+		`{"var":"C3","env-from":"FRAME_KNOB","default":"2"}]},` +
+		`"unset-env":["U1","U2"],` +
+		`"idle-prompt":"PROMPT_GLYPH",` +
+		`"idle-blank-rests":[""," "," "],` +
+		`"mcp-cache-dir":"{{HOME}}/.cache/x/{{PROJECT_ESC}}",` +
+		`"mcp-settle-marker":"connected ok",` +
+		`"trust-prompt":"trust this folder"}`
+	a, err := agentsParseMeta([]byte(full), path)
+	if err != nil {
+		t.Fatalf("full valid meta: %v", err)
+	}
+	lf := a.LaunchFlags
+	if lf.Bare != "--bare" || lf.MCPStrict != "--strict-mcp-config" || lf.MCPConfig != "--mcp-config" ||
+		lf.Tools != "--tools" || lf.DisallowedTools != "--disallowedTools" || lf.NoSkills != "--no-skill" ||
+		lf.ExcludeDynamic != "--exclude-dynamic" || lf.SkipPermissions != "--skip-perms" {
+		t.Errorf("launch-flags: got %+v", lf)
+	}
+	er := a.EnvRoles
+	if er.BaseURLVar != "BASE_URL_VAR" || er.APIKeyVar != "API_KEY_VAR" || er.APIKeyDefault != "vllm" {
+		t.Errorf("env-roles strings: got %+v", er)
+	}
+	if len(er.ModelVars) != 2 || er.ModelVars[0] != "M1" || er.ModelVars[1] != "M2" {
+		t.Errorf("model-vars: got %v", er.ModelVars)
+	}
+	if len(er.Caps) != 3 {
+		t.Fatalf("caps: got %v", er.Caps)
+	}
+	if er.Caps[0].Var != "C1" || er.Caps[0].Default != "10" || !er.Caps[0].Clamp || er.Caps[0].ModelDerived {
+		t.Errorf("caps[0]: got %+v", er.Caps[0])
+	}
+	if !er.Caps[1].Clamp || !er.Caps[1].ModelDerived {
+		t.Errorf("caps[1]: got %+v", er.Caps[1])
+	}
+	if er.Caps[2].EnvFrom != "FRAME_KNOB" || er.Caps[2].Default != "2" || er.Caps[2].Clamp {
+		t.Errorf("caps[2]: got %+v", er.Caps[2])
+	}
+	if len(a.UnsetEnv) != 2 || a.UnsetEnv[0] != "U1" || a.UnsetEnv[1] != "U2" {
+		t.Errorf("unset-env: got %v", a.UnsetEnv)
+	}
+	if a.IdlePrompt != "PROMPT_GLYPH" {
+		t.Errorf("idle-prompt: got %q", a.IdlePrompt)
+	}
+	// The one list where an EMPTY member is legal — "" is the blank box.
+	if len(a.IdleBlankRests) != 3 || a.IdleBlankRests[0] != "" || a.IdleBlankRests[1] != " " || a.IdleBlankRests[2] != " " {
+		t.Errorf("idle-blank-rests: got %q", a.IdleBlankRests)
+	}
+	if a.McpCacheDir != "{{HOME}}/.cache/x/{{PROJECT_ESC}}" || a.McpSettleMarker != "connected ok" || a.TrustPrompt != "trust this folder" {
+		t.Errorf("mcp/trust fields: got %+v", a)
+	}
+
+	for _, tc := range []struct{ name, raw, want string }{
+		{"unknown launch-flag role", `{"id":"x","display-name":"X","binary":"b","launch-flags":{"colour":"red"}}`, "unknown launch-flag role"},
+		{"launch-flags not an object", `{"id":"x","display-name":"X","binary":"b","launch-flags":[]}`, "must be an object"},
+		{"launch-flag role not a string", `{"id":"x","display-name":"X","binary":"b","launch-flags":{"tools":5}}`, "must be a string"},
+		{"unknown env-roles key", `{"id":"x","display-name":"X","binary":"b","env-roles":{"extra":"x"}}`, "unknown key"},
+		{"caps not an array", `{"id":"x","display-name":"X","binary":"b","env-roles":{"caps":{}}}`, "must be an array"},
+		{"caps missing var", `{"id":"x","display-name":"X","binary":"b","env-roles":{"caps":[{"default":"1"}]}}`, `missing required key "var"`},
+		{"caps missing default", `{"id":"x","display-name":"X","binary":"b","env-roles":{"caps":[{"var":"C"}]}}`, `missing required key "default"`},
+		{"caps empty var", `{"id":"x","display-name":"X","binary":"b","env-roles":{"caps":[{"var":"","default":"1"}]}}`, "non-empty string"},
+		{"caps unknown key", `{"id":"x","display-name":"X","binary":"b","env-roles":{"caps":[{"var":"C","default":"1","colour":"red"}]}}`, "unknown key"},
+		{"caps clamp not bool", `{"id":"x","display-name":"X","binary":"b","env-roles":{"caps":[{"var":"C","default":"1","clamp":"yes"}]}}`, "must be a boolean"},
+		{"model-vars empty member", `{"id":"x","display-name":"X","binary":"b","env-roles":{"model-vars":["M",""]}}`, "must not contain an empty string"},
+		{"unset-env empty member", `{"id":"x","display-name":"X","binary":"b","unset-env":["U",""]}`, "must not contain an empty string"},
+		{"unknown placeholder", `{"id":"x","display-name":"X","binary":"b","conv-log-dir":"{{HOME}}/{{USER}}"}`, "unknown placeholder"},
+		{"unterminated placeholder", `{"id":"x","display-name":"X","binary":"b","conv-log-dir":"{{HOME"}`, "unterminated"},
+		{"mcp-cache-dir unknown placeholder", `{"id":"x","display-name":"X","binary":"b","mcp-cache-dir":"{{WHAT}}"}`, "unknown placeholder"},
+		{"bad ready regex", `{"id":"x","display-name":"X","binary":"b","ready-pattern":"(["}`, "not a valid regular expression"},
+		{"bad proc regex", `{"id":"x","display-name":"X","binary":"b","proc-pattern":"*bad"}`, "not a valid regular expression"},
+	} {
+		_, err := agentsParseMeta([]byte(tc.raw), path)
+		if err == nil {
+			t.Errorf("%s: expected an error", tc.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error %q does not mention %q", tc.name, err, tc.want)
+		}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: error %q does not name the offending file %s", tc.name, err, path)
+		}
+	}
+
+	// The accepted-role list is named in the error — a typo'd role tells the
+	// author what IS accepted.
+	_, err = agentsParseMeta([]byte(`{"id":"x","display-name":"X","binary":"b","launch-flags":{"colour":"red"}}`), path)
+	if err == nil || !strings.Contains(err.Error(), "skip-permissions") {
+		t.Errorf("launch-flag error must list the accepted roles: %v", err)
+	}
+}
+
+// TestShippedClaudeMetaMatchesDefault pins the drift guard at unit level:
+// the shipped agents/claude-code/meta.json (the repo tree, read relative to
+// the package dir) must parse into EXACTLY the compiled-in defaults in
+// agentfacts.go. tests/go-agent-defaults.sh case 1 proves the same identity
+// behaviourally (byte-identical recorded invocations); this pins every fact
+// field, including the ones no launch fixture exercises (settle marker,
+// trust prompt, idle rests).
+func TestShippedClaudeMetaMatchesDefault(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "agents", "claude-code", "meta.json"))
+	if err != nil {
+		t.Fatalf("reading the shipped meta.json: %v", err)
+	}
+	got, err := agentsParseMeta(raw, "agents/claude-code/meta.json")
+	if err != nil {
+		t.Fatalf("shipped meta.json must parse: %v", err)
+	}
+	want := defaultAgentAdapter()
+	// Source/Dir are loader-set metadata, not agent facts — the compiled-in
+	// default labels itself; the parsed shipped tree would carry its own.
+	got.Source, got.Dir = want.Source, want.Dir
+	// The compiled regexps are compared via their pattern strings (below);
+	// two separately compiled regexps are not DeepEqual-comparable.
+	got.ReadyRe, got.ProcRe = nil, nil
+	want.ReadyRe, want.ProcRe = nil, nil
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("shipped meta.json diverges from the compiled-in default:\n got %+v\nwant %+v", got, want)
+	}
+	if got.ReadyPattern != want.ReadyPattern || got.ProcPattern != want.ProcPattern {
+		t.Errorf("pattern strings diverge:\n got %q / %q\nwant %q / %q", got.ReadyPattern, got.ProcPattern, want.ReadyPattern, want.ProcPattern)
+	}
 }

@@ -1,0 +1,63 @@
+{
+  "id": "claude-code",
+  "display-name": "Claude Code",
+  "binary": "claude",
+  "launch-args": [],
+  "launch-env": {},
+  "launch-flags": {
+    "bare": "--bare",
+    "mcp-strict": "--strict-mcp-config",
+    "mcp-config": "--mcp-config",
+    "tools": "--tools",
+    "disallowed-tools": "--disallowedTools",
+    "no-skills": "--disable-slash-commands",
+    "exclude-dynamic": "--exclude-dynamic-system-prompt-sections",
+    "skip-permissions": "--dangerously-skip-permissions"
+  },
+  "env-roles": {
+    "base-url-var": "ANTHROPIC_BASE_URL",
+    "api-key-var": "ANTHROPIC_API_KEY",
+    "api-key-default": "vllm",
+    "model-vars": [
+      "ANTHROPIC_MODEL",
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL"
+    ],
+    "caps": [
+      {
+        "var": "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "default": "230000",
+        "clamp": true
+      },
+      {
+        "var": "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+        "default": "230000",
+        "clamp": true,
+        "model-derived": true
+      },
+      {
+        "var": "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+        "env-from": "AGENTY_MAX_SUBAGENTS",
+        "default": "2"
+      }
+    ]
+  },
+  "unset-env": [
+    "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT"
+  ],
+  "ready-pattern": "(?i)(bypass permissions on|shift\\+tab to cycle)",
+  "proc-pattern": "(?m)(^|[^A-Za-z0-9_])claude\\(",
+  "idle-markers": ["✻", "Compacting", "Retrying", "Running…"],
+  "idle-prompt": "❯",
+  "idle-blank-rests": ["", "\u00a0", " ", "\u00a0 "],
+  "conv-log-dir": "{{HOME}}/.claude/projects/{{PROJECT_ESC}}",
+  "mcp-cache-dir": "{{HOME}}/.cache/claude-cli-nodejs/{{PROJECT_ESC}}",
+  "mcp-settle-marker": "Successfully connected",
+  "trust-prompt": "trust this folder",
+  "prompt-mode": "file",
+  "strip-pasted": true
+}

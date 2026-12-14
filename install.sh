@@ -19,6 +19,9 @@
 #                                   (LOCA-41: the tool registry — ids + the
 #                                   prompt-rendered tool prose; refreshed on
 #                                   every deploy, replaced trees backed up)
+#   agents/                             -> ~/.local/share/agenty/agents
+#                                   (LOCA-64: the agent adapter registry —
+#                                   same tree refresh as adapters/)
 #   config/tool-catalog.json            -> ~/.local/share/agenty/tool-catalog.json
 #                                   (LOCA-42: curated BROWSING catalog — never
 #                                   fed to resolution)
@@ -34,6 +37,7 @@
 #                                   the framework ships none)
 #   config/paca-projects.json              -> ~/.config/agenty/ (seed if missing)
 #   config/tools.json                      -> ~/.config/agenty/ (seed if missing; LOCA-40)
+#   config/agents.json                      -> ~/.config/agenty/ (seed if missing; LOCA-64)
 #   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
 #   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
 #   systemd/agenty-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
@@ -552,6 +556,11 @@ deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
 # VERBATIM (placeholders included): rendering happens per spawn at the two
 # prompt-production points, never at seed time.
 deploy_adapters "$REPO/adapters" "$SHARE_DIR/adapters"
+# LOCA-64: the agent adapter tree — the resolver (agents.go) locates it
+# exe-relative exactly like the adapters tree (share dir in copy mode, repo
+# tree in dev), so it deploys through the same generic tree refresher:
+# identical content is a no-op, a differing tree is backed up and replaced.
+deploy_adapters "$REPO/agents" "$SHARE_DIR/agents"
 # LOCA-42: the tool catalog deploys with the code — curated BROWSING data
 # (`agenty tools catalog` reads it exe-relative; `agenty tools refresh` writes
 # a local overlay that never affects resolution) plus the collector it runs,
@@ -571,6 +580,11 @@ seed_config "$REPO/config/paca-projects.json"     "$CONF_DIR/paca-projects.json"
 # never opts in can delete the file and the resolver goes INACTIVE (no
 # refusal, no state writes), which is the backward-compat guarantee.
 seed_config "$REPO/config/tools.json"             "$CONF_DIR/tools.json"
+# LOCA-64: the pluggable-agents config (PLAN-plugin-agents §4). Seeded only
+# when missing like every other machine config; the resolver reads it at
+# every resolve point, and an agent it does not know is a reported error —
+# never silence.
+seed_config "$REPO/config/agents.json"            "$CONF_DIR/agents.json"
 seed_config "$REPO/config/MUTATION-SUSPENDED.md"  "$CONF_DIR/MUTATION-SUSPENDED.md"
 # LOCA-57: the custom-watchers definition dir is created EMPTY — the framework
 # ships no definitions (task-rotation and maintenance stay code, not data);

@@ -8,6 +8,38 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.29.0 — 2026-12-14
+
+- **Pluggable coding agents — the claude-code extraction** (LOCA-65, second
+  outcome of the LOCA-59 story): every Claude-shaped fact now lives behind
+  the agent adapter interface, and no agent-id branch remains in the launch
+  or observation path. The first shipped adapter, `agents/claude-code/
+  meta.json`, carries the full fact set the framework used to hardcode: the
+  binary and launch argv/flags/env, the environment roles (base-url /
+  api-key / model vars) and the context-window caps (including the
+  framework-knob shape `AGENTY_MAX_SUBAGENTS` and the model-derived
+  max-context default), the env vars stripped before exec and in the pane's
+  inner shell (one list, both surfaces), the ready and process-tree
+  patterns, the idle prompt glyph / live-activity markers / blank-rest
+  strings, the conversation-log directory, the MCP log cache with its
+  settle marker, the folder-trust prompt text, the prompt mode and the
+  `<pasted_content>` strip rule. Path-bearing keys accept only the
+  `{{HOME}}` / `{{PROJECT_ESC}}` placeholders, validated at load time.
+  Resolution is honest on both surfaces: the wrapper dies naming the reason
+  on a config error or a refusal (a launch surface never guesses), while the
+  watchers warn once on stderr and fall back to the compiled-in defaults —
+  re-resolved at the top of every pass, so a config change lands without a
+  restart. An adapter that declares no capability degrades honestly (never
+  "ready", never faked evidence) and the one new log line it can produce
+  says so. The parity harnesses pass UNMODIFIED (91/91 wrapper, 192/192
+  status) — the proof that nothing changes for today's users: the shipped
+  adapter and the compiled-in default are pinned identical by a behavioral
+  drift guard (`tests/go-agent-defaults.sh` case 1: a run against the
+  defaults and a run against the shipped tree must record a byte-identical
+  invocation), a fixture-adapter consumption check (case 2: no claude-shaped
+  name leaks), unit tests for every new key's validation, and a
+  shipped-meta == compiled-default pin.
+
 ## 0.28.0 — 2026-12-14
 
 - **Pluggable coding agents — agent registry** (LOCA-64, first outcome of

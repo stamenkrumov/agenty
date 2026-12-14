@@ -1040,10 +1040,16 @@ func (w *watcher) passProject(proj string) {
 				w.tmuxKillSession(sess)
 				w.log(base, "reclaimed zombie session "+sess)
 			}
-		} else if w.stGet(sf, "zombie_skip_noted", "0") == "1" {
-			// NONE — the session is truly gone: clear the episode note so the
-			// next session of this project logs its own skip line.
-			w.stSet(sf, "zombie_skip_noted", "0")
+		} else {
+			// NONE — the session is truly gone: clear the episode notes so the
+			// next session of this project logs its own skip lines (LOCA-82's
+			// reclaim note, LOCA-84's replacement-spawn note).
+			if w.stGet(sf, "zombie_skip_noted", "0") == "1" {
+				w.stSet(sf, "zombie_skip_noted", "0")
+			}
+			if w.stGet(sf, "spawn_skip_noted", "0") == "1" {
+				w.stSet(sf, "spawn_skip_noted", "0")
+			}
 		}
 
 		// no-op bookkeeping: a previously spawned session that has now died
@@ -1098,7 +1104,29 @@ func (w *watcher) passProject(proj string) {
 			spawnOK = 0
 		}
 
-		if hPresent == 1 {
+		// LOCA-84 (2026-12-15): the spawn-side sibling of LOCA-82's "cannot
+		// judge is not EXITED" (see the reclaim skip above). The same
+		// absence-of-evidence EXITED must not read as "no live session" here
+		// either. What a replacement spawn (CONTINUE/PULL) actually yields
+		// against a session that IS alive: the wrapper's live-session
+		// pre-check (tmux has-session — direct evidence, adapter-independent)
+		// attaches and reports, exiting 0 — so doSpawn records a FALSE spawn
+		// success every cooldown period (spawned_at/last_spawn_at + a "spawn
+		// rc=0" log line), and in interactive mode types the prompt into the
+		// live pane. Cannot judge → skip the replacement with one honest log
+		// line (the LOCA-67/LOCA-82 degradation pattern), noted once per
+		// session episode so a fast poll does not spam watch.log. NONE (tmux
+		// has-session: direct evidence of death) still spawns. The trade is
+		// honest and operator-visible: a genuinely dead but lingering
+		// session under a degraded adapter has no automatic recovery — the
+		// log line says why, and the operator kills it.
+		if st == "EXITED" && currentAgent().ProcRe == nil {
+			if w.dry != 1 && w.stGet(sf, "spawn_skip_noted", "0") != "1" {
+				w.log(base, fmt.Sprintf("replacement spawn skipped for %s — agent %q declares no proc-pattern; liveness cannot be judged, leaving the session alone", sess, currentAgent().Binary))
+				w.stSet(sf, "spawn_skip_noted", "1")
+			}
+			nextAction = "replacement spawn skipped — no proc-pattern, liveness cannot be judged"
+		} else if hPresent == 1 {
 			if spawnOK == 1 && gateOK == 1 {
 				w.doSpawn(proj, "continue", sf, w.cfg.PromptContinueFile, hHash)
 				nextAction = fmt.Sprintf("spawned CONTINUE (handoff=%s)", hash8(hHash))

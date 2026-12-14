@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.2 — 2026-12-15
+
+- **Replacement spawn skips on cannot-judge EXITED** (LOCA-84): the spawn
+  side of LOCA-82's fix. Monitor B's zombie reclaim already left a session
+  alone when the resolved agent adapter declares no `proc-pattern`
+  (absence of evidence, not evidence of death), but the spawn branch below
+  it still read the same EXITED as "no live session" and attempted a
+  replacement (CONTINUE/PULL) once the spawn cooldown elapsed. Against a
+  session that is actually alive, that replacement lands on the wrapper's
+  live-session pre-check — tmux has-session is direct evidence,
+  adapter-independent — which attaches and reports with rc=0, so the
+  watcher recorded a false spawn success every cooldown period and, in
+  interactive mode, typed the prompt into the live pane. The replacement
+  spawn is now skipped with one honest log line per session episode (the
+  LOCA-67 degradation pattern); NONE — tmux has-session, direct evidence of
+  death — still spawns. A genuinely dead but lingering session under a
+  degraded adapter has no automatic recovery: the log line says why, and
+  the operator kills it. New S41 scenario in the watcher behavior suite
+  proves it (red before, green after); the shipped-adapter paths and both
+  parity harnesses stay green and unmodified.
+
 ## 0.41.1 — 2026-12-15
 
 - **Watcher task-pick respects priority, then oldest by date** (LOCA-63):

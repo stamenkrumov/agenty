@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.26.0 — 2026-12-14
+
+- **Pluggable coding agents — plan and design** (LOCA-59): the framework's
+  first step toward agents other than Claude Code. This release carries the
+  story's plan (`docs/PLAN-plugin-agents.md`: the agent-adapter interface,
+  the `agents.json` resolution algorithm, the plugin contract, the CLI,
+  wizard and panel journey) and its doop design (canvas "agenty — settings
+  panel", frames 16–19: the Agents panel screen, the wizard's Agent step,
+  the agents CLI, the adapter resolution flow). No runtime behavior changes:
+  the machine keeps running claude-code exactly as before. The implementation
+  lands through the outcome tasks the plan breaks into (LOCA-64…LOCA-71,
+  dependency order), created in the active sprint's Todo lane.
+
 ## 0.25.1 — 2026-12-13
 
 - **gofmt-clean invariant** (LOCA-61): the Go tree is now formatting-checked

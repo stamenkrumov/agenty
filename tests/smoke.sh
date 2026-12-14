@@ -2702,6 +2702,25 @@ else
   fi
 fi
 
+echo "== go endpoint env mapping (tests/go-endpoint-env.sh) =="
+# LOCA-73: the resolved endpoint must drive the launch env, and nothing else
+# may. A stub registry endpoint (key from a named env var, pinned model)
+# must reach the agent through the adapter's env-roles with the stub's URL,
+# key value and pin — never the localhost:8000 default, never the placeholder
+# key; a refusing registry dies naming every candidate; a key-less endpoint is
+# refused by name; and the AGENTY_VLLM_URL escape hatch still wins before any
+# file is read (the parity contract). Same gate block as the parity suites;
+# SKIPs cleanly without the toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "go endpoint env mapping" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/go-endpoint-env.sh; then
+    ok "go endpoint env mapping green"
+  else
+    bad "go endpoint env mapping failed (its output is above)"
+  fi
+fi
+
 echo "== panel behavior suite (tests/panel.sh) =="
 # LOCA-30: hermetic behavior suite for the `agenty panel` settings-panel
 # backend (sandboxed HOME, fake sudo on PATH, throwaway port — never the live

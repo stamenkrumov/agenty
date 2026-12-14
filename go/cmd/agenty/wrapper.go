@@ -883,6 +883,14 @@ func wrapperMain(args []string) {
 	if configDriven {
 		fmt.Printf("agent: %s (%s)\n", agent.ID, agent.DisplayName)
 	}
+	// LOCA-75: the endpoint banner — the resolved endpoint at session start,
+	// beside the agent banner. Only when the SEEDED registry drove the
+	// resolution: endpointBannerLine renders nothing for the override or an
+	// unseeded machine (the LOCA-68 config-driven rule, applied to endpoints),
+	// so those worlds keep today's byte-identical output.
+	if line := endpointBannerLine(epOutcome); line != "" {
+		fmt.Println(line)
+	}
 	fmt.Printf("Started tmux session '%s' in %s (model: %s, mode: %s, mcp: %s, subagents<=%s).\n",
 		session, projectRoot, wBold(model), mode, mcpTag, maxSubagents)
 	attachSession(session)

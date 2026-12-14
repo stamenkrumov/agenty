@@ -7,6 +7,9 @@ HANDOFF.md
 
 # Session artifacts: screenshots, MCP captures, reference diffs — never commit
 .mcp/
+# 2026-12-14 (LOCA-60): Playwright MCP writes console logs here by default;
+# same session-artifact class as .mcp/ — ignore so the clean-tree gate holds.
+.playwright-mcp/
 
 # Local backups and caches
 *.bak-*

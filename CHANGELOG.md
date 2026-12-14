@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.27.0 — 2026-12-14
+
+- **Configurable LLM API endpoints — plan and design** (LOCA-60): the
+  framework's first step toward letting an operator choose which LLM API the
+  sessions talk to. This release carries the story's plan
+  (`docs/PLAN-llm-api.md`: the endpoint registry `~/.config/agenty/endpoints.json`,
+  the `vllm` / `openai` / `anthropic` flavor profiles, keys named as
+  environment variables and never stored, the resolution algorithm with the
+  env-override escape hatch and an honest refusal that names every candidate,
+  the CLI, wizard and panel journey) and its doop design (canvas "agenty —
+  settings panel", frames 20–23: the Endpoints panel screen, the
+  endpoint-aware engine wizard step, the endpoints CLI, the resolution flow),
+  plus the NavItem `endpoint` glyph. No runtime behavior changes: the machine
+  keeps talking to the same single engine URL exactly as before. The
+  implementation lands through the outcome tasks the plan breaks into
+  (LOCA-72…LOCA-78, dependency order), created in the active sprint's Todo
+  lane.
+
 ## 0.26.0 — 2026-12-14
 
 - **Pluggable coding agents — plan and design** (LOCA-59): the framework's

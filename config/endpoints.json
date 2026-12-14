@@ -1,0 +1,14 @@
+{
+  "$schema-note": "selected pins the active endpoint; candidates = priority order; first reachable wins; api_key_env names an env var holding the key — never the key itself",
+  "candidates": ["local-vllm"],
+  "selected": "local-vllm",
+  "endpoints": {
+    "local-vllm": {
+      "name": "Local vLLM",
+      "flavor": "vllm",
+      "base_url": "http://localhost:8000",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}

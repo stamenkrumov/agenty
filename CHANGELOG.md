@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.40.0 — 2026-12-14
+
+- **LLM endpoint guide** (LOCA-77, outcome 6 of the configurable-endpoint
+  story): `docs/LLM-ENDPOINTS.md` is the operator's face of the endpoint
+  registry — what the file holds (every shipped key, field for field), the
+  three flavors and what each can be probed for (including why `anthropic`
+  shows *unprobed* rather than inventing a probe), the key contract (a key
+  is named as an environment variable, never stored in the file — the same
+  contract as the MCP allowlists), the resolution algorithm and its honesty
+  rules, the override chain (`AGENTY_VLLM_URL` / `AGENTY_MODEL` as the
+  escape hatch that always wins), and the add/select/switch journey across
+  the CLI, the wizard and the panel.
+- **Doc-matches-code drift guard**: `TestAgentsEndpointsDocFields` fails
+  the build when the guide and the shipped schema move apart — the
+  accepted-key lists are single-sourced in the parser
+  (`endpointTopKeys` / `endpointEntryKeys`), so the doc check reads the
+  same set the parser validates against (the LOCA-70 rule, applied to
+  endpoints).
+- **Fixture journey check**: a smoke check adds an endpoint through the
+  CLI in a throwaway test HOME, selects it, and sees the wrapper's spawn
+  path resolve it — the guide's documented journey, proven on the shipped
+  code.
+
 ## 0.39.0 — 2026-12-14
 
 - **Wizard engine step + panel Endpoints screen** (LOCA-76, outcome 5 of

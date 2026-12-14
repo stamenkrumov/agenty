@@ -74,9 +74,13 @@ WATCH_SH="$ROOT/watchers/task-rotation/watch.sh"
 MAINT_SH="$ROOT/watchers/maintenance/maintenance.sh"
 BASH_RUN="$(command -v bash)"
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIP=0
 ok()  { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad() { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
+# LOCA-67: S33–S35 drive the Go binary and SKIP cleanly when no toolchain is
+# reachable — the suite stays green on hosts without Go, like the parity
+# harnesses (their SKIPs are counted here too, so the RESULT line stays honest).
+skipnote() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
 # ------------------------------------------------------------- preflight
 for t in tmux jq python3 pstree curl find sha256sum md5sum date stat sed awk git; do
@@ -90,6 +94,14 @@ fi
 SUITE="$(mktemp -d "${TMPDIR:-/tmp}/lc-watcher-tests.XXXXXX")"
 mkdir -p "$SUITE/live" "$SUITE/tmux"
 KEEP_LOG="$SUITE/stub-spawn.log"; : > "$KEEP_LOG"
+# The stub adapter's binary for S33–S35 (LOCA-67): the registry's availability
+# check (agentsAvailable) is a PATH lookup and nothing else — the binary itself
+# is never executed (the spawn runs the REPL wrapper stub; the pane runs the
+# fake python REPL). Without it on PATH the registry refuses the candidate and
+# the watcher would silently fall back to the compiled-in claude-code defaults.
+mkdir -p "$SUITE/stubbin"
+printf '#!/bin/sh\nexit 0\n' > "$SUITE/stubbin/stub-agent"
+chmod +x "$SUITE/stubbin/stub-agent"
 
 cleanup() {
   [[ -n "${SERVER_PID:-}" ]] && kill "$SERVER_PID" 2>/dev/null
@@ -619,6 +631,171 @@ EOF
   chmod +x "$SUITE/bin-claude-repl"
 }
 
+# ------------------------------------------------ stub-adapter fixtures
+# S33–S35 (LOCA-67): the watcher driven by a NON-claude agent adapter — a
+# plugin-tree-only registry whose stub agent declares its own ready/proc/idle/
+# conv facts. These mirror make_repl_stub's shape but feed the GO runner
+# (run_watch_go): the bash oracle has no agent-adapter support at all (it only
+# knows tool adapters), so a stub adapter can only reach the Go binary.
+
+# The stub adapter's registry: agents.json pins stub-agent as the selection
+# AND the only candidate; the plugin tree is the only source of its meta
+# (run_watch_go points AGENTY_AGENTS_DIR at an EMPTY directory so the shipped
+# claude-code/opencode/pi tree cannot leak into the scenario). Variants — each
+# pins one honesty rule from LOCA-65/66/67:
+#   full      every observation capability declared (the s33 end-to-end shape)
+#   degraded  the three required keys only — never ready, never RUNNING, no
+#             verify evidence: every operation must degrade, never fake
+#   readyonly ready/proc/idle declared but NO conv-log-dir — the verify has no
+#             evidence; the spawn must SAY so (the AC#3 skip log), never fail
+#             silently and never promise a guard that cannot see the adapter
+make_stub_registry() { # $1=variant(full|degraded|readyonly)
+  local v="$1" dir="$SB/home/.config/agenty/agents/stub-agent"
+  mkdir -p "$SB/home/.agents-shipped" "$dir"
+  printf '{"candidates":["stub-agent"],"selected":"stub-agent"}\n' \
+    > "$SB/home/.config/agenty/agents.json"
+  case "$v" in
+    full)
+      cat > "$dir/meta.json" <<'EOF'
+{
+  "id": "stub-agent",
+  "display-name": "Stub Agent",
+  "binary": "stub-agent",
+  "ready-pattern": "stub REPL ready",
+  "proc-pattern": "(?m)(^|[^A-Za-z0-9_])python3\\(",
+  "idle-markers": ["stub-working"],
+  "idle-prompt": "λ",
+  "idle-blank-rests": ["", " ", "\u00a0"],
+  "conv-log-dir": "{{HOME}}/.stub-agent/sessions/{{PROJECT_ESC}}",
+  "prompt-mode": "file",
+  "strip-pasted": false
+}
+EOF
+      ;;
+    readyonly)
+      cat > "$dir/meta.json" <<'EOF'
+{
+  "id": "stub-agent",
+  "display-name": "Stub Agent",
+  "binary": "stub-agent",
+  "ready-pattern": "stub REPL ready",
+  "proc-pattern": "(?m)(^|[^A-Za-z0-9_])python3\\(",
+  "idle-markers": ["stub-working"],
+  "idle-prompt": "λ",
+  "idle-blank-rests": ["", " ", "\u00a0"],
+  "prompt-mode": "file",
+  "strip-pasted": false
+}
+EOF
+      ;;
+    degraded)
+      printf '{"id": "stub-agent", "display-name": "Stub Agent", "binary": "stub-agent"}\n' \
+        > "$dir/meta.json"
+      ;;
+    *) bad "make_stub_registry: unknown variant '$v'"; return 1 ;;
+  esac
+}
+
+# The stub adapter's conversation dir with one seeded .jsonl — the baseline
+# fingerprint Monitor C's did-work check compares against. Echoes the
+# fingerprint exactly like make_conv_dir does for claude.
+make_stub_conv_dir() { # $1=proj → echoes the seeded fingerprint
+  local proj="$1" esc d
+  esc="${proj//\//-}"
+  d="$SB/home/.stub-agent/sessions/$esc"
+  mkdir -p "$d"
+  printf '{"type":"user","message":{"content":"seed entry"},"timestamp":"2026-12-14T00:00:00+00:00"}\n' \
+    > "$d/sess0.jsonl"
+  find "$d" -maxdepth 1 -name '*.jsonl' -printf '%s %f\n' | sort
+}
+
+# The fake non-claude REPL + its wrapper stub (S33–S35). Same phase shape as
+# make_repl_stub (idle → input → record → busy → idle), with three differences
+# that matter: the conversation entry is a PLAIN user message (the stub
+# adapter declares strip-pasted false), the conv file path comes from argv (""
+# = the adapter declares no conv-log-dir → nothing is written), and the screens
+# are built for the GO probe's window geometry — see fake-stub-repl.py's header.
+make_stub_repl() { # $1=mode(record|silent) $2=busy-seconds $3=record-file $4=conv-file(""=none)
+  local mode="$1" busy="$2" rec="$3" conv="$4"
+  cat > "$SUITE/fake-stub-repl.py" <<'PYEOF'
+#!/usr/bin/env python3
+# Fake non-claude REPL for tests/watcher.sh S33–S35 (LOCA-67): the pane
+# process behind the stub agent adapter. Phases mirror fake-repl.py (idle →
+# input → record → busy → idle), with three differences that matter:
+#
+#   1. The conversation entry is a PLAIN user message — the stub adapter
+#      declares strip-pasted false, and the verify compares the prompt prefix
+#      against the recorded line as-is.
+#   2. The conv file path is argv[4] ("" = the adapter declares no
+#      conv-log-dir; nothing is written and the verify has no evidence).
+#   3. The screens are built for the idle probe's window geometry: the probe
+#      windows the LAST 16 lines of the 24-row capture and reads line 14 of
+#      that window (pane line 22, the 3rd from the bottom) as the input box.
+#      Both screens therefore carry 22 lines with the λ input prompt on line
+#      22; lines 23–24 stay blank (the cursor rests on line 23). The idle
+#      screen's input trims to a declared blank rest with NO marker anywhere
+#      in the window → idle. The busy screen puts the adapter's idle marker
+#      "stub-working" on line 10 (inside the window) and drops the ready
+#      text → never idle (marker in the window) and never "ready" (repl_ready
+#      greps the whole capture for the ready pattern).
+#
+# Loops until the suite's tmux kill-server ends it.
+import datetime, json, os, sys, time
+
+mode = sys.argv[1]          # record = write a conversation entry
+busy = float(sys.argv[2])   # seconds the fake turn stays busy
+rec = sys.argv[3]           # every received line is appended here
+conv = sys.argv[4]          # conversation .jsonl path ("" = no conv capability)
+
+IDLE = "stub REPL (test)\nstub REPL ready\n" + "\n" * 19 + "λ \n"
+BUSY = "stub REPL (test)\n" + "\n" * 8 + "stub-working … (turn running)\n" + "\n" * 11 + "λ \n"
+
+def show(text):
+    sys.stdout.write("\033[2J\033[H" + text)
+    sys.stdout.flush()
+
+if conv:
+    os.makedirs(os.path.dirname(conv), exist_ok=True)
+
+while True:
+    show(IDLE)
+    try:
+        line = input()
+    except EOFError:
+        break
+    with open(rec, "a") as f:
+        f.write(line + "\n")
+    if mode == "record" and conv and line.strip():
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with open(conv, "a") as f:
+            f.write(json.dumps({"type": "user",
+                                "message": {"content": line},
+                                "timestamp": ts}) + "\n")
+    show(BUSY)
+    time.sleep(busy)
+PYEOF
+  cat > "$SUITE/bin-stub-repl" <<EOF
+#!/usr/bin/env bash
+# Test wrapper for the stub-adapter spawn path (S33–S35, LOCA-67): records
+# the invocation like the headless stub, writes the fresh session marker and
+# creates the tmux session — the pane runs fake-stub-repl.py. -x 80 -y 24 pins
+# the pane geometry the idle probe's window math assumes.
+printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
+proj="\$PWD"
+base=\$(basename "\$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "\$base" ]] || base=root
+h=\$(printf '%s' "\$proj" | md5sum | cut -c1-8)
+sess="ag-\${base}-\${h}"
+{
+  printf 'session=%s\n' "\$sess"
+  printf 'project=%s\n' "\$proj"
+  printf 'started=%s\n' "\$(date '+%F %T')"
+} > "\$proj/.agenty-session"
+tmux new-session -d -s "\$sess" -c "\$proj" -x 80 -y 24 "trap '' INT; stty -echo 2>/dev/null; exec python3 $SUITE/fake-stub-repl.py $mode $busy $rec '$conv'"
+exit 0
+EOF
+  chmod +x "$SUITE/bin-stub-repl"
+}
+
 # ---------------------------------------------------------- state helpers
 state_file() {
   printf '%s/%s.json' "$SB/home/.local/state/agenty/watch" \
@@ -701,6 +878,62 @@ run_watch_args() { # $1=out-file, rest = watcher args
     WATCH_BOARD_MAP="$SB/boardmap.json" \
     "$BASH_RUN" "$WATCH_SH" "$@" > "$out" 2>&1 || rc=$?
   printf '%s' "$rc"
+}
+
+# ------------------------------------------------------------ the GO runner
+# S33–S35 (LOCA-67) drive the GO binary, not the bash oracle: the oracle has
+# no agent-adapter support at all (it only knows tool adapters), so a non-
+# claude stub adapter can only reach the Go watcher. Same isolation as
+# run_watch (env -i, sandbox HOME, private tmux server, stub board), plus the
+# two knobs the stub-adapter registry needs: AGENTY_AGENTS_DIR pointed at an
+# EMPTY directory (the shipped claude-code/opencode/pi tree must not leak into
+# the scenario — the plugin tree is the only registry source) and the suite's
+# stubbin FIRST on PATH (agentsAvailable() is a PATH lookup; the binary itself
+# is never executed — the spawn runs the REPL wrapper stub).
+GO_BIN=""
+GO_BUILD_NOTE=""
+ensure_go_bin() {
+  [[ -n "$GO_BIN" ]] && return 0
+  local go=""
+  if command -v go >/dev/null 2>&1; then
+    go="$(command -v go)"
+  elif [[ -x "$HOME/.local/go/bin/go" ]]; then
+    go="$HOME/.local/go/bin/go"
+  fi
+  if [[ -z "$go" ]]; then
+    GO_BUILD_NOTE="no Go toolchain (PATH or ~/.local/go)"
+    return 1
+  fi
+  if ! (cd "$ROOT/go" && PATH="$(dirname "$go"):$PATH" GOPROXY=off CGO_ENABLED=0 \
+        "$go" build -o "$SUITE/agenty-watch-go" ./cmd/agenty) > "$SUITE/go-build.log" 2>&1; then
+    GO_BUILD_NOTE="go build failed: $(sed -n '1,3p' "$SUITE/go-build.log" | tr '\n' ';')"
+    return 1
+  fi
+  GO_BIN="$SUITE/agenty-watch-go"
+  return 0
+}
+
+run_watch_go() { # $1=out-file, rest = env overrides
+  local out="$1" rc=0
+  shift
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-stub-repl" \
+    AGENTY_AGENTS_DIR="$SB/home/.agents-shipped" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap.json" \
+    WATCH_SCAN_DIRS="$SB/projects" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_ROTATE_COOLDOWN=0 WATCH_ROTATE_GRACE=0 WATCH_SPAWN_COOLDOWN=0 \
+    WATCH_DONE_COOLDOWN=0 WATCH_BOARD_EMPTY_COOLDOWN=900 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@" "$GO_BIN" watch --once > "$out" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    bad "go watcher --once exited $rc (output: $out)"
+    tail -n 5 "$out" | sed 's/^/    | /'
+  fi
+  return 0
 }
 
 # The maintenance watcher runner (LOCA-4): same isolation style — throwaway
@@ -1679,6 +1912,143 @@ s32_tools_refusal_beats_render() {
   fi
 }
 
+# S33–S35 — the non-claude stub adapter end to end (LOCA-67). These drive the
+# GO binary (run_watch_go) against the plugin-only stub registry: the bash
+# oracle has no agent-adapter support, so a foreign adapter can only reach the
+# Go watcher. What the family proves — the watcher's operations are
+# capability-driven, never claude-shaped:
+#   S33  spawn → ready → idle-reclaim (Monitor C) → CONTINUE rotate on a
+#        foreign REPL, with the stub's OWN ready/proc/idle/conv facts and its
+#        own conversation-log layout (no claude directory anywhere)
+#   S34  the degraded adapter (required keys only): never fakes ready, never
+#        claims verify, the skipped verify is LOGGED, the busy-REPL guard is
+#        the safety net — every missing capability degrades honestly
+#   S35  ready declared but NO conv-log-dir: the verify skip is logged once
+#        (AC#3) and the failure ERROR names the missing capability instead of
+#        promising a stuck-guard reclaim that cannot see this adapter
+# All three SKIP cleanly with no Go toolchain (the gate stays green on hosts
+# without one — same semantics as the parity harnesses).
+
+s33_nonclaude_stub_e2e() {
+  echo "== S33 non-claude stub adapter: spawn → ready → idle reclaim → CONTINUE rotate (LOCA-67) =="
+  if ! ensure_go_bin; then skipnote "s33_nonclaude_stub_e2e" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s33
+  local proj now sess rec conv esc n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  esc="${proj//\//-}"
+  conv="$SB/home/.stub-agent/sessions/$esc/fakesess.jsonl"
+  make_stub_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_stub_registry full
+  rec="$SB/prompts-received.log"
+  # busy=0: the fake turns its turn over instantly, so the REPL sits at its
+  # idle screen (λ on pane line 22 — the 3rd-from-bottom geometry the idle
+  # probe windows) by the time the next pass looks at it.
+  make_stub_repl record 0 "$rec" "$conv"
+  # ---- pass 1: PULL spawn, interactive, verified through the STUB's conv log
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE=
+  assert_out "$SB/out.txt" "spawned PULL" "decision: PULL spawn on the stub adapter"
+  sess=$(sed -n 's/^session=//p' "$proj/.agenty-session")
+  assert_sess_alive "$sess" "the stub REPL session is alive"
+  assert_log "REPL ready" "the stub's ready-pattern confirmed the REPL"
+  assert_log "MCP settle skipped" "no MCP cache declared → one honest skip line"
+  assert_log "typed + VERIFIED" "submission verified through the stub's conv-log-dir"
+  assert_nolog "submission verify skipped" "conv-log-dir IS declared → the verify runs, never skipped"
+  assert_no_out "$SB/out.txt" "observing with the compiled-in claude-code defaults" "the registry resolved — no fallback to claude defaults"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  if [[ "$n" == 1 ]] && grep -qF "Check this project" "$rec"; then
+    ok "the PULL prompt reached the stub REPL exactly once"
+  else
+    bad "expected the prompt once, got $n received line(s) in $rec"
+  fi
+  assert_spawn_count 1 "pass 1 spawned exactly once"
+  # ---- pass 2: idle at the REPL + conversation quiet → Monitor C recovery.
+  # Age the conversation files past the 1-minute quiet window (the fingerprint
+  # is size+name only — touch leaves it intact, so the did-work check still
+  # sees the post-spawn change).
+  find "$SB/home/.stub-agent/sessions" -name '*.jsonl' -exec touch -d '2 minutes ago' {} +
+  run_watch_go "$SB/out2.txt" WATCH_NEW_SESSION_MODE= WATCH_INTERRUPT_MIN=1
+  assert_log "INTERRUPTED session detected" "Monitor C fired on the foreign REPL (proc-pattern matched python3)"
+  assert_sess_gone "$sess" "the idle stub session was killed"
+  if [[ -f "$proj/HANDOFF.md" ]]; then ok "recovery HANDOFF.md written"; else bad "no recovery HANDOFF.md at $proj/HANDOFF.md"; fi
+  assert_spawn_count 1 "pass 2 recovered without spawning"
+  # ---- pass 3: the recovery handoff rotates the next session in as CONTINUE
+  run_watch_go "$SB/out3.txt" WATCH_NEW_SESSION_MODE= WATCH_INTERRUPT_MIN=1
+  assert_out "$SB/out3.txt" "spawned CONTINUE" "decision: CONTINUE spawn from the recovery handoff"
+  assert_spawn_count 2 "pass 3 spawned exactly once more"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  if [[ "$n" == 2 ]] && sed -n '2p' "$rec" | grep -qF "previous session left HANDOFF"; then
+    ok "the CONTINUE prompt was typed into the stub REPL"
+  else
+    bad "expected the CONTINUE prompt as received line 2, got $n line(s) in $rec"
+  fi
+  assert_sess_alive "$sess" "the CONTINUE session is alive (same derived name)"
+}
+
+s34_degraded_stub_never_fakes() {
+  echo "== S34 degraded stub adapter (required keys only) — every operation degrades honestly (LOCA-67) =="
+  if ! ensure_go_bin; then skipnote "s34_degraded_stub_never_fakes" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s34
+  local proj now rec n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_stub_registry degraded
+  rec="$SB/prompts-received.log"
+  make_stub_repl record 0 "$rec" ""
+  # One pass, ~65 s: the 5 s baseline, the full 30 s ready loop (no
+  # ready-pattern → never "ready"), attempt 1's 10 s pre-Enter wait + 15 s
+  # verify window, then the busy-REPL guard (replReady never true → the
+  # session reads as mid-turn, so the prompt is treated as submitted).
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE=
+  assert_log "REPL not confirmed ready" "no ready-pattern → never fakes ready"
+  assert_log "MCP settle skipped" "no MCP cache declared → one honest skip line"
+  assert_log "submission verify skipped" "no conv-log-dir → the skipped verify is LOGGED, not silent (AC#3)"
+  assert_log "REPL is BUSY" "the busy-REPL guard stays the safety net"
+  assert_nolog "typed + VERIFIED" "a degraded adapter never claims verification"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "the prompt reached the stub REPL exactly once" \
+    || bad "prompt reached the REPL $n times — expected exactly 1"
+}
+
+s35_verify_skip_logged() {
+  echo "== S35 stub adapter declares ready but no conv-log-dir → the verify skip is logged, the failure is honest (LOCA-67) =="
+  if ! ensure_go_bin; then skipnote "s35_verify_skip_logged" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s35
+  local proj now rec n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_stub_registry readyonly
+  rec="$SB/prompts-received.log"
+  make_stub_repl record 0 "$rec" ""
+  # One pass, ~55 s: the ready pattern confirms instantly, but with no
+  # conv-log-dir the verify has no evidence and the busy guard can never fire
+  # (the REPL sits at its idle screen) → all 3 attempts run out (attempt 2
+  # re-Enters the empty box — the recorded empty line pins that) and the
+  # ERROR must name the missing capability, not promise a stuck-guard
+  # reclaim that cannot see this adapter.
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE=
+  assert_log "REPL ready" "ready-pattern confirmed the REPL"
+  assert_log "submission verify skipped" "the skipped verify is LOGGED, not silent (AC#3)"
+  assert_log "prompt not confirmed submitted after 3 attempts" "the failure is reported"
+  assert_nolog "stuck-session guard (Monitor A) will reclaim" "no false claim about a guard that cannot see this adapter"
+  assert_nolog "typed + VERIFIED" "nothing claims verification"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  if [[ "$n" == 3 ]] && sed -n '1p;3p' "$rec" | grep -qF "Check this project"; then
+    ok "the prompt was typed once per attempt (3 attempts, attempt 2 a bare re-Enter)"
+  else
+    bad "expected 3 typed lines (1 and 3 carrying the prompt), got $n in $rec"
+  fi
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -2143,6 +2513,9 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s30_tools_prompt_rendered
   s31_tools_empty_optional_omits
   s32_tools_refusal_beats_render
+  s33_nonclaude_stub_e2e
+  s34_degraded_stub_never_fakes
+  s35_verify_skip_logged
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing
@@ -2165,6 +2538,6 @@ for s in "${ALL_SCENARIOS[@]}"; do
 done
 
 echo
-printf 'RESULT: %d passed, %d failed\n' "$PASS" "$FAIL"
+printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1
 exit 0

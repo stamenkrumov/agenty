@@ -1177,6 +1177,29 @@ else
   fi
 fi
 
+# LOCA-67 AC#2: no id-keyed conditionals in the watcher paths — every
+# operation branches on the adapter's CAPABILITIES, never on the agent id
+# (PLAN §2: "Watcher and wrapper code branches on capabilities, never on
+# agent id"). The bash oracle has no agent-adapter concept at all (tool
+# adapters only — a different registry), so the guard scans the Go files that
+# run the rotation passes and the spawn/observe operations. The patterns pin
+# the realistic regression shapes: a resolver result compared by id, or an
+# agent-id literal compared or switch-cased in a watcher path. (A type-aware
+# audit of every `.ID` comparison stays code review's job — paca item/sprint
+# ids legitimately flow through board.go/decide.go; this guard pins the
+# agent-id forms.) It is a pure grep: fast enough for the pre-commit hook.
+idkey_hits=""
+for wf in decide.go watchers.go probe.go actions.go state.go detect.go board.go; do
+  h=$(grep -nE 'currentAgent\(\)\.ID[[:space:]]*[!=]=|switch[[:space:]]+[A-Za-z_][A-Za-z0-9_]*\.ID|(==|!=)[[:space:]]*"(claude-code|opencode|pi)"|"(claude-code|opencode|pi)"[[:space:]]*(==|!=)|case[[:space:]]+"(claude-code|opencode|pi)"' \
+        "$ROOT/go/cmd/agenty/$wf" 2>/dev/null || true)
+  [[ -n "$h" ]] && idkey_hits+="  $wf: $(printf '%s' "$h" | head -n 2 | tr '\n' ';')"$'\n'
+done
+if [[ -z "$idkey_hits" ]]; then
+  ok "agents: no id-keyed conditionals in watcher paths (LOCA-67)"
+else
+  bad "agents: id-keyed conditional(s) in watcher paths (PLAN §2 — branch on capabilities, never on id):${idkey_hits}"
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers

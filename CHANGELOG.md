@@ -8,6 +8,35 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.37.0 — 2026-12-14
+
+- **Watcher probes the resolved endpoint, degrades honestly** (LOCA-74,
+  outcome 3 of the configurable-endpoint story): the watcher's engine
+  probe and the panel's engine-stats block now consume the registry's
+  one resolve call (LOCA-72) instead of reading `AGENTY_VLLM_URL`
+  directly. The engine contract is derived once per watcher run and
+  every consumer branches on the flavor profile's *fields* — never a
+  flavor-name string. Honesty rules (LOCA-67, applied to the engine):
+  an endpoint whose flavor declares no metrics (openai, anthropic)
+  gets **no vLLM-shaped facts** — the capacity gate falls back to the
+  configured cap (`WATCH_MAX_SESSIONS_FALLBACK`) with a logged skip,
+  decision lines say `load unmeasured`, and the status header shows
+  `[metrics unavailable — using configured cap]` or `[unprobed — using
+  configured cap]` for connect-only flavors. Reachability for a
+  metrics-less flavor is its probe path (2xx) or a TCP dial — never a
+  fabricated busy count, never an invented kv number. A seeded
+  registry that refuses (or misconfigures) warns once on stderr and
+  falls back to the compiled-in default: the watcher is an OBSERVATION
+  surface, it never dies. The panel names the resolved endpoint
+  (`endpoint_id`, `flavor`, `probe`) and reports `busy: null` — never
+  a fake 0 — when the flavor has no metrics. The override and the
+  unseeded default keep byte-identical output (no endpoint id in the
+  header, today's kv bracket, today's startup line); both parity
+  harnesses pass UNMODIFIED (192 status, 91 wrapper). New: watcher
+  scenarios S36–S38 (logged skip + configured cap, *unprobed*
+  anthropic, refusal falls back) and the `TestAgentsWatcherEngine*`
+  unit suite.
+
 ## 0.36.0 — 2026-12-14
 
 - **Endpoint-driven agent environment** (LOCA-73, outcome 2 of the

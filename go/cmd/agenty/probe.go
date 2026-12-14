@@ -13,7 +13,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -389,9 +391,11 @@ var kvCacheRe = regexp.MustCompile(`kv_cache_max_concurrency="([0-9]+(\.[0-9]+)?
 
 // vllmKVCacheMaxConcurrency mirrors vllm_kv_cache_max_concurrency(): the
 // float string from the kv_cache_max_concurrency label of the first
-// vllm:cache_config_info line, "" on failure.
+// vllm:cache_config_info line, "" on failure. LOCA-74: the URL and path come
+// from the resolved engine contract (engineProbe) — the same vLLM-shaped read
+// for the override/default, the profile's metrics path for a registry flavor.
 func (w *watcher) vllmKVCacheMaxConcurrency() string {
-	m, err := w.httpGet(w.cfg.VLLMURL+"/metrics", 5*time.Second)
+	m, err := w.httpGet(w.engine.url+w.engine.metrics, 5*time.Second)
 	if err != nil || m == "" {
 		return ""
 	}
@@ -494,4 +498,154 @@ func (w *watcher) httpGet(url string, timeout time.Duration) (string, error) {
 		return "", fmt.Errorf("http %d", resp.StatusCode)
 	}
 	return string(body), nil
+}
+
+// ---------------------------------------------------------------------------
+// engine probe contract (LOCA-74 — docs/PLAN-llm-api.md §3, §8)
+// ---------------------------------------------------------------------------
+
+// engineProbe is the watcher's contract with the engine: where to probe,
+// what may be read, and which endpoint's identity output may name. It is
+// derived from the registry's ONE resolve call (the LOCA-72 contract — no
+// surface recomputes resolution) via resolveEngineProbe, never re-derived
+// per pass. Every consumer branches on its FIELDS (metrics / probe /
+// dialHost / listsModels), never on a flavor-name string — the LOCA-67
+// capability rule applied to the engine.
+type engineProbe struct {
+	id          string // registry id ("" for the override/default — output stays byte-identical)
+	name        string // registry display name ("" when unnamed)
+	flavor      string // profile flavor ("" when unnamed)
+	url         string // base URL everything is probed against
+	metrics     string // metrics path, "" = the flavor declares none (honest skip)
+	probe       string // HTTP probe path, "" = no HTTP probe (connect check only)
+	dialHost    bool   // reachability = TCP dial of the URL's host
+	listsModels bool   // the probe response is the served model list
+}
+
+// engineProbeDefault is today's world: the compiled-in default URL with the
+// vLLM-shaped contract (metrics + model list). The override and every
+// degraded fallback land here too — an unseeded machine must behave
+// byte-identically to pre-LOCA-74 (the parity contract).
+func engineProbeDefault(defaultURL string) engineProbe {
+	return engineProbe{
+		url:         defaultURL,
+		metrics:     "/metrics",
+		probe:       "/v1/models",
+		listsModels: true,
+	}
+}
+
+// probeLabel is how output names the probe: metrics (a metrics path exists),
+// models (an HTTP probe path exists), unprobed (connect check only — nothing
+// may be invented for it).
+func (e engineProbe) probeLabel() string {
+	switch {
+	case e.metrics != "":
+		return "metrics"
+	case e.probe != "":
+		return "models"
+	case e.dialHost:
+		return "unprobed"
+	default:
+		return ""
+	}
+}
+
+// resolveEngineProbe derives the watcher's engine contract from the registry's
+// ONE resolve call. The watcher is an OBSERVATION surface (the LOCA-67/LOCA-73
+// honesty rule): a config error or a refusal becomes a note — the caller warns
+// it once on stderr and falls back to the compiled-in default — never a death
+// the way a launch surface would.
+//
+// The note is EMPTY for the two paths that must stay invisible: the env
+// override (vLLM-shaped, no id — the parity harnesses' contract) and the
+// unseeded machine (no endpoints.json — today's world, byte-identical). The
+// unseeded/refused distinction is made with fileExists, the LOCA-73 precedent
+// — never by string-matching the resolve reason.
+func resolveEngineProbe(defaultURL, confDir string, getenv func(string) string, probe endpointProbe) (engineProbe, string) {
+	out, err := endpointsResolve(confDir, getenv, probe)
+	if err != nil {
+		return engineProbeDefault(defaultURL), fmt.Sprintf("endpoint registry error: %v — falling back to %s", err, defaultURL)
+	}
+	if out.Override != nil {
+		// The escape hatch wins before the file is even read (LOCA-72):
+		// vLLM-shaped at the override URL, no id — byte-identical output.
+		return engineProbe{
+			url:         out.Override.BaseURL,
+			metrics:     "/metrics",
+			probe:       "/v1/models",
+			listsModels: true,
+		}, ""
+	}
+	if out.Endpoint != nil {
+		ep := *out.Endpoint
+		prof, ok := endpointProfileFor(ep.Flavor)
+		if !ok {
+			// Unreachable through the parser (it refuses unknown flavors at
+			// read time) — defensive, still an honest note, never a panic.
+			return engineProbeDefault(defaultURL), fmt.Sprintf("endpoint registry error: unknown flavor %q for endpoint %q — falling back to %s", ep.Flavor, ep.ID, defaultURL)
+		}
+		return engineProbe{
+			id:          ep.ID,
+			name:        ep.Name,
+			flavor:      ep.Flavor,
+			url:         ep.BaseURL,
+			metrics:     prof.MetricsPath,
+			probe:       prof.ProbePath,
+			dialHost:    prof.DialHost,
+			listsModels: prof.ListsModels,
+		}, ""
+	}
+	// Endpoint == nil: either an unseeded machine (silent — today's world) or
+	// a seeded registry that refuses (warn, naming every candidate and why).
+	if _, serr := os.Stat(filepath.Join(confDir, "endpoints.json")); serr != nil {
+		return engineProbeDefault(defaultURL), ""
+	}
+	return engineProbeDefault(defaultURL), fmt.Sprintf("endpoint resolution refused (%s) — falling back to %s", out.Reason, defaultURL)
+}
+
+// resolveEngine fills w.engine from the registry's ONE resolve call and warns
+// once on stderr when the registry refused or misconfigured. Call it ONCE at
+// every entry point (watch subcommand, panel status build) before the first
+// probe: a registry edit is picked up on watcher restart — the watch.conf
+// precedent (resolution is not re-read per pass, and the per-pass probe must
+// not re-probe the registry).
+func (w *watcher) resolveEngine() {
+	ep, note := resolveEngineProbe(w.cfg.VLLMURL, agentsConfDir(), os.Getenv, defaultEndpointProbe)
+	w.engine = ep
+	if note != "" {
+		w.warnf("%s", note)
+	}
+}
+
+// engineReachable probes the engine per the flavor profile's FIELDS: the
+// profile's HTTP probe path when it has one (2xx = reachable), else — when no
+// HTTP probe is declared — a TCP dial of the URL's host. A profile that
+// declares neither is honest "unreachable": nothing may be invented. This is
+// the watcher's reachability read for flavors WITHOUT metrics (updateIdleRun);
+// the metrics-shaped path keeps its today's read.
+func (w *watcher) engineReachable() bool {
+	if w.engine.probe != "" {
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Get(strings.TrimRight(w.engine.url, "/") + w.engine.probe)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return resp.StatusCode >= 200 && resp.StatusCode <= 299
+	}
+	if w.engine.dialHost {
+		u, err := url.Parse(w.engine.url)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		conn, err := net.DialTimeout("tcp", u.Host, 5*time.Second)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}
+	return false
 }

@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.32.0 — 2026-12-14
+
+- **agents CLI and startup banner** (LOCA-68): `agenty agents
+  list|select|current|check` is the operator's terminal surface for the
+  agent registry — see the catalog, pin a selection, read the resolved
+  agent and its reason, report availability and optionally probe versions.
+  The CLI shares the watcher's and panel's single resolve call, so it can
+  never disagree with them. The wrapper prints `agent: <id> (<name>)` at
+  session start when a seeded agents.json drove the resolution; an
+  unseeded machine (the parity harnesses' world) keeps today's
+  byte-identical output. A refusal still dies naming every candidate with
+  its reason.
+
 ## 0.31.0 — 2026-12-14
 
 - **Watcher honesty — capability-driven operations proven end to end**

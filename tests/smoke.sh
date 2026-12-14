@@ -388,6 +388,16 @@ cmp -s "$ROOT/config/agents.json" "$TMPHOME/.config/agenty/agents.json" 2>/dev/n
 [[ -d "$TMPHOME/.local/share/agenty/agents" ]] \
   && ok "copy mode: agents registry tree deployed" || bad "copy mode: agents registry tree missing"
 printf '{"candidates":["claude-code"],"selected":"claude-code"}\n' > "$TMPHOME/.config/agenty/agents.json"
+# LOCA-72: the endpoint registry (docs/PLAN-llm-api.md §2) is seeded like the
+# other machine config — only when missing, never overwritten. The marker
+# below (a user-edited endpoints.json) must survive every later install run
+# in this sandbox, exactly like the tools.json / agents.json markers above.
+[[ -f "$TMPHOME/.config/agenty/endpoints.json" ]] \
+  && ok "copy mode: endpoints.json seeded" || bad "copy mode: endpoints.json not seeded"
+cmp -s "$ROOT/config/endpoints.json" "$TMPHOME/.config/agenty/endpoints.json" 2>/dev/null \
+  && ok "copy mode: seeded endpoints.json matches the repo template" \
+  || bad "copy mode: seeded endpoints.json differs from the repo template"
+printf '{"$schema-note":"user marker","candidates":[],"selected":"","endpoints":{}}\n' > "$TMPHOME/.config/agenty/endpoints.json"
 
 # LOCA-34: the copy-mode deploy stamps the framework version (VERSION file)
 # into the binary — install.sh injects `-ldflags -X main.frameworkVersion`,
@@ -445,6 +455,11 @@ grep -q '"claude-code"' "$TMPHOME/.config/agenty/agents.json" 2>/dev/null \
   && ! grep -q 'opencode' "$TMPHOME/.config/agenty/agents.json" 2>/dev/null \
   && ok "second run: user agents.json not overwritten (seed only when missing)" \
   || bad "second run overwrote the user's agents.json"
+# LOCA-72: the user-edited endpoints.json marker survived the second run —
+# seed_config never overwrites existing machine config.
+grep -q 'user marker' "$TMPHOME/.config/agenty/endpoints.json" 2>/dev/null \
+  && ok "second run: user endpoints.json not overwritten (seed only when missing)" \
+  || bad "second run overwrote the user's endpoints.json"
 
 sandbox "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
   && ok "link-mode install exits 0" || bad "link-mode install exited non-zero"
@@ -1153,6 +1168,27 @@ if jq -e '."$schema-note" != null
 else
   bad "agents: config/agents.json missing or not the PLAN §4 shape"
 fi
+# LOCA-72: the endpoint registry template (docs/PLAN-llm-api.md §2) ships
+# EXACTLY ONE endpoint — local-vllm at http://localhost:8000, flavor vllm,
+# selected — so a machine that never touches the feature behaves
+# byte-identically to today (§6). The empty api_key_env / model also pin the
+# key contract: the file names no credential and no key value (the secrets-
+# hygiene check above guards the tracked tree; this pins the shape).
+if jq -e '
+    (."$schema-note" | type == "string" and length > 0)
+    and (.candidates == ["local-vllm"])
+    and (.selected == "local-vllm")
+    and (.endpoints | type == "object" and length == 1)
+    and (.endpoints["local-vllm"] | type == "object")
+    and (.endpoints["local-vllm"].name | type == "string" and length > 0)
+    and (.endpoints["local-vllm"].flavor == "vllm")
+    and (.endpoints["local-vllm"].base_url == "http://localhost:8000")
+    and (.endpoints["local-vllm"].api_key_env == "")
+    and (.endpoints["local-vllm"].model == "")' "$ROOT/config/endpoints.json" >/dev/null 2>&1; then
+  ok "endpoints: template carries the PLAN §2 shape (single local-vllm seed)"
+else
+  bad "endpoints: config/endpoints.json missing or not the PLAN §2 shape"
+fi
 [[ -d "$ROOT/agents" ]] \
   && ok "agents: shipped agents/ tree present" || bad "agents: repo agents/ tree missing"
 # LOCA-66: the tree ships THREE adapters — claude-code plus the two ids the
@@ -1183,6 +1219,25 @@ else
   else
     bad "agents: registry unit tests failed — $(tail -5 "$TMPHOME/agents-registry.log" | tr '\n' ';')"
   fi
+fi
+
+# LOCA-72: endpoint registry unit tests (docs/PLAN-llm-api.md §2) — schema
+# validation (unknown keys, missing fields, credential-shaped values where a
+# key env NAME belongs; every error names the offending file) and the
+# resolution order (env override → selected-if-reachable → first-reachable
+# candidate → refusal naming every candidate and why; unknown selected id is
+# a hard error). The Go test names all start TestAgentsEndpoints so the
+# agents block's -run 'TestAgents' filter picks them up too; this block runs
+# them explicitly so the endpoints contract is visible in the gate output.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "endpoints registry unit tests" "no Go toolchain reachable"
+elif [[ ! -f "$ROOT/go/cmd/agenty/endpoints_test.go" ]]; then
+  bad "endpoints: endpoints_test.go missing (LOCA-72 — red until the registry lands)"
+elif ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+       "$SMOKE_GO" test -count=1 -run 'TestAgentsEndpoints' ./cmd/agenty ) >"$TMPHOME/endpoints-registry.log" 2>&1; then
+  ok "endpoints: registry schema + resolution unit tests green (LOCA-72)"
+else
+  bad "endpoints: registry unit tests failed — $(tail -5 "$TMPHOME/endpoints-registry.log" | tr '\n' ';')"
 fi
 
 # LOCA-67 AC#2: no id-keyed conditionals in the watcher paths — every

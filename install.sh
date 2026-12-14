@@ -38,6 +38,7 @@
 #   config/paca-projects.json              -> ~/.config/agenty/ (seed if missing)
 #   config/tools.json                      -> ~/.config/agenty/ (seed if missing; LOCA-40)
 #   config/agents.json                      -> ~/.config/agenty/ (seed if missing; LOCA-64)
+#   config/endpoints.json                   -> ~/.config/agenty/ (seed if missing; LOCA-72)
 #   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
 #   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
 #   systemd/agenty-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
@@ -585,6 +586,12 @@ seed_config "$REPO/config/tools.json"             "$CONF_DIR/tools.json"
 # every resolve point, and an agent it does not know is a reported error —
 # never silence.
 seed_config "$REPO/config/agents.json"            "$CONF_DIR/agents.json"
+# LOCA-72: the LLM endpoint registry (docs/PLAN-llm-api.md §2). Seeded only
+# when missing like every other machine config; the shipped seed is exactly
+# one endpoint (local-vllm), so a machine that never touches the feature
+# behaves byte-identically to today (§6). The file names NO credential —
+# api_key_env holds the NAME of the env var that carries the key.
+seed_config "$REPO/config/endpoints.json"         "$CONF_DIR/endpoints.json"
 seed_config "$REPO/config/MUTATION-SUSPENDED.md"  "$CONF_DIR/MUTATION-SUSPENDED.md"
 # LOCA-57: the custom-watchers definition dir is created EMPTY — the framework
 # ships no definitions (task-rotation and maintenance stay code, not data);

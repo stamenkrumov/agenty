@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.40.1 — 2026-12-14
+
+- **Endpoints end-to-end journey** (LOCA-78, outcome 7 of 7 in the
+  configurable-endpoint story): `tests/go-endpoints-e2e.sh` proves the story
+  end to end — a stub openai-compatible endpoint is added and selected through
+  the CLI in a throwaway sandbox, then every surface proves it resolves and
+  uses THAT registry: the spawn env through the agent adapter, the watcher
+  probe with its honest degradation for a flavor without metrics, the wizard
+  engine step, the panel Endpoints screen, and `endpoints current` / `check`.
+  The refusal phase is the fixture's built-in negative control: stub down,
+  every surface refuses naming every candidate and why, and the anthropic row
+  still reads *unprobed*. Both parity harnesses stay unmodified and green —
+  the default machine is byte-identical.
+
 ## 0.40.0 — 2026-12-14
 
 - **LLM endpoint guide** (LOCA-77, outcome 6 of the configurable-endpoint

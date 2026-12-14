@@ -926,7 +926,7 @@ async function renderSetup(v) {
       <div>
         <div class="screen-over" id="wiz-over"></div>
         <h1 class="screen-title">Get the framework running</h1>
-        <p class="screen-sub">Seven guided steps from a fresh install to a working system — engine, board, design tool, watcher and panel. Every value is validated before it is written; <code>agenty setup</code> re-runs any time to reconfigure.</p>
+        <p class="screen-sub">Eight guided steps from a fresh install to a working system — engine, agent, board, design tool, watcher and panel. Every value is validated before it is written; <code>agenty setup</code> re-runs any time to reconfigure.</p>
       </div>
     </header>
     <div class="wiz-body">
@@ -989,6 +989,26 @@ async function renderSetup(v) {
         ${hint ? `<span class="field-hint">${hint}</span>` : ''}
       </label>`;
     }
+    if (f.type === 'agents') {
+      // LOCA-69: one radio per registry agent, availability and pin marked
+      // (doop frame 17). The hidden input carries the pick so collect() —
+      // which reads wiz-f-<key>.value — stays generic; wireAgentPick keeps
+      // it in sync with the radios.
+      const rows = (f.choices || []).map((a) => {
+        const dis = a.available ? '' : ' disabled';
+        const chk = (a.id === f.value && a.available) ? ' checked' : '';
+        const state = a.available ? badge('ok', 'ok') : badge('danger', 'missing');
+        const why = a.available ? '' : ` <span class="field-hint">${esc(a.why)}</span>`;
+        return `<label class="agent-pick-row"><input type="radio" name="wiz-f-agent-radio" value="${esc(a.id)}"${chk}${dis}>
+          <span class="mono">${esc(a.id)}</span> · ${esc(a.name)} ${state}${a.selected ? ' ' + badge('neutral', 'selected') : ''}${why}</label>`;
+      }).join('');
+      return `<div class="field">
+        <span class="field-label">${esc(f.label)}</span>
+        <div class="agent-pick" id="wiz-agent-pick">${rows || '<p class="empty">No agents in the registry.</p>'}</div>
+        <input type="hidden" id="${esc(id)}" value="${esc(f.value || '')}">
+        ${hint ? `<span class="field-hint">${hint}</span>` : ''}
+      </div>`;
+    }
     return fieldInput(id, f.label, f.value || '', hint, f.type === 'password' ? 'password' : 'text');
   }
 
@@ -1043,6 +1063,17 @@ async function renderSetup(v) {
     skipBtn.disabled = doc.complete;
     nextBtn.disabled = doc.complete && !viewName;
     if (step.name === 'engine' && !doc.complete) probeEngine();
+    if (step.name === 'agent' && !doc.complete) wireAgentPick();
+  }
+
+  // wireAgentPick keeps the hidden agent input in sync with the radio group
+  // (collect() reads wiz-f-agent.value like any other field).
+  function wireAgentPick() {
+    const hidden = document.getElementById('wiz-f-agent');
+    const pick = document.getElementById('wiz-agent-pick');
+    if (!hidden || !pick) return;
+    pick.querySelectorAll('input[type="radio"]').forEach((r) =>
+      r.addEventListener('change', () => { if (r.checked) hidden.value = r.value; }));
   }
 
   async function probeEngine() {
@@ -1327,6 +1358,71 @@ async function renderCustomWatchers(v) {
   });
 }
 
+// LOCA-69 — the Agents screen (doop frame 16): the catalog with live
+// availability, the current pin and the resolved agent. Every control
+// round-trips: Select POSTs the id and the screen re-renders from the
+// server's answer — the same write path the CLI uses (`agenty agents
+// select <id>`), pin-only, so the candidates order keeps its meaning.
+async function renderAgents(v) {
+  const t = await api('/api/agents');
+  if (!t.ok) throw new Error((t.body && t.body.error) || 'agents failed');
+  const b = t.body;
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Agents',
+    'Which CLI the framework drives. Availability is checked live against PATH; pinning writes agents.json and takes effect at the next spawn.'));
+
+  let topNote = '';
+  if (b.reason && !b.resolved) topNote = `<p class="err-text">${esc(b.reason)}</p>`;
+  else if (!b.configured) topNote = `<p class="note">No agents.json at <code>${esc(b.conf_path)}</code> yet — pinning an agent seeds it (candidates = the whole catalog).</p>`;
+  else if (b.resolved) {
+    const skip = (b.skipped || []).length ? ` · skipped unknown candidate ids: ${esc(b.skipped.join(', '))}` : '';
+    topNote = `<p class="note">Resolved: <strong>${esc(b.resolved)}</strong>${b.reason ? ` — ${esc(b.reason)}` : ''}${skip}.</p>`;
+  }
+
+  const rowHtml = (a) => {
+    const state = a.available ? badge('ok', 'ok') : badge('danger', 'missing');
+    const marks = [a.selected ? badge('neutral', 'selected') : '',
+      a.id === b.resolved ? badge('info', 'resolved') : ''].filter(Boolean).join(' ');
+    const btn = a.selected
+      ? '<button class="btn btn-ghost btn-sm" type="button" disabled>pinned</button>'
+      : a.available
+        ? `<button class="btn btn-primary btn-sm" data-agent-select="${esc(a.id)}" type="button">Select</button>`
+        : '<button class="btn btn-ghost btn-sm" type="button" disabled>unavailable</button>';
+    return `<div class="agent-entry">
+      <div class="agent-row">
+        <span class="agent-id">${esc(a.id)}</span>
+        <span class="agent-name">${esc(a.name)}</span>
+        <span class="agent-bin">${esc(a.binary)}</span>
+        <span class="agent-src">${esc(a.source)}</span>
+        <span>${state} ${marks}</span>
+        <span class="agent-act">${btn}</span>
+      </div>
+      ${a.available ? '' : `<div class="agent-why">${esc(a.why)}</div>`}
+    </div>`;
+  };
+
+  const catalogCard = card('Agent catalog', '~/.config/agenty/agents.json — the pick is pinned; the registry decides availability',
+    (topNote + (b.agents || []).map(rowHtml).join('')) || '<p class="empty-note">The registry is empty — no adapters found.</p>',
+    { actions: badge('neutral', `${(b.agents || []).length} agents`),
+      foot: 'Same write path as the CLI: <code>agenty agents select &lt;id&gt;</code> — only <code>selected</code> changes, the candidates order is preserved.' });
+  v.appendChild(catalogCard);
+
+  catalogCard.querySelectorAll('[data-agent-select]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const rr = await api('/api/agents/select', { method: 'POST', body: { id: btn.dataset.agentSelect } });
+      if (!rr.ok) { btn.disabled = false; statusLine(catalogCard, (rr.body && rr.body.error) || `select failed (${rr.status})`, false); return; }
+      go('agents');
+    });
+  });
+
+  v.appendChild(card('How resolution works', '',
+    `<p><strong>1.</strong> The pinned <code>selected</code> agent wins when its binary is on PATH.<br>
+     <strong>2.</strong> Otherwise the first available candidate in the order wins.<br>
+     <strong>3.</strong> Nothing available is a refusal that names every candidate — sessions never guess.</p>`,
+    { cls: 'info-card' }));
+}
+
 // --------------------------------------------------------------- renderers
 const renderers = {
   overview: renderOverview,
@@ -1337,6 +1433,7 @@ const renderers = {
   'custom-watchers': renderCustomWatchers,
   mcp: renderMcp,
   tools: renderTools,
+  agents: renderAgents,
 };
 
 // ------------------------------------------------------------------- boot

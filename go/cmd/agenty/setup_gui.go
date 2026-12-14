@@ -39,17 +39,19 @@ import (
 // ---------------------------------------------------------------------------
 
 // setupField is one input of a step, as the wizard screen renders it. Type
-// drives the control: text | password | select | knobs | mapping. A secret
-// field never carries its value — Value stays empty and Hint says whether a
-// credential is already set (the CLI's masked-entry contract, in GUI form).
+// drives the control: text | password | select | knobs | mapping | agents. A
+// secret field never carries its value — Value stays empty and Hint says
+// whether a credential is already set (the CLI's masked-entry contract, in
+// GUI form).
 type setupField struct {
-	Key     string   `json:"key"`
-	Label   string   `json:"label"`
-	Type    string   `json:"type"`
-	Hint    string   `json:"hint,omitempty"`
-	Value   string   `json:"value,omitempty"`
-	Options []string `json:"options,omitempty"`
-	Secret  bool     `json:"secret,omitempty"`
+	Key     string     `json:"key"`
+	Label   string     `json:"label"`
+	Type    string     `json:"type"`
+	Hint    string     `json:"hint,omitempty"`
+	Value   string     `json:"value,omitempty"`
+	Options []string   `json:"options,omitempty"`
+	Secret  bool       `json:"secret,omitempty"`
+	Choices []agentRow `json:"choices,omitempty"` // "agents" type (LOCA-69)
 }
 
 // setHint is the "already set, blank keeps it" voice of a secret field.
@@ -88,6 +90,19 @@ func setupStepFields(c *setupRun, s setupStep) []setupField {
 				Value: recorded["model"],
 				Hint:  "the model the wrapper exports as AGENTY_MODEL — probe the URL for the served list"},
 		}
+	case "agent":
+		// LOCA-69: the catalog with live availability (doop frame 17). A
+		// registry that will not load degrades to a hint carrying the error —
+		// the step still renders, the pick simply cannot be made yet.
+		view, err := agentStepLoadView(agentsConfDir(), recorded)
+		if err != nil {
+			return []setupField{{Key: "agent", Label: "Agent", Type: "agents",
+				Hint: "the agent registry could not be loaded: " + err.Error()}}
+		}
+		return []setupField{{Key: "agent", Label: "Agent", Type: "agents",
+			Value:   view.DefaultID,
+			Choices: view.Rows,
+			Hint:    "the pick is pinned into agents.json — availability is checked live; the first available candidate wins at resolve"}}
 	case "board":
 		key, agent, apiURL := mcpPacaValues(c.mcpPath)
 		return []setupField{
@@ -176,6 +191,8 @@ func setupApplyAnswers(c *setupRun, s setupStep, answers map[string]string) erro
 		return c.recordStep(s, "done", map[string]string{"mode": "guided"})
 	case "engine":
 		return applyEngineAnswers(c, s, answers)
+	case "agent":
+		return applyAgentAnswers(c, s, answers)
 	case "board":
 		return applyBoardAnswers(c, s, answers)
 	case "design":
@@ -226,6 +243,34 @@ func applyEngineAnswers(c *setupRun, s setupStep, answers map[string]string) err
 		return fmt.Errorf("model '%s' is not served by the engine at %s", model, url)
 	}
 	return c.recordStep(s, "done", map[string]string{"url": url, "model": model})
+}
+
+// applyAgentAnswers is the GUI's slice of the agent step: the submitted pick
+// wins, then the recorded answer, then the default chain (the same view the
+// field rendered from). Every error is a refusal — agentsPinSelection has
+// already validated registry membership and availability before anything is
+// written, and the step records only on a successful pin.
+func applyAgentAnswers(c *setupRun, s setupStep, answers map[string]string) error {
+	recorded := c.state.Steps[s.Name].Answers
+	id := strings.TrimSpace(answers["agent"])
+	if id == "" {
+		id = recorded["agent"]
+	}
+	confDir := agentsConfDir()
+	if id == "" {
+		view, err := agentStepLoadView(confDir, recorded)
+		if err != nil {
+			return err
+		}
+		id = view.DefaultID
+	}
+	if id == "" {
+		return fmt.Errorf("no agent is available to pin — install one of the catalog's agents, or skip the step")
+	}
+	if _, err := agentsPinSelection(confDir, id, true); err != nil {
+		return err
+	}
+	return c.recordStep(s, "done", map[string]string{"agent": id})
 }
 
 func applyBoardAnswers(c *setupRun, s setupStep, answers map[string]string) error {
@@ -444,6 +489,7 @@ func applyFinishAnswers(c *setupRun, s setupStep, answers map[string]string) err
 var setupRailLabels = map[string]string{
 	"welcome": "Welcome",
 	"engine":  "Engine",
+	"agent":   "Agent",
 	"board":   "Board — paca",
 	"design":  "Design — doop",
 	"watcher": "Watcher",

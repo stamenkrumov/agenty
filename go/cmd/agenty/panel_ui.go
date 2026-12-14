@@ -68,6 +68,7 @@ var uiScreens = map[string]bool{
 	"custom-watchers": true,
 	"mcp":             true,
 	"tools":           true,
+	"agents":          true, // LOCA-69: the agents face (doop frame 16)
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the

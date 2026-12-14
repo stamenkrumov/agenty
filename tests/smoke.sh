@@ -2118,6 +2118,14 @@ elif ! command -v python3 >/dev/null 2>&1; then
   skip "setup wizard engine" "no python3 for the stub server"
 else
   WIZ6="$(mktemp -d)"
+  # LOCA-69: the wizard's agent step needs ONE available agent to pin — a
+  # stub `claude` on the sandbox PATH makes the shipped claude-code adapter
+  # available (availability is a PATH fact, the stub never runs). The
+  # refusal check (w14) runs WITHOUT this dir on PATH, so nothing is
+  # available there.
+  mkdir -p "$WIZ6/bin"
+  printf '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "claude-stub 0.0.0"; fi\nexit 0\n' > "$WIZ6/bin/claude"
+  chmod +x "$WIZ6/bin/claude"
   # Stub serving BOTH backends the wizard validates against:
   #   GET /v1/models        → the vLLM envelope (two models; b has the
   #                           larger max_model_len, so it is the default pick)
@@ -2172,8 +2180,10 @@ PY
     WIZ_ENV=()
     wrun() {
       local h="$1"; shift
-      env -i HOME="$h" PATH=/usr/bin:/bin ${WIZ_ENV[@]+"${WIZ_ENV[@]}"} \
-        "$TOOLS_BIN" setup "$@" 2>&1
+      # LOCA-69: the agent step reads the SHIPPED tree (AGENTY_AGENTS_DIR) and
+      # finds its one available agent through $WIZ6/bin on PATH.
+      env -i HOME="$h" PATH="$WIZ6/bin:/usr/bin:/bin" AGENTY_AGENTS_DIR="$ROOT/agents" \
+        ${WIZ_ENV[@]+"${WIZ_ENV[@]}"} "$TOOLS_BIN" setup "$@" 2>&1
     }
     # wiz_seed_mcp HOME KEY API_URL — a realistic mcp-keep.json (paca + the
     # other servers the wizard must preserve), mode 600 like the panel writes.
@@ -2185,16 +2195,17 @@ PY
     }
     STUB_URL="http://127.0.0.1:$WIZ6_PORT"
 
-    # w1 — --status on a fresh HOME: the 7-step scaffold, read-only contract.
+    # w1 — --status on a fresh HOME: the 8-step scaffold (LOCA-69 inserted
+    # the agent step), read-only contract.
     H="$WIZ6/h1"; mkdir -p "$H"
     out="$(wrun "$H" --status)"; rc=$?
     if (( rc == 0 )) && [[ "$out" == *"wizard state"* && "$out" == *"state: none yet"* \
                           && "$out" == *"1. welcome"* && "$out" == *"2. engine"* \
-                          && "$out" == *"3. board"* && "$out" == *"4. design"* \
-                          && "$out" == *"5. watcher"* && "$out" == *"6. panel"* \
-                          && "$out" == *"7. finish"* ]] \
+                          && "$out" == *"3. agent"* && "$out" == *"4. board"* \
+                          && "$out" == *"5. design"* && "$out" == *"6. watcher"* \
+                          && "$out" == *"7. panel"* && "$out" == *"8. finish"* ]] \
        && [[ ! -e "$H/.local/state/agenty/setup.json" ]]; then
-      ok "setup: --status fresh HOME — 7-step scaffold listed, nothing written"
+      ok "setup: --status fresh HOME — 8-step scaffold listed, nothing written"
     else
       bad "setup: fresh --status wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
@@ -2273,21 +2284,26 @@ PY
     fi
 
     # w6 — the happy path, unattended: stub engine + stub board + fixture
-    # key → steps 1–3 recorded done; the default model is the served one
-    # with the larger max_model_len; mcp-keep.json is a no-op write (the
-    # seeded values already validate — idempotence contract).
+    # key + the claude stub → every step recorded; the agent step pins
+    # claude-code (the first available catalog row) and seeds agents.json;
+    # the default model is the served one with the larger max_model_len;
+    # mcp-keep.json is a no-op write (the seeded values already validate —
+    # idempotence contract).
     H="$WIZ6/h6"; mkdir -p "$H"
     wiz_seed_mcp "$H" "smoke-fixture-key" "$STUB_URL"
     cp "$H/.config/agenty/mcp-keep.json" "$H/mcp.before"
     WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
     out="$(wrun "$H" --yes)"; rc=$?
     WIZ_ENV=()
-    if (( rc == 0 )) && [[ "$out" == *"wizard run complete"* && "$out" == *"Setup summary"* ]] \
+    if (( rc == 0 )) && [[ "$out" == *"wizard run complete"* && "$out" == *"Setup summary"* \
+                          && "$out" == *"Agent OK: claude-code"* ]] \
        && jq -e --arg url "$STUB_URL" \
             '.steps.welcome.status == "done"
          and .steps.engine.status == "done"
          and .steps.engine.answers.url == $url
          and .steps.engine.answers.model == "fixture-model-b"
+         and .steps.agent.status == "done"
+         and .steps.agent.answers.agent == "claude-code"
          and .steps.board.status == "done"
          and .steps.board.answers.api_url == $url
          and .steps.board.answers.agent_id == "smoke-agent"
@@ -2296,8 +2312,12 @@ PY
          and .steps.panel.status == "done"
          and .steps.finish.status == "done"' \
             "$H/.local/state/agenty/setup.json" >/dev/null 2>&1 \
+       && jq -e '.selected == "claude-code"
+         and (.candidates | length == 3)
+         and (."$schema-note" | contains("selected pins"))' \
+            "$H/.config/agenty/agents.json" >/dev/null 2>&1 \
        && cmp -s "$H/mcp.before" "$H/.config/agenty/mcp-keep.json"; then
-      ok "setup: unattended happy path — all 7 steps recorded (design skipped: placeholder token), config untouched"
+      ok "setup: unattended happy path — all 8 steps recorded (design skipped: placeholder token), agent pinned, config untouched"
     else
       bad "setup: happy path wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
@@ -2380,7 +2400,7 @@ time.sleep(6)
     WIZ_ENV=(AGENTY_VLLM_URL="$STUB_URL")
     out="$(wrun "$H" --yes)"; rc=$?
     WIZ_ENV=()
-    if (( rc == 0 )) && [[ "$out" == *"Setup summary"* && "$out" == *"4. design"*"skipped"* \
+    if (( rc == 0 )) && [[ "$out" == *"Setup summary"* && "$out" == *"5. design"*"skipped"* \
                           && "$out" == *"Run first:"* && "$out" == *"watch --status"* ]] \
        && jq -e '.steps.finish.status == "done"' "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
       ok "setup: finish summary — applied vs skipped steps + first command"
@@ -2401,6 +2421,37 @@ time.sleep(6)
       ok "setup: --reconfigure — recorded value beats a dead env URL; any step jumps"
     else
       bad "setup: reconfigure defaults wrong (rc=$rc/$rc2): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w13 — LOCA-69: the agent step alone, unattended: the first available
+    # catalog row is pinned and agents.json is SEEDED (the wizard is the one
+    # surface allowed to create it — candidates = the whole catalog).
+    H="$WIZ6/h13"; mkdir -p "$H"
+    out="$(wrun "$H" --step agent --yes)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"Agent OK: claude-code"* && "$out" == *"pinned into"* ]] \
+       && jq -e '.selected == "claude-code"
+         and (.candidates == ["claude-code", "opencode", "pi"])
+         and (."$schema-note" | contains("selected pins"))' \
+            "$H/.config/agenty/agents.json" >/dev/null 2>&1 \
+       && jq -e '.steps.agent.status == "done" and .steps.agent.answers.agent == "claude-code"' \
+            "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
+      ok "setup: agent step (--yes) — claude-code pinned, agents.json seeded from the catalog"
+    else
+      bad "setup: agent step wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w14 — LOCA-69: nothing available (no stub dir on PATH) — the step
+    # refuses and NOTHING is written: no state file, no agents.json.
+    H="$WIZ6/h14"; mkdir -p "$H"
+    out="$(env -i HOME="$H" PATH=/usr/bin:/bin AGENTY_AGENTS_DIR="$ROOT/agents" \
+            "$TOOLS_BIN" setup --step agent --yes 2>&1)"; rc=$?
+    if (( rc == 1 )) && [[ "$out" == *"agent step refused"* && "$out" == *"no agent is available"* \
+                          && "$out" == *"nothing written"* ]] \
+       && [[ ! -e "$H/.local/state/agenty/setup.json" ]] \
+       && [[ ! -e "$H/.config/agenty/agents.json" ]]; then
+      ok "setup: agent step with nothing available — refused, nothing written"
+    else
+      bad "setup: agent refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
   fi
   kill "$WIZ6_SRV" 2>/dev/null || true

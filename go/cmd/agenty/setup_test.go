@@ -25,17 +25,18 @@ import (
 
 func TestSetupStepCatalog(t *testing.T) {
 	steps := setupStepCatalog()
-	if len(steps) != 7 {
-		t.Fatalf("catalog has %d steps, want 7", len(steps))
+	if len(steps) != 8 {
+		t.Fatalf("catalog has %d steps, want 8", len(steps))
 	}
-	want := []string{"welcome", "engine", "board", "design", "watcher", "panel", "finish"}
+	// LOCA-69: the Agent step sits after engine, before board (PLAN §7).
+	want := []string{"welcome", "engine", "agent", "board", "design", "watcher", "panel", "finish"}
 	for i, s := range steps {
 		if s.Num != i+1 || s.Name != want[i] {
 			t.Fatalf("step %d: got (%d,%s), want (%d,%s)", i, s.Num, s.Name, i+1, want[i])
 		}
 		// LOCA-50 implements the whole catalog: every step carries a runner.
 		if !s.Implemented {
-			t.Errorf("step %s: Implemented=false — all 7 steps run since LOCA-50", s.Name)
+			t.Errorf("step %s: Implemented=false — all 8 steps run since LOCA-50", s.Name)
 		}
 		if s.Run == nil {
 			t.Errorf("step %s: Run is nil", s.Name)
@@ -45,8 +46,8 @@ func TestSetupStepCatalog(t *testing.T) {
 
 func TestResolveSetupStep(t *testing.T) {
 	cases := []struct{ spec, want string }{
-		{"1", "welcome"}, {"7", "finish"}, {"3", "board"},
-		{"board", "board"}, {"ENGINE", "engine"}, {" welcome ", "welcome"},
+		{"1", "welcome"}, {"8", "finish"}, {"3", "agent"}, {"4", "board"},
+		{"agent", "agent"}, {"board", "board"}, {"ENGINE", "engine"}, {" welcome ", "welcome"},
 	}
 	for _, c := range cases {
 		s, err := resolveSetupStep(c.spec)
@@ -65,8 +66,8 @@ func TestResolveSetupStep(t *testing.T) {
 	if _, err := resolveSetupStep("0"); err == nil {
 		t.Errorf("resolveSetupStep(\"0\") = nil error, want one")
 	}
-	if _, err := resolveSetupStep("8"); err == nil {
-		t.Errorf("resolveSetupStep(\"8\") = nil error, want one")
+	if _, err := resolveSetupStep("9"); err == nil {
+		t.Errorf("resolveSetupStep(\"9\") = nil error, want one")
 	}
 }
 
@@ -335,7 +336,7 @@ func TestScanDirsFromConf(t *testing.T) {
 func TestSetupStatusText(t *testing.T) {
 	steps := setupStepCatalog()
 	fresh := setupStatusText(steps, nil, "/h/.local/state/agenty/setup.json", false)
-	for _, want := range []string{"wizard state", "state: none yet", "1. welcome", "7. finish"} {
+	for _, want := range []string{"wizard state", "state: none yet", "1. welcome", "3. agent", "8. finish"} {
 		if !strings.Contains(fresh, want) {
 			t.Errorf("fresh status missing %q:\n%s", want, fresh)
 		}
@@ -346,7 +347,7 @@ func TestSetupStatusText(t *testing.T) {
 	st.record("board", "skipped", nil)
 	txt := setupStatusText(steps, st, "/h/setup.json", true)
 	for _, want := range []string{"done", "skipped", "model=fixture-model-b", "url=http://stub:1",
-		"4. design"} {
+		"5. design"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("recorded status missing %q:\n%s", want, txt)
 		}
@@ -356,7 +357,9 @@ func TestSetupStatusText(t *testing.T) {
 	if strings.Contains(txt, "not implemented") {
 		t.Errorf("status text must not carry a scaffold note since LOCA-50:\n%s", txt)
 	}
-	if !strings.Contains(txt, "next: design") {
+	// LOCA-69: welcome+engine done and board skipped leaves the AGENT step
+	// (3 of 8) as the next unfinished one.
+	if !strings.Contains(txt, "next: agent") {
 		t.Errorf("status text should name the next unfinished step:\n%s", txt)
 	}
 }
@@ -364,7 +367,7 @@ func TestSetupStatusText(t *testing.T) {
 func TestSetupGuardText(t *testing.T) {
 	steps := setupStepCatalog()
 	txt := setupGuardText(steps, nil)
-	for _, want := range []string{"non-interactive start", "--yes", "welcome", "engine", "board", "finish"} {
+	for _, want := range []string{"non-interactive start", "--yes", "welcome", "engine", "agent", "board", "finish"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("guard text missing %q:\n%s", want, txt)
 		}
@@ -508,6 +511,7 @@ func TestSetupFinishText(t *testing.T) {
 	st, _, _ := setupStateLoad(filepath.Join(t.TempDir(), "setup.json"))
 	st.record("welcome", "done", map[string]string{"mode": "guided"})
 	st.record("engine", "done", map[string]string{"url": "http://stub:1", "model": "fixture-model-b"})
+	st.record("agent", "done", map[string]string{"agent": "claude-code"})
 	st.record("board", "skipped", nil)
 	st.record("design", "skipped", nil)
 	st.record("watcher", "done", map[string]string{"knobs": "kept"})
@@ -519,7 +523,8 @@ func TestSetupFinishText(t *testing.T) {
 		WatchLog:       "none yet (the watcher has not logged)",
 	}
 	txt := setupFinishText(steps, st, ck)
-	for _, want := range []string{"Setup summary", "1. welcome", "4. design", "skipped",
+	for _, want := range []string{"Setup summary", "1. welcome", "3. agent", "agent=claude-code",
+		"5. design", "skipped",
 		"Run first: systemctl --user enable --now agenty-watch", "watch.log",
 		"mode=guided", "model=fixture-model-b"} {
 		if !strings.Contains(txt, want) {

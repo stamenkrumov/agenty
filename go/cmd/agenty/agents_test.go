@@ -523,3 +523,86 @@ func TestShippedClaudeMetaMatchesDefault(t *testing.T) {
 		t.Errorf("pattern strings diverge:\n got %q / %q\nwant %q / %q", got.ReadyPattern, got.ProcPattern, want.ReadyPattern, want.ProcPattern)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// the pin write path (LOCA-68/69): CLI `select`, the wizard's agent step and
+// the panel's Agents screen all pin through agentsPinSelection — one
+// function, one set of refusals, one seed shape.
+// ---------------------------------------------------------------------------
+
+func TestAgentsPinSelection(t *testing.T) {
+	stubPath(t, "alpha", "beta") // gamma stays unavailable — availability is a PATH fact
+	conf := resolveFixture(t, []string{"alpha", "beta", "gamma"}, nil, "")
+
+	// unknown id: refused with the known-ids list, nothing written
+	if _, err := agentsPinSelection(conf, "nope", false); err == nil ||
+		!strings.Contains(err.Error(), "unknown agent id") {
+		t.Fatalf("unknown id must refuse, got %v", err)
+	}
+	// unavailable id: refused with the availability reason
+	if _, err := agentsPinSelection(conf, "gamma", false); err == nil ||
+		!strings.Contains(err.Error(), "not available") {
+		t.Fatalf("unavailable id must refuse, got %v", err)
+	}
+	// missing file, allowCreate=false: the LOCA-68 refusal, naming the path
+	if _, err := agentsPinSelection(conf, "alpha", false); err == nil ||
+		!strings.Contains(err.Error(), "no agents.json at") {
+		t.Fatalf("missing file must refuse when create is not allowed, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(conf, "agents.json")); !os.IsNotExist(err) {
+		t.Fatalf("refusals must not create the file: %v", err)
+	}
+
+	// allowCreate=true (the wizard): seeds the installer template's note,
+	// the whole catalog as candidates and the pick — mode 0644.
+	confPath, err := agentsPinSelection(conf, "beta", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	if top["$schema-note"] != "selected pins an agent; candidates = priority order; first available wins" {
+		t.Fatalf("seed note wrong: %v", top["$schema-note"])
+	}
+	if top["selected"] != "beta" {
+		t.Fatalf("seed selected wrong: %v", top["selected"])
+	}
+	cands, _ := json.Marshal(top["candidates"])
+	if string(cands) != `["alpha","beta","gamma"]` {
+		t.Fatalf("seed candidates wrong: %s", cands)
+	}
+	if fi, err := os.Stat(confPath); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("agents.json must be mode 0644, got %v %v", fi, err)
+	}
+
+	// pin-only swap on the seeded file: selected changes, every other key
+	// (the note, the candidates ORDER) survives — the fallback chain keeps
+	// its documented meaning (PLAN §4).
+	if _, err := agentsPinSelection(conf, "alpha", false); err != nil {
+		t.Fatal(err)
+	}
+	raw2, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top2 map[string]any
+	if err := json.Unmarshal(raw2, &top2); err != nil {
+		t.Fatal(err)
+	}
+	if top2["selected"] != "alpha" {
+		t.Fatalf("pin must swap selected, got %v", top2["selected"])
+	}
+	cands2, _ := json.Marshal(top2["candidates"])
+	if string(cands2) != `["alpha","beta","gamma"]` {
+		t.Fatalf("pin must preserve the candidates order, got %s", cands2)
+	}
+	if top2["$schema-note"] != top["$schema-note"] {
+		t.Fatalf("pin must preserve $schema-note")
+	}
+}

@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.33.0 — 2026-12-14
+
+- **Wizard Agent step and panel Agents screen** (LOCA-69): the setup
+  wizard is now eight steps — the new Agent step (3, after engine)
+  shows the adapter catalog with live availability and pins the pick
+  into agents.json; it is the one surface that seeds the file when
+  missing (candidates = the whole catalog, the installer template's
+  note). The settings panel gains the Agents screen (doop frame 16):
+  catalog rows with availability and the resolved agent, plus a pin
+  button. `agenty agents select <id>` and the screen pin through one
+  write path — only `selected` ever changes, the candidates order and
+  every other key survive, and a missing agents.json stays a refusal
+  naming the path everywhere except the wizard step.
+
 ## 0.32.0 — 2026-12-14
 
 - **agents CLI and startup banner** (LOCA-68): `agenty agents

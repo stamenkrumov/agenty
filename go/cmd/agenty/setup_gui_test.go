@@ -210,7 +210,7 @@ func TestSetupWizardDocFresh(t *testing.T) {
 	c, _ := wizRun(t)
 	steps := setupStepCatalog()
 	doc := setupWizardDoc(c, steps, "")
-	if doc["total"] != 7 || doc["current"] != "welcome" || doc["view"] != "welcome" {
+	if doc["total"] != 8 || doc["current"] != "welcome" || doc["view"] != "welcome" {
 		t.Fatalf("fresh doc wrong: %+v", doc)
 	}
 	if f, ok := doc["fields"].([]setupField); ok && len(f) != 0 {
@@ -252,7 +252,7 @@ func TestSetupWizardDocEntry(t *testing.T) {
 	if entry.Unset != 3 {
 		t.Fatalf("fresh install: engine+board+design unset, got %d", entry.Unset)
 	}
-	if entry.Resume == "" || !strings.Contains(entry.Resume, "step 1 of 7") {
+	if entry.Resume == "" || !strings.Contains(entry.Resume, "step 1 of 8") {
 		t.Fatalf("resume pointer must name the first step, got %q", entry.Resume)
 	}
 	// configure the engine: the row goes ok with its values and the count drops.
@@ -270,9 +270,9 @@ func TestSetupWizardDocEntry(t *testing.T) {
 		t.Fatalf("configuring the engine must drop the unset count to 2, got %d", entry.Unset)
 	}
 	// the resume pointer follows the cursor: welcome and engine done puts it
-	// at the board step.
+	// at the agent step (LOCA-69 — 3 of 8).
 	c.state.Steps["welcome"] = setupStepState{Status: "done"}
-	if e := setupWizardDoc(c, steps, "")["entry"].(setupEntry); !strings.Contains(e.Resume, "step 3 of 7") {
+	if e := setupWizardDoc(c, steps, "")["entry"].(setupEntry); !strings.Contains(e.Resume, "step 3 of 8") {
 		t.Fatalf("resume pointer must follow the cursor, got %q", e.Resume)
 	}
 }

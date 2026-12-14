@@ -177,52 +177,78 @@ func agentsCmdList(confDir string) {
 	}
 }
 
-// agentsCmdSelect pins the selection: validates the id against the registry
-// and its availability, then writes agents.json — preserving every other key
-// ($schema-note, the candidates order) and swapping only "selected". The pin
-// wins at the next resolve when available; the candidates order is untouched,
-// so the fallback chain keeps its documented meaning (PLAN §4).
+// agentsCmdSelect pins the selection through the shared write path
+// (agentsPinSelection): the CLI keeps LOCA-68's rule — a missing agents.json
+// is a refusal naming the path, never a silent create.
 func agentsCmdSelect(confDir string, id string) {
-	reg, err := agentsLoadRegistry(agentsShippedDir(), filepath.Join(confDir, "agents"))
+	confPath, err := agentsPinSelection(confDir, id, false)
 	if err != nil {
 		agentsDie(err)
+	}
+	fmt.Printf("ok: selected = %s — written to %s · effective at next spawn\n", id, confPath)
+}
+
+// agentsPinSelection is the ONE pin-write path — CLI `select`, the wizard's
+// agent step and the panel's Agents screen all pin through it (LOCA-68/69),
+// so no surface can write an agents.json another surface would disagree with.
+// It validates the id against the registry AND its availability, then swaps
+// only "selected", preserving every other key ($schema-note, the candidates
+// order — the fallback chain keeps its documented meaning, PLAN §4).
+//
+// allowCreate seeds a fresh file from the registry when none exists: the CLI
+// and the panel pass false (a missing file is a refusal naming the path —
+// LOCA-68's design decision); the wizard passes true because writing
+// agents.json IS its step's job. The seed carries the installer template's
+// $schema-note and the whole catalog as candidates, so a seeded machine and
+// a wizard-seeded one read identically.
+func agentsPinSelection(confDir, id string, allowCreate bool) (string, error) {
+	reg, err := agentsLoadRegistry(agentsShippedDir(), filepath.Join(confDir, "agents"))
+	if err != nil {
+		return "", err
 	}
 	a, ok := reg.byID[id]
 	if !ok {
-		agentsDie(fmt.Errorf("unknown agent id %q (known ids: %s)", id, agentsKnownIDs(reg.ids)))
+		return "", fmt.Errorf("unknown agent id %q (known ids: %s)", id, agentsKnownIDs(reg.ids))
 	}
 	if ok, why := agentsAvailable(&a); !ok {
-		agentsDie(fmt.Errorf("agent %q is not available — %s", id, why))
+		return "", fmt.Errorf("agent %q is not available — %s", id, why)
 	}
 	confPath := filepath.Join(confDir, "agents.json")
-	raw, err := os.ReadFile(confPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			agentsDie(fmt.Errorf("no agents.json at %s — the installer seeds it from the repo template (config/agents.json); nothing can resolve until then", confPath))
+	top := map[string]json.RawMessage{}
+	raw, rerr := os.ReadFile(confPath)
+	switch {
+	case rerr == nil:
+		if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+			return "", fmt.Errorf("%s: malformed agents.json — fix or remove it first", confPath)
 		}
-		agentsDie(fmt.Errorf("%s: unreadable: %w", confPath, err))
-	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
-		agentsDie(fmt.Errorf("%s: malformed agents.json — fix or remove it first", confPath))
+	case os.IsNotExist(rerr):
+		if !allowCreate {
+			return "", fmt.Errorf("no agents.json at %s — the installer seeds it from the repo template (config/agents.json); nothing can resolve until then", confPath)
+		}
+		note, _ := json.Marshal("selected pins an agent; candidates = priority order; first available wins")
+		cands, _ := json.Marshal(reg.ids)
+		top["$schema-note"] = note
+		top["candidates"] = cands
+	default:
+		return "", fmt.Errorf("%s: unreadable: %w", confPath, rerr)
 	}
 	sel, err := json.Marshal(id)
 	if err != nil {
-		agentsDie(err)
+		return "", err
 	}
 	top["selected"] = sel
 	out, err := json.MarshalIndent(top, "", "  ")
 	if err != nil {
-		agentsDie(err)
+		return "", err
 	}
 	out = append(out, '\n')
 	if err := os.MkdirAll(confDir, 0o755); err != nil {
-		agentsDie(err)
+		return "", err
 	}
 	if err := os.WriteFile(confPath, out, 0o644); err != nil {
-		agentsDie(err)
+		return "", err
 	}
-	fmt.Printf("ok: selected = %s — written to %s · effective at next spawn\n", id, confPath)
+	return confPath, nil
 }
 
 // agentsCmdCurrent reports the resolved agent and the resolution reason —

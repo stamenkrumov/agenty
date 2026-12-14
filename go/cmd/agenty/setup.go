@@ -76,6 +76,8 @@ func (e *setupRefusal) Error() string { return e.msg }
 // setupStep is one row of the wizard. LOCA-49 landed steps 1–3; LOCA-50
 // completed the catalog — all seven steps run, and the scaffold stop is
 // gone (the engine, --status and --step always spoke about the full plan).
+// LOCA-69 inserted the agent step after engine (PLAN-plugin-agents §7):
+// eight steps run now.
 type setupStep struct {
 	Num         int
 	Name        string
@@ -93,25 +95,28 @@ func setupStepCatalog() []setupStep {
 		{2, "engine", "vLLM endpoint + model",
 			"every session talks to this endpoint; the wrapper reads AGENTY_VLLM_URL / AGENTY_MODEL at start",
 			true, stepEngineRun},
-		{3, "board", "Paca credentials + project mapping",
+		{3, "agent", "Agent — which CLI the framework drives",
+			"the pick is pinned into agents.json; the registry decides availability, resolution walks the candidates",
+			true, stepAgentRun},
+		{4, "board", "Paca credentials + project mapping",
 			"the watcher reads board credentials from mcp-keep.json and maps repo dirs to projects in paca-projects.json",
 			true, stepBoardRun},
-		{4, "design", "doop token (optional)",
+		{5, "design", "doop token (optional)",
 			"the design tool of the framework — optional, skippable",
 			true, stepDesignRun},
-		{5, "watcher", "watcher knobs",
+		{6, "watcher", "watcher knobs",
 			"scan dirs and cooldowns — the panel's knob catalog is the single source",
 			true, stepWatcherRun},
-		{6, "panel", "settings panel",
+		{7, "panel", "settings panel",
 			"enable the service or not; port/bind (localhost-first guard untouched)",
 			true, stepPanelRun},
-		{7, "finish", "health checks + summary",
+		{8, "finish", "health checks + summary",
 			"the framework's own health checks and a plain-language summary",
 			true, stepFinishRun},
 	}
 }
 
-// resolveSetupStep maps "1"…"7" or a step name (case-insensitive, trimmed) to
+// resolveSetupStep maps "1"…"8" or a step name (case-insensitive, trimmed) to
 // its catalog row. Unknown specs name the valid range — `--step nope` is a
 // usage error BEFORE any state is touched (pinned by smoke w3).
 func resolveSetupStep(spec string) (*setupStep, error) {
@@ -1773,8 +1778,8 @@ Usage: agenty setup [flags]
   --gui             hand the wizard to the browser: boots or attaches the panel
                     and opens /ui/setup; the terminal follows the progress. A
                     headless machine prints the fallback and runs in the CLI.
-  --step <n|name>   run exactly one step (1-7, or welcome|engine|board|design|
-                    watcher|panel|finish)
+  --step <n|name>   run exactly one step (1-8, or welcome|engine|agent|board|
+                    design|watcher|panel|finish)
   --status          print the wizard state, change nothing (read-only)
   --yes             unattended defaults: every step validates live, and a step
                     that cannot validate refuses the run (exit 1, nothing written)
@@ -1922,7 +1927,7 @@ func setupMain(args []string) {
 	}
 	if reconf {
 		fmt.Println("Reconfigure mode — every step shows the current value as its default; Enter keeps it.")
-		fmt.Println("Jump straight to any step: agenty setup --step <n|name>  (welcome|engine|board|design|watcher|panel|finish).")
+		fmt.Println("Jump straight to any step: agenty setup --step <n|name>  (welcome|engine|agent|board|design|watcher|panel|finish).")
 	}
 
 	targets := steps

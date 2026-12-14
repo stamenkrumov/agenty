@@ -80,7 +80,7 @@ Rules:
 | agent | binary | notes |
 |---|---|---|
 | `claude-code` | `claude` | extracted from today's code — every fact moves unchanged; the parity harnesses passing **unmodified** is the proof of extraction |
-| `opencode` | `opencode` | OpenCode CLI; ready/idle/log-dir facts researched and encoded at authoring time (LOCA-64) |
+| `opencode` | `opencode` | OpenCode CLI; ready/idle/log-dir facts researched and encoded at authoring time (LOCA-66) |
 | `pi` | `pi` | pi coding-agent CLI; same shape |
 
 The catalog is extensible through user plugins (§5); these three are what
@@ -119,7 +119,7 @@ the registry merges the plugin dir **after** the shipped tree, so a plugin can
 add a new agent id or override a shipped one. Load-time validation: missing or
 unknown keys, an unresolvable binary declaration → an error naming the
 offending file (the same honesty as catalog id validation in tools). Worked
-example: `agents/_template/` plus `docs/AGENT-PLUGINS.md` (LOCA-68).
+example: `agents/_template/` plus `docs/AGENT-PLUGINS.md` (LOCA-70).
 
 ## 6. Operations — every operation, every agent (story requirement 4)
 
@@ -183,16 +183,16 @@ task lands with its smoke checks in the same commit (TDD).
 
 | task | outcome | scope | depends on |
 |---|---|---|---|
-| LOCA-62 | **agent interface + registry + agents.json** | AgentAdapter interface (§2 capabilities); registry loading shipped `agents/` + the plugin dir (§5); `config/agents.json` template + install.sh seeding; resolution algorithm (§4) incl. fallback + refusal; smoke checks (schema, resolution) | — |
-| LOCA-63 | **claude-code adapter extraction, byte parity** | move today's claude facts behind the interface into `agents/claude-code/`; wrapper/probe/actions/decide/watchers consume the adapter; parity harnesses pass **unmodified**; smoke check proving default behavior identical | LOCA-62 |
-| LOCA-64 | **opencode + pi adapters** | research + encode both adapters' facts (§3); stub-binary smoke checks for spawn/ready/idle/verify | LOCA-63 |
-| LOCA-65 | **watcher honesty — capability-driven ops** | remaining id-branches removed; optional capabilities degrade honestly (no fake ready/verify); watcher suite covers a non-claude stub-adapter scenario | LOCA-63, LOCA-64 |
-| LOCA-66 | **agents CLI + startup banner** | §7 CLI (list/select/current/check) + banner + `--list-agents`; smoke checks | LOCA-62 |
-| LOCA-67 | **wizard Agent step + panel Agents screen** | wizard 7→8 steps (TestSetupStepCatalog updated same commit); panel screen per doop frames 16–17 | LOCA-62, LOCA-66 |
-| LOCA-68 | **plugin docs + example adapter** | `docs/AGENT-PLUGINS.md`; `agents/_template/`; plugin-dir merge + validation; fixture-plugin smoke check | LOCA-62 |
-| LOCA-69 | **final verification** | end-to-end: a stub opencode selected → spawn/ready/idle/verify/rotate all honest; a user plugin loads and appears in the catalog; CLI, panel and wizard agree on the resolved agent | LOCA-62…68 |
+| LOCA-64 | **agent interface + registry + agents.json** | AgentAdapter interface (§2 capabilities); registry loading shipped `agents/` + the plugin dir (§5); `config/agents.json` template + install.sh seeding; resolution algorithm (§4) incl. fallback + refusal; smoke checks (schema, resolution) | — |
+| LOCA-65 | **claude-code adapter extraction, byte parity** | move today's claude facts behind the interface into `agents/claude-code/`; wrapper/probe/actions/decide/watchers consume the adapter; parity harnesses pass **unmodified**; smoke check proving default behavior identical | LOCA-64 |
+| LOCA-66 | **opencode + pi adapters** | research + encode both adapters' facts (§3); stub-binary smoke checks for spawn/ready/idle/verify | LOCA-65 |
+| LOCA-67 | **watcher honesty — capability-driven ops** | remaining id-branches removed; optional capabilities degrade honestly (no fake ready/verify); watcher suite covers a non-claude stub-adapter scenario | LOCA-65, LOCA-66 |
+| LOCA-68 | **agents CLI + startup banner** | §7 CLI (list/select/current/check) + banner + `--list-agents`; smoke checks | LOCA-64 |
+| LOCA-69 | **wizard Agent step + panel Agents screen** | wizard 7→8 steps (TestSetupStepCatalog updated same commit); panel screen per doop frames 16–17 | LOCA-64, LOCA-68 |
+| LOCA-70 | **plugin docs + example adapter** | `docs/AGENT-PLUGINS.md`; `agents/_template/`; plugin-dir merge + validation; fixture-plugin smoke check | LOCA-64 |
+| LOCA-71 | **final verification** | end-to-end: a stub opencode selected → spawn/ready/idle/verify/rotate all honest; a user plugin loads and appears in the catalog; CLI, panel and wizard agree on the resolved agent | LOCA-64…70 |
 
-LOCA-69 carries the story lifecycle rule (STORY-PROCEDURE §4): at its first
+LOCA-71 carries the story lifecycle rule (STORY-PROCEDURE §4): at its first
 verification run, if any outcome task is still open, it posts the outstanding
 list once on itself and moves to **Blocked**; it is re-run once the outcomes
 land and may then reach Done. It is never marked Done while outcome tasks
@@ -207,7 +207,7 @@ remain open.
 - **Agents without a conversation log:** the interface marks `ConvLogDir`
   optional; the watcher must skip verify honestly rather than report false
   readiness — the honesty rule in §2/§6 is the guard.
-- **Extraction parity is the hard proof:** LOCA-63's acceptance is "parity
+- **Extraction parity is the hard proof:** LOCA-65's acceptance is "parity
   harnesses unmodified and green" — any behavior drift shows up there first.
 - **Two registries, one word:** tool adapters (`adapters/`, LOCA-39) and agent
   adapters (`agents/`, this story) are distinct trees; docs keep "tool

@@ -1016,12 +1016,34 @@ func (w *watcher) passProject(proj string) {
 		}
 		w.autoparkValve(proj, sf, now)
 		if st == "EXITED" {
-			if w.dry == 1 {
+			// LOCA-82: "cannot judge" is not "EXITED". An adapter that
+			// declares no proc-pattern gives the process tree nothing to
+			// match — session_state's EXITED here is absence of evidence,
+			// not evidence of death (the pane may hold a live REPL, possibly
+			// mid-turn). Zombie reclaim must not fire on that alone: skip it
+			// with one honest log line (the LOCA-67 degradation pattern),
+			// noted once per session episode so a fast poll does not spam
+			// watch.log; the note clears when the session is truly gone
+			// (NONE — tmux has-session is direct evidence).
+			if a := currentAgent(); a.ProcRe == nil {
+				if w.stGet(sf, "zombie_skip_noted", "0") != "1" {
+					if w.dry == 1 {
+						nextAction = "zombie reclaim skipped — no proc-pattern, liveness cannot be judged"
+					} else {
+						w.log(base, fmt.Sprintf("zombie reclaim skipped for %s — agent %q declares no proc-pattern; liveness cannot be judged, leaving the session alone", sess, a.Binary))
+						w.stSet(sf, "zombie_skip_noted", "1")
+					}
+				}
+			} else if w.dry == 1 {
 				nextAction = "would reclaim zombie " + sess
 			} else {
 				w.tmuxKillSession(sess)
 				w.log(base, "reclaimed zombie session "+sess)
 			}
+		} else if w.stGet(sf, "zombie_skip_noted", "0") == "1" {
+			// NONE — the session is truly gone: clear the episode note so the
+			// next session of this project logs its own skip line.
+			w.stSet(sf, "zombie_skip_noted", "0")
 		}
 
 		// no-op bookkeeping: a previously spawned session that has now died

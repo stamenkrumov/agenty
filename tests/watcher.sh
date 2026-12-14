@@ -2195,6 +2195,44 @@ EOF
   assert_no_out "$SB/out.txt" "spawned" "an empty scan dir decides nothing"
 }
 
+# S39 — the degraded adapter's LIVE session is never reclaimed as a zombie
+# (LOCA-82). "Cannot judge" is not "EXITED": an adapter that declares no
+# proc-pattern gives the process tree nothing to match, so session_state's
+# "no matching process" is absence of evidence, not evidence of death — and
+# Monitor B must not fire the reclaim on it (it would destroy a REPL that is
+# alive, possibly mid-turn). Two passes on the S34 stub: spawn, then the SAME
+# live session is looked at again — the spawn cooldown is pinned so pass 2
+# cannot spawn a replacement and the only decision under test is the reclaim.
+# The session must survive and the skipped reclaim must be LOGGED (the
+# LOCA-67 honest-degradation pattern), never "reclaimed zombie session".
+s39_degraded_no_zombie_reclaim() {
+  echo "== S39 degraded stub adapter — a live session survives two passes, never reclaimed as a zombie (LOCA-82) =="
+  if ! ensure_go_bin; then skipnote "s39_degraded_no_zombie_reclaim" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s39
+  local proj now rec sess
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_stub_registry degraded
+  rec="$SB/prompts-received.log"
+  make_stub_repl record 0 "$rec" ""
+  # ---- pass 1: the PULL spawn (the degraded adapter's spawn path, as S34)
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE=
+  sess=$(sed -n 's/^session=//p' "$proj/.agenty-session")
+  assert_sess_alive "$sess" "the stub REPL session is alive after the spawn"
+  # ---- pass 2: the SAME live session, looked at again. The spawn cooldown is
+  # pinned high so pass 2 cannot spawn a replacement and the only decision
+  # under test is Monitor B's reclaim: with no proc-pattern the process tree
+  # has nothing to match, so the session must SURVIVE and the skip must be
+  # logged — a proc-pattern'd adapter (S33's stub) still reclaims honestly.
+  run_watch_go "$SB/out2.txt" WATCH_NEW_SESSION_MODE= WATCH_SPAWN_COOLDOWN=3600
+  assert_sess_alive "$sess" "the live session survives the second pass (no proc-pattern → cannot judge → no reclaim)"
+  assert_nolog "reclaimed zombie session" "the live session was not logged as a reclaimed zombie"
+  assert_log "zombie reclaim skipped" "the skipped reclaim is LOGGED, not silent (LOCA-67 pattern)"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -2665,6 +2703,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s36_endpoint_no_metrics_logged_skip
   s37_anthropic_unprobed
   s38_endpoint_refusal_falls_back
+  s39_degraded_no_zombie_reclaim
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

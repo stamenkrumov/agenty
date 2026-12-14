@@ -83,6 +83,14 @@ func main() {
 		watchersMain(args[1:])
 		return
 	}
+	// LOCA-68: same Go-only precedent — the agents CLI (PLAN-plugin-agents
+	// §7) is the operator's terminal surface for the agent registry; it
+	// exists only here, and the bash oracle and the parity harnesses keep
+	// ignoring `agenty agents`.
+	if len(args) > 0 && args[0] == "agents" {
+		agentsMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

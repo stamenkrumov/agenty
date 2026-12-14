@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.40.2 — 2026-12-14
+
+- **Zombie reclaim never fires for adapters without a proc-pattern**
+  (LOCA-82): an agent adapter that declares no `proc-pattern` — a supported
+  degraded shape since LOCA-67 — gave the process tree nothing to match, so
+  every one of its live tmux sessions read as EXITED and Monitor B's zombie
+  reclaim destroyed a REPL that was alive, possibly mid-turn, on the first
+  pass after spawn. "Cannot judge" is not "EXITED": with no proc-pattern the
+  reclaim is now skipped with one honest log line (the LOCA-67 degradation
+  pattern), noted once per session episode so a fast poll does not spam
+  watch.log, and the note clears when the session is truly gone. The shipped
+  adapters all declare a proc-pattern, so the path is plugin-only — every
+  parity fixture and claude-shaped scenario is untouched. New smoke scenario
+  S39 proves it: a degraded stub adapter's session survives two passes and
+  the skip is logged — red before the fix, green after.
+
 ## 0.40.1 — 2026-12-14
 
 - **Endpoints end-to-end journey** (LOCA-78, outcome 7 of 7 in the

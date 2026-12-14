@@ -152,6 +152,11 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
+        # LOCA-83: record every GET path. The registry scenarios assert WHICH
+        # path an engine check probed — when the stub serves the answer, the
+        # request log is the only observation of the probe itself.
+        with open(os.path.join(LIVE, "requests.log"), "a") as f:
+            f.write(u.path + "\n")
         if u.path == "/metrics":
             t = self._ctl("metrics.txt")
             if t is None:
@@ -978,6 +983,26 @@ run_watch_registry() { # $1=out-file, rest = env overrides
     "$@" "$GO_BIN" watch --once > "$out" 2>&1 || rc=$?
   if (( rc != 0 )); then
     bad "go watcher --once (registry) exited $rc (output: $out)"
+    tail -n 5 "$out" | sed 's/^/    | /'
+  fi
+  return 0
+}
+
+# The CUSTOM-WATCHERS runner (LOCA-83): the custom-watchers engine's timer
+# entry (check-due) under the same isolation as run_watch_registry — no
+# AGENTY_VLLM_URL pin (the sandbox HOME's endpoints.json decides the engine,
+# the resolve path), the recording stub wrapper as AGENTY_BIN. check-due needs
+# no board fixtures: its guard chain is engine probe → memory guard →
+# live-session cap, and the spawn goes through the stub (headless).
+run_cw_check_due() { # $1=out-file, rest = env overrides
+  local out="$1" rc=0
+  shift
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+    AGENTY_BIN="$SUITE/bin-agenty-stub" \
+    WATCH_MIN_FREE_MEM_KB=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@" "$GO_BIN" watchers check-due > "$out" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    bad "go watchers check-due exited $rc (output: $out)"
     tail -n 5 "$out" | sed 's/^/    | /'
   fi
   return 0
@@ -2233,6 +2258,103 @@ s39_degraded_no_zombie_reclaim() {
   assert_log "zombie reclaim skipped" "the skipped reclaim is LOGGED, not silent (LOCA-67 pattern)"
 }
 
+# S40 — the custom-watchers engine gate consumes the endpoint registry
+# (LOCA-83). cwEngineReachable used to GET {configured-URL}/metrics — a
+# vLLM-shaped read that ignores the registry entirely: with the registry
+# pointing at an openai endpoint (no /metrics at all) the gate judged the
+# machine by a URL the registry never named. The fix reuses LOCA-74's engine
+# contract (resolveEngineProbe — ONE resolve call per run) and judges
+# reachability by the profile's FIELDS: the probe path when there is one,
+# else a TCP dial.
+#
+# The discriminator is the stub's REQUEST LOG — the only observation of which
+# path the gate probed. Part 1's openai endpoint serves /v1/models (200) and
+# NO /metrics (the control file is absent → 500), so the ONLY way a due
+# watcher spawns is a probe of the registry's endpoint at /v1/models: a
+# hardcoded /metrics read can never succeed against it, and the pre-fix code
+# never even reaches the stub (it reads the configured default URL — on a box
+# with a live engine there that wrongly reads "up", which is exactly the
+# silent misjudgment this scenario pins). Part 2 pins the other field branch:
+# the anthropic profile declares no HTTP probe, so reachability is a TCP dial
+# of the endpoint's host (its spawn assertion goes red when the dial branch
+# breaks, or on a box with no engine at the registry's URL).
+s40_cw_engine_consumes_registry() {
+  echo "== S40 custom-watchers engine gate consumes the endpoint registry (LOCA-83) =="
+  if ! ensure_go_bin; then skipnote "s40_cw_engine_consumes_registry" "$GO_BUILD_NOTE"; return 0; fi
+  local now wdir sdir proj
+  # ---- part 1: the openai endpoint — reachability via the profile's probe path
+  new_sandbox s40
+  write_models                 # /v1/models → 200; NO metrics.txt → /metrics → 500
+  wdir="$SB/home/.config/agenty/watchers.d"
+  sdir="$SB/home/.local/state/agenty/watchers"
+  mkdir -p "$wdir" "$sdir"
+  proj=$(new_project alpha)
+  now=$(date +%s)
+  cat > "$wdir/nightly.conf" <<EOF
+ENABLED=1
+SCHEDULE=1m
+DIR=$proj
+EOF
+  printf 'do the nightly digest\n' > "$wdir/nightly.prompt.md"
+  # due without waiting: the anchor (created) is 10 minutes old, SCHEDULE=1m
+  printf '{"created": %d}\n' "$((now - 600))" > "$sdir/nightly.json"
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"candidates":["gw"],"selected":"gw","endpoints":{"gw":{"name":"Remote gateway","flavor":"openai","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_cw_check_due "$SB/out.txt"
+  # the gate probed the REGISTRY's endpoint — at the profile's probe path,
+  # never at a hardcoded /metrics (the request log is the only witness)
+  if grep -qxF '/v1/models' "$SUITE/live/requests.log" 2>/dev/null; then
+    ok "the engine check probed the registry's endpoint at /v1/models"
+  else
+    bad "the engine check never probed the registry endpoint's /v1/models (live dir: $(ls "$SUITE/live" 2>/dev/null | tr '\n' ' '))"
+  fi
+  if grep -qxF '/metrics' "$SUITE/live/requests.log" 2>/dev/null; then
+    bad "the engine check read a hardcoded /metrics — the vLLM-shaped assumption is back"
+  else
+    ok "no hardcoded /metrics read anywhere in the run"
+  fi
+  assert_spawn_count 1 "the due watcher spawned through the stub wrapper"
+  if grep -qF '"session":"agcw-nightly-' "$sdir/nightly.json" 2>/dev/null; then
+    ok "the state records the custom-watcher spawn"
+  else
+    bad "the state does not record the spawn: $(cat "$sdir/nightly.json" 2>/dev/null)"
+  fi
+  if grep -qF "spawn rc=0" "$sdir/nightly.log" 2>/dev/null; then
+    ok "the spawn is logged in the watcher's log"
+  else
+    bad "the watcher log missing 'spawn rc=0': $(cat "$sdir/nightly.log" 2>/dev/null)"
+  fi
+  if grep -qF "engine unreachable" "$sdir/nightly.log" 2>/dev/null; then
+    bad "the gate logged 'engine unreachable' for a reachable registry endpoint"
+  else
+    ok "no bogus 'engine unreachable' skip"
+  fi
+  # ---- part 2: the anthropic endpoint — reachability is a TCP dial (no HTTP)
+  new_sandbox s40b
+  wdir="$SB/home/.config/agenty/watchers.d"
+  sdir="$SB/home/.local/state/agenty/watchers"
+  mkdir -p "$wdir" "$sdir"
+  proj=$(new_project alpha)
+  cat > "$wdir/digger.conf" <<EOF
+ENABLED=1
+SCHEDULE=1m
+DIR=$proj
+EOF
+  printf 'do the digging\n' > "$wdir/digger.prompt.md"
+  printf '{"created": %d}\n' "$((now - 600))" > "$sdir/digger.json"
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"candidates":["ant"],"selected":"ant","endpoints":{"ant":{"name":"Anthropic API","flavor":"anthropic","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_cw_check_due "$SB/out2.txt"
+  assert_spawn_count 1 "the anthropic endpoint's dial reads reachable — the due watcher spawns"
+  if grep -qF '"session":"agcw-digger-' "$sdir/digger.json" 2>/dev/null; then
+    ok "the dial-path spawn is recorded in the state"
+  else
+    bad "the state does not record the dial-path spawn: $(cat "$sdir/digger.json" 2>/dev/null)"
+  fi
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -2704,6 +2826,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s37_anthropic_unprobed
   s38_endpoint_refusal_falls_back
   s39_degraded_no_zombie_reclaim
+  s40_cw_engine_consumes_registry
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

@@ -574,7 +574,10 @@ func (p *panel) handleCwRun(w http.ResponseWriter, r *http.Request) {
 	dry, _ := cwBool(raw, "dry_run")
 
 	now := nowEpoch()
-	action, reason := cwDecide(c, d)
+	// LOCA-83: the engine contract resolves once per run-now request (the
+	// LOCA-74 contract — no recomputed resolution); a refusal/misconfiguration
+	// note lands on the panel's stderr journal via cwResolveEngine.
+	action, reason := cwDecide(c, d, cwResolveEngine(c))
 	if action == "skip" {
 		msg := fmt.Sprintf("skip (%s) — retry in %dm", reason, d.RetryMin)
 		if !dry {

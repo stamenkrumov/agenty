@@ -77,6 +77,9 @@ var uiScreens = map[string]bool{
 	"dashboard": true,
 	"sessions":  true,
 	"activity":  true,
+	// LOCA-94 (doop frame 27): the Watcher & daemon screen — the Operate
+	// group's entry; the daemon's pass/restart route and the cadence knobs.
+	"daemon": true,
 	// LOCA-91 (doop frame 28): the settings hub — the access & security
 	// card, the signed-in sessions list and the deep links to the ten panel
 	// screens, folded into the ui under one sign-in. The panel face keeps

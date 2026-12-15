@@ -275,3 +275,36 @@ func TestUiLoginBindLine(t *testing.T) {
 		t.Errorf("panel shell grew a bind line — the panel face is unchanged")
 	}
 }
+
+// LOCA-94: the Watcher & daemon screen's uptime reads the CURRENT daemon
+// generation's start off watch.log — the last "watcher started" line wins
+// (a restart appends, it does not rewrite), and a log without one answers ""
+// so the screen shows "—", never an invented clock.
+func TestUiDaemonStartedAt(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "watch.log")
+
+	if got := uiDaemonStartedAt(logPath); got != "" {
+		t.Errorf("missing log: got %q, want empty", got)
+	}
+
+	if err := os.WriteFile(logPath, []byte("noise\nmore noise\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := uiDaemonStartedAt(logPath); got != "" {
+		t.Errorf("log without a start line: got %q, want empty", got)
+	}
+
+	content := "[2026-12-15 10:00:00] [*] watcher started (poll=20s dry=0 mode=interactive concurrency cap=8)\n" +
+		"[2026-12-15 10:05:00] [proj] a decision line\n" +
+		"[2026-12-15 11:39:00] [*] watcher started (poll=20s dry=0 mode=interactive concurrency cap=8)\n"
+	if err := os.WriteFile(logPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := uiDaemonStartedAt(logPath)
+	// The stamp is parsed in the local zone and re-rendered RFC3339 — the
+	// wall-clock fields survive; the offset is whatever this machine runs.
+	if !strings.HasPrefix(got, "2026-12-15T11:39") {
+		t.Errorf("got %q, want it to start with 2026-12-15T11:39 (the LAST start line)", got)
+	}
+}

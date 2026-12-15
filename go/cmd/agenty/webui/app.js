@@ -1884,6 +1884,132 @@ async function renderActivity(v) {
   }
 }
 
+// ------------------------------------------------ watcher & daemon screen (LOCA-94)
+// Frame 27 on canvas MgQy45lKWS: the rotation daemon's facts, the per-folder
+// pause markers and the cadence knobs. The header steers the daemon itself
+// (pass/restart through /api/ui/daemon, audited to watch.log), the pause rows
+// steer through the Sessions screen's own route, and the knobs save through
+// the panel's line-preserving watch.conf writer — every fact on screen is
+// what the server answered this render.
+async function renderDaemon(v) {
+  const [d, wk] = await Promise.all([mustUi('/api/ui/sessions'), api('/api/config/watch')]);
+  if (!wk.ok) throw new Error((wk.body && wk.body.error) || 'watch knobs failed');
+  const ps = d.projects || [];
+  const eng = d.engine || {};
+  const wtc = d.watcher || {};
+  const keys = wk.body.keys || {};
+  const kv = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
+
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Watcher',
+    'the rotation daemon — its cadence, its valves, and the pause marker per folder',
+    '<button class="btn btn-secondary btn-sm" id="dm-pass" type="button">Run one pass now</button>' +
+    '<button class="btn btn-secondary btn-sm" id="dm-restart" type="button">Restart daemon</button>'));
+  const note = h('<p class="save-note" hidden></p>');
+  v.appendChild(note);
+
+  // --- Daemon: the facts the sessions payload already carries. Uptime
+  // counts from the daemon's own last "watcher started" log line — the
+  // current generation's start — not from any invented clock; without one
+  // the row is "—". The badge states what the config says: live or dry-run.
+  let uptime = '—';
+  if (wtc.daemon_started_at) {
+    const t = new Date(wtc.daemon_started_at);
+    if (!isNaN(t.getTime())) uptime = fmtUptime(Math.floor((Date.now() - t.getTime()) / 1000));
+  }
+  const maxSess = String(kv('WATCH_MAX_SESSIONS', 'auto'));
+  const capNote = /^[1-9]\d*$/.test(maxSess)
+    ? `operator ceiling ${maxSess}`
+    : (eng.kv_max ? `auto — engine kv max ${kvMax(eng.kv_max)}` : 'auto — engine metrics unavailable');
+  const mb = (label, value) => `<div><div class="mb-label">${esc(label)}</div><div class="mb-value">${value}</div></div>`;
+  v.appendChild(card('Daemon', 'systemd --user agenty-watch — the process this screen steers.',
+    `<div class="marker-grid">
+      ${mb('Uptime', esc(uptime))}
+      ${mb('Poll interval', esc(`${wtc.poll}s`))}
+      ${mb('New-session mode', esc(wtc.mode || '—'))}
+      ${mb('Live cap', esc(`${eng.cap} sessions · ${capNote}`))}
+      ${mb('Engine', esc(`${eng.endpoint || '—'} · ${eng.up ? 'up' : 'down'}`))}
+      ${mb('Lock', esc(wtc.lock || '—'))}
+      ${mb('Idle samples', esc(`${eng.idle_run} / ${eng.idle_samples}`))}
+      ${mb('Top idle', esc(eng.top_idle_samples))}
+    </div>`,
+    { tight: true, actions: wtc.live ? badge('ok', 'live') : badge('info', 'dry-run') }));
+
+  // --- Pause markers: the per-folder valve. Resume steers through the same
+  // audited route the Sessions screen uses; the marker is the CLI's.
+  const pauseRows = ps.length
+    ? ps.map((p) => {
+        let pdesc = 'not paused';
+        if (p.paused) {
+          const t = new Date(p.paused_since);
+          pdesc = isNaN(t.getTime()) ? 'paused' : `paused since ${t.toLocaleString()}`;
+        }
+        return settingRow(p.base, esc(pdesc),
+          p.paused ? `<button class="btn btn-ghost btn-sm" data-resume="${esc(p.base)}" type="button">Resume</button>` : '');
+      }).join('')
+    : '<p class="empty">Nothing discovered — the watcher manages only folders in WATCH_SCAN_DIRS.</p>';
+  v.appendChild(card('Pause markers', 'A paused folder is left alone until you resume it — the same .agenty-watch-pause the CLI touches.', pauseRows, { tight: true }));
+
+  // --- Cadence: the WATCH_* knobs, saved through the panel's line-preserving
+  // watch.conf writer (the CLI and the panel use the same writer).
+  const tog = (id, on) => `<label class="toggle" for="${id}"><input type="checkbox" id="${id}"${on ? ' checked' : ''}><span class="toggle-track"><span class="toggle-thumb"></span></span></label>`;
+  const cadCard = card('Cadence', 'The WATCH_* knobs, written to watch.conf with the same line-preserving writer the CLI and the panel use.',
+    settingRow('Poll interval', 'Seconds between daemon passes.', fieldInput('dm-poll', 'WATCH_POLL', kv('WATCH_POLL', '20'), '', 'number')) +
+    settingRow('Rotate cooldown', 'Minimum seconds between two rotations of one project.', fieldInput('dm-rot', 'WATCH_ROTATE_COOLDOWN', kv('WATCH_ROTATE_COOLDOWN', '60'), '', 'number')) +
+    settingRow('Spawn cooldown', 'Minimum seconds between two spawns of one project.', fieldInput('dm-spawn', 'WATCH_SPAWN_COOLDOWN', kv('WATCH_SPAWN_COOLDOWN', '300'), '', 'number')) +
+    settingRow('Stuck reclaim', 'Minutes a RUNNING session may sit at the input box before reclaim.', fieldInput('dm-stuck', 'WATCH_STUCK_MIN', kv('WATCH_STUCK_MIN', '10'), '', 'number')) +
+    settingRow('Stall reclaim', 'Minutes with no markers and no activity before reclaim.', fieldInput('dm-stall', 'WATCH_STALL_MIN', kv('WATCH_STALL_MIN', '120'), '', 'number')) +
+    settingRow('Max live sessions', 'Box-wide cap on simultaneous agent sessions.', fieldInput('dm-cap', 'WATCH_MAX_SESSIONS', kv('WATCH_MAX_SESSIONS', 'auto'), '"auto" or an integer', 'text')) +
+    settingRow('Preempt lower-priority sessions', 'When the box is full, free a slot for the top-priority project.', tog('dm-preempt', kv('WATCH_PREEMPT', '1') === '1')) +
+    settingRow('Rotate attached sessions', 'Off by default: a session a human is at the wheel of is never touched.', tog('dm-attached', kv('WATCH_ALLOW_ATTACHED_ROTATION', '0') === '1')),
+    { actions: '<button class="btn btn-primary btn-sm" id="dm-save" type="button">Save changes</button>' });
+  v.appendChild(cadCard);
+
+  // --- wiring: the daemon's own route, then the pause valve, then the writer.
+  const daemonAct = async (action) => {
+    note.hidden = true;
+    const r = await api('/api/ui/daemon', { method: 'POST', body: { action } });
+    if (r.ok && r.body.ok) { go('daemon'); return; }
+    note.hidden = false;
+    note.className = 'save-note err-text';
+    note.textContent = (r.body && r.body.error) || `daemon action failed (${r.status})`;
+  };
+  $('#dm-pass').addEventListener('click', () => daemonAct('pass'));
+  $('#dm-restart').addEventListener('click', () => daemonAct('restart'));
+
+  v.querySelectorAll('[data-resume]').forEach((btn) => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const r = await api('/api/ui/steer/' + encodeURIComponent(btn.dataset.resume), { method: 'POST', body: { action: 'resume' } });
+    if (r.ok && r.body.ok) { go('daemon'); return; }
+    btn.disabled = false;
+    note.hidden = false;
+    note.className = 'save-note err-text';
+    note.textContent = (r.body && r.body.error) || `resume failed (${r.status})`;
+  }));
+
+  $('#dm-save').addEventListener('click', async () => {
+    const btn = $('#dm-save');
+    btn.disabled = true;
+    const r = await api('/api/config/watch', {
+      method: 'PUT',
+      body: {
+        WATCH_POLL: $('#dm-poll').value.trim(),
+        WATCH_ROTATE_COOLDOWN: $('#dm-rot').value.trim(),
+        WATCH_SPAWN_COOLDOWN: $('#dm-spawn').value.trim(),
+        WATCH_STUCK_MIN: $('#dm-stuck').value.trim(),
+        WATCH_STALL_MIN: $('#dm-stall').value.trim(),
+        WATCH_MAX_SESSIONS: $('#dm-cap').value.trim(),
+        WATCH_PREEMPT: $('#dm-preempt').checked ? '1' : '0',
+        WATCH_ALLOW_ATTACHED_ROTATION: $('#dm-attached').checked ? '1' : '0',
+      },
+    });
+    btn.disabled = false;
+    statusLine(cadCard, r.ok
+      ? (r.body.changed && r.body.changed.length ? `saved: ${r.body.changed.join(', ')}` : 'no changes — the file is untouched')
+      : (r.body.error || `save failed (${r.status})`), r.ok);
+  });
+}
+
 // ------------------------------------------------ LOCA-91 settings hub (frame 28)
 // The panel folded into the whole experience: one sign-in reaches the ten
 // panel screens (deep links below) and the access & security card, whose
@@ -1992,6 +2118,7 @@ const renderers = {
   dashboard: renderDashboard,
   sessions: renderSessions,
   activity: renderActivity,
+  daemon: renderDaemon,
   settings: renderSettings,
   overview: renderOverview,
   general: renderGeneral,

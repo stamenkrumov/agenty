@@ -67,7 +67,11 @@
         Sessions
       </a>
       <div class="nav-group">Operate</div>
-      <a class="nav-item" data-nav="watcher" href="/ui/watcher">
+      <!-- LOCA-94 (doop frame 27): the Operate group's Watcher entry is the
+           daemon screen now — the same clock glyph and label, pointing at
+           the frame's route (data-screen=daemon). The panel face keeps its
+           own Watcher settings screen, untouched. -->
+      <a class="nav-item" data-nav="daemon" href="/ui/daemon">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.1"/><line x1="8" y1="8" x2="12.2" y2="3.8"/></svg>
         Watcher
       </a>

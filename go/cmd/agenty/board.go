@@ -92,6 +92,9 @@ type boardItem struct {
 	CreatedAt  string `json:"created_at"`
 	TaskTypeID string `json:"task_type_id"`
 	Title      string `json:"title"`
+	// Number is the task's board number (LOCA-88 — the queue card shows
+	// "LOCA-<n>", not the UUID); absent on responses that do not carry it.
+	Number *int `json:"number,omitempty"`
 }
 
 type boardResp struct {

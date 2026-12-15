@@ -314,6 +314,368 @@ code="$(http_code GET "$BASE/api/session" -H "$AUTH")"
 [[ "$code" == "401" ]] && ok "logout kills the session token" \
                       || bad "session still valid after logout (code=$code)"
 
+# ============================ LOCA-88 monitoring API ============================
+# The read routes the operational screens render from (docs/PLAN-web-ui.md
+# §4): sessions, decision trace, board queue, log tail, pane tail. Every
+# route is auth'd; the probe-carrying ones serialize under the status mutex
+# like /api/status. Hermetic: a fake tmux (read-only commands answered from
+# control files, EVERY invocation logged, write commands refused AND marked)
+# stands in for the real server, a python stub serves the board REST shapes,
+# and the watcher config is a sandbox watch.conf under the throwaway HOME.
+
+# ---------------------------------------------------------- fake tmux shim
+# Placed in $SUITE/bin — every launched server carries that dir on its PATH,
+# so the monitoring server (launched below) picks the shim up per-exec.
+mkdir -p "$SUITE/fake-tmux" "$SUITE/proj" "$SUITE/live"
+cat > "$SUITE/bin/tmux" <<'SHIM'
+#!/usr/bin/env bash
+# fake tmux — tests/ui.sh only. Logs every invocation to calls.log; a
+# write-shaped command is refused AND marked WRITE-ATTEMPT, which gives the
+# pane route's "never writes to tmux" acceptance a hard assertion.
+FAKE="$(cd "$(dirname "$0")/.." && pwd)/fake-tmux"
+printf '%s\n' "$*" >> "$FAKE/calls.log"
+cmd="${1:-}"
+case "$cmd" in
+  send-keys|kill-session|kill-server|rename-session|new-session|set-option|\
+attach-session|respawn-pane|delete-session|switch-client|pipe-pane|save-buffer)
+    printf 'WRITE-ATTEMPT %s\n' "$*" >> "$FAKE/calls.log"
+    exit 1 ;;
+esac
+args=("$@")
+sess=""
+for ((i = 1; i < ${#args[@]}; i++)); do
+  if [[ "${args[$i]}" == "-t" ]]; then sess="${args[$((i + 1))]:-}"; fi
+done
+case "$cmd" in
+  has-session)
+    [[ -n "$sess" && -f "$FAKE/$sess.alive" ]] && exit 0
+    exit 1 ;;
+  list-sessions)
+    [[ -f "$FAKE/sessions.tsv" ]] && cat "$FAKE/sessions.tsv"
+    exit 0 ;;
+  capture-pane)
+    [[ -n "$sess" && -f "$FAKE/$sess.capture" ]] && { cat "$FAKE/$sess.capture"; exit 0; }
+    exit 1 ;;
+  *)
+    exit 1 ;;
+esac
+SHIM
+chmod +x "$SUITE/bin/tmux"
+
+# ------------------------------------------------- sandbox watcher fixtures
+# One registered project with a session marker, a HANDOFF.md and a state
+# file carrying the counters; a watch.log with known tagged decision lines.
+PROJ="$SUITE/proj/testproj"
+mkdir -p "$PROJ" "$HOME_DIR/.local/state/agenty/watch"
+cat > "$PROJ/.agenty-session" <<EOF
+session=ag-testproj-dead0000
+project=$PROJ
+started=2020-01-01 00:00:00
+EOF
+printf '# HANDOFF — monitoring test\nline two\n' > "$PROJ/HANDOFF.md"
+H_FULL="$(sha256sum "$PROJ/HANDOFF.md" | cut -d' ' -f1)"
+H8="${H_FULL:0:8}"
+SF="$HOME_DIR/.local/state/agenty/watch/$(printf '%s' "$PROJ" | sha256sum | cut -d' ' -f1 | cut -c1-8).json"
+cat > "$SF" <<EOF
+{
+  "project": "$PROJ",
+  "noop_streak": "7",
+  "backoff_until": "1234567890",
+  "last_spawn_at": "1111111111",
+  "rotated_at": "2222222222",
+  "prev_handoff_hash": "$H_FULL"
+}
+EOF
+LOGF="$HOME_DIR/.local/state/agenty/watch.log"
+cat > "$LOGF" <<EOF
+[2026-12-15 11:40:00] [testproj] hold — no markers, engine busy 5/8
+[2026-12-15 11:41:00] [testproj] spawned CONTINUE (handoff=$H8)
+[2026-12-15 11:42:00] [otherproj] a line for another project
+[2026-12-15 11:43:00] [testproj] gentle stop: C-c sent to ag-testproj-dead0000 (handoff=$H8)
+EOF
+
+# The board reader resolves its API key from mcp-keep.json — the sandbox HOME
+# has none, and pacaAPI would then fail before the request ever goes out (the
+# queue happy path would degrade for the wrong reason). Seed a placeholder:
+# the stub ignores headers, and the value is not a secret (throwaway HOME).
+mkdir -p "$HOME_DIR/.config/agenty"
+cat > "$HOME_DIR/.config/agenty/mcp-keep.json" <<'EOF'
+{"mcpServers":{"paca":{"env":{"PACA_API_KEY":"smoke-placeholder"}}}}
+EOF
+
+# A DEDICATED server for the monitoring section, and the engine probe stays
+# hermetic (the panel suite's precedent — AGENTY_VLLM_URL at a dead port):
+# this machine may really have something listening on :8000, and the sessions
+# payload asserts engine up=false. The fake tmux shim above is already on this
+# server's PATH (launch_ui puts $SUITE/bin first), picked up per-exec.
+MPORT="$(free_port)"
+launch_ui "$SUITE/monitor.log" UI_BIND=127.0.0.1 UI_PORT="$MPORT" AGENTY_VLLM_URL="http://127.0.0.1:9"
+mpid="$(last_pid)"
+if ! wait_ready "$mpid" "http://127.0.0.1:$MPORT"; then
+  bad "monitoring server did not become ready: $(sed -n '1,4p' "$SUITE/monitor.log" | tr '\n' ';')"
+fi
+MBASE="http://127.0.0.1:$MPORT"
+
+# A fresh token for the monitoring calls (the login section logged its own out).
+login2_resp="$(curl -s --max-time 5 -X POST "$MBASE/api/login" \
+  -H 'Content-Type: application/json' \
+  --data "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}")"
+TOKEN2="$(printf '%s' "$login2_resp" | grep -o '"token":"[^"]*"' | head -1 | cut -d'"' -f4)"
+AUTH2="Authorization: Bearer $TOKEN2"
+if [[ -z "$TOKEN2" ]]; then
+  bad "monitoring section could not log in: $(printf '%s' "$login2_resp" | head -c 160)"
+fi
+
+# (1) every route answers 401 unauthenticated (acceptance 1)
+cat > "$CONF_DIR/watch.conf" <<EOF
+# seeded by tests/ui.sh — do not edit
+WATCH_SCAN_DIRS=$SUITE/proj
+WATCH_HANDOFF_NAME=HANDOFF.md
+WATCH_IDLE_SAMPLES=3
+WATCH_BOARD_REST=0
+EOF
+unauth_fail=""
+for u in "/api/ui/sessions" "/api/ui/trace/testproj" "/api/ui/queue" "/api/ui/log?lines=3" "/api/ui/pane/testproj"; do
+  c="$(http_code GET "$MBASE$u")"
+  [[ "$c" == "401" ]] || unauth_fail="$unauth_fail $u=$c"
+done
+if [[ -z "$unauth_fail" ]]; then
+  ok "every monitoring route answers 401 unauthenticated"
+else
+  bad "unauthenticated monitoring route not 401:$unauth_fail"
+fi
+
+# (2) the sessions payload carries every field the Sessions screen shows
+# (acceptance 2): state, session name, handoff hash/age/stable/fresh, done
+# and pause markers, state-file counters, attached/external flags, engine
+# idle samples — plus the decision-table fields the Dashboard renders.
+sess_body="$(curl -s --max-time 30 "$MBASE/api/ui/sessions" -H "$AUTH2")"
+if printf '%s' "$sess_body" | H8="$H8" python3 -c '
+import json, os, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True, d
+ps = [x for x in d.get("projects", []) if x.get("base") == "testproj"]
+assert len(ps) == 1, ps
+x = ps[0]
+assert x.get("state") == "NONE", x.get("state")
+assert x.get("session") == "ag-testproj-dead0000", x.get("session")
+assert x.get("attached") is False and x.get("external") is False, x
+assert x.get("paused") is False, x
+h = x.get("handoff", {})
+assert h.get("present") is True and h.get("hash") == os.environ["H8"], h
+assert h.get("stable") is True and h.get("fresh") is True, h
+assert h.get("age_min", -1) >= 0, h
+assert x.get("done", {}).get("present") is False, x.get("done")
+c = x.get("counters", {})
+assert c.get("noop_streak") == 7, c
+assert c.get("backoff_until") == 1234567890, c
+assert c.get("last_spawn_at") == 1111111111, c
+assert c.get("rotated_at") == 2222222222, c
+assert x.get("started", {}).get("epoch", 0) > 0, x.get("started")
+assert x.get("next"), "decision-table next action missing"
+e = d.get("engine", {})
+assert e.get("idle_samples") == 3, e
+assert e.get("idle_run") == 0, e
+assert e.get("up") is False, e
+assert d.get("watcher", {}).get("mode") == "interactive", d.get("watcher")
+' 2>"$SUITE/sess-check.log"; then
+  ok "GET /api/ui/sessions carries the Sessions-screen payload (markers, counters, engine idle)"
+else
+  bad "sessions payload wrong:$(sed -n '1,6p' "$SUITE/sess-check.log" | tr '\n' ';') body:$(printf '%s' "$sess_body" | head -c 200)"
+fi
+
+# (3) the trace returns newest-first decisions WITH their reasons (3)
+trace_body="$(curl -s --max-time 10 "$MBASE/api/ui/trace/testproj" -H "$AUTH2")"
+if printf '%s' "$trace_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True, d
+e = d.get("entries", [])
+assert len(e) == 3, e
+times = [x["time"] for x in e]
+assert times == sorted(times, reverse=True), times
+assert "gentle stop" in e[0]["msg"], e[0]
+assert "handoff=" in e[1]["msg"], e[1]
+' 2>"$SUITE/trace-check.log"; then
+  ok "GET /api/ui/trace/<project> returns newest-first decisions with reasons"
+else
+  bad "trace wrong:$(sed -n '1,6p' "$SUITE/trace-check.log" | tr '\n' ';')"
+fi
+
+# (4) the queue route through the board reader — an unreachable board
+# DEGRADES (200 + reason), never a 500 (acceptance 4).
+cat > "$SUITE/boardmap.json" <<EOF
+{"$PROJ": "pid-test"}
+EOF
+cat > "$CONF_DIR/watch.conf" <<EOF
+WATCH_SCAN_DIRS=$SUITE/proj
+WATCH_BOARD_REST=1
+WATCH_BOARD_MAP=$SUITE/boardmap.json
+WATCH_BOARD_API=http://127.0.0.1:9
+EOF
+q_code="$(http_code GET "$MBASE/api/ui/queue" -H "$AUTH2")"
+q_body="$(curl -s --max-time 10 "$MBASE/api/ui/queue" -H "$AUTH2")"
+if [[ "$q_code" == "200" ]] && printf '%s' "$q_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("degraded") is True, d
+assert "sprints" in d.get("reason", ""), d
+' 2>/dev/null; then
+  ok "GET /api/ui/queue degrades (200 + reason) when the board is unreachable"
+else
+  bad "queue degradation wrong (code=$q_code):$(printf '%s' "$q_body" | head -c 200)"
+fi
+
+# (4b) and the happy path: the newest sprint with work, its workable lanes
+# and its non-Epic tasks — the Blocked lane and Epics never render.
+cat > "$SUITE/board_stub.py" <<'PY'
+# Board REST stub for tests/ui.sh — serves the fixture shapes boardWork
+# consumes from $LIVE, with server-side sprint_id/status_id filtering like
+# the real API. Anything else → 404.
+import http.server, json, os, sys, urllib.parse
+
+LIVE = os.path.abspath(sys.argv[1])
+PORTFILE = sys.argv[2]
+FIXTURE = {"sprints": "sprints.json", "task-statuses": "statuses.json",
+           "task-types": "types.json", "tasks": "tasks.json"}
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        parts = [p for p in u.path.split("/") if p]
+        if len(parts) >= 5 and parts[:3] == ["api", "v1", "projects"] \
+                and parts[4] in FIXTURE:
+            p = os.path.join(LIVE, FIXTURE[parts[4]])
+            if os.path.exists(p):
+                body = open(p).read()
+                if parts[4] == "tasks":
+                    items = json.loads(body)["data"]["items"]
+                    sid = (q.get("sprint_id") or [None])[0]
+                    stid = (q.get("status_id") or [None])[0]
+                    items = [t for t in items
+                             if (sid is None or t.get("sprint_id") == sid)
+                             and (stid is None or t.get("status_id") == stid)]
+                    body = json.dumps({"success": True, "data": {"items": items}})
+                b = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
+        self.send_response(404)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+http.server.HTTPServer(("127.0.0.1", int(open(PORTFILE).read().strip())), H).serve_forever()
+PY
+SPORT="$(free_port)"
+printf '%s' "$SPORT" > "$SUITE/stub.port"
+python3 "$SUITE/board_stub.py" "$SUITE/live" "$SUITE/stub.port" > "$SUITE/board-stub.log" 2>&1 &
+UI_PIDS+=($!)
+for i in $(seq 1 30); do
+  curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$SPORT/api/v1/projects/x/sprints" && break
+  sleep 0.1
+done
+cat > "$SUITE/live/sprints.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"sp-old","name":"Old sprint","status":"active","created_at":"2026-12-01T00:00:00Z"},
+ {"id":"sp-new","name":"Web UI sprint","status":"active","created_at":"2026-12-05T00:00:00Z"},
+ {"id":"sp-done","name":"Done sprint","status":"completed","created_at":"2026-12-06T00:00:00Z"}]}}
+EOF
+cat > "$SUITE/live/statuses.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"st-todo","name":"Todo","category":"todo"},
+ {"id":"st-ip","name":"In Progress","category":"inprogress"},
+ {"id":"st-blocked","name":"Blocked","category":"inprogress"},
+ {"id":"st-done","name":"Done","category":"done"}]}}
+EOF
+cat > "$SUITE/live/types.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"ty-epic","name":"Epic"},{"id":"ty-task","name":"Task"},{"id":"ty-story","name":"Story"}]}}
+EOF
+cat > "$SUITE/live/tasks.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"t1","name":"Old work item","title":"Old work item","number":61,"task_type_id":"ty-task","sprint_id":"sp-old","status_id":"st-todo"},
+ {"id":"t2","name":"In flight item","title":"In flight item","number":62,"task_type_id":"ty-story","sprint_id":"sp-new","status_id":"st-ip"},
+ {"id":"t3","name":"Epic container","title":"Epic container","number":63,"task_type_id":"ty-epic","sprint_id":"sp-new","status_id":"st-todo"},
+ {"id":"t4","name":"Blocked item","title":"Blocked item","number":64,"task_type_id":"ty-task","sprint_id":"sp-new","status_id":"st-blocked"}]}}
+EOF
+cat > "$CONF_DIR/watch.conf" <<EOF
+WATCH_SCAN_DIRS=$SUITE/proj
+WATCH_BOARD_REST=1
+WATCH_BOARD_MAP=$SUITE/boardmap.json
+WATCH_BOARD_API=http://127.0.0.1:$SPORT
+EOF
+q2_body="$(curl -s --max-time 15 "$MBASE/api/ui/queue" -H "$AUTH2")"
+if printf '%s' "$q2_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and not d.get("degraded"), d
+sp = d.get("sprint", {})
+assert sp.get("id") == "sp-new", sp
+lanes = {l["id"]: l for l in d.get("lanes", [])}
+assert set(lanes) == {"st-todo", "st-ip"}, sorted(lanes)
+assert lanes["st-todo"].get("tasks") == [], lanes["st-todo"]
+t = lanes["st-ip"].get("tasks", [])
+assert len(t) == 1 and t[0].get("id") == "t2" and t[0].get("number") == 62, t
+' 2>"$SUITE/queue-check.log"; then
+  ok "GET /api/ui/queue returns the newest sprint with work — lanes, tasks, Epics and Blocked excluded"
+else
+  bad "queue happy path wrong:$(sed -n '1,6p' "$SUITE/queue-check.log" | tr '\n' ';') body:$(printf '%s' "$q2_body" | head -c 200)"
+fi
+
+# (6) the log route: tail of watch.log, polled-follow echo
+log_body="$(curl -s --max-time 10 "$MBASE/api/ui/log?lines=2&follow=1" -H "$AUTH2")"
+if printf '%s' "$log_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("count") == 2, d
+assert d.get("follow") is True, d
+assert "11:43" in d["lines"][-1], d["lines"]
+' 2>"$SUITE/log-check.log"; then
+  ok "GET /api/ui/log?lines=N tails watch.log and echoes follow"
+else
+  bad "log route wrong:$(sed -n '1,6p' "$SUITE/log-check.log" | tr '\n' ';')"
+fi
+
+# (5) the pane route: capture-pane tail, and NEVER a write to tmux
+# (acceptance 5) — the fake tmux logs every call and marks write attempts.
+printf 'ag-testproj-dead0000\t%s\n' "$PROJ" > "$SUITE/fake-tmux/sessions.tsv"
+touch "$SUITE/fake-tmux/ag-testproj-dead0000.alive"
+printf '❯ check the board\n● adopted LOCA-88\nPANE-MARKER-9f3\n' > "$SUITE/fake-tmux/ag-testproj-dead0000.capture"
+: > "$SUITE/fake-tmux/calls.log"
+pane_body="$(curl -s --max-time 10 "$MBASE/api/ui/pane/testproj" -H "$AUTH2")"
+if printf '%s' "$pane_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("exists") is True, d
+assert d.get("session") == "ag-testproj-dead0000", d
+assert any("PANE-MARKER-9f3" in l for l in d.get("lines", [])), d
+' 2>"$SUITE/pane-check.log"; then
+  ok "GET /api/ui/pane/<project> tails the session pane"
+else
+  bad "pane route wrong:$(sed -n '1,6p' "$SUITE/pane-check.log" | tr '\n' ';')"
+fi
+if ! grep -q 'WRITE-ATTEMPT\|send-keys\|kill-session' "$SUITE/fake-tmux/calls.log" 2>/dev/null; then
+  ok "the pane route never writes to tmux (every logged call is read-only)"
+else
+  bad "pane route touched tmux writes:$(grep -m3 'WRITE-ATTEMPT\|send-keys\|kill-session' "$SUITE/fake-tmux/calls.log")"
+fi
+c="$(http_code GET "$MBASE/api/ui/pane/nosuchproj" -H "$AUTH2")"
+[[ "$c" == "404" ]] && ok "pane of an unregistered project answers 404" \
+                    || bad "unknown-project pane returned $c (want 404)"
+
+rm -f "$CONF_DIR/watch.conf"
+
 # -------------------------------------- ui.conf precedence + file opt-in
 # The file wins over the environment (watch.conf's contract): env says
 # UI_BIND=0.0.0.0 UI_PORT=$EPORT, the file says UI_BIND=127.0.0.1

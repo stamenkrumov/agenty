@@ -367,6 +367,15 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("GET /api/session", s.requireAuth(s.handleSession))
 	mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
+	// LOCA-88 monitoring API — the read-only routes the operational screens
+	// render from (docs/PLAN-web-ui.md §4). Handlers in ui_monitor.go: the
+	// probe-carrying ones serialize under the panel's status mutex exactly
+	// like the panel's /api/status; every route is auth'd.
+	mux.HandleFunc("GET /api/ui/sessions", s.requireAuth(s.handleUiSessions))
+	mux.HandleFunc("GET /api/ui/trace/{project}", s.requireAuth(s.handleUiTrace))
+	mux.HandleFunc("GET /api/ui/queue", s.requireAuth(s.handleUiQueue))
+	mux.HandleFunc("GET /api/ui/log", s.requireAuth(s.handleUiLog))
+	mux.HandleFunc("GET /api/ui/pane/{project}", s.requireAuth(s.handleUiPane))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
 	// LOCA-88..90.

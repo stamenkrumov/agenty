@@ -12,13 +12,15 @@ package main
 // The knobs live in ~/.config/agenty/ui.conf with the same precedence the
 // watcher gives watch.conf: ui.conf > environment > built-in defaults.
 // Unlike the panel (localhost-first, default bind 127.0.0.1) the UI is
-// reachable on the network by request (default bind 0.0.0.0), so its guard
-// is the fail-closed LOCA-32 precedent with TLS as the default posture: a
-// non-loopback bind starts only with a readable TLS pair (UI_TLS_CERT +
-// UI_TLS_KEY) or UI_ALLOW_INSECURE=1, and every non-loopback start logs a
-// loud warning — TLS or not, and the line says when it serves cleartext.
+// reachable on the network by request (default bind 0.0.0.0), and its bind
+// policy is LOCA-96's warn and allow — the operator's ask, replacing the
+// LOCA-87 fail-closed refusal: a non-loopback bind STARTS and logs a loud
+// warning naming the exposure and how to narrow the scope. The optional
+// --local / --network <addr> flags narrow the scope for one run (the CLI
+// beats ui.conf and the environment), and a configured-but-broken TLS pair
+// is still a refusal — never a silent downgrade to cleartext.
 //
-// This task lands the server, its access model and its guard. The
+// This task lands the server, its access model and its bind policy. The
 // monitoring API (LOCA-88), the steering API (LOCA-89) and the new screens
 // (LOCA-90) hang on this server's routes; the settings screens of
 // `agenty panel` already ride the embedded shell served here.
@@ -50,28 +52,40 @@ setuid sudo — the panel's auth, reused verbatim), an in-memory session
 store, and the embedded UI (three static assets, no network fetches).
 The monitoring and steering APIs hang on this server in the story's
 later outcomes; this command is the server, its access model and its
-bind guard.
+bind policy.
 
-usage: agenty ui [-h]
+usage: agenty ui [-h] [--local] [--network <addr>]
 
-  no flags beyond help — the knobs live in ~/.config/agenty/ui.conf,
-  the environment (same names) and the defaults, with the file winning
-  over the environment exactly like watch.conf does for the watcher:
+  the knobs live in ~/.config/agenty/ui.conf, the environment (same
+  names) and the defaults, with the file winning over the environment
+  exactly like watch.conf does for the watcher:
 
   UI_PORT             port to listen on             (default 8421)
   UI_BIND             bind address                  (default 0.0.0.0)
   UI_SESSION_MINUTES  session-token lifetime (min)  (default 480)
   UI_TLS_CERT         TLS certificate file    (a TLS pair is both
   UI_TLS_KEY          TLS key file             files or neither)
-  UI_ALLOW_INSECURE   1 = opt in to a non-loopback bind without TLS
+  UI_ALLOW_INSECURE   legacy — see the bind policy below
 
-  The bind guard is fail closed (the LOCA-32 panel precedent): a
-  non-loopback bind — which the default IS — starts only with a
-  readable TLS pair (UI_TLS_CERT + UI_TLS_KEY) or UI_ALLOW_INSECURE=1;
-  otherwise it refuses before binding, naming both knobs. Every
-  non-loopback start logs a loud warning, TLS or not; a non-TLS one
-  says so in the same line. A half-configured or broken TLS pair is
-  also a refusal, never a silent downgrade to cleartext.
+  bind-scope flags (override UI_BIND for this run — the most
+  explicit input wins over ui.conf and the environment):
+
+  --local             bind 127.0.0.1 — loopback only; nothing beyond
+                      this machine can reach the UI
+  --network <addr>    bind one address (an IP or localhost), e.g.
+                      --network 192.168.1.50 — the box's LAN address
+
+  the bind policy is warn and allow (LOCA-96; it replaces the LOCA-87
+  fail-closed refusal at the operator's ask): the default bind IS
+  0.0.0.0, so a plain "agenty ui" on a reachable network STARTS and
+  logs a loud warning naming the exposure — cleartext included when no
+  TLS pair is configured. Narrow the scope with --local, --network
+  <addr> or UI_BIND=127.0.0.1, and keep the box behind a firewall; a
+  TLS pair (UI_TLS_CERT + UI_TLS_KEY) is the recommended posture for
+  encrypted transport. A half-configured or broken TLS pair is still a
+  refusal — never a silent downgrade to cleartext. UI_ALLOW_INSECURE
+  is kept only so existing configs and environments keep working; a
+  non-loopback bind no longer needs it.
 
   The systemd unit agenty-ui.service is OFF by default like the
   panel's: AGENTY_ENABLE_UI=1 ./install.sh seeds and enables it.
@@ -126,15 +140,26 @@ func uiMain(args []string) {
 		case "-h", "--help", "help":
 			fmt.Print(uiUsage)
 			os.Exit(0)
-		default:
-			uiDie("unknown option '" + a + "' (see --help)")
 		}
+	}
+
+	// LOCA-96 bind-scope flags: --local / --network <addr> override the
+	// resolved UI_BIND for this run — the most explicit input wins over
+	// ui.conf and the environment. An unknown option is refused here with
+	// the ui's own wording (the old parse loop's contract, kept).
+	bindFlag, err := parseUiBindFlags(args)
+	if err != nil {
+		uiDie(err.Error())
 	}
 
 	confDir := panelConfigDir()
 	sett, err := resolveUISettings(confDir)
 	if err != nil {
 		uiDie(err.Error())
+	}
+	if bindFlag != "" {
+		sett.bind = bindFlag
+		sett.source = "cli"
 	}
 
 	// The TLS pair is validated BEFORE the bind decision: a half-configured
@@ -145,23 +170,15 @@ func uiMain(args []string) {
 		uiDie(err.Error())
 	}
 
-	// LOCA-87 bind guard (the LOCA-32 precedent, fail closed): the default
-	// bind is 0.0.0.0, so a plain `agenty ui` on a reachable network refuses
-	// until the operator configures TLS or opts in with UI_ALLOW_INSECURE=1.
-	// The check runs on the RESOLVED settings (ui.conf and env alike), and
-	// every restart path — the only way a bind change takes effect — passes
-	// through here.
-	if !uiBindAllowed(sett.bind, tlsCert != "", sett.allowInsecure) {
-		uiDie("refusing to bind " + sett.bind +
-			" — the web UI would be exposed beyond this machine unprotected. " +
-			"Configure a TLS pair (UI_TLS_CERT + UI_TLS_KEY) or opt in deliberately " +
-			"with UI_ALLOW_INSECURE=1, and put the box behind a firewall first.")
-	}
-	if !isLoopbackBind(sett.bind) {
-		warn := fmt.Sprintf("WARNING: binding %s — the web UI is exposed BEYOND this machine: anyone who can reach this address can attempt PAM login and reach the framework's operational face. (LOCA-87 bind guard — keep it behind a firewall.)", sett.bind)
-		if tlsCert == "" {
-			warn += " It is serving CLEARTXT — logins and session tokens cross the network unencrypted."
-		}
+	// LOCA-96 bind policy (warn and allow — the operator's ask, replacing
+	// the LOCA-87 fail-closed refusal): the default bind IS 0.0.0.0, so a
+	// plain `agenty ui` on a reachable network STARTS and logs the loud
+	// warning instead of refusing. The warning names the exposure, says
+	// when it serves cleartext, and points at the scope-narrowing flags;
+	// it runs on the RESOLVED settings (cli flag > ui.conf > env > default)
+	// and every restart path — the only way a bind change takes effect —
+	// passes through here.
+	if warn := uiBindWarning(sett.bind, tlsCert != ""); warn != "" {
 		logf("%s", warn)
 	}
 
@@ -368,14 +385,63 @@ func resolveUITLS(s uiSettings) (cert, key string, err error) {
 	return c, k, nil
 }
 
-// uiBindAllowed is the bind guard's pure decision: a loopback bind needs
-// nothing; a non-loopback bind needs a usable TLS pair or the
-// UI_ALLOW_INSECURE opt-in ("1"/"true" — nonLoopbackOptIn's contract).
-func uiBindAllowed(bind string, tlsOK bool, allowInsecure string) bool {
+// uiBindWarning is the LOCA-96 bind policy's pure decision: a loopback bind
+// gets no warning; EVERY non-loopback bind gets the loud one — the old
+// fail-closed refusal (LOCA-87) is gone by operator ask, the warning is the
+// guard now. It names the bind, the exposure and the ways to narrow the
+// scope; the cleartext line appears only when no TLS pair is configured.
+func uiBindWarning(bind string, tlsOK bool) string {
 	if isLoopbackBind(bind) {
-		return true
+		return ""
 	}
-	return tlsOK || nonLoopbackOptIn(allowInsecure)
+	w := "WARNING: binding " + bind +
+		" — the web UI is exposed BEYOND this machine: anyone who can reach this address " +
+		"can attempt PAM login and reach the framework's operational face."
+	if !tlsOK {
+		w += " It is serving CLEARTXT — logins and session tokens cross the network unencrypted."
+	}
+	w += " Narrow the scope: agenty ui --local (loopback only), agenty ui --network <addr> " +
+		"(one address), or UI_BIND=127.0.0.1 in ~/.config/agenty/ui.conf — and keep the box " +
+		"behind a firewall. (LOCA-96 bind policy: warn and allow.)"
+	return w
+}
+
+// parseUiBindFlags reads the optional bind-scope flags (LOCA-96): --local
+// binds loopback, --network <addr> binds one address; the two are mutually
+// exclusive, and the flag's bind overrides UI_BIND (conf and env alike) for
+// this run. An unknown option is refused here with the ui's own wording so
+// `agenty ui --bogus` keeps failing cleanly (the old parse loop's contract).
+func parseUiBindFlags(args []string) (string, error) {
+	var bind string
+	var setLocal, setNetwork bool
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--local":
+			if setNetwork {
+				return "", errors.New("--local and --network cannot be combined — pick one bind scope")
+			}
+			bind, setLocal = "127.0.0.1", true
+		case "--network":
+			if setLocal {
+				return "", errors.New("--local and --network cannot be combined — pick one bind scope")
+			}
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return "", errors.New("--network wants an address — e.g. --network 192.168.1.50 (see --help)")
+			}
+			i++
+			addr := args[i]
+			if net.ParseIP(addr) == nil && !strings.EqualFold(addr, "localhost") {
+				return "", errors.New("--network wants an IP address (e.g. 192.168.1.50) or localhost")
+			}
+			bind, setNetwork = addr, true
+		default:
+			return "", fmt.Errorf("unknown option '%s' (see --help)", args[i])
+		}
+	}
+	if !setLocal && !setNetwork {
+		return "", nil
+	}
+	return bind, nil
 }
 
 // ---------------------------------------------------------------------------

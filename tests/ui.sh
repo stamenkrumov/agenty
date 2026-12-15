@@ -159,10 +159,11 @@ if [[ $help_rc -eq 0 ]] \
    && grep -q "UI_SESSION_MINUTES" <<<"$help_out" \
    && grep -q "UI_TLS_CERT" <<<"$help_out" && grep -q "UI_TLS_KEY" <<<"$help_out" \
    && grep -q "UI_ALLOW_INSECURE" <<<"$help_out" \
-   && grep -q "0.0.0.0" <<<"$help_out" && grep -q "8421" <<<"$help_out"; then
-  ok "agenty ui --help documents bind, port, TLS and the knobs"
+   && grep -q "0.0.0.0" <<<"$help_out" && grep -q "8421" <<<"$help_out" \
+   && grep -q -e "--local" <<<"$help_out" && grep -q -e "--network" <<<"$help_out"; then
+  ok "agenty ui --help documents bind, port, TLS, the knobs and the bind-scope flags"
 else
-  bad "agenty ui --help does not document every knob (rc=$help_rc)"
+  bad "agenty ui --help does not document every knob and flag (rc=$help_rc)"
 fi
 
 err_out="$("$SUITE/agenty" ui --bogus 2>&1)"
@@ -173,21 +174,31 @@ else
   bad "unknown option not refused cleanly (rc=$err_rc): $(head -c 160 <<<"$err_out")"
 fi
 
-# ------------------------------------------------------- bind guard (refuse)
-# The default bind is 0.0.0.0 — non-loopback. Without a TLS pair or the
-# opt-in the server must refuse BEFORE binding, exit 1, and name both escape
-# knobs in the message (LOCA-87 acceptance: fail closed, LOCA-32 precedent).
+# ------------------------------------- bind policy: warn and allow (LOCA-96)
+# The default bind is 0.0.0.0 — non-loopback. The old fail-closed refusal
+# (LOCA-87) is gone by operator ask: the server must START on the default and
+# log the loud warning — exposure, the cleartext case, and the ways to narrow
+# the scope. Before LOCA-96 the same launch refused with rc=1.
 GPORT="$(free_port)"
-glog="$SUITE/guard-refuse.log"
-timeout 10 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
-  UI_PORT="$GPORT" UI_BIND=0.0.0.0 \
-  "$SUITE/agenty" ui > "$glog" 2>&1
-grc=$?
-if [[ $grc -eq 1 ]] && grep -q "UI_TLS_CERT" "$glog" && grep -q "UI_TLS_KEY" "$glog" \
-   && grep -q "UI_ALLOW_INSECURE" "$glog"; then
-  ok "non-loopback bind without TLS or the opt-in refuses, naming both knobs"
+glog="$SUITE/guard-default.log"
+launch_ui "$glog" UI_BIND=0.0.0.0 UI_PORT="$GPORT"
+gpid="$(last_pid)"
+if wait_ready "$gpid" "http://127.0.0.1:$GPORT"; then
+  ok "default 0.0.0.0 bind starts (warn and allow — no refusal)"
 else
-  bad "bind-guard refusal wrong (rc=$grc): $(sed -n '1,3p' "$glog" | tr '\n' ';')"
+  bad "default-bind launch did not start: $(sed -n '1,4p' "$glog" | tr '\n' ';')"
+fi
+# The warning names the CONFIGURED bind, the cleartext case (no TLS pair) and
+# the scope-narrowing flags; the startup line reports the actual listener
+# address, which on a dual-stack kernel is [::] for a 0.0.0.0 ask (Go's
+# net.Listen maps the IPv4 wildcard onto the IPv6 any-address — IPv4 clients
+# still connect, which the health probe above proves).
+if grep -q "WARNING: binding 0.0.0.0" "$glog" && grep -q "CLEARTXT" "$glog" \
+   && grep -q -e "--local" "$glog" && grep -q "firewall" "$glog" \
+   && grep -q ":$GPORT" "$glog"; then
+  ok "non-loopback start warns loudly: exposure, cleartext, scope flags"
+else
+  bad "no loud warning in default-bind log: $(sed -n '1,4p' "$glog" | tr '\n' ';')"
 fi
 
 # TLS pair named but a file is missing → refuse, naming the path (fail closed
@@ -218,23 +229,80 @@ else
   bad "half-configured TLS pair not refused cleanly (rc=$trc2): $(sed -n '1,3p' "$TLOG2" | tr '\n' ';')"
 fi
 
-# ------------------------------------- bind guard: opt-in starts + warns
-OPORT="$(free_port)"
-launch_ui "$SUITE/optin.log" UI_BIND=0.0.0.0 UI_PORT="$OPORT" UI_ALLOW_INSECURE=1
-opid="$(last_pid)"
-if wait_ready "$opid" "http://127.0.0.1:$OPORT"; then
-  ok "UI_ALLOW_INSECURE=1 starts a non-loopback bind"
+# --------------------------------------- bind-scope flags (LOCA-96): --local
+# The flag overrides a non-loopback UI_BIND for this run (the CLI is the most
+# explicit input — it beats ui.conf and the environment): the server listens
+# on loopback only and logs NO network warning.
+F1PORT="$(free_port)"
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
+  UI_PORT="$F1PORT" UI_BIND=0.0.0.0 \
+  "$SUITE/agenty" ui --local > "$SUITE/flag-local.log" 2>&1 &
+f1pid="$!"; UI_PIDS+=("$f1pid")
+if wait_ready "$f1pid" "http://127.0.0.1:$F1PORT"; then
+  ok "--local overrides UI_BIND=0.0.0.0 and listens on loopback"
 else
-  bad "opt-in launch did not become ready: $(sed -n '1,4p' "$SUITE/optin.log" | tr '\n' ';')"
+  bad "--local launch did not become ready: $(sed -n '1,4p' "$SUITE/flag-local.log" | tr '\n' ';')"
 fi
-# The warning names the CONFIGURED bind; the startup line reports the actual
-# listener address, which on a dual-stack kernel is [::] for a 0.0.0.0 ask
-# (Go's net.Listen maps the IPv4 wildcard onto the IPv6 any-address — IPv4
-# clients still connect, which the health probe above proves).
-if grep -q "WARNING: binding 0.0.0.0" "$SUITE/optin.log" && grep -q ":$OPORT" "$SUITE/optin.log"; then
-  ok "non-loopback start logs the loud warning and reports the listen address"
+if grep -q "listening on 127.0.0.1:$F1PORT" "$SUITE/flag-local.log" \
+   && ! grep -q "WARNING: binding" "$SUITE/flag-local.log"; then
+  ok "--local logs the loopback listen address and no network warning"
 else
-  bad "no loud warning / listen address in optin.log: $(sed -n '1,4p' "$SUITE/optin.log" | tr '\n' ';')"
+  bad "--local startup line or warning wrong: $(sed -n '1,4p' "$SUITE/flag-local.log" | tr '\n' ';')"
+fi
+
+# -------------------------------------- bind-scope flags (LOCA-96): --network
+# --network <addr> binds the given address for this run, beating the default
+# too (no UI_BIND anywhere in this launch).
+F2PORT="$(free_port)"
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
+  UI_PORT="$F2PORT" \
+  "$SUITE/agenty" ui --network 127.0.0.1 > "$SUITE/flag-network.log" 2>&1 &
+f2pid="$!"; UI_PIDS+=("$f2pid")
+if wait_ready "$f2pid" "http://127.0.0.1:$F2PORT" \
+   && grep -q "listening on 127.0.0.1:$F2PORT" "$SUITE/flag-network.log"; then
+  ok "--network <addr> binds that address (beats the 0.0.0.0 default)"
+else
+  bad "--network launch failed: $(sed -n '1,4p' "$SUITE/flag-network.log" | tr '\n' ';')"
+fi
+
+# The flags' error paths refuse cleanly, naming the flag: no address, a
+# non-address, and the two flags together (mutually exclusive).
+flog="$SUITE/flag-err.log"
+timeout 10 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
+  "$SUITE/agenty" ui --network > "$flog" 2>&1
+frc=$?
+if [[ $frc -ne 0 ]] && grep -q -e "--network" "$flog"; then
+  ok "--network without an address refuses, naming the flag"
+else
+  bad "--network without an address not refused cleanly (rc=$frc): $(sed -n '1,2p' "$flog" | tr '\n' ';')"
+fi
+timeout 10 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
+  "$SUITE/agenty" ui --network not-an-ip > "$flog" 2>&1
+frc=$?
+if [[ $frc -ne 0 ]] && grep -q -e "--network" "$flog"; then
+  ok "--network with a non-address refuses, naming the flag"
+else
+  bad "--network with a non-address not refused cleanly (rc=$frc): $(sed -n '1,2p' "$flog" | tr '\n' ';')"
+fi
+timeout 10 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
+  "$SUITE/agenty" ui --local --network 127.0.0.1 > "$flog" 2>&1
+frc=$?
+if [[ $frc -ne 0 ]] && grep -q -e "--local" "$flog"; then
+  ok "--local and --network together refuse (mutually exclusive)"
+else
+  bad "conflicting flags not refused cleanly (rc=$frc): $(sed -n '1,2p' "$flog" | tr '\n' ';')"
+fi
+
+# The legacy opt-in knob still parses and changes nothing: a non-loopback
+# bind with UI_ALLOW_INSECURE=1 in the environment starts with the warning
+# like any other (existing configs and environments keep working).
+LOPORT="$(free_port)"
+launch_ui "$SUITE/legacy.log" UI_BIND=0.0.0.0 UI_PORT="$LOPORT" UI_ALLOW_INSECURE=1
+lupid="$(last_pid)"
+if wait_ready "$lupid" "http://127.0.0.1:$LOPORT"; then
+  ok "the legacy UI_ALLOW_INSECURE=1 still parses (existing configs keep working)"
+else
+  bad "legacy opt-in launch failed: $(sed -n '1,4p' "$SUITE/legacy.log" | tr '\n' ';')"
 fi
 
 # --------------------------------------------- TLS pair serves HTTPS
@@ -1187,8 +1255,10 @@ else
 fi
 rm -f "$CONF_DIR/ui.conf"
 
-# A file-only opt-in satisfies the guard for a non-loopback bind (the knob
-# is a ui.conf knob, not just an environment variable).
+# The legacy knob still parses from the file: a non-loopback bind with
+# UI_ALLOW_INSECURE=1 in ui.conf starts with the warning like any other
+# (LOCA-96 — the knob no longer gates anything; existing files just keep
+# parsing).
 FPORT="$(free_port)"
 cat > "$CONF_DIR/ui.conf" <<CONF
 UI_PORT=$FPORT
@@ -1197,14 +1267,14 @@ CONF
 launch_ui "$SUITE/fileoptin.log" UI_BIND=0.0.0.0
 fpid="$(last_pid)"
 if wait_ready "$fpid" "http://127.0.0.1:$FPORT"; then
-  ok "UI_ALLOW_INSECURE=1 in ui.conf satisfies the bind guard"
+  ok "legacy UI_ALLOW_INSECURE=1 in ui.conf still parses (starts as usual)"
 else
-  bad "file-based opt-in launch failed: $(sed -n '1,4p' "$SUITE/fileoptin.log" | tr '\n' ';')"
+  bad "legacy-knob launch failed: $(sed -n '1,4p' "$SUITE/fileoptin.log" | tr '\n' ';')"
 fi
-if grep -q "WARNING" "$SUITE/fileoptin.log"; then
-  ok "file-based opt-in still logs the loud warning"
+if grep -q "WARNING: binding 0.0.0.0" "$SUITE/fileoptin.log"; then
+  ok "the legacy-knob start still logs the loud warning"
 else
-  bad "no warning logged for the file-based opt-in start"
+  bad "no warning logged for the legacy-knob start"
 fi
 rm -f "$CONF_DIR/ui.conf"
 
@@ -1392,34 +1462,30 @@ else
   bad "access GET does not reflect ui.conf: $(head -c 200 <<<"$acc_get")"
 fi
 
-# --- (2, cont.) the guard reacts on the NEXT START: the card writes a
-#     non-loopback bind with no TLS pair and no opt-in → the next launch
-#     refuses; adding the opt-in through the card makes it start.
+# --- (2, cont.) the bind policy reacts on the NEXT START: the card writes
+#     a non-loopback bind with no TLS pair → the next launch warns and
+#     allows (LOCA-96: it starts + logs the loud warning; before LOCA-96 it
+#     refused). Saving the legacy knob through the card is still accepted.
 G91PORT="$(free_port)"
 # every value a JSON string: the handler decodes the body into map[string]string
 ref_body='{"UI_BIND":"0.0.0.0","UI_PORT":"'"$G91PORT"'","UI_TLS_CERT":"","UI_TLS_KEY":"","UI_ALLOW_INSECURE":""}'
 curl -s --max-time 5 -X PUT "http://127.0.0.1:$U91PORT/api/ui/access" \
   -H "Authorization: Bearer $U91TOK" -H 'Content-Type: application/json' -d "$ref_body" >/dev/null
-launch_ui "$SUITE/refuse91.log"
-r91pid="$(last_pid)"
-for i in $(seq 1 30); do
-  kill -0 "$r91pid" 2>/dev/null || break
-  sleep 0.1
-done
-if ! kill -0 "$r91pid" 2>/dev/null && grep -q "refusing to bind" "$SUITE/refuse91.log"; then
-  ok "a non-loopback bind saved by the card refuses on the next start (guard reacts)"
-else
-  bad "next start did not refuse the card-written non-loopback bind: $(sed -n '1,3p' "$SUITE/refuse91.log" | tr '\n' ';')"
-fi
-ok_body='{"UI_ALLOW_INSECURE":"1"}'
-curl -s --max-time 5 -X PUT "http://127.0.0.1:$U91PORT/api/ui/access" \
-  -H "Authorization: Bearer $U91TOK" -H 'Content-Type: application/json' -d "$ok_body" >/dev/null
 launch_ui "$SUITE/guard91.log"
 g91pid="$(last_pid)"
-if wait_ready "$g91pid" "http://127.0.0.1:$G91PORT"; then
-  ok "the opt-in saved through the card satisfies the guard on the next start"
+if wait_ready "$g91pid" "http://127.0.0.1:$G91PORT" \
+   && grep -q "WARNING: binding 0.0.0.0" "$SUITE/guard91.log"; then
+  ok "a non-loopback bind saved by the card warns and allows on the next start (policy reacts)"
 else
-  bad "opt-in-saved launch failed: $(sed -n '1,3p' "$SUITE/guard91.log" | tr '\n' ';')"
+  bad "next start did not warn-and-allow the card-written non-loopback bind: $(sed -n '1,3p' "$SUITE/guard91.log" | tr '\n' ';')"
+fi
+ok_body='{"UI_ALLOW_INSECURE":"1"}'
+ok_resp="$(curl -s --max-time 5 -X PUT "http://127.0.0.1:$U91PORT/api/ui/access" \
+  -H "Authorization: Bearer $U91TOK" -H 'Content-Type: application/json' -d "$ok_body")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") else 1)' <<<"$ok_resp"; then
+  ok "saving the legacy UI_ALLOW_INSECURE knob through the card is still accepted"
+else
+  bad "legacy knob save through the card failed: $(head -c 200 <<<"$ok_resp")"
 fi
 rm -f "$U91CONF"
 

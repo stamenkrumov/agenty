@@ -43,17 +43,21 @@ folded into it but still its own command.
 
 The panel is localhost-first for a reason: a PAM login over the network is
 machine credentials on the wire. The operator's request (reachable on
-0.0.0.0) is honored, and the framework's fail-closed precedent (LOCA-32) is
-kept — TLS is the default posture, the opt-in is the escape hatch, not the
-other way round.
+0.0.0.0) is honored. The plan's original guard was fail-closed (the
+LOCA-32 precedent): a non-loopback bind needed a TLS pair or
+`UI_ALLOW_INSECURE=1`. **LOCA-96 (2026-12-15, operator ask) replaced
+that policy with warn and allow** — the default bind starts with a loud
+warning instead of refusing — while TLS stays the recommended posture.
 
 - **Bind.** `ui.conf`: `UI_BIND` (default `0.0.0.0`), `UI_PORT` (default
   `8421`), `UI_SESSION_MINUTES` (default `480`); the environment carries the
   same names and the file wins over the environment, exactly like `watch.conf`.
-- **Guard.** A non-loopback bind starts only with a TLS pair
-  (`UI_TLS_CERT` / `UI_TLS_KEY`) or `UI_ALLOW_INSECURE=1`; otherwise it
-  refuses, naming both knobs. A loud warning is logged on every non-loopback
-  start, TLS or not.
+- **Policy (LOCA-96: warn and allow).** A non-loopback bind — which the
+  default IS — starts and logs a loud warning naming the exposure, the
+  cleartext case and the ways to narrow the scope (`--local`,
+  `--network <addr>`, `UI_BIND=127.0.0.1`). A half-configured or broken TLS
+  pair is still a refusal — never a silent downgrade. `UI_ALLOW_INSECURE`
+  is kept only so existing configs keep parsing.
 - **Auth.** `panel_auth.go` reused verbatim: PAM through setuid sudo, the
   username must equal the invoking OS user, one generic 401 for every
   failure, 32-byte crypto/rand tokens in memory only (a restart signs
@@ -168,10 +172,10 @@ it is re-run once the outcomes land and may then reach Done.
 
 ## 9. Risks / open questions
 
-- **Network exposure of a PAM login.** TLS or the explicit opt-in is the whole
-  mitigation; the guard stays fail-closed. An operator who wants cleartext on
-  a trusted LAN sets `UI_ALLOW_INSECURE=1` and owns the risk behind a loud log
-  line.
+- **Network exposure of a PAM login.** TLS is the recommended mitigation;
+  since LOCA-96 the bind policy warns and allows instead of refusing, so an
+  operator who leaves the cleartext default in place on a network owns the
+  risk behind a loud log line and the firewall expectation (`docs/WEB-UI.md`).
 - **Steering touches live sessions.** Rotate and stop must go through the
   daemon's own grace chain, never a bare `tmux kill-session` from an HTTP
   handler. Decision: the handler performs the graceful stop synchronously with

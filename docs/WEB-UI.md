@@ -1,4 +1,4 @@
-# Web UI — access guide (LOCA-92)
+# Web UI — access guide (LOCA-92, updated by LOCA-96)
 
 How to turn on, reach and safely operate the web UI (`agenty ui`) — the
 browser face over the whole framework: what is running, what the daemon
@@ -33,7 +33,8 @@ systemctl --user start agenty-ui     # or: enable --now in one step
 Without that opt-in `install.sh` deploys nothing UI-related and nothing
 starts at boot. An existing `agenty-ui.service` is never overwritten —
 a differing file is left in place for the operator to resolve. To run it
-without systemd at all: `agenty ui` in a terminal (same guard applies).
+without systemd at all: `agenty ui` in a terminal (same bind policy
+applies).
 
 ## The knobs
 
@@ -50,27 +51,38 @@ start works too. A bind change takes effect only on restart.
 | `UI_PORT` | `8421` | port to listen on |
 | `UI_SESSION_MINUTES` | `480` | session-token lifetime (8 h) |
 | `UI_TLS_CERT` / `UI_TLS_KEY` | — | TLS certificate + key (both files or neither) |
-| `UI_ALLOW_INSECURE` | — | `1` = opt in to a non-loopback bind without TLS |
+| `UI_ALLOW_INSECURE` | — | legacy — kept so existing configs keep parsing (LOCA-96) |
 
-The Settings → Access & security card edits these through the same
+Two **command-line flags** narrow the bind scope for one run, and they
+override `UI_BIND` from the file and the environment (the most explicit
+input wins):
+
+| Flag | Effect |
+|---|---|
+| `agenty ui --local` | bind `127.0.0.1` — loopback only; nothing beyond this machine can reach the UI |
+| `agenty ui --network <addr>` | bind one address (an IP or `localhost`), e.g. `--network 192.168.1.50` — the box's LAN address |
+
+The Settings → Access & security card edits the knobs through the same
 line-preserving writer the rest of the panel uses (comments and
 untouched keys survive; re-saving the same values is a no-op). Saving a
-bind/port/TLS change answers `restart_required` — the guard reacts on
-the next start, never live.
+bind/port/TLS change answers `restart_required` — the bind policy reacts
+on the next start, never live.
 
-## The bind guard — fail closed
+## The bind policy — warn and allow (LOCA-96)
 
 The default bind is `0.0.0.0`, so a plain `agenty ui` on a reachable
-network **refuses to start** until the operator either configures a TLS
-pair or opts in with `UI_ALLOW_INSECURE=1`. The refusal names both
-knobs. A half-configured or broken TLS pair is also a refusal — never a
-silent downgrade to cleartext — even on a loopback bind. Every
-non-loopback start, TLS or not, logs a loud warning to the log, and the
-cleartext case says so in the same line.
+network **starts and logs a loud warning** — it no longer refuses. (This
+is the operator's ask of 2026-12-15, replacing the LOCA-87 fail-closed
+guard: such tools typically run on machines not directly reachable from
+the internet, and the refusal blocked the operator's own use.) The
+warning names the exposure, says so when the UI serves cleartext (no
+TLS pair configured), and lists the ways to narrow the scope:
+`--local`, `--network <addr>` or `UI_BIND=127.0.0.1` — plus the firewall
+expectation below.
 
-This is the LOCA-32 panel precedent applied to a network service: the
-secure posture is the default, the escape hatch is the opt-in, and the
-opt-in is loud.
+What is still a refusal: a half-configured or broken TLS pair — never a
+silent downgrade to cleartext, even on a loopback bind. TLS remains the
+recommended posture for a network bind; the warning says so.
 
 ## TLS setup (the recommended posture)
 
@@ -94,11 +106,11 @@ visible refusal, not a fallback.
 
 ## Firewall expectation
 
-The bind guard protects the *process*; the firewall protects the *port*.
+The bind policy protects the *process*; the firewall protects the *port*.
 Both are expected:
 
 - **Put the box behind a firewall before enabling the service.** The
-  refusal message says this verbatim; treat it as instructions.
+  start-up warning says this; treat it as instructions.
 - Allow `8421` (or your `UI_PORT`) only from the networks and hosts that
   genuinely need it — your LAN segment, a VPN, your admin workstation.
   On a default-deny firewall that is one rule; on an open one the UI is
@@ -114,10 +126,12 @@ Check what is actually exposed after enabling:
 ss -tlnp | grep 8421        # who is listening, on which address
 ```
 
-## `UI_ALLOW_INSECURE=1` — what it exposes, stated plainly
+## Cleartext on the network — what it exposes, stated plainly
 
-Setting it satisfies the bind guard for a non-loopback bind **without
-TLS**. What that means in practice:
+Since LOCA-96 a non-loopback bind without a TLS pair is the default and
+starts with the loud warning, so this section is about the situation the
+warning describes. What serving cleartext beyond this machine means in
+practice:
 
 - **Your machine password travels in cleartext** at sign-in — anyone
   on the network path between you and the box can read it, and the
@@ -130,11 +144,12 @@ TLS**. What that means in practice:
 - The log carries a loud warning at every start saying the UI serves
   cleartext beyond this machine.
 
-Use it only on a trusted, segmented LAN you control, only as long as
-you need it, and prefer a loopback bind plus an SSH tunnel when the
-client and server are the same operator. There is no partial mode: the
-flag is all-or-nothing for the bind guard, and TLS remains the default
-posture for a reason.
+Keep the bind on a trusted, segmented LAN you control, prefer a loopback
+bind plus an SSH tunnel when the client and server are the same
+operator, and configure the TLS pair when the network is not yours to
+trust. `UI_ALLOW_INSECURE=1` is the old opt-in's knob — it still parses
+(existing configs and environments keep working) but no longer gates
+anything: the bind starts with the warning either way.
 
 ## Sign-in and sessions
 

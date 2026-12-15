@@ -118,7 +118,7 @@ func TestAgentsShippedOpencodeMeta(t *testing.T) {
 	}
 	if len(a.LaunchArgs) != 0 || len(a.LaunchEnv) != 0 || len(a.UnsetEnv) != 0 ||
 		a.IdlePrompt != "" || len(a.IdleBlankRests) != 0 || a.McpCacheDir != "" ||
-		a.McpSettleMarker != "" || a.TrustPrompt != "" {
+		a.McpServersFile != "" || a.McpSettleMarker != "" || a.TrustPrompt != "" {
 		t.Errorf("undeclared capabilities must stay empty: got %+v", a)
 	}
 }
@@ -164,7 +164,7 @@ func TestAgentsShippedPiMeta(t *testing.T) {
 	}
 	if len(a.LaunchArgs) != 0 || len(a.LaunchEnv) != 0 || len(a.UnsetEnv) != 0 ||
 		a.IdlePrompt != "" || len(a.IdleBlankRests) != 0 || a.McpCacheDir != "" ||
-		a.McpSettleMarker != "" || a.TrustPrompt != "" {
+		a.McpServersFile != "" || a.McpSettleMarker != "" || a.TrustPrompt != "" {
 		t.Errorf("undeclared capabilities must stay empty: got %+v", a)
 	}
 }

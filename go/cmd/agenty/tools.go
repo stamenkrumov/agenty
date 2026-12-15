@@ -8,11 +8,12 @@ package main
 // one required category (PLAN §3): unresolved → the watcher refuses new
 // sessions (the board is unreachable without it).
 //
-// Availability = the tool's MCP server is registered in the local Claude
-// instance config (~/.claude.json → mcpServers). That is a file check — fast,
-// no server launch, no side effects (PLAN §5). `agenty tools check --probe`
-// is the optional deeper look (command on PATH / url present — still never
-// a launch).
+// Availability = the tool's MCP server is registered in the agent's
+// MCP-registration file — the resolved adapter's "mcp-servers-file" fact
+// (LOCA-80; for the shipped claude-code adapter that is ~/.claude.json →
+// mcpServers, as before). That is a file check — fast, no server launch, no
+// side effects (PLAN §5). `agenty tools check --probe` is the optional
+// deeper look (command on PATH / url present — still never a launch).
 //
 // THE RESOLVER LANDS TWICE: this file serves the watcher (refusal) and the
 // `agenty tools` CLI; the bash oracle (watch.sh tools_scan) serves the
@@ -44,7 +45,8 @@ import (
 const toolsRequiredCategory = "project-management"
 
 // toolsRegistry is the SHIPPED FALLBACK tool id → MCP server name (as
-// registered in ~/.claude.json) — since LOCA-41 the SOURCE OF TRUTH is the
+// registered in the agent's MCP-registration file) — since LOCA-41 the
+// SOURCE OF TRUTH is the
 // adapters tree (adapters/<id>/meta.json, loaded by toolsServerRegistry in
 // adapters.go); this constant only answers when the tree is unreachable
 // (broken deploy). tests/smoke.sh drift-checks it against the tree. v1 ships
@@ -102,12 +104,14 @@ type toolsScanResult struct {
 	Refusal       string               // "" when nothing is refused
 }
 
-// toolsServers reads the MCP server NAMES registered in a claude.json.
-// A missing or broken file yields the empty set — availability degrades to
-// "missing", never a hard error (the tools.json scan owns refusal).
-func toolsServers(claudePath string) map[string]bool {
+// toolsServers reads the MCP server NAMES registered in the agent's
+// MCP-registration file (regFile — the resolved adapter's "mcp-servers-file",
+// LOCA-80; an empty path = the adapter declares none). A missing or broken
+// file yields the empty set — availability degrades to "missing", never a
+// hard error (the tools.json scan owns refusal).
+func toolsServers(regFile string) map[string]bool {
 	servers := map[string]bool{}
-	raw, err := os.ReadFile(claudePath)
+	raw, err := os.ReadFile(regFile)
 	if err != nil {
 		return servers
 	}
@@ -130,8 +134,10 @@ func toolsNotConfiguredRefusal() string {
 }
 
 // toolsScan resolves ~/.config/agenty/tools.json (confDir/tools.json) against
-// the machine's registered MCP servers. Shape validation mirrors the bash
-// oracle's jq program verdict for verdict (watch.sh tools_scan):
+// the MCP servers registered in the agent's MCP-registration file (regFile —
+// the resolved adapter's "mcp-servers-file", LOCA-80). Shape validation
+// mirrors the bash oracle's jq program verdict for verdict (watch.sh
+// tools_scan):
 //
 //	missing file            → inactive (backward compatibility)
 //	top level not an object  → unreadable
@@ -143,7 +149,7 @@ func toolsNotConfiguredRefusal() string {
 //	required key absent     → not configured
 //	required key []        → unresolved (empty list)
 //	otherwise               → resolve, refuse when nothing is available
-func toolsScan(home, confDir string) toolsScanResult {
+func toolsScan(regFile, confDir string) toolsScanResult {
 	res := toolsScanResult{}
 	confPath := filepath.Join(confDir, "tools.json")
 	raw, err := os.ReadFile(confPath)
@@ -173,7 +179,7 @@ func toolsScan(home, confDir string) toolsScanResult {
 		return res
 	}
 
-	servers := toolsServers(filepath.Join(home, ".claude.json"))
+	servers := toolsServers(regFile)
 	reg := toolsServerRegistry() // LOCA-41: adapters-derived, shipped fallback
 	names := make([]string, 0, len(cats))
 	for name := range cats {
@@ -410,7 +416,7 @@ func toolsMain(args []string) {
 }
 
 func toolsCmdList(confDir string) {
-	res := toolsScan(os.Getenv("HOME"), confDir)
+	res := toolsScan(agentMcpServersFile(currentAgent()), confDir) // LOCA-80: adapter-declared registration file
 	confPath := filepath.Join(confDir, "tools.json")
 	if !res.Active {
 		fmt.Printf("tools config: missing (%s) — resolver inactive\n", confPath)
@@ -443,7 +449,11 @@ func toolsCmdList(confDir string) {
 }
 
 func toolsCmdCheck(confDir string, probe bool) {
-	res := toolsScan(os.Getenv("HOME"), confDir)
+	// LOCA-80: the registration file comes from the resolved agent adapter
+	// (observation resolve — a broken agents.json warns once and falls back
+	// to the compiled-in claude-code defaults, which name today's file).
+	regFile := agentMcpServersFile(currentAgent())
+	res := toolsScan(regFile, confDir)
 	confPath := filepath.Join(confDir, "tools.json")
 	if !res.Active {
 		fmt.Printf("tools config: missing (%s) — resolver inactive\n", confPath)
@@ -470,7 +480,7 @@ func toolsCmdCheck(confDir string, probe bool) {
 		}
 		if probe {
 			for _, id := range c.Tools {
-				fmt.Println(toolsProbeLine(os.Getenv("HOME"), id))
+				fmt.Println(toolsProbeLine(regFile, id))
 			}
 		}
 	}
@@ -483,23 +493,28 @@ func toolsCmdCheck(confDir string, probe bool) {
 }
 
 // toolsProbeLine is the --probe depth check: it inspects the server entry in
-// ~/.claude.json (command on PATH / url present) and NEVER launches
-// anything (PLAN §5 — the file-based signal stays the default availability
-// rule; probe is advisory).
-func toolsProbeLine(home, id string) string {
+// the agent's MCP-registration file (regFile — the resolved adapter's
+// "mcp-servers-file", LOCA-80; command on PATH / url present) and NEVER
+// launches anything (PLAN §5 — the file-based signal stays the default
+// availability rule; probe is advisory). An adapter declaring no registration
+// file reports that gap instead of confirming or denying anything.
+func toolsProbeLine(regFile, id string) string {
 	server, known := toolsServerRegistry()[id]
 	if !known {
 		return fmt.Sprintf("probe: %s — unknown tool id (not probed)", id)
 	}
-	raw, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if regFile == "" {
+		return fmt.Sprintf("probe: %s — agent declares no MCP-servers file, server '%s' not confirmed", id, server)
+	}
+	raw, err := os.ReadFile(regFile)
 	if err != nil {
-		return fmt.Sprintf("probe: %s — claude.json unreadable, server '%s' not confirmed", id, server)
+		return fmt.Sprintf("probe: %s — MCP-servers file unreadable, server '%s' not confirmed", id, server)
 	}
 	var doc struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
 	}
 	if json.Unmarshal(raw, &doc) != nil {
-		return fmt.Sprintf("probe: %s — claude.json unreadable, server '%s' not confirmed", id, server)
+		return fmt.Sprintf("probe: %s — MCP-servers file unreadable, server '%s' not confirmed", id, server)
 	}
 	entryRaw, ok := doc.MCPServers[server]
 	if !ok {

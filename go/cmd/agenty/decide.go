@@ -1471,7 +1471,7 @@ func (w *watcher) onePass() {
 	// LOCA-40: resolve the categorized tools config once per pass — the
 	// refusal (if any) gates every NEW spawn below. A missing tools.json
 	// reads as inactive and changes nothing (backward compatibility).
-	w.tools = toolsScan(os.Getenv("HOME"), w.cfg.PromptDir)
+	w.tools = toolsScan(agentMcpServersFile(currentAgent()), w.cfg.PromptDir)
 	w.dState = map[string]string{}
 	w.dSess = map[string]string{}
 	w.dHandoff = map[string]string{}

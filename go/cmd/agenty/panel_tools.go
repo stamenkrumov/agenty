@@ -14,8 +14,9 @@ package main
 //
 // THE CATALOG CONTRACT (LOCA-42, pinned by smoke): the catalog and its local
 // overlay feed BROWSING ONLY — never resolution. Resolution stays
-// tools.json → adapters tree → MCP-server registration in ~/.claude.json, and
-// `set` validates ids against the adapters registry alone. The panel honors
+// tools.json → adapters tree → MCP-server registration in the agent's
+// MCP-registration file (LOCA-80), and `set` validates ids against the
+// adapters registry alone. The panel honors
 // that on the wire too: the catalog read carries the adapters' known ids so
 // the UI can gate its "Add" controls — a catalog entry with no adapters/<id>
 // directory is shown as browsing data, never as something the config can
@@ -55,7 +56,7 @@ type categoryView struct {
 }
 
 func (p *panel) handleToolsGet(w http.ResponseWriter, r *http.Request) {
-	res := toolsScan(os.Getenv("HOME"), p.confDir)
+	res := toolsScan(agentMcpServersFile(currentAgent()), p.confDir)
 	cats := make([]categoryView, 0, len(res.Categories))
 	for _, c := range res.Categories {
 		tools := c.Tools

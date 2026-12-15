@@ -34,9 +34,15 @@ func toolsWriteConf(t *testing.T, confDir, body string) {
 	}
 }
 
+// toolsRegPath is the fixture's MCP-registration file path — the
+// claude-code default location. LOCA-80 moved the tools scan/probe/render
+// from a hardcoded claude.json to the resolved adapter's declared file, so
+// the fixtures now pass the path explicitly.
+func toolsRegPath(home string) string { return filepath.Join(home, ".claude.json") }
+
 func toolsWriteClaude(t *testing.T, home, body string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(toolsRegPath(home), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -46,7 +52,7 @@ func TestToolsScanInactive(t *testing.T) {
 	// No tools.json at all → the feature is INACTIVE: no refusal, no
 	// categories. This is the backward-compat guarantee — every install
 	// that never opted in behaves exactly as before LOCA-40.
-	res := toolsScan(home, confDir)
+	res := toolsScan(toolsRegPath(home), confDir)
 	if res.Active {
 		t.Fatal("missing tools.json must read as inactive")
 	}
@@ -63,7 +69,7 @@ func TestToolsScanRefusalMissingServer(t *testing.T) {
 	toolsWriteConf(t, confDir,
 		`{"categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}`)
 	// No ~/.claude.json at all → nothing is available.
-	res := toolsScan(home, confDir)
+	res := toolsScan(toolsRegPath(home), confDir)
 	if !res.Active {
 		t.Fatal("present tools.json must read as active")
 	}
@@ -96,7 +102,7 @@ func TestToolsScanResolved(t *testing.T) {
 	toolsWriteConf(t, confDir,
 		`{"categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}`)
 	toolsWriteClaude(t, home, `{"mcpServers":{"paca":{},"doop":{}}}`)
-	res := toolsScan(home, confDir)
+	res := toolsScan(toolsRegPath(home), confDir)
 	if res.Refusal != "" {
 		t.Fatalf("resolved config must not refuse, got %q", res.Refusal)
 	}
@@ -123,7 +129,7 @@ func TestToolsScanFallback(t *testing.T) {
 		`{"categories":{"project-management":["paca"],"design":["doop","playwright"]}}`)
 	// doop NOT registered, playwright is → the fallback chain picks playwright.
 	toolsWriteClaude(t, home, `{"mcpServers":{"paca":{},"playwright":{}}}`)
-	res := toolsScan(home, confDir)
+	res := toolsScan(toolsRegPath(home), confDir)
 	if res.Refusal != "" {
 		t.Fatalf("fallback must resolve the required category, got refusal %q", res.Refusal)
 	}
@@ -162,7 +168,7 @@ func TestToolsScanUnreadable(t *testing.T) {
 			home, confDir := toolsTestHome(t)
 			toolsWriteConf(t, confDir, body)
 			toolsWriteClaude(t, home, `{"mcpServers":{"paca":{}}}`)
-			res := toolsScan(home, confDir)
+			res := toolsScan(toolsRegPath(home), confDir)
 			if !res.Active || !res.Unreadable {
 				t.Fatalf("%s: expected active+unreadable, got %+v", name, res)
 			}
@@ -178,7 +184,7 @@ func TestToolsScanNotConfigured(t *testing.T) {
 	for _, body := range []string{`{}`, `{"categories":{}}`, `{"$schema-note":"x"}`} {
 		home, confDir := toolsTestHome(t)
 		toolsWriteConf(t, confDir, body)
-		res := toolsScan(home, confDir)
+		res := toolsScan(toolsRegPath(home), confDir)
 		if !res.Active || !res.NotConfigured {
 			t.Fatalf("%s: expected active+not-configured, got %+v", body, res)
 		}
@@ -193,7 +199,7 @@ func TestToolsScanEmptyRequiredList(t *testing.T) {
 	home, confDir := toolsTestHome(t)
 	toolsWriteConf(t, confDir, `{"categories":{"project-management":[],"design":["doop"]}}`)
 	toolsWriteClaude(t, home, `{"mcpServers":{"doop":{}}}`)
-	res := toolsScan(home, confDir)
+	res := toolsScan(toolsRegPath(home), confDir)
 	want := "required category 'project-management' unresolved (empty list) — new sessions refused"
 	if res.Refusal != want {
 		t.Fatalf("refusal = %q, want %q", res.Refusal, want)
@@ -203,7 +209,7 @@ func TestToolsScanEmptyRequiredList(t *testing.T) {
 func TestToolsScanUnknownID(t *testing.T) {
 	home, confDir := toolsTestHome(t)
 	toolsWriteConf(t, confDir, `{"categories":{"project-management":["zzz"]}}`)
-	res := toolsScan(home, confDir)
+	res := toolsScan(toolsRegPath(home), confDir)
 	want := "required category 'project-management' unresolved (zzz: unknown id) — new sessions refused"
 	if res.Refusal != want {
 		t.Fatalf("refusal = %q, want %q", res.Refusal, want)
@@ -215,7 +221,7 @@ func TestToolsScanOptionalUnresolvedDoesNotRefuse(t *testing.T) {
 	toolsWriteConf(t, confDir,
 		`{"categories":{"project-management":["paca"],"design":["nope"]}}`)
 	toolsWriteClaude(t, home, `{"mcpServers":{"paca":{}}}`)
-	res := toolsScan(home, confDir)
+	res := toolsScan(toolsRegPath(home), confDir)
 	if res.Refusal != "" {
 		t.Fatalf("an unresolved OPTIONAL category must not refuse, got %q", res.Refusal)
 	}
@@ -229,10 +235,10 @@ func TestToolsScanOptionalUnresolvedDoesNotRefuse(t *testing.T) {
 func TestToolsServers(t *testing.T) {
 	home := t.TempDir()
 	// missing file → empty set (everything "missing")
-	if got := toolsServers(filepath.Join(home, ".claude.json")); len(got) != 0 {
-		t.Fatalf("missing claude.json must give an empty server set, got %v", got)
+	if got := toolsServers(toolsRegPath(home)); len(got) != 0 {
+		t.Fatalf("missing registration file must give an empty server set, got %v", got)
 	}
-	p := filepath.Join(home, ".claude.json")
+	p := toolsRegPath(home)
 	os.WriteFile(p, []byte(`{"mcpServers":{"paca":{},"doop":{"url":"x"}}}`), 0o644)
 	got := toolsServers(p)
 	if !got["paca"] || !got["doop"] || got["playwright"] {
@@ -241,12 +247,12 @@ func TestToolsServers(t *testing.T) {
 	// broken file → empty set (never a hard error: availability degrades to missing)
 	os.WriteFile(p, []byte(`{oops`), 0o644)
 	if got := toolsServers(p); len(got) != 0 {
-		t.Fatalf("broken claude.json must give an empty server set, got %v", got)
+		t.Fatalf("broken registration file must give an empty server set, got %v", got)
 	}
 	// no mcpServers key → empty set
 	os.WriteFile(p, []byte(`{"projects":{}}`), 0o644)
 	if got := toolsServers(p); len(got) != 0 {
-		t.Fatalf("claude.json without mcpServers must give an empty server set, got %v", got)
+		t.Fatalf("registration file without mcpServers must give an empty server set, got %v", got)
 	}
 }
 

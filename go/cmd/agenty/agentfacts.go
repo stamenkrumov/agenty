@@ -83,6 +83,7 @@ func defaultAgentAdapter() agentAdapter {
 		IdleBlankRests:  []string{"", "\u00a0", " ", "\u00a0 "},
 		ConvLogDir:      "{{HOME}}/.claude/projects/{{PROJECT_ESC}}",
 		McpCacheDir:     "{{HOME}}/.cache/claude-cli-nodejs/{{PROJECT_ESC}}",
+		McpServersFile:  "{{HOME}}/.claude.json",
 		McpSettleMarker: "Successfully connected",
 		TrustPrompt:     "trust this folder",
 		PromptMode:      "file",
@@ -192,4 +193,15 @@ func agentConvDir(a *agentAdapter, projEsc string) string {
 // ("" when the adapter declares none).
 func agentMcpCacheDir(a *agentAdapter, projEsc string) string {
 	return agentTemplateExpand(a.McpCacheDir, projEsc)
+}
+
+// agentMcpServersFile is the adapter's MCP-server registration file (LOCA-80:
+// the tools resolver's availability signal, one fact per adapter instead of a
+// hardcoded claude.json in the scan/probe/render paths). "" when the adapter
+// declares none — callers degrade honestly (every tool reads as missing),
+// never guess. The file is machine-wide, so {{PROJECT_ESC}} expands to empty
+// here; the placeholder is still accepted at parse time (the validation
+// family is shared with the other path keys).
+func agentMcpServersFile(a *agentAdapter) string {
+	return agentTemplateExpand(a.McpServersFile, "")
 }

@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.7 — 2026-12-15
+
+- **The Go `--help` text is now guarded byte-for-byte against the bash
+  oracle** (LOCA-86): `usageText` in `go/cmd/agenty/usage.go` is a
+  mechanical extraction of `watch.sh` lines 2-26 and its header says "do
+  not edit by hand: change watch.sh and re-extract" — but nothing
+  enforced that contract until now, so an edit landing in only one
+  surface (or a botched re-extraction) could ship a binary whose `--help`
+  silently diverged from the oracle operators read. A new smoke section
+  decodes the Go literal with the real toolchain (`strconv.Unquote` —
+  the literal carries `\n` / `\uXXXX` escapes, unlike prompts.go's
+  raw-string constants, so a bash re-scrape would be fragile) and
+  compares it byte-for-byte against the oracle extraction, following the
+  prompts.go parity idiom (LOCA-38). The check fails when either surface
+  is edited without the other (both directions demonstrated red), passes
+  on a clean tree, and SKIPs cleanly with no Go toolchain reachable.
+
 ## 0.41.6 — 2026-12-15
 
 - **Maintenance watcher runs daily by default; the period is

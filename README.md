@@ -1,130 +1,192 @@
 # agenty
 
-A small framework for running Claude Code sessions against the local vLLM
-model on this machine, and for keeping the work moving without a human at
-the keyboard. Two pieces:
+A framework for running AI coding-agent sessions (Claude Code, or any
+registered agent) against a **local LLM engine** (vLLM), and for keeping the
+work moving **without a human at the keyboard**: a watcher daemon rotates
+those sessions around Paca task boards, so a project picks up its next task,
+works it to a strict Done gate, and hands off — task after task, day after
+day.
 
-- **The wrapper (`agenty`)** — run it from any project directory and it
-  picks the model the local engine serves, opens (or re-attaches to) one tmux
-  session per project, and keeps every session lean enough for a single-GPU
-  box: trimmed tool list, MCP allowlist, context-window caps derived from the
-  model's real limits.
-- **The watcher (`agenty watch`)** — a small daemon that rotates those
-  sessions around the Paca boards. When a worker session finishes a task it
-  leaves a handoff note and the watcher starts a fresh session for the next
-  one; when a project has no live session and the engine has a free slot, the
-  watcher pulls the next task from the project's active sprint. It also
-  recovers sessions that died mid-turn.
+Two pieces, one command:
 
-Everything is plain bash + tmux + systemd user services — no container, no
-database. **This repo is the source of truth**: `install.sh` deploys the
-pieces into the standard XDG locations as real copies — the machine always
-runs deployed copies, never the repo tree. (`--link` mode, which symlinks the
-live paths back into the repo, exists for development; it is not the
-machine's mode.)
+- **The wrapper (`agenty`)** — run it from any project directory and it picks
+  a model the local engine serves, opens (or re-attaches to) one tmux session
+  per project, and keeps every session lean enough for a single-box machine:
+  a measured tool allowlist instead of the full CLI toolset, an MCP
+  allowlist, and context caps derived from the model's real limits.
+- **The watcher (`agenty watch`)** — a daemon that rotates those sessions
+  around the boards. A session that finishes a task leaves a handoff note
+  (`HANDOFF.md`) and the watcher starts a fresh one for the next task; a
+  project with no live session and an idle engine gets the next task pulled
+  from its active sprint; sessions that died mid-turn are reclaimed. The
+  watcher never touches a session a human is attached to.
 
-## Quick start
+Since the Go cutover the machine runs **one static Go binary** built from
+`go/` — the wrapper CLI and the watcher in one file — with the original bash
+code kept in-repo as the oracle and the no-toolchain fallback. Everything is
+plain bash + tmux + systemd user services: no container, no database.
+
+## Requirements
+
+- Linux with a systemd **user** manager, `bash`, `tmux`, `git`.
+- A coding-agent CLI. Claude Code (`claude`) is the reference; other agents
+  (opencode, pi, …) plug in through the agent registry (`agents/`,
+  `docs/AGENT-PLUGINS.md`).
+- A local OpenAI-compatible engine — vLLM by default
+  (`http://localhost:8000`), serving a model with a generous context window.
+- A **Paca** board (REST API + MCP server) for the task queues, and a design
+  tool (doop) for design work — both declared per machine in the MCP
+  allowlist.
+- Optionally, a Go toolchain: `install.sh` builds the single binary with one.
+  Without it the installer deploys the bash code and says so.
+
+## Install
 
 ```bash
-./install.sh --dry-run     # see exactly what would change
-./install.sh                # deploy (copy mode; backs up anything replaced)
-./install.sh --link          # development mode: live paths become symlinks
-                             # to this repo — edits here take effect at once
+./install.sh --dry-run     # preview the plan, change nothing
+./install.sh                # deploy (copy mode; anything replaced is backed up)
+./install.sh --wizard      # deploy, then run the interactive setup wizard
 ```
 
-Then:
+**Copy mode is the deployment**: the repo is the source of truth, and the
+installer copies the runnable pieces into the standard XDG locations
+(`~/.local/bin`, `~/.local/share/agenty`, `~/.config/agenty`,
+`~/.config/systemd/user`). Re-running is idempotent — live config is seeded
+only when missing and never overwritten. (`--link` mode symlinks the live
+paths back into the repo for development; it is not the normal mode.)
 
-```bash
-cd ~/work/any-project
-agenty                # attach to (or start) this project's session
-agenty --list         # list open sessions and pick one to resume
-agenty watch --status # read-only view of what the watcher is doing
-```
+After installing, three things are yours to fill in:
 
-The watcher daemon runs as a systemd user service:
+1. **Secrets** — never shipped, never in git. Copy
+   `config/mcp-keep.template.json` to `~/.config/agenty/mcp-keep.json` and
+   replace the `<REPLACE_ME:...>` placeholders (Paca API key, design-tool
+   token). The smoke suite scans every commit for credential-shaped strings.
+2. **Project map** — `~/.config/agenty/paca-projects.json` maps project
+   directories to their Paca projects; `watch.conf` lists the scan dirs the
+   watcher pulls boards from.
+3. **Engines and agents** (optional) — `endpoints.json` registers LLM
+   endpoints, `agents.json` registers pluggable agents; both have a setup
+   wizard (`agenty setup`) and CLI surfaces.
+
+The watcher runs as a systemd user service:
 
 ```bash
 systemctl --user status agenty-watch
 ```
 
-## Web UI (`agenty ui`)
+Two more timers ship with it, both installed but distinct from the watcher
+itself: a **daily dependency-maintenance** pass that updates the developed
+projects' technology stacks — gradle/npm dependencies and the like, on a
+regular cadence, in a dedicated sprint (`watchers/maintenance/`) — and a
+**custom-watchers** tick (`agenty watchers`).
 
-A browser face over the whole experience: what is running, what the
-watcher decided, and steering (pause / resume / rotate / stop on the
-Sessions screen; spawn and the daemon's pass / restart ride the same
-API, with their dedicated screen pending — LOCA-94) — with the settings
-panel's screens folded in under one sign-in. **OFF by default**: the default bind is a network
-bind, so enabling the service is a deliberate opt-in, and the bind guard
-is fail closed — a non-loopback bind starts only with a TLS pair
-(`UI_TLS_CERT` / `UI_TLS_KEY`) or `UI_ALLOW_INSECURE=1`, otherwise it
-refuses naming both knobs, and every non-loopback start logs a loud
-warning. Sign-in is the machine's OS account through PAM; sessions are
-in-memory (a restart signs everyone out); every steering action is
-audit-logged to `watch.log` with the acting user. `agenty watch --status`
-stays the decision oracle and `agenty panel` stays a separate,
-localhost-first command.
+## Using it
+
+```bash
+cd ~/work/any-project
+agenty                 # attach to (or start) this project's session
+agenty --list          # list live sessions; pick one to resume
+agenty --list-models   # what the engine serves
+
+agenty watch --status  # read-only decision table: what the watcher is doing
+agenty watch --once    # one evaluation pass, then exit
+agenty watch --pause / --resume   # hold or release the watcher
+
+agenty setup           # configuration wizard (endpoints, agents, board map)
+agenty tools           # pluggable-tools registry; `tools refresh` rebuilds the catalog
+agenty agents          # agent adapter registry
+agenty endpoints       # LLM endpoint registry
+agenty watchers        # custom watcher definitions (watchers.d/)
+```
+
+Everything the wrapper does not recognize is forwarded verbatim to the
+underlying agent CLI, so you keep the native experience.
+
+### Web UI (`agenty ui`) — opt-in
+
+A browser face over the whole experience: what is running, what the watcher
+decided, and steering (pause / resume / rotate / stop), with the settings
+panel's screens folded in under one sign-in. **Off by default.** Sign-in is
+the machine's OS account through PAM; every steering action is audit-logged.
+The default bind is a network bind, so enabling the service is a deliberate
+opt-in and the bind guard is fail-closed — a non-loopback bind starts only
+with a TLS pair or an explicit insecure opt-in.
 
 ```bash
 AGENTY_ENABLE_UI=1 ./install.sh   # seeds + enables agenty-ui.service
 systemctl --user start agenty-ui
-# knobs: ~/.config/agenty/ui.conf — UI_BIND, UI_PORT (8421), UI_SESSION_MINUTES,
-#        UI_TLS_CERT/UI_TLS_KEY, UI_ALLOW_INSECURE (file > env > defaults)
 ```
 
-**Read `docs/WEB-UI.md` before exposing the port**: TLS setup, the
-firewall expectation (the bind guard protects the process, the firewall
-protects the port — never expose 8421 to the public internet), and what
-`UI_ALLOW_INSECURE=1` exposes in plain terms (your machine password
-crosses the network in cleartext at sign-in).
+**Read `docs/WEB-UI.md` before exposing the port** — TLS setup, the firewall
+expectation, and what the insecure opt-in exposes in plain terms. The
+settings panel (`agenty panel`, `AGENTY_ENABLE_PANEL=1`) is the same idea for
+localhost-only configuration.
+
+## How the work flows
+
+1. **You prepare the board** — tasks live in the product Backlog until they
+   are activated into a sprint; activating work is the operator's step.
+2. **The watcher adopts work** — newest active sprint first, In Progress
+   before Todo, highest importance first; one concrete work item at a time
+   (Epics are containers, never work).
+3. **A session works it** — the agent follows the project's engineering
+   ruleset (`CLAUDE.md`, seeded per project from `templates/CLAUDE.skeleton.md`):
+   reproduce, TDD, verify, commit on a per-task branch, merge, deploy, and
+   only then mark the task Done with a resolution comment.
+4. **The session hands off** — it rewrites `HANDOFF.md` (what is in flight,
+   the branch, the queue, the environment) and ends its turn; the watcher
+   rotates to a fresh session. When the queue is exhausted the session marks
+   itself done (`.agenty-done`) and the watcher re-checks the board later.
+
+The board is the handover marker: whatever sits In Progress is the in-flight
+task and survives session rotation. A task that cannot progress without an
+external input is parked in **Blocked** with the question posted once — never
+left spinning in In Progress.
 
 ## Repository layout
 
 ```
-bin/agenty                  the wrapper (session entry point)
-bin/collect-tool-catalog    tool-catalog collector (LOCA-42; the command
-                                  `agenty tools refresh` runs it)
+go/                        the single Go binary: wrapper CLI + watcher
+                           (built by install.sh; bash code is the fallback)
+bin/agenty                 bash wrapper (oracle + no-toolchain fallback)
+bin/mcp-doctor            MCP child-process doctor (dead-vs-transient diagnosis)
 watchers/
-  task-rotation/watch.sh          the rotation daemon (installed as
-                                  ~/.local/share/agenty/watch.sh)
-  maintenance/                    planned: idle-time security/update watcher
-                                  (design sketch only — no code yet)
-adapters/                     the tool registry (LOCA-41) — one dir per tool
-                              id: meta.json (id/category/mcp-server/required)
-                              + rules.md (the prompt-rendered tool prose)
+  task-rotation/watch.sh   the rotation daemon's bash oracle (retired in
+                           Go-mode deploys; deployed as the fallback)
+  maintenance/             dependency-maintenance watcher (daily timer)
+  README.md                runtime conventions every watcher inherits
+adapters/                  tool registry — one dir per tool id: meta.json
+                           (id/category/mcp-server/required) + rules.md
+                           (the prompt-rendered tool prose)
+agents/                    agent adapter registry (pluggable agents)
 templates/
-  prompt-continue.md              worker prompt: resume from HANDOFF.md
-  prompt-pull.md                  worker prompt: pull the next board task
-  watch.conf.example              default WATCH_* knobs
+  prompt-continue.md       worker prompt: resume from HANDOFF.md
+  prompt-pull.md           worker prompt: pull the next board task
+  CLAUDE.skeleton.md        the shared engineering ruleset every managed
+                           project is built from
+  watch.conf.example        default WATCH_* knobs
 config/
-  paca-projects.json              project directory → Paca project mapping
-  tools.json                      categorized pluggable-tools config (LOCA-40;
-                                  seeded to ~/.config/agenty/, never overwrite)
-  tool-catalog.json              curated BROWSING catalog of MCP tools
-                                  (LOCA-42; never feeds resolution)
-  MUTATION-SUSPENDED.md          operator policy note referenced by prompts
-  mcp-keep.template.json          MCP allowlist template — placeholders only;
-                                  the real file with API keys stays out of git
-systemd/agenty-watch.service
-systemd/agenty-panel.service    settings-panel unit (opt-in:
-                                AGENTY_ENABLE_PANEL=1 — default OFF)
-systemd/agenty-ui.service       web-UI unit (opt-in: AGENTY_ENABLE_UI=1 —
-                                default OFF; the bind guard refuses a
-                                network bind without TLS or the opt-in)
-tests/smoke.sh                    the verification gate — hermetic suite that
-                                  the pre-commit hook runs on every commit
-.githooks/pre-commit              commit hook: runs the gate (docs-only skip)
+  paca-projects.json       project directory → Paca project mapping
+  tools.json                pluggable-tools config (seeded, never overwritten)
+  agents.json               agent registry config
+  endpoints.json            LLM endpoint registry
+  tool-catalog.json         curated BROWSING catalog of MCP tools
+                           (never feeds tool resolution)
+  mcp-keep.template.json    MCP allowlist template — placeholders only; the
+                           real file with API keys stays out of git
+systemd/                   user units: agenty-watch, maintenance + custom
+                           timers, panel and ui (both opt-in)
+tests/smoke.sh             the verification gate — hermetic suite the
+                           pre-commit hook runs on every commit
 docs/
-  DESIGN.md                       watcher runtime design (authoritative)
-  WEB-UI.md                       web-UI access guide — TLS, firewall,
-                                  the insecure opt-in (LOCA-92)
-  PLAN-web-ui.md                   the web-UI story plan (LOCA-62)
-  PLAN-pluggable-tools.md         the pluggable-tools story plan (LOCA-39)
-  TOOL-CATALOG.md                 the catalog: browse, refresh, curation pass
-  PLAN-standalone-distribution.md the packaging/tool-agnostic plan (future)
-  ROADMAP.md                      next features, incl. the maintenance watcher
-CLAUDE.md                         the engineering rules for agent sessions
-                                  (workflow, TDD, git flow, deploy)
-VERSION / CHANGELOG.md            framework version — single source of truth
+  DESIGN.md                watcher runtime design (authoritative)
+  WEB-UI.md                web-UI access guide — TLS, firewall, opt-ins
+  AGENT-PLUGINS.md        pluggable-agent adapters
+  LLM-ENDPOINTS.md        endpoint registry
+  TOOL-CATALOG.md         the catalog: browse, refresh, curation
+  ROADMAP.md              next features and design sketches
+CLAUDE.md                  the engineering rules for agent sessions
+VERSION / CHANGELOG.md     framework version — single source of truth
 install.sh / uninstall.sh
 ```
 
@@ -132,54 +194,52 @@ install.sh / uninstall.sh
 
 | Thing | Location |
 |---|---|
-| Wrapper command | `~/.local/bin/agenty` |
-| Watcher daemon | `~/.local/share/agenty/watch.sh` |
-| Tool adapters registry + tool catalog + collector (LOCA-41/42) | `~/.local/share/agenty/adapters/`, `~/.local/share/agenty/tool-catalog.json`, `~/.local/bin/collect-tool-catalog` |
-| Catalog overlay (local, written by `agenty tools refresh`) | `~/.config/agenty/tool-catalog.local.json` |
-| Machine config (knobs, prompts, board map, MCP allowlist) | `~/.config/agenty/` |
+| The command (wrapper + watcher in one binary) | `~/.local/bin/agenty` |
+| Watcher design doc, adapters, agents, tool catalog | `~/.local/share/agenty/` |
+| Machine config (knobs, prompts, board map, registries, MCP allowlist) | `~/.config/agenty/` |
 | Watcher state + log | `~/.local/state/agenty/` |
 | Per-project markers (`HANDOFF.md`, `.agenty-done`, session marker) | inside each project repo, git-ignored there |
 
 `install.sh` **seeds config only when the file is missing** — a live config is
 never overwritten. Secret-bearing files (`mcp-keep*.json`) are never installed
-from this repo; fill in `config/mcp-keep.template.json` by hand on a fresh box.
+from the repo; fill in the template by hand on a fresh box.
 
-## Adding a new feature
+## Extending it
 
 The framework is deliberately modular — one directory per watcher, one file
 per template:
 
-1. **New watcher** → `watchers/<name>/` with its entry script and a README.
-   Wire it into `install.sh` (deploy mapping) and give it a systemd unit or
-   timer. See `watchers/README.md` for the runtime conventions every watcher
-   inherits (state under `~/.local/state/`, never kill attached sessions, …).
-2. **New worker behavior** → templates in `templates/`; the watcher seeds them
-   into `~/.config/agenty/`.
-3. **Wrapper knobs** → `bin/agenty` reads `AGENTY_*` env vars;
-   document new ones in its header comment.
+1. **New watcher** → `watchers/<name>/` with its entry script and a README,
+   wired into `install.sh` and given a systemd unit or timer. See
+   `watchers/README.md` for the conventions every watcher inherits. Custom
+   definitions can also ride `~/.config/agenty/watchers.d/` (user-created;
+   the framework ships none).
+2. **New worker behavior** → templates in `templates/`; the watcher seeds
+   them into `~/.config/agenty/`.
+3. **New tool or agent** → an entry in `adapters/` or `agents/` plus its
+   registry config (`tools.json` / `agents.json`).
+4. **Wrapper knobs** → `AGENTY_*` env vars; document new ones in the command
+   header.
 
 Whatever you add, the rules in `CLAUDE.md` apply: TDD (new behavior lands
-with a new check in `tests/smoke.sh`), the suite green at the task-end
-gate, the per-task branch flow, and the deploy step at the end — so the
-machine always runs the latest merged version.
-
-Planned work lives in `docs/ROADMAP.md` — including the operator's idea for an
-**idle maintenance watcher** that scans for vulnerabilities and proposes LTS
-stack updates whenever the task-rotation watcher has nothing to do.
+with a new check in `tests/smoke.sh`), the suite green at the task-end gate,
+the per-task branch flow, and the deploy step at the end — so the machine
+always runs the latest merged version.
 
 ## Ground rules
 
-- Never commit secrets. Credentials live in `~/.config/agenty/` only —
-  the smoke suite scans every tracked file for credential-shaped strings on
-  each commit.
+- **Project documentation must reflect the current project state.** README,
+  design docs and guides describe what the system does today; a task that
+  changes behavior updates the affected docs in the same task. The framework
+  states this in every worker prompt — it is general behavior for all
+  agenty-managed projects.
+- Never commit secrets. Credentials live in `~/.config/agenty/` only — the
+  smoke suite scans every tracked file for credential-shaped strings on each
+  commit.
 - Every commit runs the verification gate (`.githooks/pre-commit` →
   `tests/smoke.sh`); never bypass with `--no-verify`.
-- The machine runs deployed copies: after merging to `main`, deploy with
-  `./install.sh` + `systemctl --user restart agenty-watch` (see
-  CLAUDE.md → Deploy), then verify with `agenty watch --status`.
-  In `--link` mode (development), saving an edit here edits the running
-  system — check `git status` and `bash -n` before committing.
-- This repo's Paca board (LOCA tasks) is watcher-managed like the sibling
-  projects — worker sessions implement the active sprint (LOCA-9).
-- The watcher never does board work itself and never rotates a session a human
-  is attached to (full rules in `docs/DESIGN.md`).
+- The machine runs deployed copies: after merging, deploy with
+  `./install.sh` + `systemctl --user restart agenty-watch`, then verify with
+  `agenty watch --status` (see CLAUDE.md → Deploy).
+- The watcher never does board work itself and never rotates a session a
+  human is attached to (full rules in `docs/DESIGN.md`).

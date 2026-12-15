@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.48.0 — 2026-12-15
+
+- **Documentation-state rule** (LOCA-95): general framework behavior — the
+  project documentation of every agenty-managed project must reflect the
+  current project state; a task that changes behavior updates the affected
+  docs in the same task, and a doc that contradicts the running system is a
+  defect to fix. Stated in every system-prompt source: both worker prompt
+  templates, the shared engineering-ruleset skeleton, this repo's CLAUDE.md,
+  and both builtin-prompt fallbacks (watch.sh oracle + the Go verbatim
+  copies). New smoke section guards each source individually (red first).
+- **README rewritten for external users** (LOCA-95): what agenty is and how
+  the work flows, requirements, install and first-run setup (secrets,
+  project map, engine/agent registries), the command surface, the opt-in
+  web UI, repository layout and runtime locations, and how to extend the
+  framework. Also corrects stale claims the rewrite surfaced: the
+  maintenance watcher ships real code and updates the projects' technology
+  stacks (dependency maintenance), and the deployed system is the single Go
+  binary — not the bash watcher script.
+
 ## 0.47.0 — 2026-12-15
 
 - **Watcher & daemon screen** (LOCA-94, the web-UI story's last outcome):

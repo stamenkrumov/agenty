@@ -151,29 +151,62 @@ func TestUiTLSPair(t *testing.T) {
 	}
 }
 
-func TestUiBindAllowed(t *testing.T) {
-	// loopback needs nothing
+// TestUiBindWarning — LOCA-96: the bind policy is warn and allow (the
+// operator's ask, replacing the LOCA-87 fail-closed refusal). A loopback bind
+// gets no warning; EVERY non-loopback bind gets the loud one — never a
+// refusal. The warning names the bind, the exposure and the scope-narrowing
+// flags; the cleartext line appears only when no TLS pair is configured.
+func TestUiBindWarning(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "localhost", "::1", "LOCALHOST"} {
-		if !uiBindAllowed(host, false, "") {
-			t.Errorf("loopback %q must be allowed without TLS or opt-in", host)
+		if got := uiBindWarning(host, false); got != "" {
+			t.Errorf("loopback %q must not warn, got %q", host, got)
 		}
 	}
-	// non-loopback refuses without TLS and without the opt-in
-	if uiBindAllowed("0.0.0.0", false, "") {
-		t.Errorf("0.0.0.0 without TLS or opt-in must refuse")
+	w := uiBindWarning("0.0.0.0", false)
+	for _, want := range []string{"WARNING", "0.0.0.0", "CLEARTXT", "--local", "--network", "firewall"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("non-loopback warning missing %q: %q", want, w)
+		}
 	}
-	if uiBindAllowed("192.168.1.10", false, "yes") {
-		t.Errorf(`opt-in "yes" must not count (fail closed)`)
+	wtls := uiBindWarning("192.168.1.10", true)
+	if !strings.Contains(wtls, "WARNING") || !strings.Contains(wtls, "192.168.1.10") {
+		t.Errorf("a TLS non-loopback bind must still warn: %q", wtls)
 	}
-	// TLS or the opt-in opens it
-	if !uiBindAllowed("0.0.0.0", true, "") {
-		t.Errorf("0.0.0.0 with a TLS pair must be allowed")
+	if strings.Contains(wtls, "CLEARTXT") {
+		t.Errorf("a TLS bind must not carry the cleartext line: %q", wtls)
 	}
-	if !uiBindAllowed("0.0.0.0", false, "1") {
-		t.Errorf(`0.0.0.0 with UI_ALLOW_INSECURE=1 must be allowed`)
+}
+
+// TestUiParseBindFlags — LOCA-96: the optional bind-scope flags. --local and
+// --network are mutually exclusive; --network wants a usable address; an
+// unknown option is refused with the ui's own wording (the old parse loop's
+// contract, kept).
+func TestUiParseBindFlags(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+		err  bool
+	}{
+		{nil, "", false},
+		{[]string{"--local"}, "127.0.0.1", false},
+		{[]string{"--network", "192.168.1.50"}, "192.168.1.50", false},
+		{[]string{"--network", "localhost"}, "localhost", false},
+		{[]string{"--local", "--network", "192.168.1.50"}, "", true},
+		{[]string{"--network", "192.168.1.50", "--local"}, "", true},
+		{[]string{"--network"}, "", true},
+		{[]string{"--network", "--local"}, "", true},
+		{[]string{"--network", "not-an-ip"}, "", true},
+		{[]string{"--bogus"}, "", true},
 	}
-	if !uiBindAllowed("0.0.0.0", false, "true") {
-		t.Errorf(`0.0.0.0 with UI_ALLOW_INSECURE=true must be allowed`)
+	for _, tc := range cases {
+		got, err := parseUiBindFlags(tc.args)
+		if (err != nil) != tc.err {
+			t.Errorf("parseUiBindFlags(%v): err = %v, want err=%v", tc.args, err, tc.err)
+			continue
+		}
+		if !tc.err && got != tc.want {
+			t.Errorf("parseUiBindFlags(%v) = %q, want %q", tc.args, got, tc.want)
+		}
 	}
 }
 

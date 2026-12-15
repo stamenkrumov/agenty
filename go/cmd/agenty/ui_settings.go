@@ -21,8 +21,8 @@ package main
 //                             tokens' issue/expiry instants, the caller's own
 //                             row flagged, no token material echoed.
 //
-// The save never rebinds the running server: the bind guard runs at startup,
-// so every changed knob answers restart_required and the guard reacts on the
+// The save never rebinds the running server: the bind policy runs at startup,
+// so every changed knob answers restart_required and the policy reacts on the
 // next start (the suite pins exactly that).
 
 import (
@@ -39,11 +39,11 @@ import (
 // save validates and writes through the panel's proven conf machinery.
 var uiKnobs = map[string]knobSpec{
 	"UI_PORT":            {"int", "port the UI listens on (default 8421)", "8421"},
-	"UI_BIND":            {"str", "bind address — 0.0.0.0 by request; a non-loopback bind needs a TLS pair or UI_ALLOW_INSECURE=1 (LOCA-87 guard)", "0.0.0.0"},
+	"UI_BIND":            {"str", "bind address — 0.0.0.0 by default; a non-loopback bind starts with a loud warning (LOCA-96) — narrow it with --local, --network <addr> or 127.0.0.1", "0.0.0.0"},
 	"UI_SESSION_MINUTES": {"int", "session token lifetime in minutes", "480"},
 	"UI_TLS_CERT":        {"str", "TLS certificate file — a TLS pair is both files or neither", ""},
 	"UI_TLS_KEY":         {"str", "TLS key file matching the certificate above", ""},
-	"UI_ALLOW_INSECURE":  {"str", "1 = opt in to a non-loopback bind without TLS", ""},
+	"UI_ALLOW_INSECURE":  {"str", "legacy — non-loopback binds now start with a warning by default (LOCA-96); kept so existing configs keep working", ""},
 }
 
 func (s *uiServer) uiConfPath() string { return filepath.Join(s.shell.confDir, "ui.conf") }
@@ -115,7 +115,7 @@ func (s *uiServer) handleUiAccessGet(w http.ResponseWriter, r *http.Request) {
 		"running":     map[string]any{"bind": s.bind, "port": s.port},
 		"tls_ok":      tlsCert != "",
 		"tls_problem": tlsProblem,
-		"note":        "changes to these knobs apply on the next agenty ui start — the bind guard runs at startup",
+		"note":        "changes to these knobs apply on the next agenty ui start — the bind policy runs at startup",
 	})
 }
 
@@ -171,7 +171,7 @@ func (s *uiServer) handleUiAccessPut(w http.ResponseWriter, r *http.Request) {
 		"ok":      true,
 		"changed": changed,
 		"keys":    confKeysFromLines(lines, uiKnobs),
-		// Every access knob takes effect at startup — the bind guard, the
+		// Every access knob takes effect at startup — the bind policy, the
 		// TTL and the TLS pair are resolved once per process.
 		"restart_required": len(changed) > 0,
 		"note":             "changes apply on the next agenty ui start",

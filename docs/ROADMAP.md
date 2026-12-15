@@ -85,6 +85,21 @@ cross-platform reach is bounded by the tmux/systemd coupling, not by the
 language — and sketches a phased, wire-compatible, reversible migration.
 Implementation awaits operator activation.
 
+## 6. Web UI — designed (story LOCA-62)
+
+A browser face over the **whole experience**: monitor the agents' state and
+steer them when needed, reachable on the network (`agenty ui`, default
+`0.0.0.0:8421` behind a TLS-or-opt-in guard) with the settings panel's
+OS-credential sign-in, and the panel's ten screens folded into it under
+Settings — `agenty panel` itself stays a separate, localhost-first command.
+
+Full design: **`docs/PLAN-web-ui.md`**; frames in the doop canvas "agenty —
+settings panel" (`MgQy45lKWS`), page "Web UI (LOCA-62)" (frames 24–28).
+Status: **designed 2026-12-15 (LOCA-62)** — plan + design committed, outcome
+tasks in the Web UI sprint's Todo lane (server + access, monitoring API,
+steering API, UI screens, settings folded in, docs) with the verification task
+created last. Implementation awaits operator activation.
+
 ## Done in v0 (2026-12-06)
 
 - Repo initialized: wrapper + task-rotation watcher imported verbatim from

@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.8 — 2026-12-15
+
+- **The web UI story is planned and designed** (LOCA-62):
+  `docs/PLAN-web-ui.md` lays out `agenty ui` — the whole-experience face:
+  monitor the agents and steer them over the network with the settings
+  panel's OS-credential sign-in, with the panel's ten screens folded in under
+  Settings while `agenty panel` stays its own localhost-first command. The
+  design lives in the doop canvas "agenty — settings panel" (page "Web UI
+  (LOCA-62)", frames 24–28: Dashboard, Sessions & steering, Activity, Watcher
+  & daemon, Settings & access), and the story is broken into six outcome
+  tasks plus a final verification task in the Web UI sprint (LOCA-87…93). No
+  code ships in this release — the outcome tasks carry it.
+
 ## 0.41.7 — 2026-12-15
 
 - **The Go `--help` text is now guarded byte-for-byte against the bash

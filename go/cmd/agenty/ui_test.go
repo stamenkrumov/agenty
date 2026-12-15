@@ -213,3 +213,65 @@ func TestUiShellFaces(t *testing.T) {
 		}
 	}
 }
+
+// LOCA-91: the access card's save validates exactly what startup validates —
+// a knob outside its range cannot reach ui.conf.
+func TestUiValidateUiKnob(t *testing.T) {
+	ok := []struct{ key, val string }{
+		{"UI_PORT", "8421"},
+		{"UI_BIND", "0.0.0.0"},
+		{"UI_SESSION_MINUTES", "480"},
+		{"UI_TLS_CERT", "/etc/agenty/ui.crt"},
+		{"UI_TLS_KEY", ""},
+		{"UI_ALLOW_INSECURE", "1"},
+	}
+	for _, tc := range ok {
+		if err := validateUiKnob(tc.key, tc.val); err != nil {
+			t.Errorf("validateUiKnob(%s=%q) = %v, want nil", tc.key, tc.val, err)
+		}
+	}
+	bad := []struct{ key, val string }{
+		{"UI_PORT", "70000"},        // out of range
+		{"UI_PORT", "eight421"},     // not an integer
+		{"UI_SESSION_MINUTES", "0"}, // below the floor
+		{"UI_SESSION_MINUTES", "999999"},
+		{"UI_BIND", "   "}, // empty after trim
+		{"UI_BIND", ""},
+		{"PANEL_BIND", "127.0.0.1"}, // not a ui knob at all
+		{"UI_TLS_CERT", "a\nb"},     // the conf format cannot represent it
+	}
+	for _, tc := range bad {
+		if err := validateUiKnob(tc.key, tc.val); err == nil {
+			t.Errorf("validateUiKnob(%s=%q) = nil, want an error", tc.key, tc.val)
+		}
+	}
+	// The conf convention: error messages name the KEY, never the submitted
+	// value (which could be anything the operator pasted into the wrong
+	// field) — checked with a value no legitimate message can contain.
+	if err := validateUiKnob("UI_PORT", "sekrit-value"); err == nil ||
+		strings.Contains(err.Error(), "sekrit-value") {
+		t.Errorf("validateUiKnob UI_PORT error must reject without echoing the value: %v", err)
+	}
+}
+
+// LOCA-91: the ui face's login card names the bind and transport before
+// sign-in; the panel face's card stays unchanged (no bind line).
+func TestUiLoginBindLine(t *testing.T) {
+	ui := &panel{user: "i", ttl: 8 * time.Hour, bind: "0.0.0.0", port: 8421,
+		confDir: "/tmp/agenty-test", face: "ui", transport: "insecure — cleartext on the network"}
+	rec := httptest.NewRecorder()
+	ui.renderShell(rec, "settings")
+	body := rec.Body.String()
+	for _, w := range []string{`login-bind`, "bound to 0.0.0.0:8421", "cleartext"} {
+		if !strings.Contains(body, w) {
+			t.Errorf("ui shell missing %q", w)
+		}
+	}
+	pn := &panel{user: "i", ttl: 8 * time.Hour, bind: "127.0.0.1", port: 8420,
+		confDir: "/tmp/agenty-test", face: "panel"}
+	rec2 := httptest.NewRecorder()
+	pn.renderShell(rec2, "overview")
+	if strings.Contains(rec2.Body.String(), "login-bind") {
+		t.Errorf("panel shell grew a bind line — the panel face is unchanged")
+	}
+}

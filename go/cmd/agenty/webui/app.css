@@ -88,6 +88,31 @@ code, pre, .mono { font-family: var(--font-mono); }
   border-top: 1px solid var(--color-line);
   color: var(--color-faint); font-size: var(--text-xs);
 }
+/* LOCA-91: the ui face's login card names the bind and transport before the
+   password is typed (PLAN-web-ui §5) — mono, quiet, above the fields. */
+.login-bind {
+  margin: calc(-1 * var(--space-3)) 0 var(--space-4);
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  color: var(--color-muted); letter-spacing: 0.02em;
+}
+/* LOCA-91 (doop frame 28): the settings hub's two-column screen grid —
+   screen name left in mono, one-line description right in muted sans. */
+.settings-grid {
+  display: grid; grid-template-columns: 1fr 1fr;
+  column-gap: var(--space-6);
+}
+.settings-grid a {
+  display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4);
+  padding: 10px 2px; border-bottom: 1px solid var(--color-line);
+  color: var(--color-ink); text-decoration: none;
+  font-family: var(--font-mono); font-size: var(--text-sm);
+}
+.settings-grid a:hover { color: var(--color-accent); }
+.settings-grid .sg-desc {
+  color: var(--color-muted); font-family: var(--font-sans);
+  font-size: var(--text-xs); text-align: right;
+}
+.settings-note { color: var(--color-faint); font-size: var(--text-xs); }
 
 /* ------------------------------------------------------------------- app */
 .app { display: flex; min-height: 100vh; }
@@ -126,7 +151,19 @@ body[data-screen="custom-watchers"] .nav-item[data-nav="custom-watchers"],
 body[data-screen="mcp"]     .nav-item[data-nav="mcp"],
 body[data-screen="tools"]   .nav-item[data-nav="tools"],
 body[data-screen="agents"]  .nav-item[data-nav="agents"],
-body[data-screen="endpoints"] .nav-item[data-nav="endpoints"] {
+body[data-screen="endpoints"] .nav-item[data-nav="endpoints"],
+/* LOCA-91: on the ui face the ten panel screens hang off the single
+   Configure → Settings entry — highlight it while one of them is open
+   (the panel face has no such entry and is untouched). */
+body[data-face="ui"][data-screen="overview"] .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="general"]  .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="setup"]    .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="prompts"] .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="custom-watchers"] .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="mcp"]     .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="tools"]   .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="agents"]  .nav-item[data-nav="settings"],
+body[data-face="ui"][data-screen="endpoints"] .nav-item[data-nav="settings"] {
   color: var(--color-accent);
   background: rgba(232, 163, 61, 0.08);
   box-shadow: inset 2px 0 0 var(--color-accent);

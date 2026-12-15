@@ -1884,11 +1884,115 @@ async function renderActivity(v) {
   }
 }
 
+// ------------------------------------------------ LOCA-91 settings hub (frame 28)
+// The panel folded into the whole experience: one sign-in reaches the ten
+// panel screens (deep links below) and the access & security card, whose
+// save writes ui.conf through the ui server's line-preserving writer. The
+// panel face keeps its own nav and screens; this renderer only ever mounts
+// on the ui face.
+const SETTINGS_SCREENS = [
+  ['general', 'General', 'framework + panel knobs'],
+  ['prompts', 'Agent & Prompts', 'prompt-pull / prompt-continue'],
+  ['watcher', 'Watcher', 'cadence + valves'],
+  ['custom-watchers', 'Custom watchers', 'watchers.d definitions'],
+  ['mcp', 'MCP Servers', 'the allowlist + board creds'],
+  ['tools', 'Tools', 'categories + catalog'],
+  ['agents', 'Agents', 'registry + selection'],
+  ['endpoints', 'Endpoints', 'engine registry + fallback'],
+  ['setup', 'Setup wizard', 'the eight-step answer flow'],
+  ['overview', 'Overview', "panel's own status card"],
+];
+
+const hhmm = (iso) => {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+};
+
+async function renderSettings(v) {
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Settings',
+    'the settings panel folded into the whole experience. agenty panel still serves the same screens on localhost — this screen is the same API, one sign-in away.'));
+  const [acc, sess] = await Promise.all([api('/api/ui/access'), api('/api/ui/auth-sessions')]);
+  const r = acc.body.resolved || {};
+  const host = document.body.dataset.hostname || '';
+
+  v.appendChild(card('Access & security', 'How this UI is reachable, and who may sign in to it.',
+    settingRow('Bind & port', 'Where the UI listens. ui.conf: UI_BIND / UI_PORT.',
+      `<input class="input" id="acc-bindport" value="${esc((r.UI_BIND || '') + ':' + (r.UI_PORT || ''))}" spellcheck="false" autocapitalize="off">`)
+    + settingRow('TLS certificate', 'Required for a non-loopback bind unless the insecure opt-in is set.',
+      `<input class="input" id="acc-cert" value="${esc(r.UI_TLS_CERT || '')}" spellcheck="false">`)
+    + settingRow('TLS key', 'The private key matching the certificate above.',
+      `<input class="input" id="acc-key" value="${esc(r.UI_TLS_KEY || '')}" spellcheck="false">`)
+    + `<div class="setting-row">
+         <div><div class="setting-label">Allow insecure bind</div>
+           <div class="setting-desc">Starts the UI on a non-loopback bind without TLS. Logs a loud warning; keep it behind a firewall.</div></div>
+         <div class="setting-control"><label class="toggle" for="acc-insecure">
+           <input type="checkbox" id="acc-insecure"${(r.UI_ALLOW_INSECURE || '') === '1' ? ' checked' : ''}>
+           <span class="toggle-track"><span class="toggle-thumb"></span></span>
+         </label></div>
+       </div>`
+    + settingRow('Session lifetime', 'Minutes a sign-in stays valid; a restart signs everyone out.',
+      `<input class="input" id="acc-minutes" value="${esc(r.UI_SESSION_MINUTES || '')}" inputmode="numeric">`)
+    + `<div class="setting-row">
+         <div><div class="setting-label">Sign-in method</div>
+           <div class="setting-desc">The machine account and its password, verified through the system PAM stack. Never stored.</div></div>
+         <div class="setting-control"><span class="badge badge-ok">PAM · OS credentials</span></div>
+       </div>`,
+    { actions: '<button class="btn btn-primary btn-sm" id="acc-save" type="button">Save access settings</button>',
+      foot: '<span class="settings-note" id="acc-note">changes apply on the next agenty ui start — the bind guard runs at startup.</span>' }));
+
+  $('#acc-save').addEventListener('click', async () => {
+    const note = $('#acc-note');
+    const bp = ($('#acc-bindport').value || '').trim();
+    const i = bp.lastIndexOf(':');
+    if (i <= 0) { note.textContent = 'bind & port want the form host:port'; return; }
+    const res = await api('/api/ui/access', {
+      method: 'PUT',
+      body: {
+        UI_BIND: bp.slice(0, i),
+        UI_PORT: bp.slice(i + 1),
+        UI_TLS_CERT: ($('#acc-cert').value || '').trim(),
+        UI_TLS_KEY: ($('#acc-key').value || '').trim(),
+        UI_ALLOW_INSECURE: $('#acc-insecure').checked ? '1' : '',
+        UI_SESSION_MINUTES: ($('#acc-minutes').value || '').trim(),
+      },
+    });
+    if (!res.ok) { note.textContent = 'save failed: ' + (res.body.error || res.status); return; }
+    note.textContent = (res.body.changed && res.body.changed.length)
+      ? `saved ${res.body.changed.join(', ')} — applies on the next agenty ui start`
+      : 'no changes';
+    go('settings'); // re-render from the server's resolved values
+  });
+
+  const rows = sess.body.sessions || [];
+  const sessRows = rows.map((srow) => `
+    <div class="setting-row">
+      <div><div class="setting-label">${esc(srow.user || '')} @ ${esc(host)}</div>
+        <div class="setting-desc">signed in ${esc(hhmm(srow.issued_at))} · expires ${esc(hhmm(srow.expires_at))}</div></div>
+      <div class="setting-control">${srow.this_session ? badge('ok', 'this session') : ''}</div>
+    </div>`).join('');
+  v.appendChild(card('Signed-in sessions', 'In-memory tokens only — nothing survives a restart.',
+    sessRows || '<p class="settings-note">no live sessions</p>',
+    { actions: '<button class="btn btn-danger btn-sm" id="sess-out" type="button">Sign out</button>' }));
+  $('#sess-out').addEventListener('click', async () => {
+    try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
+    try { sessionStorage.removeItem('agenty.pending'); } catch (e) {}
+    location.href = '/';
+  });
+
+  const links = SETTINGS_SCREENS.map(([key, label, desc]) =>
+    `<a href="/ui/${key}"><span>${esc(label)}</span><span class="sg-desc">${esc(desc)}</span></a>`).join('');
+  v.appendChild(card('Settings screens', 'The ten panel screens, available here under one sign-in.',
+    `<div class="settings-grid">${links}</div>`,
+    { foot: '<span class="settings-note">Deep links keep working: an unauthenticated visit to /ui/&lt;screen&gt; stashes the target and returns there after sign-in.</span>' }));
+}
+
 // --------------------------------------------------------------- renderers
 const renderers = {
   dashboard: renderDashboard,
   sessions: renderSessions,
   activity: renderActivity,
+  settings: renderSettings,
   overview: renderOverview,
   general: renderGeneral,
   setup: renderSetup,

@@ -1200,6 +1200,241 @@ else
 fi
 rm -f "$CONF_DIR/ui.conf"
 
+# ============================================================ LOCA-91
+# Settings folded into the whole experience: the panel's ten screens ride
+# the ui server under one sign-in (their APIs included), the access &
+# security card round-trips ui.conf through the line-preserving writer and
+# the bind guard reacts on the next start, and the two commands keep
+# separate session spaces — a panel token must not authorize the UI and
+# vice versa (docs/PLAN-web-ui.md §3, doop frame 28).
+
+# --- the second command: a panel server on loopback for the cross checks
+PPORT="$(free_port)"
+launch_panel() { # $1 = log file; then KEY=VALUE env pairs for the launch
+  local logf="$1"; shift
+  env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" "$@" \
+    "$SUITE/agenty" panel > "$logf" 2>&1 &
+  UI_PIDS+=($!)
+}
+launch_panel "$SUITE/panel91.log" PANEL_BIND=127.0.0.1 PANEL_PORT="$PPORT"
+p91pid="$(last_pid)"
+
+# --- the ui server for this section (loopback + file opt-in, no ui.conf yet)
+U91PORT="$(free_port)"
+launch_ui "$SUITE/settings91.log" UI_BIND=127.0.0.1 UI_PORT="$U91PORT" UI_ALLOW_INSECURE=1
+u91pid="$(last_pid)"
+if ! wait_ready "$u91pid" "http://127.0.0.1:$U91PORT"; then
+  bad "LOCA-91 ui launch did not become ready: $(sed -n '1,4p' "$SUITE/settings91.log" | tr '\n' ';')"
+fi
+if ! wait_ready "$p91pid" "http://127.0.0.1:$PPORT"; then
+  bad "LOCA-91 panel launch did not become ready: $(sed -n '1,4p' "$SUITE/panel91.log" | tr '\n' ';')"
+fi
+
+# --- (1) every /ui/<screen> route works under BOTH commands
+SCREENS91="dashboard sessions activity overview general setup prompts watcher \
+custom-watchers mcp tools agents endpoints settings"
+s91_fail=""
+for s in $SCREENS91; do
+  for pair in "ui:$U91PORT" "panel:$PPORT"; do
+    face="${pair%%:*}"; port="${pair##*:}"
+    code="$(http_code GET "http://127.0.0.1:$port/ui/$s")"
+    body="$(curl -s --max-time 5 "http://127.0.0.1:$port/ui/$s" 2>/dev/null)"
+    if [[ "$code" != "200" || "$body" != *"data-screen=\"$s\""* ]]; then
+      s91_fail="$s91_fail $face/$s($code)"
+    fi
+  done
+done
+if [[ -z "$s91_fail" ]]; then
+  ok "every /ui/<screen> route serves its shell under both commands (13 screens x 2)"
+else
+  bad "screen routes missing or unmarked:$s91_fail"
+fi
+
+# --- the ui face groups its nav (Configure → Settings); the panel keeps its
+#     flat settings nav, and the ui login card names the bind it serves.
+u91_shell="$(curl -s --max-time 5 "http://127.0.0.1:$U91PORT/" 2>/dev/null)"
+p91_shell="$(curl -s --max-time 5 "http://127.0.0.1:$PPORT/" 2>/dev/null)"
+if grep -q 'nav-group' <<<"$u91_shell" && grep -q 'href="/ui/settings"' <<<"$u91_shell" \
+   && grep -q 'data-nav="settings"' <<<"$u91_shell"; then
+  ok "ui face nav: grouped nav with a Configure → Settings entry on /ui/settings"
+else
+  bad "ui face nav missing the Configure group or the /ui/settings entry"
+fi
+if ! grep -q 'nav-group' <<<"$p91_shell"; then
+  ok "panel face keeps its flat settings nav (no groups)"
+else
+  bad "panel face grew grouped nav — it must stay unchanged"
+fi
+if grep -q "bound to 127.0.0.1:$U91PORT" <<<"$u91_shell"; then
+  ok "ui login card names the bind and transport before sign-in"
+else
+  bad "ui login card does not name the bind it serves"
+fi
+if ! grep -q "bound to" <<<"$p91_shell"; then
+  ok "panel login card unchanged (no bind line)"
+else
+  bad "panel login card grew a bind line"
+fi
+
+# --- sign in to both commands (fake sudo stands in for the PAM oracle)
+login_tok() { # $1 = base url
+  curl -s --max-time 5 -X POST "$1/api/login" -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}" \
+    | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("token",""))'
+}
+U91TOK="$(login_tok "http://127.0.0.1:$U91PORT")"
+P91TOK="$(login_tok "http://127.0.0.1:$PPORT")"
+if [[ -n "$U91TOK" && -n "$P91TOK" ]]; then
+  ok "both commands issue a session token (fake PAM oracle)"
+else
+  bad "login failed on ui or panel — LOCA-91 checks cannot run"
+fi
+
+# --- (3) sessions are per-command: a token minted by one command must not
+#     authorize the other, by bearer token or by cookie.
+if [[ "$(http_code GET "http://127.0.0.1:$U91PORT/api/session" \
+          -H "Authorization: Bearer $P91TOK")" == "401" ]]; then
+  ok "a panel token is refused by the ui (bearer)"
+else
+  bad "ui accepted a panel bearer token"
+fi
+if [[ "$(http_code GET "http://127.0.0.1:$PPORT/api/session" \
+          -H "Authorization: Bearer $U91TOK")" == "401" ]]; then
+  ok "a ui token is refused by the panel (bearer)"
+else
+  bad "panel accepted a ui bearer token"
+fi
+if [[ "$(http_code GET "http://127.0.0.1:$U91PORT/api/session" \
+          -b "agenty_panel_session=$P91TOK")" == "401" ]]; then
+  ok "the panel's cookie does not authorize the ui"
+else
+  bad "ui honored the panel's session cookie"
+fi
+if [[ "$(http_code GET "http://127.0.0.1:$PPORT/api/session" \
+          -b "agenty_ui_session=$U91TOK")" == "401" ]]; then
+  ok "the ui's cookie does not authorize the panel"
+else
+  bad "panel honored the ui's session cookie"
+fi
+
+# --- the settings screens' APIs ride the ui server under the ui sign-in
+api91_fail=""
+for route in /api/status /api/config/watch /api/config/panel /api/config/prompts \
+             /api/config/mcp /api/tools /api/agents /api/endpoints /api/setup /api/watchers; do
+  if [[ "$(http_code GET "http://127.0.0.1:$U91PORT$route" \
+            -H "Authorization: Bearer $U91TOK")" != "200" ]]; then
+    api91_fail="$api91_fail $route"
+  fi
+done
+if [[ -z "$api91_fail" ]]; then
+  ok "the panel's settings APIs answer on the ui server under the ui sign-in"
+else
+  bad "settings APIs missing on the ui server:$api91_fail"
+fi
+if [[ "$(http_code GET "http://127.0.0.1:$U91PORT/api/config/watch")" == "401" ]]; then
+  ok "a settings API is auth'd on the ui server too"
+else
+  bad "ui settings API answered without a session"
+fi
+
+# --- (2) the access & security card round-trips ui.conf, comments intact
+U91CONF="$CONF_DIR/ui.conf"
+SEEDPORT="$(free_port)"
+cat > "$U91CONF" <<CONF
+# operator comment — must survive the card's save
+UI_PORT=$SEEDPORT
+UI_BIND=127.0.0.1
+CONF
+acc_body='{"UI_SESSION_MINUTES":"240","UI_TLS_CERT":"'"$SUITE"'/certs/cert.pem","UI_TLS_KEY":"'"$SUITE"'/certs/key.pem"}'
+acc_resp="$(curl -s --max-time 5 -X PUT "http://127.0.0.1:$U91PORT/api/ui/access" \
+  -H "Authorization: Bearer $U91TOK" -H 'Content-Type: application/json' -d "$acc_body")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and d.get("restart_required") else 1)' <<<"$acc_resp"; then
+  ok "PUT /api/ui/access saves and says the guard needs a restart"
+else
+  bad "access PUT did not round-trip: $(head -c 200 <<<"$acc_resp")"
+fi
+if grep -q "^# operator comment" "$U91CONF" && grep -q "^UI_PORT=$SEEDPORT" "$U91CONF" \
+   && grep -q "^UI_SESSION_MINUTES=240" "$U91CONF" \
+   && grep -q "^UI_TLS_CERT=" "$U91CONF" && grep -q "^UI_TLS_KEY=" "$U91CONF"; then
+  ok "the card's save preserves comments and untouched keys (line-preserving writer)"
+else
+  bad "ui.conf lost its comments or untouched keys after the card's save"
+fi
+# idempotence: saving the same values again changes nothing
+acc_resp2="$(curl -s --max-time 5 -X PUT "http://127.0.0.1:$U91PORT/api/ui/access" \
+  -H "Authorization: Bearer $U91TOK" -H 'Content-Type: application/json' -d "$acc_body")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and not d.get("changed") else 1)' <<<"$acc_resp2"; then
+  ok "re-saving the same access values is a no-op (idempotent writer)"
+else
+  bad "access PUT churned the file on identical values"
+fi
+# GET reflects the file (file > env > defaults)
+acc_get="$(curl -s --max-time 5 "http://127.0.0.1:$U91PORT/api/ui/access" \
+  -H "Authorization: Bearer $U91TOK")"
+if python3 -c 'import sys,json
+d=json.load(sys.stdin)
+r=d.get("resolved",{})
+seed=sys.argv[1]
+ok = (d.get("ok") and d.get("source")=="ui.conf"
+      and r.get("UI_PORT")==seed and r.get("UI_SESSION_MINUTES")=="240"
+      and (r.get("UI_TLS_CERT") or "").endswith("cert.pem"))
+sys.exit(0 if ok else 1)' "$SEEDPORT" <<<"$acc_get"; then
+  ok "GET /api/ui/access reports the resolved knobs (file wins)"
+else
+  bad "access GET does not reflect ui.conf: $(head -c 200 <<<"$acc_get")"
+fi
+
+# --- (2, cont.) the guard reacts on the NEXT START: the card writes a
+#     non-loopback bind with no TLS pair and no opt-in → the next launch
+#     refuses; adding the opt-in through the card makes it start.
+G91PORT="$(free_port)"
+# every value a JSON string: the handler decodes the body into map[string]string
+ref_body='{"UI_BIND":"0.0.0.0","UI_PORT":"'"$G91PORT"'","UI_TLS_CERT":"","UI_TLS_KEY":"","UI_ALLOW_INSECURE":""}'
+curl -s --max-time 5 -X PUT "http://127.0.0.1:$U91PORT/api/ui/access" \
+  -H "Authorization: Bearer $U91TOK" -H 'Content-Type: application/json' -d "$ref_body" >/dev/null
+launch_ui "$SUITE/refuse91.log"
+r91pid="$(last_pid)"
+for i in $(seq 1 30); do
+  kill -0 "$r91pid" 2>/dev/null || break
+  sleep 0.1
+done
+if ! kill -0 "$r91pid" 2>/dev/null && grep -q "refusing to bind" "$SUITE/refuse91.log"; then
+  ok "a non-loopback bind saved by the card refuses on the next start (guard reacts)"
+else
+  bad "next start did not refuse the card-written non-loopback bind: $(sed -n '1,3p' "$SUITE/refuse91.log" | tr '\n' ';')"
+fi
+ok_body='{"UI_ALLOW_INSECURE":"1"}'
+curl -s --max-time 5 -X PUT "http://127.0.0.1:$U91PORT/api/ui/access" \
+  -H "Authorization: Bearer $U91TOK" -H 'Content-Type: application/json' -d "$ok_body" >/dev/null
+launch_ui "$SUITE/guard91.log"
+g91pid="$(last_pid)"
+if wait_ready "$g91pid" "http://127.0.0.1:$G91PORT"; then
+  ok "the opt-in saved through the card satisfies the guard on the next start"
+else
+  bad "opt-in-saved launch failed: $(sed -n '1,3p' "$SUITE/guard91.log" | tr '\n' ';')"
+fi
+rm -f "$U91CONF"
+
+# --- signed-in sessions: the card's list names the live session
+as_resp="$(curl -s --max-time 5 "http://127.0.0.1:$U91PORT/api/ui/auth-sessions" \
+  -H "Authorization: Bearer $U91TOK")"
+if python3 -c 'import sys,json
+d=json.load(sys.stdin)
+rows=d.get("sessions",[])
+ok = (d.get("ok") and len(rows)>=1
+      and any(r.get("this_session") for r in rows)
+      and rows[0].get("user") and rows[0].get("issued_at") and rows[0].get("expires_at"))
+sys.exit(0 if ok else 1)' <<<"$as_resp"; then
+  ok "GET /api/ui/auth-sessions lists the live sessions and flags this one"
+else
+  bad "auth-sessions list missing or shape wrong: $(head -c 200 <<<"$as_resp")"
+fi
+if [[ "$(http_code GET "http://127.0.0.1:$U91PORT/api/ui/auth-sessions")" == "401" ]]; then
+  ok "the sessions list is auth'd"
+else
+  bad "auth-sessions answered without a session"
+fi
+
 # ------------------------------------------------------------- hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW"; do

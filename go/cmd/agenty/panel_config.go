@@ -146,6 +146,12 @@ func splitConfValue(rest string) (tok, tail string) {
 // quote. Values carrying both quote styles, newlines or control characters
 // cannot be represented in the conf format and are rejected.
 func renderConfValue(v string) (string, error) {
+	if v == "" {
+		// An empty value is written QUOTED: bare, the writer's own marker
+		// comment after `KEY=` would read back as the value on the next
+		// parse (LOCA-91 — the access card clears the TLS knobs this way).
+		return `""`, nil
+	}
 	if strings.ContainsAny(v, "\n\r\x00") {
 		return "", fmt.Errorf("value contains control characters")
 	}

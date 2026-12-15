@@ -115,6 +115,7 @@ func TestPanelQuoting(t *testing.T) {
 		err  bool
 	}{
 		{"20", "20", false},
+		{"", `""`, false}, // LOCA-91: empty is quoted so a cleared key round-trips
 		{"/home/i/work/agenty", "/home/i/work/agenty", false},
 		{"alpha beta", `"alpha beta"`, false},
 		{"$HOME/work x", `"$HOME/work x"`, false},

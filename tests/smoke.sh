@@ -207,6 +207,31 @@ done
 rm -f "$sel_bc" "$sel_bp"
 [[ $sel_fail -eq 0 ]] && ok "all task-pick sources carry the priority-then-date rule (LOCA-63)"
 
+echo "== watch help text is agent-neutral (LOCA-79) =="
+# The `agenty watch --help` text is extracted verbatim from watch.sh's header
+# comment block (lines 2-26) into go/cmd/agenty/usage.go — that file's header
+# says so ("change watch.sh and re-extract"). Since LOCA-65 the framework
+# launches any registered agent (claude-code, opencode, pi — LOCA-66), so a
+# help line that hardcodes "claude" is simply wrong to an operator whose
+# machine resolved a non-claude agent (LOCA-79). Guard BOTH surfaces — the
+# oracle block and the Go copy — each individually: an edit landing in only
+# one of the two must still fail. Red until the rewording lands (TDD,
+# written before the fix).
+help_fail=0
+if sed -n '2,26p' watchers/task-rotation/watch.sh | grep -qi 'claude'; then
+  bad "watch.sh usage block (lines 2-26) hardcodes 'claude' — the help text must speak agent-neutrally (LOCA-79)"
+  help_fail=1
+else
+  ok "watch.sh usage block carries no hardcoded agent name"
+fi
+if grep -qi 'claude' go/cmd/agenty/usage.go; then
+  bad "usage.go carries 'claude' — the Go copy of the help text must speak agent-neutrally (LOCA-79)"
+  help_fail=1
+else
+  ok "usage.go carries no hardcoded agent name"
+fi
+[[ $help_fail -eq 0 ]] && ok "watch help text is agent-neutral (LOCA-79)"
+
 echo "== mcp-keep template capability slots (LOCA-22) =="
 # The template a fresh box's mcp-keep.json is created from (install.sh never
 # seeds it — the secret file stays out of the repo) must cover one server per

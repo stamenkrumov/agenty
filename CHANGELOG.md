@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.4 — 2026-12-15
+
+- **Watch help text speaks agent-neutrally** (LOCA-79): the `agenty watch
+  --help` text — extracted verbatim from watch.sh's header comment block
+  into the Go binary's `usageText` — described Monitor B as spawning for
+  "a project with no live claude session". Since LOCA-65 the framework
+  launches any registered agent (claude-code, opencode, pi — LOCA-66), so
+  on a machine that resolved a non-claude agent the sentence was simply
+  wrong to the operator reading it. One-word rewording in the oracle
+  ("no live agent session"), re-extracted into usage.go per the file's own
+  contract; no behavior change, and both parity harnesses stay unmodified
+  (they compare `--status` output, not `--help`). New smoke check guards
+  both surfaces — the oracle block and the Go copy — against a hardcoded
+  agent name (red before, green after).
+
 ## 0.41.3 — 2026-12-15
 
 - **Maintenance engine check consumes the endpoint registry** (LOCA-85):

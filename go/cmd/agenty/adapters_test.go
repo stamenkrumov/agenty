@@ -43,8 +43,11 @@ func shippedAdapters(t *testing.T) string {
 	return dir
 }
 
-// fixtureHome writes a claude.json registering the given MCP servers.
-func fixtureHome(t *testing.T, servers ...string) string {
+// fixtureRegFile writes an MCP-registration file (the claude-code default
+// location — LOCA-80 moved the tools paths from a hardcoded claude.json to
+// the resolved adapter's file) registering the given MCP servers, and
+// returns its path — what the scan/render/probe now take.
+func fixtureRegFile(t *testing.T, servers ...string) string {
 	t.Helper()
 	home := t.TempDir()
 	doc := `{"mcpServers":{`
@@ -55,10 +58,11 @@ func fixtureHome(t *testing.T, servers ...string) string {
 		doc += `"` + s + `":{}`
 	}
 	doc += "}}"
-	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(doc), 0o644); err != nil {
+	path := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return home
+	return path
 }
 
 // fixtureConf writes a tools.json with the given categories JSON.
@@ -121,7 +125,7 @@ func TestDefaultCategoriesMatchSeed(t *testing.T) {
 func TestRenderFastPathIdentity(t *testing.T) {
 	shippedAdapters(t)
 	for _, in := range []string{"", "\n", "abc", "abc\n", "abc\n\n", "abc\n \n", "no {{TOOLSS. here"} {
-		got, warn := toolsRenderPrompt(in, fixtureHome(t), fixtureConf(t, `{"design":["doop"]}`))
+		got, warn := toolsRenderPrompt(in, fixtureRegFile(t), fixtureConf(t, `{"design":["doop"]}`))
 		if got != in || warn != "" {
 			t.Fatalf("fast path %q → %q (warn %q)", in, got, warn)
 		}
@@ -133,10 +137,10 @@ func TestRenderFastPathIdentity(t *testing.T) {
 
 func TestRenderBlockResolved(t *testing.T) {
 	shippedAdapters(t)
-	home := fixtureHome(t, "doop")
+	reg := fixtureRegFile(t, "doop")
 	conf := fixtureConf(t, `{"design":["doop"]}`)
 	in := "A\n  {{TOOLS.design}}\t\nB\n"
-	got, warn := toolsRenderPrompt(in, home, conf)
+	got, warn := toolsRenderPrompt(in, reg, conf)
 	want := "A\n" + rulesText(t, "doop") + "\nB\n"
 	if got != want {
 		t.Fatalf("block render mismatch:\ngot  %q\nwant %q", got, want)
@@ -150,9 +154,9 @@ func TestRenderBlockResolved(t *testing.T) {
 
 func TestRenderBlockOmittedSilent(t *testing.T) {
 	shippedAdapters(t)
-	home := fixtureHome(t) // no servers registered
+	reg := fixtureRegFile(t) // no servers registered
 	conf := fixtureConf(t, `{"design":["doop"]}`)
-	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\nB\n", home, conf)
+	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\nB\n", reg, conf)
 	if got != "A\nB\n" {
 		t.Fatalf("got %q, want %q", got, "A\nB\n")
 	}
@@ -165,9 +169,9 @@ func TestRenderBlockOmittedSilent(t *testing.T) {
 
 func TestRenderInlineForm(t *testing.T) {
 	shippedAdapters(t)
-	home := fixtureHome(t, "paca")
+	reg := fixtureRegFile(t, "paca")
 	conf := fixtureConf(t, `{"project-management":["paca"]}`)
-	got, warn := toolsRenderPrompt("5. {{TOOLS.project-management}} tail\n", home, conf)
+	got, warn := toolsRenderPrompt("5. {{TOOLS.project-management}} tail\n", reg, conf)
 	want := "5. " + rulesText(t, "paca") + " tail\n"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -181,9 +185,9 @@ func TestRenderInlineForm(t *testing.T) {
 
 func TestRenderInlineUnresolved(t *testing.T) {
 	shippedAdapters(t)
-	home := fixtureHome(t)
+	reg := fixtureRegFile(t)
 	conf := fixtureConf(t, `{"project-management":["paca"]}`)
-	got, warn := toolsRenderPrompt("5. {{TOOLS.project-management}} tail\n", home, conf)
+	got, warn := toolsRenderPrompt("5. {{TOOLS.project-management}} tail\n", reg, conf)
 	if got != "5.  tail\n" {
 		t.Fatalf("got %q, want %q", got, "5.  tail\n")
 	}
@@ -198,9 +202,9 @@ func TestRenderInlineUnresolved(t *testing.T) {
 
 func TestRenderNoAdaptersWarns(t *testing.T) {
 	t.Setenv("AGENTY_ADAPTERS_DIR", filepath.Join(t.TempDir(), "does-not-exist"))
-	home := fixtureHome(t, "doop", "paca")
+	reg := fixtureRegFile(t, "doop", "paca")
 	conf := fixtureConf(t, `{"design":["doop"],"project-management":["paca"]}`)
-	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\n5. {{TOOLS.project-management}} tail\n", home, conf)
+	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\n5. {{TOOLS.project-management}} tail\n", reg, conf)
 	if got != "A\n5.  tail\n" {
 		t.Fatalf("got %q", got)
 	}
@@ -214,12 +218,12 @@ func TestRenderNoAdaptersWarns(t *testing.T) {
 
 func TestRenderMalformedConfigWarns(t *testing.T) {
 	shippedAdapters(t)
-	home := fixtureHome(t, "doop")
+	reg := fixtureRegFile(t, "doop")
 	conf := t.TempDir()
 	if err := os.WriteFile(filepath.Join(conf, "tools.json"), []byte(`{"categories": "nope"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\n", home, conf)
+	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\n", reg, conf)
 	// Defaults carry design:[doop] and doop is registered → the block renders.
 	if got != "A\n"+rulesText(t, "doop")+"\n" {
 		t.Fatalf("got %q", got)
@@ -241,9 +245,9 @@ func TestRenderNoRulesWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AGENTY_ADAPTERS_DIR", ad)
-	home := fixtureHome(t, "doop")
+	reg := fixtureRegFile(t, "doop")
 	conf := fixtureConf(t, `{"design":["doop"]}`)
-	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\nB\n", home, conf)
+	got, warn := toolsRenderPrompt("A\n{{TOOLS.design}}\nB\n", reg, conf)
 	if got != "A\nB\n" {
 		t.Fatalf("got %q", got)
 	}
@@ -257,10 +261,10 @@ func TestRenderNoRulesWarns(t *testing.T) {
 
 func TestRenderMalformedPlaceholdersLiteral(t *testing.T) {
 	shippedAdapters(t)
-	home := fixtureHome(t, "doop")
+	reg := fixtureRegFile(t, "doop")
 	conf := fixtureConf(t, `{"design":["doop"]}`)
 	in := "{{TOOLS.FOO}}|{{TOOLS.design|{{TOOLS.}}|x {{TOOLS.design}}\n"
-	got, warn := toolsRenderPrompt(in, home, conf)
+	got, warn := toolsRenderPrompt(in, reg, conf)
 	want := "{{TOOLS.FOO}}|{{TOOLS.design|{{TOOLS.}}|x " + rulesText(t, "doop") + "\n"
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)

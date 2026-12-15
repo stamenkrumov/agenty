@@ -1086,7 +1086,10 @@ if [[ -z "$SMOKE_GO" ]]; then
   skip "go unit tests + tools CLI" "no Go toolchain reachable"
 else
   TMPHOME5="$(mktemp -d)"
-  trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME5" "$TMPHOME6" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+  # LOCA-80 sandbox: a second throwaway HOME carrying an agents.json + a
+  # plugin adapter that declares its own MCP-registration file.
+  TMPHOME8="$(mktemp -d)"
+  trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME5" "$TMPHOME6" "$TMPHOME8" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
   TOOLS_CONF5="$TMPHOME5/.config/agenty/tools.json"
   TOOLS_BUILT=0
   TOOLS_BIN="$TMPHOME5/agenty-tools"
@@ -1209,6 +1212,44 @@ else
     ok "tools: bare invocation prints usage (known ids listed)"
   else
     bad "tools: bare invocation — expected usage/exit 1, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # 12) LOCA-80: the MCP-registration file comes from the RESOLVED AGENT
+  #     ADAPTER — a plugin adapter declaring "mcp-servers-file" drives the
+  #     availability scan and the --probe, and a ~/.claude.json decoy proves
+  #     the scan is not still reading the claude-shaped literal. With no
+  #     agents.json the compiled-in defaults must still read ~/.claude.json
+  #     (the unseeded machine's backward-compat guarantee).
+  mkdir -p "$TMPHOME8/bin" "$TMPHOME8/.config/agenty/agents/stub-agent"
+  printf '#!/bin/sh\nexit 0\n' > "$TMPHOME8/bin/stubagent"
+  chmod +x "$TMPHOME8/bin/stubagent"
+  printf '{"id":"stub-agent","display-name":"Stub Agent","binary":"stubagent","mcp-servers-file":"{{HOME}}/.stub-mcp.json"}\n' \
+    > "$TMPHOME8/.config/agenty/agents/stub-agent/meta.json"
+  printf '{"candidates":["stub-agent"],"selected":"stub-agent"}\n' > "$TMPHOME8/.config/agenty/agents.json"
+  printf '{"categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}\n' > "$TMPHOME8/.config/agenty/tools.json"
+  printf '{"mcpServers":{"paca":{"command":"true"}}}\n' > "$TMPHOME8/.stub-mcp.json"
+  printf '{"mcpServers":{"doop":{}}}\n' > "$TMPHOME8/.claude.json"   # decoy — must NOT be read while an adapter is selected
+  t8run() { env -i HOME="$TMPHOME8" PATH="$TMPHOME8/bin:/usr/bin:/bin" \
+    AGENTY_AGENTS_DIR="$TMPHOME8/no-such-tree" "$TOOLS_BIN" tools "$@"; }
+  out="$(t8run check 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"resolved paca"* && "$out" == *"doop: missing"* ]]; then
+    ok "tools: registration file read through the resolved adapter (LOCA-80)"
+  else
+    bad "tools: LOCA-80 adapter registration — expected paca from the adapter's file + doop: missing despite the ~/.claude.json decoy, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(t8run check --probe 2>&1)"
+  if [[ "$out" == *"probe: paca — command 'true' on PATH"* ]]; then
+    ok "tools: --probe reads the adapter's registration file (LOCA-80)"
+  else
+    bad "tools: LOCA-80 probe — expected the probe row from the adapter's file, got: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # Defaults (no agents.json): the compiled-in claude-code facts still point
+  # at ~/.claude.json — the decoy resolves, paca is missing, check fails.
+  rm -rf "$TMPHOME8/.config/agenty/agents.json" "$TMPHOME8/.config/agenty/agents"
+  out="$(t8run check 2>&1)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"UNRESOLVED (paca: missing)"* && "$out" == *"resolved doop"* && "$out" == *"RESULT: FAIL"* ]]; then
+    ok "tools: no agents.json → defaults still read ~/.claude.json (LOCA-80 compat)"
+  else
+    bad "tools: LOCA-80 defaults — expected the decoy to resolve doop and paca to refuse, got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
   fi
   fi
 fi

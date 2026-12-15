@@ -55,6 +55,7 @@ invocation).
   "idle-blank-rests": [],
   "conv-log-dir": "",
   "mcp-cache-dir": "",
+  "mcp-servers-file": "",
   "mcp-settle-marker": "",
   "trust-prompt": "",
   "prompt-mode": "file",
@@ -99,6 +100,11 @@ invocation).
   agent caches its per-server MCP logs and what "connected" looks like
   inside them (same placeholders as `conv-log-dir`). Without them the spawn
   logs one honest skip and sends the prompt.
+- `mcp-servers-file` — OPTIONAL capability: where the agent registers its
+  MCP servers; the tools resolver (`agenty tools check` / `list`) reads it
+  to judge availability (LOCA-80). Same placeholders, but the file is
+  machine-wide, so `{{PROJECT_ESC}}` expands to empty. Without it every
+  tool reads as missing (honest, never guessed) and the probe names the gap.
 - `trust-prompt` — optional: the folder-trust menu text the spawn accepts
   with Enter. Absent → the check never fires.
 - `prompt-mode` / `strip-pasted` — optional: how prompts reach the agent

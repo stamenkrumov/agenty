@@ -83,6 +83,7 @@ half-loaded adapter is never acceptable.
 | `idle-prompt` | the prompt glyph the idle probe trims from the pane's last line. |
 | `conv-log-dir` | where the agent keeps its conversation log — an OPTIONAL capability. Accepts the `{{HOME}}` and `{{PROJECT_ESC}}` placeholders. No directory → session verify degrades honestly: the spawn logs one line ("submission verify skipped — agent … declares no conversation-log dir") and a not-submitted error names the missing capability instead of promising a reclaim that cannot see it. |
 | `mcp-cache-dir` | the agent's per-server MCP log cache root (same placeholders) — OPTIONAL capability. |
+| `mcp-servers-file` | where the agent registers its MCP servers — the tools resolver reads it for availability (LOCA-80; the shipped claude-code adapter declares `{{HOME}}/.claude.json`). Same placeholders, but the file is machine-wide, so `{{PROJECT_ESC}}` expands to empty. Not declared → every tool reads as missing (honest, never guessed) and `tools check --probe` reports the gap instead of confirming a server. |
 | `mcp-settle-marker` | the log line inside that cache that means "connected". Without cache dir + marker, the spawn logs one honest "settle skipped" line and sends the prompt. |
 | `trust-prompt` | the folder-trust menu text the spawn accepts with Enter. Absent → the check never fires. |
 | `prompt-mode` | how prompts reach the agent; the shipped adapters declare `file` (the prompt-file mode — the spawn types the prompt into the TUI). |
@@ -146,12 +147,13 @@ the var itself, e.g. a framework knob like `AGENTY_MAX_SUBAGENTS`),
 
 ### Path placeholders
 
-The path-bearing keys (`conv-log-dir`, `mcp-cache-dir`) accept exactly two
-placeholders: `{{HOME}}` (the user's home directory) and
+The path-bearing keys (`conv-log-dir`, `mcp-cache-dir`, `mcp-servers-file`)
+accept exactly two placeholders: `{{HOME}}` (the user's home directory) and
 `{{PROJECT_ESC}}` (the project path as the agent's own session naming
 folds it). An unknown placeholder, or an unterminated `{{`, is a
 validation error naming the file — a path template that silently
-mis-expands would point the probes at the wrong directory.
+mis-expands would point the probes at the wrong directory. (`mcp-servers-file`
+is machine-wide — `{{PROJECT_ESC}}` expands to empty there.)
 
 ## Validation and loading rules
 
@@ -188,6 +190,8 @@ faking success:
 - no `proc-pattern` → never RUNNING (and see the LOCA-82 note above);
 - no `conv-log-dir` → verify skipped with one logged line at spawn;
 - no `mcp-cache-dir` / `mcp-settle-marker` → settle skipped, logged once;
+- no `mcp-servers-file` → tool availability cannot be judged: every tool
+  reads as missing (never guessed) and `tools check --probe` names the gap;
 - no `idle-blank-rests` → never idle;
 - no `launch-flags` role → that feature is skipped for your agent;
 - no `env-roles` key → that export is skipped.

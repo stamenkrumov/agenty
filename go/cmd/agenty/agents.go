@@ -120,6 +120,7 @@ type agentAdapter struct {
 	IdleBlankRests  []string          // meta "idle-blank-rests" — post-glyph suffixes that mean an EMPTY input box
 	ConvLogDir      string            // meta "conv-log-dir" — OPTIONAL capability; "" = the agent has none (downstream ops skip honestly, never fake success). {{HOME}}/{{PROJECT_ESC}} placeholders
 	McpCacheDir     string            // meta "mcp-cache-dir" — OPTIONAL MCP log cache root ({{HOME}}/{{PROJECT_ESC}}); "" = no MCP-settle gate
+	McpServersFile  string            // meta "mcp-servers-file" — the agent's MCP-server registration file the tools resolver reads for availability (LOCA-80). {{HOME}}/{{PROJECT_ESC}} placeholders (the file is machine-wide — {{PROJECT_ESC}} expands to empty); "" = the agent declares none (every tool reads as missing, never guessed)
 	McpSettleMarker string            // meta "mcp-settle-marker" — the log line that means "connected"
 	TrustPrompt     string            // meta "trust-prompt" — the folder-trust pane text to accept; "" = no trust prompt
 	PromptMode      string            // meta "prompt-mode"
@@ -137,7 +138,7 @@ var agentMetaKeys = map[string]bool{
 	"ready-pattern": true, "proc-pattern": true,
 	"idle-markers": true, "idle-prompt": true, "idle-blank-rests": true,
 	"conv-log-dir":  true,
-	"mcp-cache-dir": true, "mcp-settle-marker": true, "trust-prompt": true,
+	"mcp-cache-dir": true, "mcp-servers-file": true, "mcp-settle-marker": true, "trust-prompt": true,
 	"prompt-mode": true, "strip-pasted": true,
 }
 
@@ -199,6 +200,7 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 		{"prompt-mode", &a.PromptMode},
 		{"idle-prompt", &a.IdlePrompt},
 		{"mcp-cache-dir", &a.McpCacheDir},
+		{"mcp-servers-file", &a.McpServersFile},
 		{"mcp-settle-marker", &a.McpSettleMarker},
 		{"trust-prompt", &a.TrustPrompt},
 	} {
@@ -278,6 +280,7 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 	}{
 		{"conv-log-dir", &a.ConvLogDir},
 		{"mcp-cache-dir", &a.McpCacheDir},
+		{"mcp-servers-file", &a.McpServersFile},
 	} {
 		if err := agentsValidatePlaceholders(*pk.dst, path, pk.key); err != nil {
 			return a, err

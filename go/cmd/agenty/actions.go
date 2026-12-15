@@ -428,7 +428,7 @@ func (w *watcher) runAgenty(proj string, args []string, pf string, withPrompt bo
 	cmdArgs := append([]string{}, args...)
 	if withPrompt {
 		b, _ := os.ReadFile(pf)
-		rendered, renderWarn := toolsRenderPrompt(string(b), os.Getenv("HOME"), w.cfg.PromptDir)
+		rendered, renderWarn := toolsRenderPrompt(string(b), agentMcpServersFile(currentAgent()), w.cfg.PromptDir)
 		if renderWarn != "" {
 			w.log(filepath.Base(proj), "prompt render: "+renderWarn)
 		}
@@ -570,7 +570,7 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	// byte-parity with the oracle's tools_render_file, fixture K); render
 	// warnings are logged, never fail the spawn.
 	pfBytes, _ := os.ReadFile(pf)
-	rendered, renderWarn := toolsRenderPrompt(string(pfBytes), os.Getenv("HOME"), w.cfg.PromptDir)
+	rendered, renderWarn := toolsRenderPrompt(string(pfBytes), agentMcpServersFile(currentAgent()), w.cfg.PromptDir)
 	if renderWarn != "" {
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] prompt render: %s", label, renderWarn))
 	}

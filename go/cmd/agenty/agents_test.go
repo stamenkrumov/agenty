@@ -387,7 +387,8 @@ func TestAgentsResolveAlgorithm(t *testing.T) {
 // LOCA-65 keys — launch-flags, env-roles/caps, unset-env, idle-prompt,
 // idle-blank-rests, mcp-cache-dir, mcp-settle-marker, trust-prompt, and the
 // parse-time rules they carry (known role/key sets, non-empty members,
-// placeholder validation, regex compilation).
+// placeholder validation, regex compilation). LOCA-80 adds mcp-servers-file
+// to the same optional-string + path-placeholder family.
 // ---------------------------------------------------------------------------
 
 func TestAgentsParseMetaLOCA65Keys(t *testing.T) {
@@ -407,6 +408,7 @@ func TestAgentsParseMetaLOCA65Keys(t *testing.T) {
 		`"idle-prompt":"PROMPT_GLYPH",` +
 		`"idle-blank-rests":[""," "," "],` +
 		`"mcp-cache-dir":"{{HOME}}/.cache/x/{{PROJECT_ESC}}",` +
+		`"mcp-servers-file":"{{HOME}}/.reg.json",` +
 		`"mcp-settle-marker":"connected ok",` +
 		`"trust-prompt":"trust this folder"}`
 	a, err := agentsParseMeta([]byte(full), path)
@@ -448,7 +450,8 @@ func TestAgentsParseMetaLOCA65Keys(t *testing.T) {
 	if len(a.IdleBlankRests) != 3 || a.IdleBlankRests[0] != "" || a.IdleBlankRests[1] != " " || a.IdleBlankRests[2] != " " {
 		t.Errorf("idle-blank-rests: got %q", a.IdleBlankRests)
 	}
-	if a.McpCacheDir != "{{HOME}}/.cache/x/{{PROJECT_ESC}}" || a.McpSettleMarker != "connected ok" || a.TrustPrompt != "trust this folder" {
+	if a.McpCacheDir != "{{HOME}}/.cache/x/{{PROJECT_ESC}}" || a.McpServersFile != "{{HOME}}/.reg.json" ||
+		a.McpSettleMarker != "connected ok" || a.TrustPrompt != "trust this folder" {
 		t.Errorf("mcp/trust fields: got %+v", a)
 	}
 
@@ -468,6 +471,9 @@ func TestAgentsParseMetaLOCA65Keys(t *testing.T) {
 		{"unknown placeholder", `{"id":"x","display-name":"X","binary":"b","conv-log-dir":"{{HOME}}/{{USER}}"}`, "unknown placeholder"},
 		{"unterminated placeholder", `{"id":"x","display-name":"X","binary":"b","conv-log-dir":"{{HOME"}`, "unterminated"},
 		{"mcp-cache-dir unknown placeholder", `{"id":"x","display-name":"X","binary":"b","mcp-cache-dir":"{{WHAT}}"}`, "unknown placeholder"},
+		{"mcp-servers-file unknown placeholder", `{"id":"x","display-name":"X","binary":"b","mcp-servers-file":"{{WHAT}}"}`, "unknown placeholder"},
+		{"mcp-servers-file unterminated placeholder", `{"id":"x","display-name":"X","binary":"b","mcp-servers-file":"{{HOME"}`, "unterminated"},
+		{"mcp-servers-file not a string", `{"id":"x","display-name":"X","binary":"b","mcp-servers-file":5}`, "must be a string"},
 		{"bad ready regex", `{"id":"x","display-name":"X","binary":"b","ready-pattern":"(["}`, "not a valid regular expression"},
 		{"bad proc regex", `{"id":"x","display-name":"X","binary":"b","proc-pattern":"*bad"}`, "not a valid regular expression"},
 	} {
@@ -521,6 +527,33 @@ func TestShippedClaudeMetaMatchesDefault(t *testing.T) {
 	}
 	if got.ReadyPattern != want.ReadyPattern || got.ProcPattern != want.ProcPattern {
 		t.Errorf("pattern strings diverge:\n got %q / %q\nwant %q / %q", got.ReadyPattern, got.ProcPattern, want.ReadyPattern, want.ProcPattern)
+	}
+}
+
+// TestAgentMcpServersFileExpansion pins LOCA-80's expansion helper: the
+// compiled-in default expands to today's ~/.claude.json (the parity
+// guarantee — every surface that read the literal now reads this), a
+// plugin-declared template expands under the same HOME, and an adapter
+// declaring NOTHING stays empty (callers degrade honestly, never guess).
+func TestAgentMcpServersFileExpansion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	d := defaultAgentAdapter()
+	if got := agentMcpServersFile(&d); got != filepath.Join(home, ".claude.json") {
+		t.Errorf("default expansion: got %q, want %q", got, filepath.Join(home, ".claude.json"))
+	}
+
+	custom := d
+	custom.McpServersFile = "{{HOME}}/.config/stub/servers.json"
+	if got := agentMcpServersFile(&custom); got != filepath.Join(home, ".config", "stub", "servers.json") {
+		t.Errorf("custom expansion: got %q", got)
+	}
+
+	none := d
+	none.McpServersFile = ""
+	if got := agentMcpServersFile(&none); got != "" {
+		t.Errorf("undeclared must stay empty, got %q", got)
 	}
 }
 

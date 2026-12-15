@@ -694,7 +694,7 @@ func cwSpawn(c cfg, d cwDef, now int64) (string, string) {
 		withPrompt = true
 	}
 	if withPrompt {
-		rendered, renderWarn := toolsRenderPrompt(string(pb), os.Getenv("HOME"), c.PromptDir)
+		rendered, renderWarn := toolsRenderPrompt(string(pb), agentMcpServersFile(currentAgent()), c.PromptDir)
 		if renderWarn != "" {
 			cwLog(c, d.Name, "prompt render: "+renderWarn, false)
 		}
@@ -762,7 +762,7 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	if !ready {
 		cwLog(c, d.Name, "spawn REPL not confirmed ready within ~30 s — typing anyway (verify+retry below is the safety net)", false)
 	}
-	rendered, _ := toolsRenderPrompt(promptRaw, os.Getenv("HOME"), c.PromptDir)
+	rendered, _ := toolsRenderPrompt(promptRaw, agentMcpServersFile(currentAgent()), c.PromptDir)
 	promptOne := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(rendered)
 	cwLog(c, d.Name, fmt.Sprintf("spawn prompt flattened to %d chars from %s", len(promptOne), d.Prompt), false)
 	// LOCA-67 AC#3: the same honest skip line as spawnInteractive — a skipped

@@ -12,7 +12,8 @@ package main
 // writes: a fresh collection for a user on an older framework version.
 //
 // THE OVERLAY FEEDS BROWSING ONLY — NEVER RESOLUTION. Resolution stays
-// tools.json → adapters-tree id → MCP-server registration in ~/.claude.json
+// tools.json → adapters-tree id → MCP-server registration in the agent's
+// MCP-registration file (LOCA-80)
 // (PLAN §6: "The overlay never changes resolution — only the catalog data").
 // Nothing in tools.go's resolver or the watchers' refusal path reads either
 // catalog file; `agenty tools set` keeps validating ids against the adapters

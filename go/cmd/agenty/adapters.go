@@ -29,7 +29,8 @@ package main
 // config falls back to defaults WITH a warning — at spawn time the LOCA-40
 // refusal gate rejects malformed configs before any render, so that path is
 // defensive only). The category's ordered list is walked; the first known
-// tool whose MCP server is registered in ~/.claude.json wins and its rules.md
+// tool whose MCP server is registered in the agent's MCP-registration file
+// (the resolved adapter's "mcp-servers-file", LOCA-80) wins and its rules.md
 // is rendered. An unresolved OPTIONAL category omits its block silently (the
 // normal empty-category case); an unresolved REQUIRED category omits with a
 // warning (defensive — the refusal gate wins first). Text without
@@ -189,10 +190,12 @@ type renderOutcome struct {
 }
 
 // toolsRenderPrompt renders {{TOOLS.<category>}} placeholders in prompt
-// text. home/confDir locate ~/.claude.json (availability) and tools.json
-// (effective categories). Returns the rendered text and a deduplicated
-// "; "-joined warning ("" when none). See the file header for the contract.
-func toolsRenderPrompt(text, home, confDir string) (string, string) {
+// text. regFile is the agent's MCP-registration file — the resolved
+// adapter's "mcp-servers-file" (availability, LOCA-80); confDir locates
+// tools.json (effective categories). Returns the rendered text and a
+// deduplicated "; "-joined warning ("" when none). See the file header for
+// the contract.
+func toolsRenderPrompt(text, regFile, confDir string) (string, string) {
 	if !strings.Contains(text, "{{TOOLS.") {
 		return text, "" // fast path — exact bytes
 	}
@@ -220,7 +223,7 @@ func toolsRenderPrompt(text, home, confDir string) (string, string) {
 		malformed = !valid
 	}
 
-	servers := toolsServers(filepath.Join(home, ".claude.json"))
+	servers := toolsServers(regFile)
 
 	resolved := map[string]renderOutcome{}
 	var warns []string

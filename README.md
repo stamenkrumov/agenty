@@ -47,6 +47,36 @@ The watcher daemon runs as a systemd user service:
 systemctl --user status agenty-watch
 ```
 
+## Web UI (`agenty ui`)
+
+A browser face over the whole experience: what is running, what the
+watcher decided, and steering (pause / resume / rotate / stop on the
+Sessions screen; spawn and the daemon's pass / restart ride the same
+API, with their dedicated screen pending — LOCA-94) — with the settings
+panel's screens folded in under one sign-in. **OFF by default**: the default bind is a network
+bind, so enabling the service is a deliberate opt-in, and the bind guard
+is fail closed — a non-loopback bind starts only with a TLS pair
+(`UI_TLS_CERT` / `UI_TLS_KEY`) or `UI_ALLOW_INSECURE=1`, otherwise it
+refuses naming both knobs, and every non-loopback start logs a loud
+warning. Sign-in is the machine's OS account through PAM; sessions are
+in-memory (a restart signs everyone out); every steering action is
+audit-logged to `watch.log` with the acting user. `agenty watch --status`
+stays the decision oracle and `agenty panel` stays a separate,
+localhost-first command.
+
+```bash
+AGENTY_ENABLE_UI=1 ./install.sh   # seeds + enables agenty-ui.service
+systemctl --user start agenty-ui
+# knobs: ~/.config/agenty/ui.conf — UI_BIND, UI_PORT (8421), UI_SESSION_MINUTES,
+#        UI_TLS_CERT/UI_TLS_KEY, UI_ALLOW_INSECURE (file > env > defaults)
+```
+
+**Read `docs/WEB-UI.md` before exposing the port**: TLS setup, the
+firewall expectation (the bind guard protects the process, the firewall
+protects the port — never expose 8421 to the public internet), and what
+`UI_ALLOW_INSECURE=1` exposes in plain terms (your machine password
+crosses the network in cleartext at sign-in).
+
 ## Repository layout
 
 ```
@@ -77,11 +107,17 @@ config/
 systemd/agenty-watch.service
 systemd/agenty-panel.service    settings-panel unit (opt-in:
                                 AGENTY_ENABLE_PANEL=1 — default OFF)
+systemd/agenty-ui.service       web-UI unit (opt-in: AGENTY_ENABLE_UI=1 —
+                                default OFF; the bind guard refuses a
+                                network bind without TLS or the opt-in)
 tests/smoke.sh                    the verification gate — hermetic suite that
                                   the pre-commit hook runs on every commit
 .githooks/pre-commit              commit hook: runs the gate (docs-only skip)
 docs/
   DESIGN.md                       watcher runtime design (authoritative)
+  WEB-UI.md                       web-UI access guide — TLS, firewall,
+                                  the insecure opt-in (LOCA-92)
+  PLAN-web-ui.md                   the web-UI story plan (LOCA-62)
   PLAN-pluggable-tools.md         the pluggable-tools story plan (LOCA-39)
   TOOL-CATALOG.md                 the catalog: browse, refresh, curation pass
   PLAN-standalone-distribution.md the packaging/tool-agnostic plan (future)

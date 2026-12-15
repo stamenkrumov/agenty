@@ -8,6 +8,17 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.46.1 — 2026-12-15
+
+- **Web UI docs** (LOCA-92, the web-UI story's docs outcome): the access
+  guide `docs/WEB-UI.md` — enabling the service, the `ui.conf` knobs and
+  precedence, the fail-closed bind guard, TLS setup, the firewall
+  expectation, and what `UI_ALLOW_INSECURE=1` exposes in plain terms —
+  plus `docs/DESIGN.md` §17 (the web-UI runtime design), a README section
+  carrying the command and the security posture, and the ROADMAP story
+  entry updated from "designed" to implemented. Docs-only: no code
+  changed.
+
 ## 0.46.0 — 2026-12-15
 
 - **Settings folded into the whole experience** (LOCA-91): the web UI's

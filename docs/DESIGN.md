@@ -945,3 +945,88 @@ systemctl --user start agenty-panel       # or just: enable --now
   reachable.
 - The design source is the Doop canvas `MgQy45lKWS` (Login, Overview,
   General, Agent & Prompts, Watcher, MCP Servers frames).
+
+## 17. Web UI — the whole experience over the network (added 2026-12-15, LOCA-87…92)
+
+### Context
+
+The settings panel (§16) put *configuration* in a browser but left the
+operational half — what is running, what the daemon decided, what happens
+next — on the terminal, and it is localhost-only by design. The web-UI
+story (LOCA-62, `docs/PLAN-web-ui.md`) answers the operator's ask: monitor
+the agents' state and steer them when needed, reachable on the network,
+with the settings panel folded in but still its own command. Landed as
+five outcomes: server + access (LOCA-87, 0.42.0), monitoring API
+(LOCA-88, 0.43.0), steering API (LOCA-89, 0.44.0), shell + Dashboard /
+Sessions / Activity screens (LOCA-90, 0.45.0), settings folded in
+(LOCA-91, 0.46.0), docs (LOCA-92). The Watcher & daemon operational screen
+(doop frame 27) is a separate outcome (LOCA-94) and is not implemented.
+
+### What it serves
+
+`agenty ui` — the same Go binary, the same embedded shell and assets
+(zero network fetches), the same server machinery as the panel: PAM auth
+through setuid sudo, the in-memory session store, the JSON guard, the
+config writers. New read routes (`/api/ui/sessions`, `/trace/<project>`,
+`/queue`, `/log`, `/pane/<project>` — every one auth'd and read-only; the
+pane route never injects input) and two new write routes
+(`/api/ui/steer/<project>` with pause/resume/rotate/stop/spawn, and
+`/api/ui/daemon` with pass/restart), serialized under one steer mutex and
+audit-logged to `watch.log` with the acting user. The panel's existing
+routes ride the ui server under the ui sign-in — faces of those routes,
+not a parallel implementation.
+
+### Access model — fail closed, TLS as the default posture
+
+The default bind is **0.0.0.0** (the operator's ask), so the LOCA-32
+precedent is strengthened, not relaxed: a non-loopback bind starts only
+with a readable TLS pair (`UI_TLS_CERT` + `UI_TLS_KEY`) or
+`UI_ALLOW_INSECURE=1`; otherwise the server refuses before binding,
+naming both knobs. A half-configured pair is a refusal even on loopback —
+never a silent downgrade. Every non-loopback start logs a loud warning;
+the cleartext case says so in the same line. Knobs (`UI_BIND`, `UI_PORT`
+8421, `UI_SESSION_MINUTES` 480, TLS, opt-in) live in `~/.config/agenty/ui.conf`
+with the watch.conf precedence (file > environment > defaults); the
+Settings → Access & security card edits them through the line-preserving
+writer and says plainly that the guard reacts on the next start.
+Sessions stay per-command: a panel token never authorizes the ui and vice
+versa. The unit `agenty-ui.service` is OFF by default like the panel's —
+`AGENTY_ENABLE_UI=1 ./install.sh` seeds and enables it.
+
+### What it steers (and how)
+
+Steering writes the same markers and runs the same commands the CLI
+writes — pause/resume touch `.agenty-watch-pause`; rotate is the
+daemon's own grace chain (C-c, grace period, kill, spawn on the continue
+prompt); stop kills without restart; spawn runs one spawn now through
+the daemon's guard chain (free KV slot, memory guard, live cap,
+cooldowns); daemon restart is the one sanctioned mid-flight
+`systemctl --user restart agenty-watch`. The screens expose
+pause/resume/rotate/stop on Sessions; spawn and the daemon's
+pass/restart are API-only until the Watcher & daemon screen (LOCA-94)
+lands. Every action is audit-logged
+**before** it runs (`steer: <action> by <user> (ui)` in `watch.log`),
+path-validated to registered folders, and refused with 400/404/409 on
+bad input or closed guards. Nothing is cached client-side beyond the
+selected project in the URL; the UI never re-decides — the decision
+logic is the watcher's alone.
+
+### Relationship to the CLI and the panel
+
+Nothing is retired: `agenty watch --status` stays the byte-parity oracle
+(`tests/go-status-parity.sh`), `agenty panel` stays a separate
+localhost-first command with its own sessions, and the parity harnesses
+never invoke the ui. The ui face groups its nav — Monitor (Dashboard,
+Sessions) · Operate (Watcher, Activity) · Configure (Settings) — while
+the panel face keeps its flat settings nav; the ten panel screens are
+deep-linked under Settings with one sign-in.
+
+### Verification
+
+`tests/ui.sh` (wired into `tests/smoke.sh`) runs hermetically: sandboxed
+HOME, fake PAM oracle, throwaway loopback ports — and covers the bind
+guard's refusals, the TLS transport split, every route's 401s, the
+steer/daemon audit lines, the settings fold-in and the cross-command
+session isolation. The access guide — TLS setup, the firewall
+expectation, what `UI_ALLOW_INSECURE=1` exposes — is `docs/WEB-UI.md`
+(LOCA-92).

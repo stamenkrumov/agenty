@@ -1006,6 +1006,77 @@ grep -q 'disable agenty-custom.timer' "$TMPHOME6/systemctl.log" \
   && ok "custom: uninstall kept watchers.d (config untouched)" \
   || bad "custom: uninstall removed watchers.d"
 
+echo "== maintenance watcher cadence (LOCA-81) =="
+# LOCA-81: the maintenance watcher runs DAILY by default (the operator wants
+# maintenance attempts frequent enough to keep projects up to date) and the
+# period stays configurable: MAINT_ON_CALENDAR in the live maintenance.conf
+# (seeded once, never overwritten) overrides the repo template's cadence, and
+# install.sh renders the installed timer from it. Checks: the shipped default
+# is daily, the conf template ships the key, a fresh sandbox install lands the
+# daily default, re-runs stay idempotent, a conf cadence wins (and its render
+# is stable across re-runs), and a conf predating the key falls back to the
+# daily default — the upgrade path for existing machines. Reuses the LOCA-57
+# sandbox (systemctl shim + full install); the custom block's uninstall
+# above removed the units, so the first install here is a fresh one.
+MAINT_TIMER="$TMPHOME6/.config/systemd/user/agenty-maintenance.timer"
+MAINT_CONF_LIVE="$TMPHOME6/.config/agenty/maintenance.conf"
+
+# static shape of the shipped default (house rules as elsewhere): daily 04:00,
+# no inline comment after a value, and the conf template documents the key.
+grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$ROOT/systemd/agenty-maintenance.timer" \
+  && ok "maint cadence: shipped default is daily 04:00" \
+  || bad "maint cadence: shipped default is not daily 04:00"
+if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-maintenance.timer"; then
+  bad "maint cadence: timer has an inline comment after a value (house rule)"
+else
+  ok "maint cadence: timer has no inline comments after values"
+fi
+grep -qE '^MAINT_ON_CALENDAR=' "$ROOT/watchers/maintenance/maintenance.conf" \
+  && ok "maint cadence: conf template ships MAINT_ON_CALENDAR" \
+  || bad "maint cadence: conf template does not ship MAINT_ON_CALENDAR"
+
+# 1) fresh install: the timer lands with the daily default
+sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "maint cadence: install exits 0" || bad "maint cadence: install exited non-zero"
+grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$MAINT_TIMER" \
+  && ok "maint cadence: installed timer fires daily by default" \
+  || bad "maint cadence: installed timer is not daily by default"
+
+# 2) idempotence: a re-run with no conf change adds no unit backups
+bk_before="$(find "$TMPHOME6" -name 'agenty-maintenance.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "maint cadence: re-run exits 0" || bad "maint cadence: re-run exited non-zero"
+bk_after="$(find "$TMPHOME6" -name 'agenty-maintenance.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+[[ "$bk_before" == "$bk_after" ]] \
+  && ok "maint cadence: re-run idempotent (no new backups)" \
+  || bad "maint cadence: re-run created backups — not idempotent"
+
+# 3) configurable: the live conf's cadence wins, and the render is stable
+#    (a second run with the same conf adds no backup)
+sed -i 's|^MAINT_ON_CALENDAR=.*|MAINT_ON_CALENDAR="Mon *-*-* 06:00:00"|' "$MAINT_CONF_LIVE"
+sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "maint cadence: conf-cadence run exits 0" || bad "maint cadence: conf-cadence run exited non-zero"
+grep -qE '^OnCalendar=Mon \*-\*-\* 06:00:00$' "$MAINT_TIMER" \
+  && ok "maint cadence: live-conf cadence installed (period configurable)" \
+  || bad "maint cadence: live-conf cadence was ignored"
+bk_before="$(find "$TMPHOME6" -name 'agenty-maintenance.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "maint cadence: conf-cadence re-run exits 0" || bad "maint cadence: conf-cadence re-run exited non-zero"
+bk_after="$(find "$TMPHOME6" -name 'agenty-maintenance.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+[[ "$bk_before" == "$bk_after" ]] \
+  && ok "maint cadence: conf-driven render is stable (no new backups)" \
+  || bad "maint cadence: conf-driven render is not stable"
+
+# 4) back-compat: a conf predating the key (or without it) falls back to the
+#    shipped daily default — the upgrade path for existing machines
+grep -v '^MAINT_ON_CALENDAR=' "$MAINT_CONF_LIVE" > "$MAINT_CONF_LIVE.new" \
+  && mv "$MAINT_CONF_LIVE.new" "$MAINT_CONF_LIVE"
+sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "maint cadence: pre-key-conf run exits 0" || bad "maint cadence: pre-key-conf run exited non-zero"
+grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$MAINT_TIMER" \
+  && ok "maint cadence: conf without the key falls back to daily default" \
+  || bad "maint cadence: missing key did not fall back to the default"
+
 echo "== live probes (optional) =="
 if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then
   if bash bin/agenty --list-models >/dev/null 2>&1; then

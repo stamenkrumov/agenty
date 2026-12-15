@@ -103,7 +103,7 @@ usage() {
 maintenance.sh — the agenty dependency-maintenance watcher (LOCA-4).
 
 Modes:
-  --once            one scan+schedule pass (what the weekly timer runs)
+  --once            one scan+schedule pass (what the timer runs)
   --dry-run         scan + report only: ZERO board writes, no mail
   --status           read-only rendering of the plan + idle signal
   --project DIR     restrict the pass to one target dir (repeatable)
@@ -870,7 +870,7 @@ if (( ${#MAINT_TARGETS[@]} == 0 )); then
 fi
 
 # Idle gate: retry inside the bounded window, then SKIP the cycle (logged and
-# mirrored — the next weekly fire retries). Never scan while product work
+# mirrored — the next fire retries). Never scan while product work
 # could be live.
 gate_open=0
 deadline=$(( $(date +%s) + MAINT_RETRY_WINDOW_MIN * 60 ))
@@ -884,7 +884,7 @@ while :; do
     {
       printf '# agenty maintenance report — %s (%s mode)\n\n' "$(date '+%F %T')" "$MODE"
       printf 'cycle: SKIPPED — box not idle (%s)\n' "$reason"
-      printf 'No scans ran and no board writes were made; the next weekly fire retries.\n'
+      printf 'No scans ran and no board writes were made; the next scheduled fire retries.\n'
     } > "$REPORT"
     log "report mirrored to $REPORT"
     write_state 0 0 0 "skipped — box not idle"

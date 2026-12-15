@@ -1,13 +1,17 @@
 [Unit]
-Description=weekly timer for the agenty dependency-maintenance watcher
+Description=daily timer for the agenty dependency-maintenance watcher
 
 [Timer]
-# Sunday 04:00 — the design's proposed cadence (weekly, per the operator's
-# example). The idle gate at run time is what actually decides whether the
-# pass scans; the clock only picks the attempt.
-OnCalendar=Sun *-*-* 04:00:00
+# Daily 04:00 (LOCA-81, 2026-12-15 — the operator asked for maintenance
+# attempts frequent enough to keep projects up to date; the earlier cadence
+# was weekly, Sunday 04:00). The period stays configurable: MAINT_ON_CALENDAR
+# in ~/.config/agenty/maintenance.conf (a systemd OnCalendar expression) is
+# rendered into this unit by install.sh; a conf without the key keeps the
+# shipped default on the line below. The idle gate at run time is what
+# actually decides whether the pass scans; the clock only picks the attempt.
+OnCalendar=*-*-* 04:00:00
 # A missed fire (box off/asleep) is NOT replayed at boot: the watcher retries
-# inside a bounded window and then skips the cycle, and the next weekly fire
+# inside a bounded window and then skips the cycle, and the next daily fire
 # retries again — replaying at boot could land mid-product-work anyway.
 Persistent=false
 

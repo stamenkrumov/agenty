@@ -9,7 +9,8 @@ note, needs design + sign-off), **future** (on the horizon).
 A **separate watcher** that keeps the **developed projects'** technology
 stacks up to date — gradle/npm/pip dependency updates and vulnerability
 patches — **not** the box's infrastructure. It runs on a regular cadence
-(weekly) in time slots with no other product work, and turns its findings
+(**daily by default since LOCA-81**, period configurable via
+`MAINT_ON_CALENDAR`) in time slots with no other product work, and turns its findings
 into Paca tasks in a **dedicated maintenance sprint** per project board, so
 product sprints stay clean; updates are then implemented by that project's
 ordinary worker sessions, with major breaking changes required to be

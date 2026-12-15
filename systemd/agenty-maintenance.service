@@ -1,5 +1,5 @@
 [Unit]
-Description=agenty dependency-maintenance watcher (weekly scan → Paca maintenance tasks)
+Description=agenty dependency-maintenance watcher (scheduled scan → Paca maintenance tasks)
 # Report-and-schedule only: never edits code, never commits, never upgrades,
 # never spawns sessions (design: watchers/maintenance/README.md, hard limits).
 
@@ -10,7 +10,7 @@ ExecStart=%h/.local/share/agenty/maintenance.sh --once
 Nice=19
 CPUWeight=10
 # The idle-retry loop can hold the pass for hours inside the bounded window;
-# a weekly scan must never be killed by a start timeout.
+# a long scan must never be killed by a start timeout.
 TimeoutStartSec=infinity
 # Gradle/npm scans are JVM- and node-heavy; cap memory so a long pass cannot
 # starve agent sessions or the GPU box (the design's Nice=19 companion bound).

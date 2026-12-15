@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.43.0 — 2026-12-15
+
+- **Monitoring API — `agenty ui` grows its read routes** (LOCA-88): the
+  second outcome of the web-UI story (`docs/PLAN-web-ui.md` §4). Five
+  read-only routes, every one auth'd through the ui's session model:
+  `GET /api/ui/sessions` runs the `--status` pass under the panel's status
+  mutex and returns the decision table's full per-project picture — state,
+  session name, handoff/done/mcp-stale markers with hash, age, stable and
+  fresh, state-file counters, engine idle samples, watcher and adapter
+  facts; `GET /api/ui/trace/<project>` returns the project's decision
+  history from `watch.log`, newest first; `GET /api/ui/queue` mirrors
+  `boardWork`'s walk — the newest sprint with work, its workable lanes and
+  their non-Epic tasks — and **degrades** (200 + reason, never a 500) on any
+  board failure; `GET /api/ui/log?lines=N` tails `watch.log` and echoes
+  `follow=1`; `GET /api/ui/pane/<project>` tails the session pane via
+  `capture-pane` and **never writes to tmux** (read-only by contract).
+  `<project>` in a path is the project's base name — the key the decision
+  table, the log and the screens all use. `tests/ui.sh` gains the
+  monitoring section: a fake tmux shim that logs every call and marks write
+  attempts, sandboxed watcher fixtures, a board REST stub, and a dedicated
+  server with a dead engine URL so the engine assertions stay hermetic.
+
 ## 0.42.0 — 2026-12-15
 
 - **`agenty ui` — the web-UI server ships** (LOCA-87): the first outcome of

@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.46.0 — 2026-12-15
+
+- **Settings folded into the whole experience** (LOCA-91): the web UI's
+  Configure → Settings screen is the settings panel's ten screens under one
+  sign-in (`docs/PLAN-web-ui.md` §5, doop frame 28). Deep links keep working:
+  an unauthenticated visit stashes its target and returns there after
+  sign-in. `agenty panel` still serves the same screens on localhost,
+  unchanged.
+- **Access & security card.** Bind and port, the TLS pair, the insecure
+  opt-in and the session lifetime save straight into `ui.conf` through the
+  line-preserving writer (comments and untouched keys survive; re-saving
+  the same values is a no-op), and the card says plainly that the bind guard
+  reacts on the next start. The login card names the bind and the transport
+  before sign-in.
+- **Signed-in sessions.** A card lists the live in-memory tokens — oldest
+  first, this session flagged — without ever echoing token material.
+- **One API surface, two commands.** The ui server mounts the panel's
+  settings and steering routes under the ui sign-in — the panel's routes'
+  faces, not a parallel implementation. Sessions and cookies stay
+  per-command, so neither command's token authorizes the other.
+- **Fix:** clearing a conf knob wrote a bare empty value that the reader
+  took for the writer's marker comment; empty values are now quoted and
+  round-trip.
+
 ## 0.45.0 — 2026-12-15
 
 - **The operational screens — the web UI can now watch the machine**

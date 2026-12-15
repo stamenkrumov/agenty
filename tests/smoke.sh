@@ -320,6 +320,72 @@ if [[ -n "$SMOKE_GO" ]]; then
   fi
 fi
 
+echo "== usage.go <-> watch.sh parity (LOCA-86) =="
+# Sister of the LOCA-79 wording guard above: usageText in go/cmd/agenty/
+# usage.go is a mechanical extraction of watch.sh's usage block (lines 2-26,
+# leading "# "/"#" markers stripped) and the file's header says so ("do not
+# edit by hand: change watch.sh and re-extract") — but nothing enforced that
+# contract until now: an edit landing in only one surface (or a botched
+# re-extraction) ships a binary whose --help silently diverges from the
+# oracle, and the help text is operator-facing. The Go literal carries \n /
+# \uXXXX escapes (unlike prompts.go's raw-string constants, whose parity
+# check above compares them directly), so the literal is decoded with the
+# real toolchain (strconv.Unquote) and compared byte-for-byte against the
+# oracle extraction — robust to any escape Go itself produces. SKIPs cleanly
+# with no toolchain reachable, like the gofmt check. Red until this guard
+# lands (TDD, written before the contract it enforces).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "usage.go parity" "no Go toolchain reachable"
+else
+  up_fail=0
+  up_lit="$(sed -n 's/^const usageText = \(.*\)$/\1/p' go/cmd/agenty/usage.go)"
+  up_helper="$(mktemp)"; up_helper="$up_helper.go"
+  up_oracle="$(mktemp)"; up_decoded="$(mktemp)"
+  cat > "$up_helper" <<'GOEOF'
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// stdin: one Go string literal; stdout: its decoded value.
+func main() {
+	b, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	s, err := strconv.Unquote(strings.TrimRight(string(b), "\n"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Print(s)
+}
+GOEOF
+  if [[ -z "$up_lit" ]]; then
+    bad "usage.go: no single-line 'const usageText = \"...\"' literal found"
+    up_fail=1
+  elif ! printf '%s' "$up_lit" | "$SMOKE_GO" run "$up_helper" >"$up_decoded" 2>"$up_helper.err"; then
+    bad "usage.go: usageText does not decode as a Go string literal: $(head -1 "$up_helper.err")"
+    up_fail=1
+  else
+    sed -n '2,26p' watchers/task-rotation/watch.sh | sed 's/^# \{0,1\}//' >"$up_oracle"
+    if cmp -s "$up_decoded" "$up_oracle"; then
+      ok "usage.go usageText is byte-for-byte the watch.sh lines 2-26 extraction"
+    else
+      bad "usage.go usageText has diverged from the watch.sh lines 2-26 oracle — change watch.sh and re-extract, or fix the Go literal"
+      up_fail=1
+    fi
+  fi
+  rm -f "$up_helper" "$up_helper.err" "$up_oracle" "$up_decoded"
+  [[ $up_fail -eq 0 ]] && ok "usage.go <-> watch.sh help text parity (LOCA-86)"
+fi
+
 SMOKE_GOCACHE="$(mktemp -d)"
 TMPHOME="$(mktemp -d)"
 trap 'rm -rf "$TMPHOME" "$SMOKE_GOCACHE"' EXIT

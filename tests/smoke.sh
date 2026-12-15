@@ -807,7 +807,11 @@ PANEL_SHIM="$(mktemp -d)"
 # (they reuse the systemctl shim defined above). Defined here — next to the
 # other sandbox HOMEs — so every EXIT trap below cleans it up.
 TMPHOME6="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME6" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+# LOCA-87: the web-UI unit's packaging checks get their own sandbox HOME
+# (they reuse the systemctl shim defined below). Defined here — next to the
+# other sandbox HOMEs — so every EXIT trap cleans it up.
+TMPHOME7="$(mktemp -d)"
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME6" "$TMPHOME7" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
 cat > "$PANEL_SHIM/systemctl" <<'EOF'
 #!/usr/bin/env bash
 # fake systemctl for the hermetic panel-packaging checks (LOCA-33)
@@ -923,6 +927,105 @@ grep -q 'disable agenty-panel.service' "$TMPHOME4/systemctl.log" \
   && ok "panel: uninstall disabled the unit" || bad "panel: uninstall did not disable the unit"
 [[ -f "$TMPHOME4/.config/agenty/watch.conf" ]] \
   && ok "panel: uninstall kept the config" || bad "panel: uninstall removed the config"
+
+echo "== web-UI service packaging (LOCA-87, sandboxed HOME #7) =="
+# The web-UI unit is OPT-IN too (default OFF), and for a stronger reason:
+# `agenty ui` serves a PAM login and the operational API on a NETWORK bind.
+# install.sh seeds and enables agenty-ui.service only with
+# AGENTY_ENABLE_UI=1, never overwrites an existing unit, and uninstall.sh
+# removes it with a backup. Same fake-systemctl shim as the panel block —
+# a test double only; nothing here can reach the real manager.
+sandbox7() {
+  ( export HOME="$TMPHOME7" XDG_RUNTIME_DIR="$TMPHOME7/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    # LOCA-12: same DBUS leak vector as the other sandboxes.
+    unset DBUS_SESSION_BUS_ADDRESS
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    export PANEL_SYSCTL_LOG="$TMPHOME7/systemctl.log"
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
+    # the fake systemctl shadows the real one for this sandbox only
+    export PATH="$PANEL_SHIM:$PATH"
+    "$@" )
+}
+UI_UNIT="$TMPHOME7/.config/systemd/user/agenty-ui.service"
+
+# static shape of the template (same house rules as the panel unit)
+if [[ -f "$ROOT/systemd/agenty-ui.service" ]]; then
+  grep -qE '^ExecStart=%h/\.local/bin/agenty ui$' "$ROOT/systemd/agenty-ui.service" \
+    && ok "ui unit: ExecStart uses the %h-portable deployed binary" \
+    || bad "ui unit: ExecStart missing or not %h-portable"
+  if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-ui.service"; then
+    bad "ui unit: inline comment after a value (house rule: own line only)"
+  else
+    ok "ui unit: no inline comments after values"
+  fi
+  grep -q '^WantedBy=default.target' "$ROOT/systemd/agenty-ui.service" \
+    && ok "ui unit: [Install] WantedBy present (enable-able)" \
+    || bad "ui unit: no [Install]/WantedBy — enable could not wire it"
+  grep -q '^Restart=on-failure' "$ROOT/systemd/agenty-ui.service" \
+    && ok "ui unit: restart-on-failure (watcher house style)" \
+    || bad "ui unit: no Restart=on-failure"
+else
+  bad "ui unit: systemd/agenty-ui.service missing"
+fi
+
+# 1) DEFAULT install: the ui unit is NOT seeded and NOT enabled — the
+#    network face stays OFF unless the operator opts in.
+: > "$TMPHOME7/systemctl.log"
+sandbox7 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "ui: default install exits 0" || bad "ui: default install exited non-zero"
+[[ ! -e "$UI_UNIT" ]] \
+  && ok "ui: unit NOT installed by default (network face stays OFF)" \
+  || bad "ui: default install seeded the ui unit"
+if grep -q 'enable agenty-ui' "$TMPHOME7/systemctl.log"; then
+  bad "ui: default run enabled the ui unit"
+else
+  ok "ui: default run never enables the ui unit"
+fi
+
+# 2) OPT-IN install: the unit lands matching the repo template and is enabled
+sandbox7 env AGENTY_ENABLE_UI=1 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "ui: opt-in install exits 0" || bad "ui: opt-in install exited non-zero"
+if [[ -e "$UI_UNIT" ]] && cmp -s "$ROOT/systemd/agenty-ui.service" "$UI_UNIT"; then
+  ok "ui: opt-in installed the unit (identical to the repo template)"
+else
+  bad "ui: opt-in did not install the repo unit template"
+fi
+grep -q 'enable agenty-ui.service' "$TMPHOME7/systemctl.log" \
+  && ok "ui: opt-in enabled the ui unit" \
+  || bad "ui: opt-in did not enable the ui unit"
+
+# 3) idempotence: re-running the opt-in install is a no-op (no new backups)
+bk_before="$(find "$TMPHOME7" -name 'agenty-ui.service.bak-pre-repo-*' 2>/dev/null | wc -l)"
+sandbox7 env AGENTY_ENABLE_UI=1 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "ui: opt-in re-run exits 0" || bad "ui: opt-in re-run exited non-zero"
+bk_after="$(find "$TMPHOME7" -name 'agenty-ui.service.bak-pre-repo-*' 2>/dev/null | wc -l)"
+[[ "$bk_before" == "$bk_after" ]] \
+  && ok "ui: opt-in re-run idempotent (no new backups)" \
+  || bad "ui: opt-in re-run created backups — not idempotent"
+
+# 4) never overwrite: a differing existing unit is left in place
+printf '[Unit]\nDescription=operator-owned ui unit (not the repo template)\n' > "$UI_UNIT"
+sandbox7 env AGENTY_ENABLE_UI=1 "$ROOT/install.sh" >/dev/null 2>&1 \
+  && ok "ui: run over a modified unit exits 0" || bad "ui: run over a modified unit exited non-zero"
+grep -q 'operator-owned ui unit' "$UI_UNIT" \
+  && ok "ui: modified existing unit left in place (never overwritten)" \
+  || bad "ui: install overwrote an existing unit"
+
+# 5) uninstall removes the unit (with a backup) and keeps the config
+sandbox7 "$ROOT/uninstall.sh" >/dev/null 2>&1 \
+  && ok "ui: uninstall exits 0" || bad "ui: uninstall exited non-zero"
+[[ ! -e "$UI_UNIT" ]] \
+  && ok "ui: uninstall removed the unit" || bad "ui: uninstall left the unit in place"
+if find "$TMPHOME7" -name 'agenty-ui.service.bak-uninstall-*' 2>/dev/null | grep -q .; then
+  ok "ui: removed unit backed up first"
+else
+  bad "ui: removed unit was not backed up"
+fi
+grep -q 'disable agenty-ui.service' "$TMPHOME7/systemctl.log" \
+  && ok "ui: uninstall disabled the unit" || bad "ui: uninstall did not disable the unit"
 
 # LOCA-57: the custom-watcher systemd wiring — the deployment half of
 # docs/PLAN-custom-watchers.md §7. The every-minute timer (agenty-custom.timer)
@@ -3648,6 +3751,22 @@ else
     ok "panel behavior suite green"
   else
     bad "panel behavior suite failed (its output is above)"
+  fi
+fi
+
+echo "== web UI server suite (tests/ui.sh) =="
+# LOCA-87: hermetic behavior suite for the `agenty ui` web-UI server (bind
+# guard, TLS posture, PAM login, health — sandboxed HOME, fake sudo on PATH,
+# throwaway ports, never the live install). Same gate block as the panel
+# suite: a behavior check with a toolchain build step, so the pre-commit hook
+# keeps the fast suite only; the check SKIPs cleanly without the toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "web UI server suite" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/ui.sh; then
+    ok "web UI server suite green"
+  else
+    bad "web UI server suite failed (its output is above)"
   fi
 fi
 

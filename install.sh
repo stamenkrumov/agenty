@@ -59,6 +59,13 @@
 #                                           (default OFF — the panel serves a
 #                                           config-write API on localhost; an
 #                                           existing unit is never overwritten)
+#   systemd/agenty-ui.service
+#                            -> ~/.config/systemd/user/ ONLY with the
+#                                           AGENTY_ENABLE_UI=1 opt-in
+#                                           (default OFF — the web UI serves a
+#                                           PAM login and the operational API
+#                                           on a network bind; an existing unit
+#                                           is never overwritten)
 #
 # Modes:
 #   ./install.sh             copy (default; anything replaced is backed up)
@@ -86,6 +93,7 @@ CONF_DIR="${AGENTY_CONFIG_HOME:-$HOME/.config/agenty}"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 SERVICE="agenty-watch.service"
 PANEL_SERVICE="agenty-panel.service"
+UI_SERVICE="agenty-ui.service"
 TS="$(date +%Y%m%d-%H%M%S)"
 VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
 
@@ -96,6 +104,14 @@ LINK=0; DRY=0; ENABLE=1; WIZARD=0
 # AGENTY_ENABLE_PANEL=1 is the operator's explicit ask (docs/DESIGN.md §16).
 PANEL_OPTIN=0
 [[ "${AGENTY_ENABLE_PANEL:-0}" == "1" ]] && PANEL_OPTIN=1
+
+# LOCA-87: the web-UI unit is opt-in too — default OFF, and for a stronger
+# reason than the panel's: `agenty ui` serves a PAM login and the
+# operational API on a NETWORK bind (default 0.0.0.0), so seeding and
+# enabling it at every install would be a surprising attack-surface change.
+# AGENTY_ENABLE_UI=1 is the operator's explicit ask (docs/PLAN-web-ui.md §3).
+UI_OPTIN=0
+[[ "${AGENTY_ENABLE_UI:-0}" == "1" ]] && UI_OPTIN=1
 
 usage() {
   cat <<'EOF'
@@ -121,6 +137,14 @@ Environment:
                 nothing panel-related is seeded or enabled without this
                 opt-in (LOCA-33). An existing panel unit is never
                 overwritten — a differing file is left in place.
+  AGENTY_ENABLE_UI=1
+                install + enable the agenty-ui web-UI service. Default
+                OFF: the web UI serves a PAM login and the operational API
+                on a network bind (default 0.0.0.0 — its bind guard refuses
+                without TLS or UI_ALLOW_INSECURE), so nothing ui-related is
+                seeded or enabled without this opt-in (LOCA-87). An existing
+                ui unit is never overwritten — a differing file is left in
+                place.
 
 Config under ~/.config/agenty is seeded only when missing and never
 overwritten. Secret-bearing MCP files are never installed from the repo.
@@ -703,6 +727,45 @@ if [[ $PANEL_OPTIN -eq 1 && $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
     note "enabled $PANEL_SERVICE — start it with: systemctl --user start $PANEL_SERVICE"
   else
     note "warning: panel enable failed — run: systemctl --user enable --now $PANEL_SERVICE"
+  fi
+fi
+
+# Web-UI unit (LOCA-87): OFF unless the operator opts in with
+# AGENTY_ENABLE_UI=1 — the unit serves a PAM login and the operational API
+# on a network bind, so this opt-in matters more than the panel's. Same
+# idempotence contract as the panel unit: an identical unit is a no-op, and
+# a DIFFERING existing unit is never overwritten — the operator owns it.
+# uninstall.sh removes the unit with a backup, like the other units.
+ui_unit_dst="$SYSTEMD_DIR/$UI_SERVICE"
+if [[ $UI_OPTIN -eq 0 ]]; then
+  if [[ -e "$ui_unit_dst" ]]; then
+    note "ui service already present, opt-in not set — left in place: $ui_unit_dst"
+  else
+    note "ui service not installed (default OFF — opt in: AGENTY_ENABLE_UI=1 ./install.sh)"
+  fi
+elif [[ $HAVE_BUS -eq 0 ]]; then
+  note "warning: AGENTY_ENABLE_UI=1 but no systemd user manager — $UI_SERVICE NOT installed"
+elif [[ -e "$ui_unit_dst" ]] && cmp -s "$REPO/systemd/$UI_SERVICE" "$ui_unit_dst"; then
+  note "ok (identical): $ui_unit_dst"
+elif [[ -e "$ui_unit_dst" ]]; then
+  note "left in place (differs from the repo template — never overwritten): $ui_unit_dst"
+  note "         (remove or update it by hand to adopt the repo version)"
+elif [[ $DRY -eq 1 ]]; then
+  note "would install $UI_SERVICE and daemon-reload"
+else
+  mkdir -p "$SYSTEMD_DIR"
+  install -m 644 "$REPO/systemd/$UI_SERVICE" "$ui_unit_dst"
+  systemctl --user daemon-reload
+  note "installed $UI_SERVICE and daemon-reloaded"
+fi
+if [[ $UI_OPTIN -eq 1 && $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
+  if [[ $DRY -eq 1 ]]; then
+    note "would run: systemctl --user enable $UI_SERVICE"
+  elif systemctl --user enable "$UI_SERVICE" >/dev/null 2>&1; then
+    note "enabled $UI_SERVICE — start it with: systemctl --user start $UI_SERVICE"
+    note "         (it refuses to start until ui.conf carries a TLS pair or UI_ALLOW_INSECURE=1 — LOCA-87 bind guard)"
+  else
+    note "warning: ui enable failed — run: systemctl --user enable --now $UI_SERVICE"
   fi
 fi
 

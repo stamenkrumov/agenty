@@ -1,0 +1,27 @@
+[Unit]
+Description=agenty web UI (whole-experience operational face)
+# OFF unless enabled on purpose (LOCA-87, docs/PLAN-web-ui.md §3): the UI
+# serves a PAM login and the operational API on a NETWORK bind (default
+# 0.0.0.0), so seeding and enabling this unit at every install would be a
+# surprising attack-surface change. install.sh therefore installs and
+# enables it ONLY with AGENTY_ENABLE_UI=1; without that opt-in the file is
+# not deployed and nothing starts at boot.
+
+[Service]
+Type=simple
+# %h = this user's home (systemd user-unit specifier) — keeps the unit portable.
+ExecStart=%h/.local/bin/agenty ui
+# Restart=on-failure mirrors the watcher's house style. The bind guard's
+# refusal is a CONFIG error, not a transient failure: on a bare host (no TLS
+# pair, no UI_ALLOW_INSECURE opt-in) `agenty ui` refuses to start BY DESIGN
+# (fail closed, LOCA-32 precedent), so the restart cycle is bounded — after
+# 3 attempts systemd leaves the unit failed and the journal keeps the
+# refusal reason instead of looping every 15 s forever. No other agenty
+# unit needs this: their defaults start.
+Restart=on-failure
+RestartSec=15
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Install]
+WantedBy=default.target

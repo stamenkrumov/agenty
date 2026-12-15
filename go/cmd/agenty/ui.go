@@ -190,6 +190,7 @@ func uiMain(args []string) {
 		port:    sett.port,
 		bind:    sett.bind,
 		started: now,
+		face:    "ui", // the grouped operational nav (LOCA-90); the panel face stays "panel"
 	}
 	s := &uiServer{
 		shell:   sh,

@@ -1602,8 +1602,293 @@ async function renderEndpoints(v) {
   v.appendChild(grid);
 }
 
+// ------------------------------------------------ operational screens (LOCA-90)
+// Dashboard / Sessions / Activity (doop frames 24/25/26) — the operational
+// face: read-only monitoring from the ui's monitoring API, steering through
+// the same write routes whose markers the CLI writes. Nothing is cached
+// client-side beyond the selected project in the URL; every value on screen
+// is what the server answered this render.
+async function mustUi(path) {
+  const r = await api(path);
+  if (!r.ok || !r.body.ok) throw new Error((r.body && r.body.error) || `request failed (${r.status})`);
+  return r.body;
+}
+
+// stateBadgeFor reads the paused flag the sessions payload carries: a paused
+// folder shows PAUSED whatever its state is — the daemon holds it off.
+const stateBadgeFor = (p) => stateBadge(p.paused ? 'PAUSED' : p.state);
+
+const handoffCell = (p) => {
+  const hd = p.handoff || {};
+  if (!hd.present) return '—';
+  return `${esc(hd.hash)} age=${esc(hd.age_min)}m stable=${hd.stable ? 1 : 0}`;
+};
+
+// hlAction highlights the decision verbs inside a trace message (the design
+// colours rotate/spawn amber); the input is already escaped.
+const hlAction = (s) => s.replace(/\b(rotate|spawn|paus\w+|resume|stop)\b/g, '<span class="hl">$1</span>');
+
+// kvMax formats the engine's kv_cache_max_concurrency the way the daemon's
+// own log annotation does (decide.go): the metric arrives as a float, the
+// slot count an operator reads is the truncated whole.
+const kvMax = (v) => {
+  const s = v == null ? '' : String(v);
+  const i = s.indexOf('.');
+  return i >= 0 ? (s.slice(0, i) || '0') : s;
+};
+
+// ---------------------------------------------------------------- dashboard
+async function renderDashboard(v) {
+  const d = await mustUi('/api/ui/sessions');
+  const q = await api('/api/ui/queue');
+  const lg = await api('/api/ui/log?lines=8');
+  const ps = d.projects || [];
+  const eng = d.engine || {};
+  const wtc = d.watcher || {};
+  const live = ps.filter((p) => p.state === 'RUNNING' && !p.paused);
+  const qOk = q.ok && !q.body.degraded;
+  const b = document.body.dataset;
+  // Every screen replaces the loading placeholder with its content in one
+  // pass — the fetches above finish first, then the view is cleared and
+  // filled (the same shape renderOverview and friends use).
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Dashboard',
+    `${esc(b.hostname || location.hostname)} · watcher ${esc(wtc.mode || '?')} · poll ${esc(wtc.poll)}s · cap ${esc(eng.cap)} · endpoint ${esc(eng.endpoint || '—')}`,
+    '<button class="btn btn-ghost btn-sm" id="dash-refresh" type="button">Refresh</button>'));
+  v.appendChild(h(`<div class="stat-grid">
+    ${statCard(eng.up ? 'ok' : 'danger', 'Engine',
+      eng.up ? `up · ${eng.busy == null ? '—' : eng.busy}/${kvMax(eng.kv_max)}` : 'down',
+      eng.up ? `${eng.endpoint} · busy ${eng.busy == null ? '—' : eng.busy} of ${kvMax(eng.kv_max)} slots`
+              : `${eng.endpoint || 'endpoint'} unreachable`)}
+    ${statCard('ink', 'Sessions', `${live.length} / ${eng.cap}`,
+      live.length ? live.map((p) => p.base).join(', ') + ' live' : 'no live sessions')}
+    ${statCard('accent', 'Watcher', wtc.mode || '?',
+      `poll ${wtc.poll}s · idle ${eng.idle_run}/${eng.idle_samples} · top-idle ${eng.top_idle_samples}`)}
+    ${statCard(qOk && q.body.total > 0 ? 'accent' : 'ink', 'Board queue',
+      qOk ? `${q.body.total} open` : '—',
+      qOk ? `${(q.body.sprint || {}).name || 'sprint'} · pulled newest-first, backlog never`
+          : 'board degraded — see Activity')}
+  </div>`));
+  const rows = ps.map((p) => `<tr>
+      <td class="num">${esc(p.base)}</td>
+      <td class="num">${esc(p.prio)}</td>
+      <td>${stateBadgeFor(p)}</td>
+      <td class="num">${esc(p.session || '—')}</td>
+      <td class="num">${handoffCell(p)}</td>
+      <td>${esc(p.next || '—')}</td>
+      <td><a href="/ui/sessions?base=${encodeURIComponent(p.base)}">Open</a></td>
+    </tr>`).join('');
+  v.appendChild(card('Projects',
+    "One row per watched folder — the daemon's own decision, read-only, refreshed every pass.",
+    `<div class="table-wrap"><table class="table">
+      <thead><tr><th>Project</th><th>Prio</th><th>State</th><th>Session</th><th>Handoff</th><th>Next action</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7" class="empty">No registered projects.</td></tr>'}</tbody>
+    </table></div>`,
+    { actions: badge('neutral', `${ps.length} watched`) }));
+  const lines = (lg.ok && lg.body.lines) || [];
+  const stateDir = ps.length && ps[0].state_file && ps[0].state_file.path
+    ? String(ps[0].state_file.path).split('/').slice(0, -2).join('/') : '—';
+  const kv = (label, value) =>
+    `<div class="setting-row"><div><div class="setting-label">${esc(label)}</div></div>
+     <div class="setting-control"><div class="mb-value kv-right">${esc(value)}</div></div></div>`;
+  v.appendChild(h(`<div class="card-grid">
+    ${card('Watcher log', `${esc(lg.ok ? lg.body.path : 'watch.log')} — last 8 lines, as the daemon writes them.`,
+      lines.length ? `<pre class="logtail">${esc(lines.join('\n'))}</pre>`
+                   : '<p class="empty">No log lines yet — the watcher has not written to watch.log.</p>',
+      { actions: '<a class="btn btn-ghost btn-sm" href="/ui/activity">Open Activity</a>' }).outerHTML}
+    ${card('Machine', 'This box, as the watcher sees it.',
+      kv('Hostname', b.hostname || location.hostname) +
+      kv('Framework', `${b.fwversion} · ${b.buildrev}`) +
+      kv('Config dir', b.confdir) +
+      kv('State dir', stateDir), {}).outerHTML}
+  </div>`));
+  $('#dash-refresh').addEventListener('click', () => go('dashboard'));
+}
+
+// ----------------------------------------------------------------- sessions
+async function renderSessions(v) {
+  const d = await mustUi('/api/ui/sessions');
+  const ps = d.projects || [];
+  const eng = d.engine || {};
+  const wtc = d.watcher || {};
+  const want = new URLSearchParams(location.search).get('base');
+  const sel = ps.find((p) => p.base === want) || ps[0] || null;
+  const live = ps.filter((p) => p.state === 'RUNNING' && !p.paused);
+  v.innerHTML = ''; // replace the loading placeholder (see renderDashboard)
+  v.appendChild(screenHeader('Sessions',
+    `${live.length} live of cap ${eng.cap} · steering writes the same markers the CLI writes — every action lands in watch.log`,
+    '<button class="btn btn-primary btn-sm" id="spawn-now" type="button">Spawn a session now</button>'));
+  const layout = h('<div class="sess-layout"><div class="sess-list"></div><div class="sess-detail"></div></div>');
+  const list = $('.sess-list', layout);
+  if (!ps.length) list.appendChild(h('<p class="empty">No registered projects.</p>'));
+  for (const p of ps) {
+    const sub = p.session
+      ? `${p.session}${p.attached ? ' · attached' : ''}`
+      : `${p.paused ? 'paused' : 'no session'}${p.handoff && p.handoff.present ? ` · handoff age ${p.handoff.age_min}m` : ''}`;
+    const item = h(`<button class="sess-item" type="button" data-base="${esc(p.base)}" aria-current="${p === sel}">
+        <span class="si-head"><span class="si-name">${esc(p.base)}</span>${stateBadgeFor(p)}</span>
+        <span class="si-sub">${esc(sub)}</span>
+      </button>`);
+    item.addEventListener('click', () => { location.href = '/ui/sessions?base=' + encodeURIComponent(p.base); });
+    list.appendChild(item);
+  }
+  const detail = $('.sess-detail', layout);
+  v.appendChild(layout);
+  if (!sel) return;
+  // The started stamp is an RFC3339 instant; an operator reads a clock time,
+  // not the wire format (a broken stamp still shows itself verbatim).
+  let started = 'never started';
+  if (sel.started && sel.started.at) {
+    const dt = new Date(sel.started.at);
+    started = isNaN(dt.getTime()) ? `started ${sel.started.at}` : `started ${dt.toLocaleString()}`;
+  }
+  const meta = [
+    started,
+    `${wtc.mode || '—'} mode`,
+    `adapter ${(d.adapter || {}).display_name || '—'}`,
+    `engine ${eng.endpoint || '—'}`,
+  ].join(' · ');
+  const head = h(`<div class="detail-head">
+    <div>
+      <div class="detail-title">${esc(sel.base)} · ${esc(sel.session || '—')}</div>
+      <p class="screen-sub">${esc(meta)}</p>
+    </div>
+    <div class="steer-row">
+      <button class="btn btn-secondary btn-sm" data-steer="${sel.paused ? 'resume' : 'pause'}" type="button">${sel.paused ? 'Resume this project' : 'Pause this project'}</button>
+      <button class="btn btn-primary btn-sm" data-steer="rotate" type="button">Force rotate</button>
+      <button class="btn btn-danger btn-sm" data-steer="stop" type="button">Stop session</button>
+    </div>
+  </div>`);
+  detail.appendChild(head);
+  const note = h('<p class="save-note" hidden></p>');
+  detail.appendChild(note);
+  // Steering: every action posts to the steer route and then reloads the
+  // screen so the markers, counters and trace are the server's fresh answer.
+  // A refusal (409 gated spawn, 404 unregistered) shows the daemon's own
+  // wording — the message an operator needs is the refusal's.
+  const steer = async (action) => {
+    note.hidden = true;
+    const r = await api('/api/ui/steer/' + encodeURIComponent(sel.base), { method: 'POST', body: { action } });
+    if (r.ok && r.body.ok) {
+      location.href = '/ui/sessions?base=' + encodeURIComponent(sel.base);
+      return;
+    }
+    note.hidden = false;
+    note.className = 'save-note err-text';
+    note.textContent = (r.body && r.body.error) || `steer failed (${r.status})`;
+  };
+  head.querySelectorAll('[data-steer]').forEach((btn) => {
+    btn.addEventListener('click', () => steer(btn.dataset.steer));
+  });
+  $('#spawn-now').addEventListener('click', () => steer('spawn'));
+  const pn = await api('/api/ui/pane/' + encodeURIComponent(sel.base));
+  const paneOn = pn.ok && pn.body.exists;
+  detail.appendChild(card('Session terminal',
+    'Live tail of the tmux pane (capture-pane) — read-only, as the session writes it.',
+    paneOn ? `<pre class="logtail pane-tail">${esc((pn.body.lines || []).join('\n'))}</pre>`
+           : '<p class="empty">No live session — the pane tail appears while the session runs.</p>',
+    { actions: badge(sel.attached ? 'ok' : 'neutral', `attached: ${sel.attached ? 'yes' : 'none'}`) }));
+  const mb = (label, value) => `<div><div class="mb-label">${esc(label)}</div><div class="mb-value">${value}</div></div>`;
+  const hd = sel.handoff || {};
+  const dn = sel.done || {};
+  detail.appendChild(card('Markers', 'The files the daemon reads to decide — exactly as the CLI writes them.',
+    `<div class="marker-grid">
+      ${mb('Handoff marker', hd.present
+        ? `${esc(hd.file || 'HANDOFF.md')} · ${esc(hd.hash)} · ${hd.fresh ? 'fresh' : 'not fresh'} + ${hd.stable ? 'stable' : 'not stable'} · age ${esc(hd.age_min)}m`
+        : 'absent')}
+      ${mb('Done marker', dn.present ? `${esc(dn.file || '.agenty-done')} · ${esc(dn.hash)} · age ${esc(dn.age_min)}m` : 'absent')}
+      ${mb('Pause marker', sel.paused ? `.agenty-watch-pause · ${esc(sel.paused_since || '')}` : 'absent')}
+      ${mb('Watcher state', `${esc((sel.state_file || {}).path || '—')} · ${(sel.state_file || {}).exists ? 'exists' : 'missing'}`)}
+    </div>`, { tight: true }));
+  const tr = await mustUi('/api/ui/trace/' + encodeURIComponent(sel.base));
+  const entries = tr.entries || [];
+  detail.appendChild(card('Decision trace', 'What the watcher decided for this project, and why — newest first.',
+    entries.length
+      ? entries.map((e) => `<div class="trace-row"><span class="tr-time">${esc(e.time)}</span><span class="tr-msg">${hlAction(esc(e.msg))}</span></div>`).join('')
+      : '<p class="empty">No decisions logged for this project yet.</p>'));
+  detail.appendChild(h('<p class="field-hint">Steering is deliberate: pause holds a folder until you resume it; force rotate stops the session gracefully (C-c, grace period, then kill) and restarts it on the continue prompt; stop skips the restart.</p>'));
+}
+
+// ----------------------------------------------------------------- activity
+let activityFollow = false;
+
+function queueCard(q) {
+  if (!q.ok || q.body.degraded) {
+    return card('Board queue', 'Read-only view of the sprint the daemon pulls from — the same lanes the CLI reads.',
+      `<p class="empty">The board card is degraded: ${esc(q.ok ? q.body.reason : 'request failed')}. The screen keeps working — a board outage degrades the card, never the screen.</p>`);
+  }
+  const b = q.body;
+  let rows = '';
+  let shown = 0;
+  for (const lane of b.lanes || []) {
+    for (const t of lane.tasks || []) {
+      shown += 1;
+      rows += `<div class="queue-row"><span class="qr-num">${t.number ? 'LOCA-' + esc(t.number) : esc(t.id)}</span>` +
+        `<span class="qr-title">${esc(t.title || t.name)}</span>` +
+        `${badge(/in progress/i.test(lane.name) ? 'info' : 'neutral', lane.name)}</div>`;
+    }
+  }
+  const hidden = (b.total || 0) - shown;
+  return card('Board queue', 'Read-only view of the sprint the daemon pulls from — the same lanes the CLI reads.',
+    rows || '<p class="empty">The queue is empty — no workable tasks in the newest sprint with work.</p>',
+    { actions: badge('info', (b.sprint || {}).name || 'sprint'),
+      foot: `${hidden > 0 ? `…${hidden} more in this sprint · ` : ''}pulled newest-first, backlog never` });
+}
+
+async function renderActivity(v) {
+  if (window.__actTimer) { clearInterval(window.__actTimer); window.__actTimer = null; }
+  const d = await mustUi('/api/ui/sessions').catch(() => null);
+  const q = await api('/api/ui/queue');
+  const ps = (d && d.projects) || [];
+  const eng = (d && d.engine) || {};
+  const live = ps.filter((p) => p.state === 'RUNNING' && !p.paused);
+  v.innerHTML = ''; // replace the loading placeholder (see renderDashboard)
+  v.appendChild(screenHeader('Activity',
+    'the log the daemon writes, the decisions it made, and the board it reads — newest first',
+    `<button class="btn btn-ghost btn-sm" id="act-follow" type="button">follow: ${activityFollow ? 'on' : 'off'}</button>
+     <button class="btn btn-ghost btn-sm" id="act-refresh" type="button">Refresh</button>`));
+  const lg = await api('/api/ui/log?lines=40&follow=' + (activityFollow ? 1 : 0));
+  const lines = ((lg.ok && lg.body.lines) || []).slice().reverse(); // newest first
+  v.appendChild(card('Watcher log', `${esc(lg.ok ? lg.body.path : 'watch.log')} — the last 40 lines, exactly as the daemon writes them.`,
+    lines.length ? `<pre class="logtail" id="act-log">${esc(lines.join('\n'))}</pre>`
+                 : '<p class="empty">No log lines yet — the watcher has not written to watch.log.</p>',
+    { actions: '<button class="btn btn-ghost btn-sm" id="act-tail" type="button">Follow tail</button>' }));
+  const qOk = q.ok && !q.body.degraded;
+  const kv = (label, value) =>
+    `<div><div class="cc-label">${esc(label)}</div><div class="cc-value">${esc(value)}</div></div>`;
+  v.appendChild(h(`<div class="card-grid">
+    ${card('Right now', 'The sessions and queue payloads, as they answer this render.',
+      `<div class="counter-grid">
+        ${kv('Projects', ps.length)}
+        ${kv('Live sessions', `${live.length} of ${eng.cap}`)}
+        ${kv('Board open', qOk ? q.body.total : '—')}
+        ${kv('Sprint', qOk && q.body.sprint ? q.body.sprint.name : '—')}
+      </div>`, {}).outerHTML}
+    ${queueCard(q).outerHTML}
+  </div>`));
+  const refreshLog = async () => {
+    const r = await api('/api/ui/log?lines=40&follow=' + (activityFollow ? 1 : 0));
+    const pre = $('#act-log', v);
+    if (r.ok && pre) pre.textContent = ((r.body.lines || []).slice().reverse()).join('\n');
+  };
+  $('#act-follow').addEventListener('click', () => { activityFollow = !activityFollow; go('activity'); });
+  $('#act-tail').addEventListener('click', () => { activityFollow = !activityFollow; go('activity'); });
+  $('#act-refresh').addEventListener('click', () => go('activity'));
+  if (activityFollow) {
+    window.__actTimer = setInterval(() => {
+      if (document.body.dataset.screen !== 'activity') {
+        clearInterval(window.__actTimer); window.__actTimer = null; return;
+      }
+      refreshLog();
+    }, 5000);
+  }
+}
+
 // --------------------------------------------------------------- renderers
 const renderers = {
+  dashboard: renderDashboard,
+  sessions: renderSessions,
+  activity: renderActivity,
   overview: renderOverview,
   general: renderGeneral,
   setup: renderSetup,
@@ -1626,7 +1911,9 @@ async function boot() {
   } catch (e) { /* offline to ourselves: fall through to login */ }
   if (!sess || !sess.ok) {
     if (screen) {
-      try { sessionStorage.setItem('agenty.pending', '/ui/' + screen); } catch (e) {}
+      // Keep the query string too: /ui/sessions?base=X is a deep link whose
+      // target the re-login must return to, not just the screen name.
+      try { sessionStorage.setItem('agenty.pending', location.pathname + location.search); } catch (e) {}
     }
     showLogin('');
     return;

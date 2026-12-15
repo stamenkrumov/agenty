@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agenty — settings panel</title>
+<title>{{if eq .Face "ui"}}agenty ui{{else}}agenty — settings panel{{end}}</title>
 <link rel="stylesheet" href="/ui/app.css">
 </head>
-<body data-screen="{{.Screen}}" data-buildrev="{{.BuildRev}}"
+<body data-screen="{{.Screen}}" data-face="{{.Face}}" data-hostname="{{.Hostname}}"
+      data-buildrev="{{.BuildRev}}"
       data-fwversion="{{.FwVersion}}"
       data-goversion="{{.GoVersion}}" data-confdir="{{.ConfDir}}">
 <noscript><p style="padding:24px;font-family:monospace">The agenty settings panel needs JavaScript — it renders the screens and talks to the local API.</p></noscript>
@@ -17,7 +18,9 @@
 <div id="login" class="login-wrap" hidden>
   <form class="login-card" id="login-form" autocomplete="off">
     <div class="login-brand"><span class="brand-mark"></span>agenty</div>
-    <h1 class="login-title">agenty panel</h1>
+    <!-- LOCA-90: one shell, two faces — the ui face names itself; the panel
+         keeps its name (PLAN-web-ui §2). -->
+    <h1 class="login-title">{{if eq .Face "ui"}}agenty ui{{else}}agenty panel{{end}}</h1>
     <p class="login-sub">settings for {{.Hostname}} · session lifetime {{.TTLLabel}}</p>
     <label class="field" for="login-user">
       <span class="field-label">username</span>
@@ -41,8 +44,39 @@
   <aside class="sidebar">
     <div class="sb-brand">
       <div class="sb-logo"><span class="brand-mark"></span>agenty</div>
-      <div class="sb-sub">settings panel · {{.BuildRev}}</div>
+      <div class="sb-sub">{{if eq .Face "ui"}}web ui · {{.FwVersion}}{{else}}settings panel · {{.BuildRev}}{{end}}</div>
     </div>
+    <!-- LOCA-90: the ui face groups its nav — Monitor / Operate / Configure
+         (doop frames 24–26 on canvas MgQy45lKWS); the panel face keeps its
+         flat settings nav unchanged. The group labels are the design
+         system's overline; every item keeps the NavItem furniture. -->
+    {{if eq .Face "ui"}}
+    <nav class="sb-nav" aria-label="screens">
+      <div class="nav-group">Monitor</div>
+      <a class="nav-item" data-nav="dashboard" href="/ui/dashboard">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.6" height="4.6" rx="1"/><rect x="8.9" y="2.5" width="4.6" height="4.6" rx="1"/><rect x="2.5" y="8.9" width="4.6" height="4.6" rx="1"/><rect x="8.9" y="8.9" width="4.6" height="4.6" rx="1"/></svg>
+        Dashboard
+      </a>
+      <a class="nav-item" data-nav="sessions" href="/ui/sessions">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.4"/><line x1="8" y1="1" x2="8" y2="4.2"/><line x1="8" y1="11.8" x2="8" y2="15"/><line x1="1" y1="8" x2="4.2" y2="8"/><line x1="11.8" y1="8" x2="15" y2="8"/></svg>
+        Sessions
+      </a>
+      <div class="nav-group">Operate</div>
+      <a class="nav-item" data-nav="watcher" href="/ui/watcher">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.1"/><line x1="8" y1="8" x2="12.2" y2="3.8"/></svg>
+        Watcher
+      </a>
+      <a class="nav-item" data-nav="activity" href="/ui/activity">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.8" width="12" height="10.4" rx="1.5"/><polyline points="4.8,6.2 7.2,8.6 4.8,11"/><line x1="8.8" y1="11" x2="11.4" y2="11"/></svg>
+        Activity
+      </a>
+      <div class="nav-group">Configure</div>
+      <a class="nav-item" data-nav="settings" href="/ui/overview">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><line x1="2" y1="5" x2="14" y2="5"/><line x1="2" y1="11" x2="14" y2="11"/><circle cx="6" cy="5" r="1.9"/><circle cx="11" cy="11" r="1.9"/></svg>
+        Settings
+      </a>
+    </nav>
+    {{else}}
     <nav class="sb-nav" aria-label="screens">
       <a class="nav-item" data-nav="overview" href="/ui/overview">
         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.6" height="4.6" rx="1"/><rect x="8.9" y="2.5" width="4.6" height="4.6" rx="1"/><rect x="2.5" y="8.9" width="4.6" height="4.6" rx="1"/><rect x="8.9" y="8.9" width="4.6" height="4.6" rx="1"/></svg>
@@ -94,6 +128,7 @@
         Endpoints
       </a>
     </nav>
+    {{end}}
     <div class="sb-foot">
       <div class="sb-idrow">
         <div class="sb-ava">{{.UserInit}}</div>

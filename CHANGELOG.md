@@ -8,6 +8,44 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.44.0 — 2026-12-15
+
+- **Steering API — `agenty ui` can now act on the machine** (LOCA-89): the
+  third outcome of the web-UI story (`docs/PLAN-web-ui.md` §4/§9), and the
+  first place the UI writes. Two routes hang on the monitoring mux, both
+  auth'd and JSON-guarded: `POST /api/ui/steer/<project>` and
+  `POST /api/ui/daemon`.
+- **The five project actions.** `pause`/`resume` touch and remove the same
+  `.agenty-watch-pause` marker the CLI does, so a UI pause pauses exactly
+  what a CLI pause pauses. `rotate` runs the daemon's own grace chain
+  synchronously — C-c, the configured grace window, then the chain's hard
+  kill — and on exit spawns the continue prompt, writing the state tail
+  (consumed hash, rotated-at, grace reset) the rotation would have written;
+  a session that survives its grace window is killed by the chain, and
+  every step lands in `watch.log`. `stop` runs the same chain and nothing
+  after it: no spawn, no consumed handoff. `spawn` pre-checks the
+  daemon's guard chain — free KV slot, spawn cooldown, backoff window,
+  memory guard — and refuses a gated spawn (409) in the decision table's
+  own wording, so an operator sees what the watcher would have said.
+- **The daemon's own controls.** `pass` runs one live pass right now
+  (the watcher's `onePass`, unmodified — every guard and decision exactly
+  as the scheduled pass would make them); `restart` is the sanctioned
+  `systemctl --user restart agenty-watch`, and a failing unit answers 500
+  naming the failure rather than a false success.
+- **Safety shape (PLAN §9).** Rotate and stop never fire a bare
+  `tmux kill-session` from an HTTP handler and never queue asynchronously:
+  all steering actions serialize under one mutex, run in the handler, and
+  are audit-logged to `watch.log` with the acting user BEFORE the action
+  runs — a refusal or a mid-chain crash still leaves the operator's trace.
+  Unregistered folders are refused (404), as on the monitoring routes.
+- **Tests.** Go unit tests cover the action whitelists and the spawn-guard
+  refusal wording; the `tests/ui.sh` steering section drives every action
+  end to end against a sandboxed HOME — engine stub serving the vLLM
+  probe/metrics shapes, fake agenty wrapper recording spawns, fake
+  systemctl recording restarts, and the fake-tmux shim's new write mode —
+  including the graceful and hard-kill rotate paths, all four guard
+  refusals, the audit lines and the failing-restart 500.
+
 ## 0.43.0 — 2026-12-15
 
 - **Monitoring API — `agenty ui` grows its read routes** (LOCA-88): the

@@ -147,6 +147,9 @@ Dependency order — task numbers ascend with pull order:
 6. **Docs** — README + `docs/DESIGN.md` section, ROADMAP entry, the access
    guide (TLS, firewall, the insecure opt-in), user guide.
 
+Landed as **LOCA-87 … LOCA-92** in dependency order (the importance values pin
+the pull order), with the verification task as **LOCA-93**.
+
 A **verification task is created last** with the highest number and carries the
 story procedure's lifecycle rule: at its first run, if any outcome task is
 still open it posts the outstanding list once on itself and moves to Blocked;

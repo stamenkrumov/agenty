@@ -18,7 +18,7 @@
 #     WATCH_DONE_COOLDOWN so an empty queue cannot churn a rotate loop.
 #     The marker is deleted when consumed.
 #
-#   Monitor B (idle spawner): a project with no live claude session gets a new
+#   Monitor B (idle spawner): a project with no live agent session gets a new
 #     `agenty` session when a handoff is left behind (CONTINUE prompt) or,
 #     with none present, when the vLLM model is sustained-idle (PULL prompt:
 #     check the project's Paca board — CURRENT ACTIVE SPRINT ONLY (newest

@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.42.0 — 2026-12-15
+
+- **`agenty ui` — the web-UI server ships** (LOCA-87): the first outcome of
+  the web-UI story (`docs/PLAN-web-ui.md` §3) — a new subcommand serving the
+  whole-experience operational face over HTTP(S). Same machinery as
+  `agenty panel` (PAM auth through setuid sudo, in-memory session store) but
+  its own config `~/.config/agenty/ui.conf` (`UI_PORT` 8421, `UI_BIND`
+  0.0.0.0, `UI_SESSION_MINUTES` 480, `UI_TLS_CERT`/`UI_TLS_KEY`,
+  `UI_ALLOW_INSECURE`) and its own session cookie — a panel session never
+  authorizes the UI and vice versa. The bind guard fails closed on the
+  LOCA-32 precedent: a non-loopback bind — which the default is — refuses
+  without a readable TLS pair or the explicit opt-in, and every non-loopback
+  start logs a loud warning. `systemd/agenty-ui.service` is opt-in via
+  `AGENTY_ENABLE_UI=1` and wired into install/uninstall; a new hermetic
+  `tests/ui.sh` (bind guard, TLS, login, health, config precedence) is wired
+  into the smoke suite. `agenty panel` and the parity harnesses are
+  untouched.
+
 ## 0.41.8 — 2026-12-15
 
 - **The web UI story is planned and designed** (LOCA-62):

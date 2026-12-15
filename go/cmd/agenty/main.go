@@ -99,6 +99,16 @@ func main() {
 		endpointsMain(args[1:])
 		return
 	}
+	// LOCA-87: same Go-only precedent — the web-UI server (PLAN-web-ui §3)
+	// is the operational face of the whole experience; it exists only here,
+	// and the bash oracle and the parity harnesses keep ignoring `agenty ui`.
+	// The `return` rides the LOCA-35 lesson: uiMain only comes back after a
+	// graceful stop, and falling through to wrapperMain afterwards once ran
+	// the wrapper path on leftover argv.
+	if len(args) > 0 && args[0] == "ui" {
+		uiMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

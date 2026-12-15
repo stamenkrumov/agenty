@@ -23,6 +23,7 @@ SHARE="$HOME/.local/share/agenty"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 SERVICE="agenty-watch.service"
 PANEL_SERVICE="agenty-panel.service"
+UI_SERVICE="agenty-ui.service"
 MAINT_SERVICE="agenty-maintenance.service"
 MAINT_TIMER="agenty-maintenance.timer"
 CUSTOM_SERVICE="agenty-custom.service"
@@ -65,8 +66,9 @@ step "systemd user services"
 # (default OFF, opt-in via AGENTY_ENABLE_PANEL=1); the list-unit-files gate
 # below reports "service not installed" and skips it, exactly like the
 # other units. When installed, it is disabled, stopped, backed up and
-# removed like the rest.
-for unit in "$SERVICE" "$PANEL_SERVICE" "$MAINT_TIMER" "$MAINT_SERVICE" "$CUSTOM_TIMER" "$CUSTOM_SERVICE"; do
+# removed like the rest. LOCA-87: the web-UI unit (opt-in via
+# AGENTY_ENABLE_UI=1) joins the same loop.
+for unit in "$SERVICE" "$PANEL_SERVICE" "$UI_SERVICE" "$MAINT_TIMER" "$MAINT_SERVICE" "$CUSTOM_TIMER" "$CUSTOM_SERVICE"; do
   if systemctl --user list-unit-files "$unit" >/dev/null 2>&1; then
     if [[ $DRY -eq 1 ]]; then
       note "would disable $unit$([[ $KEEP_RUNNING -eq 0 ]] && echo ' and stop it')"

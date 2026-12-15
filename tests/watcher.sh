@@ -1032,6 +1032,30 @@ run_maint() { # $1=out-file $2=mode-flag, rest = env overrides
   return 0
 }
 
+# The REGISTRY maintenance runner (LOCA-85): same isolation as run_maint
+# WITHOUT the AGENTY_VLLM_URL pin — the env override short-circuits the
+# registry before the file is even read (the LOCA-72 precedence the Go
+# resolver applies), so the M13 scenario omits it and lets the sandbox HOME's
+# endpoints.json decide the engine (the resolve path).
+run_maint_registry() { # $1=out-file $2=mode-flag, rest = env overrides
+  local out="$1" flag="$2" rc=0
+  shift 2
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" \
+    AGENTY_MAINT_CONF="$SB/home/.config/agenty/maintenance.conf" \
+    AGENTY_MAINT_STATE="$SB/home/.local/state/agenty/maintenance" \
+    AGENTY_WATCH_STATE="$SB/home/.local/state/agenty/watch" \
+    MAINT_BOARD_API="$BASE_URL" \
+    MAINT_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    MAINT_BOARD_MAP="$SB/boardmap.json" \
+    MAINT_NOTIFY_BIN="$SUITE/bin-notify-stub" \
+    "$@" "$BASH_RUN" "$MAINT_SH" "$flag" > "$out" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    bad "maintenance watcher $flag (registry) exited $rc (output: $out)"
+    tail -n 5 "$out" | sed 's/^/    | /'
+  fi
+  return 0
+}
+
 # ------------------------------------------------------------ assertions
 assert_out() { # out-file fixed-string label
   if grep -qF "$2" "$1"; then ok "$3"; else
@@ -2438,6 +2462,10 @@ s41_degraded_no_replacement_spawn() {
 #       entry and a target with no board-map entry are both flagged in --status
 #       and in a real pass; an inert (none) target is exempt; the covered
 #       project's finding is still filed
+#   M13 registry engine gate (LOCA-85) → a selected endpoint whose flavor
+#       declares no metrics surface logs ONE honest skip and the cycle runs;
+#       the vacuous idle_run signal never closes the gate and no hardcoded
+#       /metrics read ever reaches the stub
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -2836,6 +2864,53 @@ m12_coverage_guard() {
     || bad "M12: the coverage guard disturbed the pass (expected 1 created task)"
 }
 
+# M13 — the maintenance watcher's engine gate consumes the endpoint registry
+# (LOCA-85). engine_idle() used to curl a hardcoded $VLLM_URL/metrics — a
+# vLLM-shaped read that ignores the registry: when the registry selects a
+# flavor whose profile declares NO metrics surface (openai, anthropic) the
+# read can never succeed, the gate fails safe to BUSY forever, and the cycle
+# is silently skipped on such machines with no honest line saying the selected
+# endpoint simply has no metrics. LOCA-83 closed this defect class on the Go
+# side (the engine contract); M13 pins the bash side.
+#
+# Discriminators: the stub's REQUEST LOG — the only witness of what the gate
+# probed — and the gate's own verdict. The openai endpoint serves /v1/models
+# but NOT /metrics (no control file → 500), and idle_run is seeded at 0: the
+# value the rotation watcher keeps forever for a metrics-less flavor (LOCA-74:
+# "never an idle_run claim we cannot evidence"), so the vacuous idle_run
+# signal must NOT close the gate. The cycle must run with ONE honest skip
+# logged. Pre-fix this goes red twice over: the gate closes on the idle_run
+# threshold (no honest skip line, no scan) and the hardcoded /metrics read
+# never even reaches the stub.
+m13_registry_no_metrics_honest_skip() {
+  echo "== M13 registry endpoint without /metrics → honest skip, cycle runs (LOCA-85) =="
+  new_sandbox m13
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 0
+  write_models               # /v1/models → 200; NO metrics.txt → /metrics → 500
+  board_fixtures work
+  write_boardmap "$proj"
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"candidates":["gw"],"selected":"gw","endpoints":{"gw":{"name":"Remote gateway","flavor":"openai","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_maint_registry "$SB/out1.txt" --once
+  # one honest skip, naming the selected endpoint and its flavor
+  assert_out "$SB/out1.txt" "endpoint gw (openai): no metrics surface" \
+    "M13: the honest skip is logged, naming endpoint + flavor"
+  # the gate did NOT fail-safe BUSY: the cycle ran (M01's skip shape is the
+  # silent-forever defect this scenario exists to kill)
+  assert_out "$SB/out1.txt" "box idle — scanning" "M13: the gate opened and the scan ran"
+  assert_no_out "$SB/out1.txt" "box NOT idle" "M13: the cycle was not skipped"
+  assert_no_out "$SB/out1.txt" "fail-safe" "M13: no fail-safe BUSY wording anywhere"
+  # the vLLM-shaped read never happened: the request log is the only witness
+  if grep -qxF '/metrics' "$SUITE/live/requests.log" 2>/dev/null; then
+    bad "M13: the gate read a hardcoded /metrics — the vLLM-shaped assumption is back"
+  else
+    ok "M13: no hardcoded /metrics read anywhere in the run"
+  fi
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -2888,7 +2963,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m09_sprint_name_case_insensitive
   m10_node_lts
   m11_java_lts
-  m12_coverage_guard)
+  m12_coverage_guard
+  m13_registry_no_metrics_honest_skip)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

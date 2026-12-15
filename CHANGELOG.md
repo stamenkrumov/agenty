@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.49.0 — 2026-12-15
+
+- **Web UI bind policy: warn and allow** (LOCA-96): the operator's ask,
+  replacing the LOCA-87 fail-closed bind guard. A plain `agenty ui` on a
+  reachable network now STARTS on the default `0.0.0.0` bind and logs a
+  loud warning naming the exposure, the cleartext case (no TLS pair) and
+  the ways to narrow the scope. New run-scoped flags `--local` (bind
+  `127.0.0.1`) and `--network <addr>` (bind one address) override
+  `UI_BIND` for the run (cli > ui.conf > environment > defaults). A
+  broken or half-configured TLS pair is still a refusal — never a silent
+  downgrade. `UI_ALLOW_INSECURE` is kept as a legacy knob so existing
+  configs and environments keep parsing. The guides (WEB-UI.md,
+  DESIGN.md §17, PLAN-web-ui.md), README, installer help and the
+  agenty-ui.service comment follow the new policy; the panel's own
+  localhost-first guard is unchanged.
+
 ## 0.48.0 — 2026-12-15
 
 - **Documentation-state rule** (LOCA-95): general framework behavior — the

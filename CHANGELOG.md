@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.3 — 2026-12-15
+
+- **Maintenance engine check consumes the endpoint registry** (LOCA-85):
+  the bash maintenance watcher's idle gate hardcoded a vLLM-shaped
+  `$VLLM_URL/metrics` read — LOCA-83's defect class on the bash side. When
+  the registry selected a flavor whose profile declares no metrics surface
+  (openai, anthropic), the read could never succeed, the gate failed safe to
+  BUSY, and the maintenance cycle was silently skipped forever with no
+  honest line saying the selected endpoint simply has no metrics. The gate
+  now resolves the engine once per run with the Go resolver's precedence
+  (`AGENTY_VLLM_URL` override → registry's selected endpoint → built-in
+  default) and branches on the profile's metrics path — never on
+  flavor-name strings. A metrics-less flavor is an **honest skip**: one log
+  line naming the endpoint and the reason, the sustained-idle threshold (a
+  signal that can never accumulate for such a flavor) does not close the
+  gate, and the gate rests on the spawn-pending state instead. An
+  *unreachable* engine still reads fail-safe BUSY — a structural absence of
+  metrics is not an outage. `--status` now names the resolved engine and
+  renders the honest skip; the maintenance README's idle-gate section
+  documents both. New M13 scenario in the watcher behavior suite proves it
+  (red before, green after); the existing M scenarios keep the env pin and
+  are unmodified, and the Go parity contract stays untouched.
+
 ## 0.41.2 — 2026-12-15
 
 - **Replacement spawn skips on cannot-judge EXITED** (LOCA-84): the spawn

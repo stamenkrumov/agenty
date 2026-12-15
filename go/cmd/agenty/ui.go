@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -100,6 +101,15 @@ type uiServer struct {
 	port    int
 	bind    string
 	started time.Time
+
+	// LOCA-89: the steering API's serialization point — one grace chain /
+	// spawn chain / marker write per server at a time (PLAN-web-ui §9). The
+	// prompt files resolve once per process (PromptDir is env-stable); a
+	// per-request resolve would leak a builtin-prompt temp on every call.
+	steerMu        sync.Mutex
+	promptOnce     sync.Once
+	promptContinue string
+	promptPull     string
 }
 
 // uiDie is the ui's own fatal-error voice — the same lesson as panelDie
@@ -376,6 +386,14 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/ui/queue", s.requireAuth(s.handleUiQueue))
 	mux.HandleFunc("GET /api/ui/log", s.requireAuth(s.handleUiLog))
 	mux.HandleFunc("GET /api/ui/pane/{project}", s.requireAuth(s.handleUiPane))
+	// LOCA-89 steering API — the write routes (docs/PLAN-web-ui.md §4):
+	// per-project pause/resume/rotate/stop/spawn and the daemon's own
+	// pass/restart. Handlers in ui_steer.go: rotate/stop run the daemon's
+	// grace chain synchronously under the steer mutex, spawn runs the
+	// daemon's guard chain and refuses gated spawns with its own wording,
+	// and every action is audit-logged to watch.log with the acting user.
+	mux.HandleFunc("POST /api/ui/steer/{project}", s.requireAuth(s.shell.jsonGuard(s.handleUiSteer)))
+	mux.HandleFunc("POST /api/ui/daemon", s.requireAuth(s.shell.jsonGuard(s.handleUiDaemon)))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
 	// LOCA-88..90.

@@ -331,15 +331,35 @@ cat > "$SUITE/bin/tmux" <<'SHIM'
 #!/usr/bin/env bash
 # fake tmux — tests/ui.sh only. Logs every invocation to calls.log; a
 # write-shaped command is refused AND marked WRITE-ATTEMPT, which gives the
-# pane route's "never writes to tmux" acceptance a hard assertion.
+# pane route's "never writes to tmux" acceptance a hard assertion. The
+# steering section (LOCA-89) creates $FAKE/allow-writes to let the grace
+# chain's own writes through, with death simulation: kill-session removes
+# the session's .alive file, and send-keys C-c removes it too when the
+# session carries a .die-on-cc marker (the agent exited on the interrupt).
 FAKE="$(cd "$(dirname "$0")/.." && pwd)/fake-tmux"
 printf '%s\n' "$*" >> "$FAKE/calls.log"
 cmd="${1:-}"
 case "$cmd" in
   send-keys|kill-session|kill-server|rename-session|new-session|set-option|\
 attach-session|respawn-pane|delete-session|switch-client|pipe-pane|save-buffer)
-    printf 'WRITE-ATTEMPT %s\n' "$*" >> "$FAKE/calls.log"
-    exit 1 ;;
+    if [[ ! -f "$FAKE/allow-writes" ]]; then
+      printf 'WRITE-ATTEMPT %s\n' "$*" >> "$FAKE/calls.log"
+      exit 1
+    fi
+    wargs=("$@")
+    wsess=""
+    for ((i = 1; i < ${#wargs[@]}; i++)); do
+      if [[ "${wargs[$i]}" == "-t" ]]; then wsess="${wargs[$((i + 1))]:-}"; fi
+    done
+    case "$cmd" in
+      kill-session)
+        [[ -n "$wsess" ]] && rm -f "$FAKE/$wsess.alive" ;;
+      send-keys)
+        if [[ "${wargs[-1]:-}" == "C-c" && -n "$wsess" && -f "$FAKE/$wsess.die-on-cc" ]]; then
+          rm -f "$FAKE/$wsess.alive"
+        fi ;;
+    esac
+    exit 0 ;;
 esac
 args=("$@")
 sess=""
@@ -673,6 +693,373 @@ fi
 c="$(http_code GET "$MBASE/api/ui/pane/nosuchproj" -H "$AUTH2")"
 [[ "$c" == "404" ]] && ok "pane of an unregistered project answers 404" \
                     || bad "unknown-project pane returned $c (want 404)"
+
+# ============================ LOCA-89 steering API ============================
+# The write routes (docs/PLAN-web-ui.md §4): pause/resume touch the same
+# .agenty-watch-pause marker the CLI touches; rotate and stop run the daemon's
+# grace chain (C-c, grace window, hard kill — never a bare kill-session), and
+# rotate then spawns on the continue prompt; spawn runs the daemon's guard
+# chain (free KV slot, memory guard, cooldowns) and refuses with the daemon's
+# own wording when gated; daemon pass runs one pass now and restart is the
+# sanctioned `systemctl --user restart agenty-watch`. Every action is
+# audit-logged to watch.log with the acting user.
+# Hermetic: the fake tmux shim's allow-writes mode (created here — the pane
+# section's never-writes assertion already ran), an engine stub serving the
+# vLLM probe/metrics shapes from control files, a fake agenty wrapper that
+# records spawns, and a fake systemctl that records restarts.
+
+# ------------------------------------------------- engine stub (vLLM shape)
+mkdir -p "$SUITE/engine"
+printf '# control file — no metric lines reads as an idle engine (busy 0)\n' \
+  > "$SUITE/engine/metrics.txt"
+EPORT="$(free_port)"
+cat > "$SUITE/engine_stub.py" <<'PY'
+# Engine stub for tests/ui.sh — /v1/models answers 200 (the probe path of the
+# vLLM-shaped AGENTY_VLLM_URL override), /metrics serves the control file so
+# each scenario picks its own busy count. Anything else 404s.
+import http.server, sys
+
+PORT = int(sys.argv[1])
+METRICS = sys.argv[2]
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = b'{"object":"list","data":[]}'
+        elif self.path == "/metrics":
+            try:
+                body = open(METRICS, "rb").read()
+            except OSError:
+                body = b""
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+http.server.HTTPServer(("127.0.0.1", PORT), H).serve_forever()
+PY
+python3 "$SUITE/engine_stub.py" "$EPORT" "$SUITE/engine/metrics.txt" > "$SUITE/engine-stub.log" 2>&1 &
+UI_PIDS+=($!)
+for i in $(seq 1 30); do
+  curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$EPORT/v1/models" && break
+  sleep 0.1
+done
+
+# ------------------------------------------------- fake agenty wrapper (spawn target)
+# The spawn path execs $HOME/.local/bin/agenty (the AGENTY_BIN default under
+# the sandbox HOME): it records cwd + args — prompt included, headless mode
+# passes the prompt as an argument — and exits 0 like a successful launch.
+mkdir -p "$HOME_DIR/.local/bin"
+cat > "$HOME_DIR/.local/bin/agenty" <<'SHIM'
+#!/usr/bin/env bash
+# fake agenty wrapper — tests/ui.sh steering section: records every spawn
+# call and exits 0. SMOKE_SPAWN_LOG rides in the server's environment.
+printf 'cwd=%s args=%s\n' "$PWD" "$*" >> "${SMOKE_SPAWN_LOG:-/dev/null}"
+exit 0
+SHIM
+chmod +x "$HOME_DIR/.local/bin/agenty"
+
+# ------------------------------------------------- fake systemctl (restart target)
+cat > "$SUITE/bin/systemctl" <<'SHIM'
+#!/usr/bin/env bash
+# fake systemctl — tests/ui.sh steering section: logs every invocation;
+# exits 1 (with a systemd-shaped stderr line) while $FAKE/fail-restart exists.
+FAKE="$(cd "$(dirname "$0")/.." && pwd)"
+printf '%s\n' "$*" >> "$FAKE/systemctl.log"
+if [[ -f "$FAKE/fail-restart" ]]; then
+  echo "Job for agenty-watch.service failed because the control process exited with error code." >&2
+  exit 1
+fi
+exit 0
+SHIM
+chmod +x "$SUITE/bin/systemctl"
+
+# ------------------------------------------------- steering fixtures + server
+write_steer_conf() { # $1 = optional extra knob line (appended)
+  cat > "$CONF_DIR/watch.conf" <<EOF
+WATCH_SCAN_DIRS=$SUITE/proj
+WATCH_HANDOFF_NAME=HANDOFF.md
+WATCH_BOARD_REST=0
+WATCH_NEW_SESSION_MODE=-p
+WATCH_ROTATE_GRACE=2
+WATCH_SPAWN_COOLDOWN=300
+WATCH_MIN_FREE_MEM_KB=1024
+# The engine's hard cap comes from the RUNNING vllm serve's --max-num-seqs
+# (pgrep — this suite's host may really run one), so the ceiling pins the cap
+# deterministically at 1: busy 1 refuses at the slot gate, busy 0 leaves a
+# free slot. Same operator-ceiling rule the daemon applies, no host facts.
+WATCH_MAX_SESSIONS=1
+${1:-}
+EOF
+}
+write_steer_conf
+
+SPORT="$(free_port)"
+launch_ui "$SUITE/steer.log" UI_BIND=127.0.0.1 UI_PORT="$SPORT" \
+  AGENTY_VLLM_URL="http://127.0.0.1:$EPORT" SMOKE_SPAWN_LOG="$SUITE/spawn-calls.log"
+spid="$(last_pid)"
+if ! wait_ready "$spid" "http://127.0.0.1:$SPORT"; then
+  bad "steering server did not become ready: $(sed -n '1,4p' "$SUITE/steer.log" | tr '\n' ';')"
+fi
+SBASE="http://127.0.0.1:$SPORT"
+login3_resp="$(curl -s --max-time 5 -X POST "$SBASE/api/login" \
+  -H 'Content-Type: application/json' \
+  --data "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}")"
+TOKEN3="$(printf '%s' "$login3_resp" | grep -o '"token":"[^"]*"' | head -1 | cut -d'"' -f4)"
+AUTH3="Authorization: Bearer $TOKEN3"
+if [[ -z "$TOKEN3" ]]; then
+  bad "steering section could not log in: $(printf '%s' "$login3_resp" | head -c 160)"
+fi
+
+steer_post() { # $1 = path, $2 = JSON body → "code<TAB>body" on stdout
+  local out
+  out="$(curl -s --max-time 60 -X POST "$SBASE$1" -H "$AUTH3" \
+    -H 'Content-Type: application/json' --data "$2" -w $'\n%{http_code}' 2>/dev/null)"
+  printf '%s\t%s' "${out##*$'\n'}" "${out%$'\n'*}"
+}
+
+# (1) the write routes' front door (acceptance 1): 401 unauthenticated, 415 on
+# a non-JSON body (jsonGuard), 404 on an unregistered project, 400 on an
+# unknown action.
+c="$(http_code POST "$SBASE/api/ui/steer/testproj")"
+[[ "$c" == "401" ]] && ok "steer route answers 401 unauthenticated" \
+                    || bad "unauthenticated steer returned $c (want 401)"
+c="$(http_code POST "$SBASE/api/ui/daemon")"
+[[ "$c" == "401" ]] && ok "daemon route answers 401 unauthenticated" \
+                    || bad "unauthenticated daemon call returned $c (want 401)"
+c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$SBASE/api/ui/steer/testproj" \
+  -H "$AUTH3" -H 'Content-Type: text/plain' --data 'action=pause')"
+[[ "$c" == "415" ]] && ok "a non-JSON steer body is refused (jsonGuard, 415)" \
+                     || bad "non-JSON steer body returned $c (want 415)"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/nosuchproj '{"action":"pause"}')"
+[[ "$code" == "404" ]] && ok "steer of an unregistered project answers 404" \
+                       || bad "unregistered steer returned $code (want 404): $body"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"bogus"}')"
+[[ "$code" == "400" ]] && ok "an unknown steer action answers 400" \
+                        || bad "bogus steer action returned $code (want 400): $body"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/daemon '{"action":"pause"}')"
+[[ "$code" == "400" ]] && ok "a steer action on the daemon route answers 400" \
+                       || bad "daemon route accepted a steer action ($code): $body"
+
+# (2) pause → the same .agenty-watch-pause marker the CLI touches + audit
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"pause"}')"
+if [[ "$code" == "200" ]] && [[ -f "$PROJ/.agenty-watch-pause" ]] \
+   && printf '%s' "$body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and d.get("action") == "pause", d
+assert d.get("paused") is True, d
+assert d.get("base") == "testproj", d
+' 2>/dev/null \
+   && grep -qF "steer: pause by $MACHINE_USER (ui)" "$LOGF"; then
+  ok "steer pause writes the CLI's pause marker and audit-logs the user"
+else
+  bad "pause steer wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+fi
+
+# (3) resume → the marker is gone (markerPath keeps the legacy fallback)
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"resume"}')"
+if [[ "$code" == "200" ]] && [[ ! -e "$PROJ/.agenty-watch-pause" ]] \
+   && grep -qF "steer: resume by $MACHINE_USER (ui)" "$LOGF"; then
+  ok "steer resume removes the pause marker and audit-logs"
+else
+  bad "resume steer wrong (code=$code marker=$( [[ -e "$PROJ/.agenty-watch-pause" ]] && echo present || echo gone))"
+fi
+
+# (4) rotate — the graceful path: the session exits on C-c, the chain never
+# hard-kills, the continue-prompt spawn runs and the state updates
+# (acceptance 2).
+touch "$SUITE/fake-tmux/allow-writes" "$SUITE/fake-tmux/ag-testproj-dead0000.die-on-cc"
+touch "$SUITE/fake-tmux/ag-testproj-dead0000.alive"
+: > "$SUITE/fake-tmux/calls.log"
+: > "$SUITE/spawn-calls.log"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"rotate"}')"
+if [[ "$code" == "200" ]] \
+   && printf '%s' "$body" | H_FULL="$H_FULL" python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and d.get("action") == "rotate", d
+assert d.get("session") == "ag-testproj-dead0000", d
+assert d.get("existed") is True and d.get("graceful") is True, d
+assert d.get("spawned") is True, d
+' 2>"$SUITE/rot1-check.log" \
+   && grep -q "send-keys -t ag-testproj-dead0000 C-c" "$SUITE/fake-tmux/calls.log" \
+   && ! grep -q "kill-session" "$SUITE/fake-tmux/calls.log" \
+   && [[ ! -e "$SUITE/fake-tmux/ag-testproj-dead0000.alive" ]] \
+   && grep -q "^cwd=$PROJ args=-p" "$SUITE/spawn-calls.log" \
+   && grep -qF "steer: rotate by $MACHINE_USER (ui)" "$LOGF" \
+   && grep -q "spawn\[rotate\] via" "$LOGF" \
+   && SF="$SF" H_FULL="$H_FULL" python3 -c '
+import json, os, sys
+d = json.load(open(os.environ["SF"]))
+assert d["rotated_at"] != "2222222222", d
+assert d.get("spawned_at", "0") not in ("", "0"), d
+assert d.get("consumed_hash") == os.environ["H_FULL"], d
+' 2>>"$SUITE/rot1-check.log"; then
+  ok "steer rotate: C-c → graceful exit → continue spawn → state updated"
+else
+  bad "graceful rotate wrong (code=$code):$(sed -n '1,4p' "$SUITE/rot1-check.log" | tr '\n' ';')$(printf '%s' "$body" | head -c 160)"
+fi
+
+# (5) rotate — the hard-kill path: a session that survives the grace window
+# is killed by the chain's own kill (never a bare kill-session from nowhere —
+# the chain's logged C-c precedes it).
+rm -f "$SUITE/fake-tmux/ag-testproj-dead0000.die-on-cc"
+touch "$SUITE/fake-tmux/ag-testproj-dead0000.alive"
+: > "$SUITE/fake-tmux/calls.log"
+: > "$SUITE/spawn-calls.log"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"rotate"}')"
+if [[ "$code" == "200" ]] \
+   && printf '%s' "$body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and d.get("graceful") is False, d
+assert d.get("spawned") is True, d
+' 2>/dev/null \
+   && grep -q "send-keys -t ag-testproj-dead0000 C-c" "$SUITE/fake-tmux/calls.log" \
+   && grep -q "kill-session -t ag-testproj-dead0000" "$SUITE/fake-tmux/calls.log" \
+   && [[ ! -e "$SUITE/fake-tmux/ag-testproj-dead0000.alive" ]] \
+   && grep -q "steer: killed ag-testproj-dead0000 after 2s grace" "$LOGF"; then
+  ok "steer rotate: a session that survives the grace window is hard-killed"
+else
+  bad "hard-kill rotate wrong (code=$code):$(printf '%s' "$body" | head -c 200) calls:$(grep -c . "$SUITE/fake-tmux/calls.log")"
+fi
+
+# (6) stop — kills WITHOUT restarting (acceptance 3): the grace chain runs,
+# the kill lands, and no spawn follows.
+touch "$SUITE/fake-tmux/ag-testproj-dead0000.alive"
+: > "$SUITE/fake-tmux/calls.log"
+# The rendered prompt rides as an argument, so the log's LINES outnumber the
+# spawn calls — count the calls by their leading "cwd=" marker instead.
+SPAWN_BEFORE="$(grep -c '^cwd=' "$SUITE/spawn-calls.log" 2>/dev/null || true)"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"stop"}')"
+if [[ "$code" == "200" ]] \
+   && printf '%s' "$body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and d.get("action") == "stop", d
+assert d.get("existed") is True and d.get("graceful") is False, d
+assert "spawned" not in d, d
+' 2>/dev/null \
+   && grep -q "kill-session -t ag-testproj-dead0000" "$SUITE/fake-tmux/calls.log" \
+   && [[ ! -e "$SUITE/fake-tmux/ag-testproj-dead0000.alive" ]] \
+   && [[ "$(grep -c '^cwd=' "$SUITE/spawn-calls.log" 2>/dev/null || true)" == "$SPAWN_BEFORE" ]] \
+   && grep -qF "steer: stop by $MACHINE_USER (ui)" "$LOGF"; then
+  ok "steer stop: grace chain kills the session, nothing spawns"
+else
+  bad "stop steer wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+fi
+
+# (7) spawn refusals (acceptance 4): the cooldown from the rotate spawn's
+# state paces the retry; a busy engine refuses at the slot gate; the mem
+# guard refuses on an impossible threshold — each in the daemon's wording.
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"spawn"}')"
+if [[ "$code" == "409" ]] && printf '%s' "$body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is False, d
+assert "spawn cooldown" in d.get("error", ""), d
+' 2>/dev/null \
+   && grep -qF "steer: spawn by $MACHINE_USER (ui)" "$LOGF"; then
+  ok "spawn refuses inside the cooldown window (409, daemon wording)"
+else
+  bad "cooldown refusal wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+fi
+printf 'vllm:num_requests_running{model="m"} 1\nvllm:num_requests_waiting{model="m"} 0\n' \
+  > "$SUITE/engine/metrics.txt"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"spawn"}')"
+[[ "$code" == "409" && "$body" == *"no free slot (busy 1/1)"* ]] \
+  && ok "spawn refuses at the live cap — engine busy at the ceiling (409)" \
+  || bad "cap refusal wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+printf '# control file — no metric lines reads as an idle engine (busy 0)\n' \
+  > "$SUITE/engine/metrics.txt"
+# Clear the cooldown the rotate spawns left, so the mem guard — not the
+# cooldown — is the gate this refusal tests.
+python3 - "$SF" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["last_spawn_at"] = "1"
+d["backoff_until"] = "0"
+open(p, "w").write(json.dumps(d, indent=2) + "\n")
+PY
+write_steer_conf "WATCH_MIN_FREE_MEM_KB=99999999999999"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"spawn"}')"
+[[ "$code" == "409" && "$body" == *"mem guard"* ]] \
+  && ok "spawn refuses under the memory guard (409)" \
+  || bad "mem-guard refusal wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+write_steer_conf
+
+# (8) spawn happy path: guards open → one spawn now through the chain, the
+# wrapper records it, the state tail updates, the audit line names the user.
+python3 - "$SF" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["last_spawn_at"] = "1"
+d["backoff_until"] = "0"
+open(p, "w").write(json.dumps(d, indent=2) + "\n")
+PY
+SPAWN_BEFORE="$(grep -c '^cwd=' "$SUITE/spawn-calls.log" 2>/dev/null || true)"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/steer/testproj '{"action":"spawn"}')"
+if [[ "$code" == "200" ]] \
+   && printf '%s' "$body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and d.get("action") == "spawn", d
+assert d.get("spawned") is True, d
+' 2>/dev/null \
+   && [[ "$(grep -c '^cwd=' "$SUITE/spawn-calls.log" 2>/dev/null || true)" == "$((SPAWN_BEFORE + 1))" ]] \
+   && grep -q "^cwd=$PROJ args=-p" "$SUITE/spawn-calls.log" \
+   && grep -q "spawn\[ui\] via" "$LOGF"; then
+  ok "steer spawn: guards open → one spawn now, wrapper called, state updated"
+else
+  bad "happy spawn wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+fi
+
+# (9) daemon pass — one pass now, in the daemon's own shape (live state, the
+# watcher's log), audited; the server survives it.
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/daemon '{"action":"pass"}')"
+if [[ "$code" == "200" ]] \
+   && printf '%s' "$body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and d.get("action") == "pass", d
+' 2>/dev/null \
+   && grep -qF "daemon: pass by $MACHINE_USER (ui)" "$LOGF" \
+   && [[ "$(http_code GET "$SBASE/api/health")" == "200" ]]; then
+  ok "daemon pass runs one pass now and audit-logs the user"
+else
+  bad "daemon pass wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+fi
+
+# (10) daemon restart — the sanctioned systemctl restart, audited; a failing
+# systemctl answers 500 naming the failure, never a false success.
+: > "$SUITE/systemctl.log"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/daemon '{"action":"restart"}')"
+if [[ "$code" == "200" ]] \
+   && grep -q -- "--user restart agenty-watch" "$SUITE/systemctl.log" \
+   && grep -qF "daemon: restart by $MACHINE_USER (ui)" "$LOGF"; then
+  ok "daemon restart runs systemctl --user restart agenty-watch, audited"
+else
+  bad "daemon restart wrong (code=$code):$(printf '%s' "$body" | head -c 200)"
+fi
+touch "$SUITE/fail-restart"
+IFS=$'\t' read -r code body <<<"$(steer_post /api/ui/daemon '{"action":"restart"}')"
+[[ "$code" == "500" && "$body" == *"systemctl"* ]] \
+  && ok "a failing systemctl answers 500 naming the failure" \
+  || bad "failing restart returned $code (want 500):$(printf '%s' "$body" | head -c 160)"
+rm -f "$SUITE/fail-restart"
 
 rm -f "$CONF_DIR/watch.conf"
 

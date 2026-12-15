@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.5 — 2026-12-15
+
+- **The tools resolver reads the adapter's declared registration file**
+  (LOCA-80): the pluggable-tools resolver (`agenty tools check` / `list`,
+  the watcher's spawn gating, the panel's tools screen) was hardcoded to
+  `~/.claude.json` for MCP-server availability — the last claude-shaped
+  literal left in the launch/observe paths after LOCA-65/66 moved every
+  other agent fact into adapter declarations. A new optional meta key
+  `mcp-servers-file` declares it per adapter; the shipped claude-code
+  adapter declares `{{HOME}}/.claude.json`, and the compiled-in default
+  mirrors it (the drift guard pins the mirror), so machine behaviour is
+  unchanged. Adapters that declare no file (opencode, pi) and plugins
+  without the key degrade honestly: every tool reads as missing, never
+  guessed, and `tools check --probe` names the gap ("agent declares no
+  MCP-servers file") instead of confirming a server. The key is documented
+  in `agents/README.md` and `docs/AGENT-PLUGINS.md`, and a new smoke check
+  drives a plugin adapter end to end through its own registration file.
+
 ## 0.41.4 — 2026-12-15
 
 - **Watch help text speaks agent-neutrally** (LOCA-79): the `agenty watch

@@ -110,11 +110,25 @@ is checked, not assumed from the clock: before scanning, the watcher reads
 the rotation watcher's per-project state
 (`~/.local/state/agenty/watch/*.json` — live sessions, spawn-pending)
 and uses the same sustained-idle engine signal Monitor B relies on (K
-consecutive zero samples of vLLM `/metrics`) as a backstop. If the box is
-busy at fire time, the pass retries every 30 minutes inside a bounded
+consecutive zero samples of the engine's metrics) as a backstop. If the box
+is busy at fire time, the pass retries every 30 minutes inside a bounded
 window (proposal: 8 h) and then skips the cycle, logging it — the next
 weekly fire retries. Scans run per project sequentially with a ~15-minute
 wall-clock budget each; partial results are always reported.
+
+**The engine check is registry-aware (LOCA-85).** Which engine the gate
+probes is resolved once per run with the same precedence the Go watcher
+applies: the `AGENTY_VLLM_URL` env override wins before the registry is
+even read (vLLM-shaped, no id), then the selected endpoint of
+`~/.config/agenty/endpoints.json`, then the built-in default. The gate reads
+the selected flavor's metrics path from the endpoint profile — never a
+hardcoded vLLM-shaped `/metrics` read. A flavor whose profile declares **no**
+metrics surface (openai, anthropic) is an **honest skip**: the watcher logs
+one line naming the endpoint and the reason, the sustained-idle threshold
+(the same signal that can never accumulate for such a flavor) does not close
+the gate, and the gate rests on the spawn-pending state instead. An
+*unreachable* engine still reads as BUSY (fail-safe) — a structural absence
+of metrics is not an outage.
 
 ## What it checks (read-only)
 

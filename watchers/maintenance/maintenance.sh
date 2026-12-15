@@ -59,6 +59,11 @@ BOARD_API="${MAINT_BOARD_API:-http://127.0.0.1:8002}"
 BOARD_MCP_CFG="${MAINT_BOARD_MCP_CFG:-$HOME/.config/agenty/mcp-keep.json}"
 BOARD_MAP="${MAINT_BOARD_MAP:-$HOME/.config/agenty/paca-projects.json}"
 VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
+# LOCA-85: the endpoint registry — the same catalog the Go watcher resolves at
+# start (go/cmd/agenty/endpoints.go). The maintenance watcher mirrors that
+# resolution in bash (engine_resolve below): env override > registry > the
+# built-in default.
+ENDPOINTS_CONF="${AGENTY_ENDPOINTS_CONF:-$HOME/.config/agenty/endpoints.json}"
 NOTIFY_BIN="${MAINT_NOTIFY_BIN:-$HOME/.config/spark-mail/notify.sh}"
 MAINT_IDLE_SAMPLES="${MAINT_IDLE_SAMPLES:-10}"
 MAINT_RETRY_MIN="${MAINT_RETRY_MIN:-30}"
@@ -159,15 +164,98 @@ board_get() { board_api GET "$1"; }
 # ------------------------------------------------------------- idle gate
 # The operator's "no other product work" condition, CHECKED at run time:
 #   1. the rotation watcher's sustained-idle signal (global.json idle_run =
-#      K consecutive zero-load engine samples) reached the threshold;
+#      K consecutive zero-load engine samples) reached the threshold — but
+#      ONLY when the selected engine has a metrics surface at all: a flavor
+#      whose profile declares none (openai, anthropic) can never accumulate
+#      idle_run (the Go watcher keeps it at 0 — LOCA-74: "never an idle_run
+#      claim we cannot evidence"), so demanding the threshold there would
+#      kill maintenance permanently on such machines. There the honest skip
+#      (rc 3, logged once per run in main) stands in for the engine evidence
+#      and the gate rests on condition 2.
 #   2. no project state shows a future backoff_until (a spawn is pending);
-#   3. a LIVE /metrics probe shows zero running + waiting requests (guards a
+#   3. a LIVE engine probe shows zero running + waiting requests (guards a
 #      stale idle_run: the rotation daemon may be down while the box is busy).
-# An unreachable engine reads as BUSY (fail-safe): the gate exists to protect
-# product work, and "unknown" must never mean "idle".
-engine_idle() { # rc 0 = zero load, 1 = busy, 2 = probe failed
+# An UNREACHABLE engine reads as BUSY (fail-safe): the gate exists to protect
+# product work, and "unknown" must never mean "idle". A flavor that DECLARES
+# no metrics surface is different — the absence is structural, not an outage —
+# so it is an honest skip, never a fail-safe BUSY (LOCA-85, the bash side of
+# LOCA-83's defect class).
+#
+# WHICH engine is probed comes from the registry, not a hardcoded vLLM read:
+# engine_resolve mirrors the Go resolver's precedence (resolveEngineProbe) —
+# the AGENTY_VLLM_URL env override wins before the registry is even read
+# (vLLM-shaped, no id — the parity harnesses' anchor), then the registry's
+# selected endpoint, then the built-in default. ONE resolve per run (the
+# LOCA-83 precedent: a registry edit is picked up at restart, never mid-pass).
+ENGINE_ID=""; ENGINE_FLAVOR=""; ENGINE_URL=""; ENGINE_METRICS=""
+ENGINE_DESC=""; ENGINE_NOTE=""
+
+# The flavor→capability table is a BASH MIRROR of go/cmd/agenty/endpoints.go's
+# endpointFlavorProfiles (the Go table is the single source of truth; bash
+# cannot call the Go resolver, so this watcher keeps its own copy — when a
+# flavor is added or a profile field moves THERE, this mirror moves with it).
+# Call sites branch on the mirror's FIELDS (the metrics path), never on
+# flavor-name strings (the LOCA-67 capability rule).
+engine_metrics_path() { # $1=flavor → the profile's metrics path; rc 1 = unknown flavor
+  case "$1" in
+    vllm) printf '/metrics' ;;
+    openai|anthropic) printf '' ;;   # no metrics surface — honest skip (LOCA-74)
+    *) return 1 ;;
+  esac
+}
+
+engine_resolve() {
+  local sel entry base flavor name mp
+  ENGINE_ID=""; ENGINE_FLAVOR=""; ENGINE_URL=""; ENGINE_METRICS=""
+  ENGINE_DESC=""; ENGINE_NOTE=""
+  if [[ -n "${AGENTY_VLLM_URL:-}" ]]; then
+    # LOCA-72 precedence: the env override wins before the registry is even
+    # read — vLLM-shaped at the override URL, no id.
+    ENGINE_URL="${VLLM_URL%/}"
+    ENGINE_METRICS="/metrics"
+    ENGINE_DESC="env override (AGENTY_VLLM_URL) — $ENGINE_URL"
+    return 0
+  fi
+  if [[ -f "$ENDPOINTS_CONF" ]]; then
+    if ! sel=$(jq -r '.selected // empty' "$ENDPOINTS_CONF" 2>/dev/null); then
+      sel=""
+      ENGINE_NOTE="endpoint registry unreadable ($ENDPOINTS_CONF) — falling back to $VLLM_URL"
+    elif [[ -z "$sel" ]]; then
+      ENGINE_NOTE="endpoint resolution refused (no selected endpoint in $ENDPOINTS_CONF) — falling back to $VLLM_URL"
+    else
+      entry=$(jq -c --arg s "$sel" '.endpoints[$s] // empty' "$ENDPOINTS_CONF" 2>/dev/null || true)
+      if [[ -z "$entry" ]]; then
+        ENGINE_NOTE="endpoint resolution refused (selected '$sel' is not in the registry's endpoints map) — falling back to $VLLM_URL"
+      else
+        base=$(jq -r '.base_url // empty' <<<"$entry" 2>/dev/null || true)
+        flavor=$(jq -r '.flavor // empty' <<<"$entry" 2>/dev/null || true)
+        name=$(jq -r '.name // empty' <<<"$entry" 2>/dev/null || true)
+        if [[ -z "$base" || -z "$flavor" ]]; then
+          ENGINE_NOTE="endpoint resolution refused (selected '$sel' lacks base_url/flavor) — falling back to $VLLM_URL"
+        elif mp=$(engine_metrics_path "$flavor"); then
+          ENGINE_ID="$sel"; ENGINE_FLAVOR="$flavor"
+          ENGINE_URL="${base%/}"; ENGINE_METRICS="$mp"
+          ENGINE_DESC="$sel (${flavor}${name:+ — $name}) — $ENGINE_URL (registry)"
+          return 0
+        else
+          ENGINE_NOTE="endpoint registry error: unknown flavor '$flavor' for endpoint '$sel' — falling back to $VLLM_URL"
+        fi
+      fi
+    fi
+  fi
+  # Unseeded machine (no registry file — silent, today's world) or a refused
+  # registry (warned via ENGINE_NOTE): the built-in default, vLLM-shaped.
+  # Absence-vs-refusal is a file check, never a string match (LOCA-73).
+  ENGINE_URL="${VLLM_URL%/}"
+  ENGINE_METRICS="/metrics"
+  ENGINE_DESC="default — $ENGINE_URL (no registry)"
+  return 0
+}
+
+engine_idle() { # rc 0 = zero load, 1 = busy, 2 = probe failed, 3 = no metrics surface (honest skip)
   local m r w
-  m=$(curl -fsS --max-time 5 "$VLLM_URL/metrics" 2>/dev/null) || return 2
+  if [[ -z "$ENGINE_METRICS" ]]; then return 3; fi
+  m=$(curl -fsS --max-time 5 "$ENGINE_URL$ENGINE_METRICS" 2>/dev/null) || return 2
   r=$(grep -E '^vllm:num_requests_running' <<<"$m" | awk '{s+=$NF} END{print s+0}')
   w=$(grep -E '^vllm:num_requests_waiting' <<<"$m" | awk '{s+=$NF} END{print s+0}')
   [[ -z "$r" ]] && r=0; [[ -z "$w" ]] && w=0
@@ -175,13 +263,18 @@ engine_idle() { # rc 0 = zero load, 1 = busy, 2 = probe failed
 }
 
 box_idle() { # rc 0 = idle; else rc 1 with a reason on stdout
-  local idle_run f bo now rc2 reason
+  local idle_run f bo now rc2
   now=$(date +%s)
-  idle_run=$(jq -r '.idle_run // 0' "$WATCH_STATE/global.json" 2>/dev/null || echo 0)
-  [[ "$idle_run" =~ ^[0-9]+$ ]] || idle_run=0
-  if (( idle_run < MAINT_IDLE_SAMPLES )); then
-    echo "idle_run=$idle_run below the $MAINT_IDLE_SAMPLES-sample threshold"
-    return 1
+  # Condition 1 only when the engine HAS a metrics surface (gate header):
+  # idle_run can never accumulate for a metrics-less flavor — the vacuous
+  # signal must not close the gate (LOCA-85).
+  if [[ -n "$ENGINE_METRICS" ]]; then
+    idle_run=$(jq -r '.idle_run // 0' "$WATCH_STATE/global.json" 2>/dev/null || echo 0)
+    [[ "$idle_run" =~ ^[0-9]+$ ]] || idle_run=0
+    if (( idle_run < MAINT_IDLE_SAMPLES )); then
+      echo "idle_run=$idle_run below the $MAINT_IDLE_SAMPLES-sample threshold"
+      return 1
+    fi
   fi
   for f in "$WATCH_STATE"/*.json; do
     [[ -e "$f" ]] || continue
@@ -196,6 +289,7 @@ box_idle() { # rc 0 = idle; else rc 1 with a reason on stdout
   rc2=0; engine_idle || rc2=$?
   case $rc2 in
     0) return 0 ;;
+    3) return 0 ;;   # honest skip: no metrics surface — logged once per run in main
     1) echo "live engine probe shows running/waiting requests"; return 1 ;;
     *) echo "engine probe unreachable (fail-safe: treated as busy)"; return 1 ;;
   esac
@@ -446,10 +540,15 @@ status_mode() {
   coverage_report   # LOCA-47: drift between the two config files, read-only
   idle_run=$(jq -r '.idle_run // 0' "$WATCH_STATE/global.json" 2>/dev/null || echo "?")
   printf 'idle signal: idle_run=%s (threshold %s) from %s/global.json\n' "$idle_run" "$MAINT_IDLE_SAMPLES" "$WATCH_STATE"
+  # LOCA-85: name the engine the gate actually judges, and when its flavor
+  # declares no metrics surface say so honestly instead of failing safe.
+  [[ -n "$ENGINE_NOTE" ]] && printf 'engine: %s\n' "$ENGINE_NOTE"
+  printf 'engine endpoint: %s\n' "$ENGINE_DESC"
   rc4=0; engine_idle || rc4=$?
   case $rc4 in
     0) probe="idle (zero running/waiting)" ;;
     1) probe="busy (requests in flight)" ;;
+    3) probe="honest skip — endpoint ${ENGINE_ID:-?} (${ENGINE_FLAVOR:-?}) declares no metrics surface; load unmeasured, the gate rests on the backoff state" ;;
     *) probe="unreachable (fail-safe: busy)" ;;
   esac
   printf 'engine probe: %s\n' "$probe"
@@ -749,11 +848,19 @@ scan_all_targets() {
 }
 
 # ------------------------------------------------------------------- main
+# ONE resolve per run, before any engine read (status renders it too).
+engine_resolve
 case "$MODE" in
   status) status_mode; exit 0 ;;
 esac
-
 mkdir -p "$STATE"
+if [[ -n "$ENGINE_NOTE" ]]; then log "$ENGINE_NOTE"; fi
+if [[ -z "$ENGINE_METRICS" ]]; then
+  # LOCA-85: the honest skip replaces the fail-safe BUSY — ONE line per run,
+  # naming the selected endpoint and why the engine evidence abstains. The
+  # gate then rests on the backoff state (condition 2).
+  log "endpoint $ENGINE_ID ($ENGINE_FLAVOR): no metrics surface — engine load unmeasured; idle gate rests on the backoff state (honest skip)"
+fi
 # LOCA-47: coverage drift is reported even when the cycle ends up skipped or
 # the conf holds no targets — the warning must never be gated behind success.
 coverage_report

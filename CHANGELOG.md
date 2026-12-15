@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.41.6 — 2026-12-15
+
+- **Maintenance watcher runs daily by default; the period is
+  configurable** (LOCA-81): the systemd timer driving the
+  dependency-maintenance watcher fired weekly (Sunday 04:00, the original
+  design proposal). The operator wants maintenance attempts frequent
+  enough to keep projects up to date, so the shipped default is now
+  **daily 04:00**. The period stays tunable: a new `MAINT_ON_CALENDAR`
+  key in `maintenance.conf` (a systemd OnCalendar expression) is
+  rendered into the installed timer by `install.sh` — edit the live conf
+  (seeded once, never overwritten) and re-run the installer. A conf
+  without the key (predating this change) keeps the shipped daily
+  default, and re-runs stay idempotent (the rendered unit is compared,
+  not blindly re-installed). The watcher design doc, the roadmap and the
+  installer's notes now state the daily default; a new smoke section
+  proves the shipped default, the conf-driven override, the key-less
+  fallback and re-run stability (red before, green after).
+
 ## 0.41.5 — 2026-12-15
 
 - **The tools resolver reads the adapter's declared registration file**

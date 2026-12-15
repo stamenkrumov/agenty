@@ -7,8 +7,10 @@ Node/CLI LTS currency, trivy image scans) and was parked awaiting sign-off;
 the operator re-scoped it instead of answering its questions. Implementation
 shipped in LOCA-4 (2026-12-07); revised again on 2026-12-10 by **LOCA-37**
 (operator directive — see "LOCA-37 revision" below, which is the current
-truth where the design text below it disagrees). The task-rotation watcher
-is unaffected by this document.
+truth where the design text below it disagrees). Revised once more on
+2026-12-15 by **LOCA-81** (operator directive: the timer cadence is **daily
+by default** — see §When it runs — where the design text below still says
+weekly). The task-rotation watcher is unaffected by this document.
 
 ## Goal (the operator redirect)
 
@@ -98,12 +100,18 @@ maintenance loop; the warning names the file and the one-line fix.
 
 ## When it runs
 
-A dedicated systemd **user timer** (`agenty-maintenance.timer`),
-**weekly** — proposal: Sunday 04:00 — with `Nice=19` / low CPU weight so a
-long pass never competes with agent sessions or the GPU. A timer keeps the
-lifecycles decoupled; hooking the rotation daemon's idle branch instead
-would couple them and risk a long scan blocking a spawn (the morning
-design's own objection — still valid).
+A dedicated systemd **user timer** (`agenty-maintenance.timer`), **daily at
+04:00 by default** (LOCA-81, 2026-12-15: the operator asked for maintenance
+attempts frequent enough to keep projects up to date — the earlier weekly /
+Sunday 04:00 proposal is superseded) with `Nice=19` / low CPU weight so a
+long pass never competes with agent sessions or the GPU. **The period stays
+configurable:** `MAINT_ON_CALENDAR` in `~/.config/agenty/maintenance.conf`
+(a systemd OnCalendar expression) is rendered into the installed timer by
+install.sh — edit the live conf (seeded once, never overwritten) and re-run
+`./install.sh`; a conf without the key keeps the shipped daily default. A
+timer keeps the lifecycles decoupled; hooking the rotation daemon's idle
+branch instead would couple them and risk a long scan blocking a spawn (the
+morning design's own objection — still valid).
 
 **Idle gate at run time.** The operator's "no other product work" condition
 is checked, not assumed from the clock: before scanning, the watcher reads
@@ -113,7 +121,7 @@ and uses the same sustained-idle engine signal Monitor B relies on (K
 consecutive zero samples of the engine's metrics) as a backstop. If the box
 is busy at fire time, the pass retries every 30 minutes inside a bounded
 window (proposal: 8 h) and then skips the cycle, logging it — the next
-weekly fire retries. Scans run per project sequentially with a ~15-minute
+fire retries. Scans run per project sequentially with a ~15-minute
 wall-clock budget each; partial results are always reported.
 
 **The engine check is registry-aware (LOCA-85).** Which engine the gate
@@ -242,7 +250,8 @@ new session logic.
 ## Open proposals (not answered by the redirect)
 
 - Timer day/time: **Sunday 04:00** proposed (weekly, per the operator's
-  example).
+  example) — **resolved by LOCA-81 (2026-12-15): daily 04:00 default,
+  period configurable via `MAINT_ON_CALENDAR`**.
 - Idle retry window: **8 h / 30-min polls**, then skip the cycle.
 - Importance mapping: maintenance tasks default **40**; `breaking` tasks
   **70** + the planning rule. (Ordering within a lane only — maintenance

@@ -198,14 +198,20 @@ func (s *uiServer) handleUiSessions(w http.ResponseWriter, r *http.Request) {
 	if scanDirs == nil {
 		scanDirs = []string{}
 	}
+	// LOCA-94: live, lock and daemon_started_at are the Watcher & daemon
+	// screen's daemon facts — a config read and a log read, no new probe on
+	// this route (the pass's own answers above stay the only probe cost).
 	watcher := map[string]any{
-		"mode":            orDefault(cfg.NewSessionMode, "interactive"),
-		"poll":            cfg.Poll,
-		"rotate_cooldown": cfg.RotateCooldown,
-		"spawn_cooldown":  cfg.SpawnCooldown,
-		"stuck_min":       cfg.StuckMin,
-		"stall_min":       cfg.StallMin,
-		"scan_dirs":       scanDirs,
+		"mode":              orDefault(cfg.NewSessionMode, "interactive"),
+		"poll":              cfg.Poll,
+		"rotate_cooldown":   cfg.RotateCooldown,
+		"spawn_cooldown":    cfg.SpawnCooldown,
+		"stuck_min":         cfg.StuckMin,
+		"stall_min":         cfg.StallMin,
+		"scan_dirs":         scanDirs,
+		"live":              cfg.DryRun != 1,
+		"lock":              filepath.Base(cfg.LockFile),
+		"daemon_started_at": uiDaemonStartedAt(cfg.LogFile),
 	}
 
 	jsonOut(w, http.StatusOK, map[string]any{
@@ -304,6 +310,35 @@ func uiReadTail(path string, maxBytes int64) string {
 		}
 	}
 	return string(b)
+}
+
+// uiDaemonStartedAt returns the start of the CURRENT daemon generation: the
+// timestamp of the last "watcher started" line in watch.log — the line
+// runDaemon writes at startup — rendered RFC3339, or "" when the tail holds
+// none. The Watcher & daemon screen's uptime is the daemon's own answer,
+// never an invented clock; a generation whose start has rotated out of the
+// tail simply shows "—".
+func uiDaemonStartedAt(logPath string) string {
+	b := uiReadTail(logPath, 1024*1024)
+	last := ""
+	for _, line := range strings.Split(b, "\n") {
+		if !strings.Contains(line, "watcher started") {
+			continue
+		}
+		// The log stamp leads every line: "[YYYY-MM-DD HH:MM:SS] [tag] msg".
+		if len(line) > 1 && line[0] == '[' {
+			if i := strings.Index(line[1:], "]"); i > 0 {
+				last = line[1 : 1+i]
+			}
+		}
+	}
+	if last == "" {
+		return ""
+	}
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", last, time.Local); err == nil {
+		return t.Format(time.RFC3339)
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------------------

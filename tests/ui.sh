@@ -408,6 +408,7 @@ cat > "$SF" <<EOF
 EOF
 LOGF="$HOME_DIR/.local/state/agenty/watch.log"
 cat > "$LOGF" <<EOF
+[2026-12-15 11:39:00] [*] watcher started (poll=20s dry=0 mode=interactive concurrency cap=8)
 [2026-12-15 11:40:00] [testproj] hold — no markers, engine busy 5/8
 [2026-12-15 11:41:00] [testproj] spawned CONTINUE (handoff=$H8)
 [2026-12-15 11:42:00] [otherproj] a line for another project
@@ -497,7 +498,14 @@ e = d.get("engine", {})
 assert e.get("idle_samples") == 3, e
 assert e.get("idle_run") == 0, e
 assert e.get("up") is False, e
-assert d.get("watcher", {}).get("mode") == "interactive", d.get("watcher")
+wt = d.get("watcher", {})
+assert wt.get("mode") == "interactive", wt
+# LOCA-94: the daemon facts the Watcher & daemon screen renders — live vs
+# dry-run, the lock file the daemon holds, and the start of the current
+# generation (the last "watcher started" line seeded in the fixture above).
+assert wt.get("live") is True, wt
+assert wt.get("lock") == "watch.lock.gen2", wt
+assert str(wt.get("daemon_started_at", "")).startswith("2026-12-15T11:39"), wt
 ' 2>"$SUITE/sess-check.log"; then
   ok "GET /api/ui/sessions carries the Sessions-screen payload (markers, counters, engine idle)"
 else
@@ -1071,7 +1079,7 @@ rm -f "$CONF_DIR/watch.conf"
 # or the assets reaches the network — the panel's offline rule stays (three
 # embedded assets, no fetches beyond this origin).
 shell_fail=""
-for s in dashboard sessions activity; do
+for s in dashboard sessions activity daemon; do
   body_s="$(curl -s --max-time 5 "$MBASE/ui/$s")"
   code_s="$(http_code GET "$MBASE/ui/$s")"
   if [[ "$code_s" != "200" || "$body_s" != *"data-screen=\"$s\""* ]]; then
@@ -1079,7 +1087,7 @@ for s in dashboard sessions activity; do
   fi
 done
 if [[ -z "$shell_fail" ]]; then
-  ok "GET /ui/dashboard, /ui/sessions, /ui/activity serve the shell marked data-screen"
+  ok "GET /ui/dashboard, /ui/sessions, /ui/activity, /ui/daemon serve the shell marked data-screen"
 else
   bad "operational screens not the marked shell:$shell_fail"
 fi
@@ -1101,7 +1109,7 @@ nav_fail=""
 for g in Monitor Operate Configure; do
   [[ "$dash_body" == *">$g"* || "$dash_body" == *" $g"* ]] || nav_fail="$nav_fail group:$g"
 done
-for n in dashboard sessions activity; do
+for n in dashboard sessions activity daemon; do
   [[ "$dash_body" == *"data-nav=\"$n\""* ]] || nav_fail="$nav_fail nav:$n"
 done
 if [[ -z "$nav_fail" ]]; then
@@ -1132,17 +1140,17 @@ else
   bad "asset hygiene:$net_fail"
 fi
 
-# the renderer wires the three screens to the monitoring + steering APIs
+# the renderer wires the operational screens to the monitoring, steering and
+# daemon APIs
 wire_fail=""
-# The steer route is wired (the Sessions screen's buttons); the daemon route
-# (pass/restart) has NO face in frames 24/25/26 — its frame (27, Watcher &
-# daemon) is unowned by the story's outcome tasks, tracked as a backlog
-# follow-up — so it is deliberately not in this wiring list.
+# LOCA-94: frame 27 (Watcher & daemon) is owned now — the daemon route
+# (pass/restart) has its face, so /api/ui/daemon and renderDaemon join the
+# wiring list LOCA-90 wrote with the exclusion comment.
 for pat in '/api/ui/sessions' '/api/ui/trace/' '/api/ui/pane/' '/api/ui/queue' \
-           '/api/ui/log' '/api/ui/steer/'; do
+           '/api/ui/log' '/api/ui/steer/' '/api/ui/daemon'; do
   grep -qF -- "$pat" <<<"$js_body" || wire_fail="$wire_fail $pat"
 done
-for r in renderDashboard renderSessions renderActivity; do
+for r in renderDashboard renderSessions renderActivity renderDaemon; do
   grep -qF -- "$r" <<<"$js_body" || wire_fail="$wire_fail $r"
 done
 if [[ -z "$wire_fail" ]]; then
@@ -1231,7 +1239,7 @@ if ! wait_ready "$p91pid" "http://127.0.0.1:$PPORT"; then
 fi
 
 # --- (1) every /ui/<screen> route works under BOTH commands
-SCREENS91="dashboard sessions activity overview general setup prompts watcher \
+SCREENS91="dashboard sessions activity daemon overview general setup prompts watcher \
 custom-watchers mcp tools agents endpoints settings"
 s91_fail=""
 for s in $SCREENS91; do
@@ -1245,7 +1253,7 @@ for s in $SCREENS91; do
   done
 done
 if [[ -z "$s91_fail" ]]; then
-  ok "every /ui/<screen> route serves its shell under both commands (13 screens x 2)"
+  ok "every /ui/<screen> route serves its shell under both commands (14 screens x 2)"
 else
   bad "screen routes missing or unmarked:$s91_fail"
 fi

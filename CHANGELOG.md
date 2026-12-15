@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.47.0 — 2026-12-15
+
+- **Watcher & daemon screen** (LOCA-94, the web-UI story's last outcome):
+  doop frame 27 lands in the browser — the ui face's Operate → Watcher
+  entry now serves `/ui/daemon`: the daemon's facts (live/dry-run badge,
+  uptime from the daemon's own last "watcher started" log line, poll
+  cadence, idle counters, the concurrency cap and how it was derived, the
+  lock file), the per-folder pause markers with their Resume buttons, and
+  the cadence knobs in the panel's setting-row idiom, saved through the
+  same line-preserving watch.conf writer. The header's "Run one pass now"
+  and "Restart daemon" wire the already-audited `POST /api/ui/daemon`
+  route (LOCA-89) into a screen for the first time. The sessions payload
+  gains `watcher.live`, `watcher.lock` and `watcher.daemon_started_at` —
+  config and log reads, no new probe. The panel's Watcher settings screen
+  is untouched (still reachable from the Settings hub).
+
 ## 0.46.1 — 2026-12-15
 
 - **Web UI docs** (LOCA-92, the web-UI story's docs outcome): the access

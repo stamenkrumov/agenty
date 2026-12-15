@@ -77,6 +77,12 @@ var uiScreens = map[string]bool{
 	"dashboard": true,
 	"sessions":  true,
 	"activity":  true,
+	// LOCA-91 (doop frame 28): the settings hub — the access & security
+	// card, the signed-in sessions list and the deep links to the ten panel
+	// screens, folded into the ui under one sign-in. The panel face keeps
+	// its flat nav and never links here; the route answers under both
+	// commands like every other screen.
+	"settings": true,
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the
@@ -177,6 +183,9 @@ func (p *panel) renderShell(w http.ResponseWriter, screen string) {
 		"ConfDir":   p.confDir,
 		"Screen":    screen,
 		"Face":      orDefault(p.face, "panel"),
+		// LOCA-91: the ui face's login card names the bind and transport
+		// (PLAN-web-ui §5); the panel face leaves it empty and shows none.
+		"Transport": p.transport,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

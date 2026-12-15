@@ -116,6 +116,11 @@ type panel struct {
 	// nav of LOCA-90). The shell document is one template; the face picks
 	// its nav and labels (PLAN-web-ui §2: the panel stays unchanged).
 	face string
+	// transport names the bind's transport for the ui face's login card
+	// (LOCA-91, PLAN-web-ui §5): "TLS — encrypted", "loopback, no TLS" or
+	// "insecure — cleartext on the network". Empty on the panel face, which
+	// never shows the line.
+	transport string
 }
 
 // panelDie is the panel's own fatal-error voice. die() in main.go hardcodes

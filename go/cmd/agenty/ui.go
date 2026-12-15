@@ -182,15 +182,25 @@ func uiMain(args []string) {
 	}
 
 	now := time.Now()
+	// LOCA-91: the login card names the bind and the transport before the
+	// password is typed (PLAN-web-ui §5) — an operator on the network sees
+	// whether this sign-in crosses it encrypted or not.
+	transport := "insecure — cleartext on the network"
+	if tlsCert != "" {
+		transport = "TLS — encrypted"
+	} else if isLoopbackBind(sett.bind) {
+		transport = "loopback, no TLS"
+	}
 	sh := &panel{
-		confDir: confDir,
-		store:   newSessionStore(),
-		ttl:     time.Duration(sett.sessionMinutes) * time.Minute,
-		user:    user,
-		port:    sett.port,
-		bind:    sett.bind,
-		started: now,
-		face:    "ui", // the grouped operational nav (LOCA-90); the panel face stays "panel"
+		confDir:   confDir,
+		store:     newSessionStore(),
+		ttl:       time.Duration(sett.sessionMinutes) * time.Minute,
+		user:      user,
+		port:      sett.port,
+		bind:      sett.bind,
+		started:   now,
+		face:      "ui", // the grouped operational nav (LOCA-90); the panel face stays "panel"
+		transport: transport,
 	}
 	s := &uiServer{
 		shell:   sh,
@@ -395,6 +405,50 @@ func (s *uiServer) routes() http.Handler {
 	// and every action is audit-logged to watch.log with the acting user.
 	mux.HandleFunc("POST /api/ui/steer/{project}", s.requireAuth(s.shell.jsonGuard(s.handleUiSteer)))
 	mux.HandleFunc("POST /api/ui/daemon", s.requireAuth(s.shell.jsonGuard(s.handleUiDaemon)))
+	// LOCA-91: the access & security card and the signed-in sessions card
+	// (doop frame 28) — handlers in ui_settings.go.
+	mux.HandleFunc("GET /api/ui/access", s.requireAuth(s.handleUiAccessGet))
+	mux.HandleFunc("PUT /api/ui/access", s.requireAuth(s.shell.jsonGuard(s.handleUiAccessPut)))
+	mux.HandleFunc("GET /api/ui/auth-sessions", s.requireAuth(s.handleUiAuthSessions))
+	// LOCA-91: the panel's settings routes ride the ui server under the UI's
+	// sign-in — the Settings screens are those routes' faces, not a parallel
+	// implementation (PLAN-web-ui §4). Auth is the UI's own: the panel keeps
+	// its requireAuth on its own mux, so the two commands never share a
+	// session space (PLAN-web-ui §3). The panel's health/login/session/
+	// logout are the ui's own above; everything else mounts here verbatim.
+	p := s.shell
+	mux.HandleFunc("GET /api/status", s.requireAuth(p.handleStatus))
+	mux.HandleFunc("GET /api/config/watch", s.requireAuth(p.handleWatchGet))
+	mux.HandleFunc("PUT /api/config/watch", s.requireAuth(p.jsonGuard(p.handleWatchPut)))
+	mux.HandleFunc("GET /api/config/prompts", s.requireAuth(p.handlePromptsGet))
+	mux.HandleFunc("PUT /api/config/prompts", s.requireAuth(p.jsonGuard(p.handlePromptsPut)))
+	mux.HandleFunc("GET /api/config/mcp", s.requireAuth(p.handleMcpGet))
+	mux.HandleFunc("PUT /api/config/mcp", s.requireAuth(p.jsonGuard(p.handleMcpPut)))
+	mux.HandleFunc("GET /api/config/panel", s.requireAuth(p.handlePanelGet))
+	mux.HandleFunc("PUT /api/config/panel", s.requireAuth(p.jsonGuard(p.handlePanelPut)))
+	mux.HandleFunc("POST /api/watcher/pause", s.requireAuth(p.jsonGuard(p.handleWatcherPause)))
+	mux.HandleFunc("POST /api/watcher/resume", s.requireAuth(p.jsonGuard(p.handleWatcherResume)))
+	mux.HandleFunc("POST /api/watcher/register", s.requireAuth(p.jsonGuard(p.handleWatcherRegister)))
+	mux.HandleFunc("POST /api/prompts/restore", s.requireAuth(p.jsonGuard(p.handlePromptsRestore)))
+	mux.HandleFunc("GET /api/tools", s.requireAuth(p.handleToolsGet))
+	mux.HandleFunc("PUT /api/tools", s.requireAuth(p.jsonGuard(p.handleToolsPut)))
+	mux.HandleFunc("GET /api/tools/catalog", s.requireAuth(p.handleToolsCatalogGet))
+	mux.HandleFunc("POST /api/tools/refresh", s.requireAuth(p.jsonGuard(p.handleToolsRefresh)))
+	mux.HandleFunc("GET /api/agents", s.requireAuth(p.handleAgentsGet))
+	mux.HandleFunc("POST /api/agents/select", s.requireAuth(p.jsonGuard(p.handleAgentsSelect)))
+	mux.HandleFunc("GET /api/endpoints", s.requireAuth(p.handleEndpointsGet))
+	mux.HandleFunc("POST /api/endpoints/select", s.requireAuth(p.jsonGuard(p.handleEndpointsSelect)))
+	mux.HandleFunc("POST /api/endpoints/add", s.requireAuth(p.jsonGuard(p.handleEndpointsAdd)))
+	mux.HandleFunc("GET /api/setup", s.requireAuth(p.handleSetupGet))
+	mux.HandleFunc("POST /api/setup/answer", s.requireAuth(p.jsonGuard(p.handleSetupAnswer)))
+	mux.HandleFunc("POST /api/setup/skip", s.requireAuth(p.jsonGuard(p.handleSetupSkip)))
+	mux.HandleFunc("POST /api/setup/probe", s.requireAuth(p.jsonGuard(p.handleSetupProbe)))
+	mux.HandleFunc("GET /api/watchers", s.requireAuth(p.handleCwList))
+	mux.HandleFunc("POST /api/watchers", s.requireAuth(p.jsonGuard(p.handleCwCreate)))
+	mux.HandleFunc("GET /api/watchers/{name}", s.requireAuth(p.handleCwGet))
+	mux.HandleFunc("PUT /api/watchers/{name}", s.requireAuth(p.jsonGuard(p.handleCwPut)))
+	mux.HandleFunc("DELETE /api/watchers/{name}", s.requireAuth(p.jsonGuard(p.handleCwDelete)))
+	mux.HandleFunc("POST /api/watchers/{name}/run", s.requireAuth(p.jsonGuard(p.handleCwRun)))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
 	// LOCA-88..90.

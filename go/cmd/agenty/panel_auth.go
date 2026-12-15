@@ -32,6 +32,7 @@ import (
 	"io"
 	"os/exec"
 	"os/user"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -98,16 +99,33 @@ func pamAuthenticate(username, password string) error {
 // session store — in-memory tokens, never persisted
 // ---------------------------------------------------------------------------
 
-// sessionStore holds live session tokens and their expiry. Tokens live only
-// in the panel process: a restart signs everyone out (deliberate — the panel
-// never stores credentials or derivable state on disk).
+// sessionStore holds live session tokens, when each was issued and when it
+// expires. Tokens live only in the panel process: a restart signs everyone
+// out (deliberate — the panel never stores credentials or derivable state on
+// disk).
 type sessionStore struct {
 	mu   sync.Mutex
-	toks map[string]time.Time // token -> expiry
+	toks map[string]sessionEntry // token -> issue + expiry
+}
+
+// sessionEntry is what the store remembers about one live token.
+type sessionEntry struct {
+	issued time.Time
+	exp    time.Time
+}
+
+// sessionRow is one live session as the store sees it. The token travels
+// with the row INSIDE the process only: the signed-in sessions card (LOCA-91,
+// doop frame 28) flags the caller's own row by comparing in constant time
+// and answers without it, so no endpoint ever echoes token material.
+type sessionRow struct {
+	tok    string
+	issued time.Time
+	exp    time.Time
 }
 
 func newSessionStore() *sessionStore {
-	return &sessionStore{toks: map[string]time.Time{}}
+	return &sessionStore{toks: map[string]sessionEntry{}}
 }
 
 // issue mints a fresh token valid for ttl.
@@ -119,11 +137,12 @@ func (s *sessionStore) issue(ttl time.Duration) (string, time.Time) {
 		return "", time.Time{}
 	}
 	tok := hex.EncodeToString(b)
-	exp := time.Now().Add(ttl)
+	now := time.Now()
+	exp := now.Add(ttl)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweepLocked()
-	s.toks[tok] = exp
+	s.toks[tok] = sessionEntry{issued: now, exp: exp}
 	return tok, exp
 }
 
@@ -134,13 +153,13 @@ func (s *sessionStore) issue(ttl time.Duration) (string, time.Time) {
 // A map lookup would early-exit on the first hash probe; sessions are few by
 // design (one operator, one browser), so the O(n) scan is free. Callers must
 // hold s.mu.
-func (s *sessionStore) lookupLocked(tok string) (time.Time, bool) {
-	var found time.Time
+func (s *sessionStore) lookupLocked(tok string) (sessionEntry, bool) {
+	var found sessionEntry
 	var hit bool
 	want := []byte(tok)
-	for k, exp := range s.toks {
+	for k, e := range s.toks {
 		if subtle.ConstantTimeCompare(want, []byte(k)) == 1 {
-			found, hit = exp, true
+			found, hit = e, true
 		}
 	}
 	return found, hit
@@ -154,11 +173,11 @@ func (s *sessionStore) valid(tok string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweepLocked()
-	exp, ok := s.lookupLocked(tok)
+	e, ok := s.lookupLocked(tok)
 	if !ok {
 		return false
 	}
-	if expiredAt(exp, time.Now()) {
+	if expiredAt(e.exp, time.Now()) {
 		delete(s.toks, tok)
 		return false
 	}
@@ -179,7 +198,28 @@ func (s *sessionStore) drop(tok string) {
 func (s *sessionStore) expiry(tok string) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lookupLocked(tok)
+	e, ok := s.lookupLocked(tok)
+	return e.exp, ok
+}
+
+// rows returns the live sessions oldest-first, for the signed-in sessions
+// card. The tokens stay inside the process: the HTTP handler masks them
+// before answering (LOCA-91).
+func (s *sessionStore) rows() []sessionRow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sweepLocked()
+	now := time.Now()
+	out := make([]sessionRow, 0, len(s.toks))
+	for tok, e := range s.toks {
+		if expiredAt(e.exp, now) {
+			delete(s.toks, tok)
+			continue
+		}
+		out = append(out, sessionRow{tok: tok, issued: e.issued, exp: e.exp})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].issued.Before(out[j].issued) })
+	return out
 }
 
 // expiredAt is the pure expiry test (unit-tested without sleeping).
@@ -190,8 +230,8 @@ func expiredAt(exp, now time.Time) bool {
 // sweepLocked drops expired tokens; callers must hold s.mu.
 func (s *sessionStore) sweepLocked() {
 	now := time.Now()
-	for tok, exp := range s.toks {
-		if expiredAt(exp, now) {
+	for tok, e := range s.toks {
+		if expiredAt(e.exp, now) {
 			delete(s.toks, tok)
 		}
 	}

@@ -207,6 +207,46 @@ done
 rm -f "$sel_bc" "$sel_bp"
 [[ $sel_fail -eq 0 ]] && ok "all task-pick sources carry the priority-then-date rule (LOCA-63)"
 
+echo "== documentation-state rule (LOCA-95) =="
+# General framework behavior (LOCA-95): the project documentation of every
+# agenty-managed project must reflect the current project state — a task
+# that changes behavior updates the affected docs in the same task, and a
+# doc that contradicts the running system is a defect, not a note to leave
+# behind. The rule is stated in every system-prompt source, exactly like the
+# design-tool (LOCA-38) and task-pick (LOCA-63) rules: the two worker prompt
+# templates, the shared engineering-ruleset skeleton, this repo's CLAUDE.md,
+# and both builtin-prompt fallback copies (the bash oracle in watch.sh and
+# the Go verbatim copies in prompts.go — the byte-parity check above ties
+# them together, so each side is guarded here individually). Each source is
+# checked on its own: a rule landing in only some sources must still fail.
+# Red until the rule lands (TDD, written before the fix).
+doc_fail=0
+doc_marker="must reflect the current project state"
+for f in CLAUDE.md templates/CLAUDE.skeleton.md templates/prompt-pull.md \
+         templates/prompt-continue.md go/cmd/agenty/prompts.go \
+         watchers/task-rotation/watch.sh; do
+  if grep -qF "$doc_marker" "$f"; then
+    ok "documentation-state rule present: $f"
+  else
+    bad "documentation-state rule missing in $f (expect the docs-must-reflect-current-state rule)"
+    doc_fail=1
+  fi
+done
+doc_bc="$(mktemp)"; doc_bp="$(mktemp)"
+bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
+printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
+printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$doc_bc" "$doc_bp"
+for v in "$doc_bc" "$doc_bp"; do
+  if [[ -s "$v" ]] && grep -qF "$doc_marker" "$v"; then
+    ok "documentation-state rule present in a watch.sh builtin ($(basename "$v"))"
+  else
+    bad "documentation-state rule missing in a watch.sh builtin (or failed to extract)"
+    doc_fail=1
+  fi
+done
+rm -f "$doc_bc" "$doc_bp"
+[[ $doc_fail -eq 0 ]] && ok "all documentation-state sources carry the rule (LOCA-95)"
+
 echo "== watch help text is agent-neutral (LOCA-79) =="
 # The `agenty watch --help` text is extracted verbatim from watch.sh's header
 # comment block (lines 2-26) into go/cmd/agenty/usage.go — that file's header

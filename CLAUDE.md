@@ -373,3 +373,9 @@ reverted properly with a new commit).
   descriptions, task comments, review findings, summaries — is high-level
   first, plain language, with low-level terms (paths, IDs, commands) only
   where they carry useful information.
+- **Project documentation must reflect the current project state.** README,
+  design docs and guides describe what the system does today, not what it
+  used to do; when a task changes behavior, update the affected docs in the
+  same task, and treat a doc that contradicts the running system as a defect
+  to fix. The framework states this in every worker prompt — it is general
+  framework behavior for all agenty-managed projects (LOCA-95).

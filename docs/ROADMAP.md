@@ -95,10 +95,14 @@ Settings — `agenty panel` itself stays a separate, localhost-first command.
 
 Full design: **`docs/PLAN-web-ui.md`**; frames in the doop canvas "agenty —
 settings panel" (`MgQy45lKWS`), page "Web UI (LOCA-62)" (frames 24–28).
-Status: **designed 2026-12-15 (LOCA-62)** — plan + design committed, outcome
-tasks in the Web UI sprint's Todo lane (server + access, monitoring API,
-steering API, UI screens, settings folded in, docs) with the verification task
-created last. Implementation awaits operator activation.
+Status: **implemented 2026-12-15** — the five outcome tasks landed in
+dependency order (server + access LOCA-87 / 0.42.0, monitoring API LOCA-88 /
+0.43.0, steering API LOCA-89 / 0.44.0, shell + Dashboard/Sessions/Activity
+LOCA-90 / 0.45.0, settings folded in LOCA-91 / 0.46.0) with the docs task
+LOCA-92; the verification task (LOCA-93) parks in Blocked until the outcomes
+land, and the Watcher & daemon operational screen (doop frame 27, LOCA-94)
+awaits activation. Access guide: **`docs/WEB-UI.md`**; runtime design:
+`docs/DESIGN.md` §17.
 
 ## Done in v0 (2026-12-06)
 

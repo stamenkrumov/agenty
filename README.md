@@ -109,8 +109,9 @@ decided, and steering (pause / resume / rotate / stop), with the settings
 panel's screens folded in under one sign-in. **Off by default.** Sign-in is
 the machine's OS account through PAM; every steering action is audit-logged.
 The default bind is a network bind, so enabling the service is a deliberate
-opt-in and the bind guard is fail-closed — a non-loopback bind starts only
-with a TLS pair or an explicit insecure opt-in.
+opt-in; the bind policy is warn and allow (LOCA-96) — a non-loopback bind
+starts with a loud warning, and `agenty ui --local` / `--network <addr>`
+narrow the scope for a run.
 
 ```bash
 AGENTY_ENABLE_UI=1 ./install.sh   # seeds + enables agenty-ui.service
@@ -118,7 +119,7 @@ systemctl --user start agenty-ui
 ```
 
 **Read `docs/WEB-UI.md` before exposing the port** — TLS setup, the firewall
-expectation, and what the insecure opt-in exposes in plain terms. The
+expectation, and what cleartext on the network exposes in plain terms. The
 settings panel (`agenty panel`, `AGENTY_ENABLE_PANEL=1`) is the same idea for
 localhost-only configuration.
 

@@ -976,22 +976,28 @@ audit-logged to `watch.log` with the acting user. The panel's existing
 routes ride the ui server under the ui sign-in — faces of those routes,
 not a parallel implementation.
 
-### Access model — fail closed, TLS as the default posture
+### Access model — warn and allow, TLS as the recommended posture
 
-The default bind is **0.0.0.0** (the operator's ask), so the LOCA-32
-precedent is strengthened, not relaxed: a non-loopback bind starts only
-with a readable TLS pair (`UI_TLS_CERT` + `UI_TLS_KEY`) or
-`UI_ALLOW_INSECURE=1`; otherwise the server refuses before binding,
-naming both knobs. A half-configured pair is a refusal even on loopback —
-never a silent downgrade. Every non-loopback start logs a loud warning;
-the cleartext case says so in the same line. Knobs (`UI_BIND`, `UI_PORT`
-8421, `UI_SESSION_MINUTES` 480, TLS, opt-in) live in `~/.config/agenty/ui.conf`
-with the watch.conf precedence (file > environment > defaults); the
-Settings → Access & security card edits them through the line-preserving
-writer and says plainly that the guard reacts on the next start.
-Sessions stay per-command: a panel token never authorizes the ui and vice
-versa. The unit `agenty-ui.service` is OFF by default like the panel's —
-`AGENTY_ENABLE_UI=1 ./install.sh` seeds and enables it.
+The default bind is **0.0.0.0** (the operator's ask), and LOCA-96 moved
+the guard's policy at the operator's ask: a plain `agenty ui` on a
+reachable network **starts** and logs a loud warning — the LOCA-87
+fail-closed refusal is retired. The warning names the exposure, says so
+when it serves cleartext (no TLS pair), and points at the ways to narrow
+the scope: the run-scoped flags `--local` (loopback only) and
+`--network <addr>` (one address), or `UI_BIND=127.0.0.1` in the config.
+A half-configured or broken TLS pair is still a refusal — never a silent
+downgrade — and every non-loopback start logs a loud warning, TLS or
+not. `UI_ALLOW_INSECURE` is kept only so existing configs and
+environments keep parsing; a non-loopback bind no longer needs it. Knobs
+(`UI_BIND`, `UI_PORT` 8421, `UI_SESSION_MINUTES` 480, TLS, legacy opt-in)
+live in `~/.config/agenty/ui.conf` with the watch.conf precedence (file >
+environment > defaults), and the bind-scope flags override both for one
+run; the Settings → Access & security card edits the knobs through the
+line-preserving writer and says plainly that the policy reacts on the
+next start. Sessions stay per-command: a panel token never authorizes
+the ui and vice versa. The unit `agenty-ui.service` is OFF by default
+like the panel's — `AGENTY_ENABLE_UI=1 ./install.sh` seeds and enables
+it.
 
 ### What it steers (and how)
 
@@ -1025,8 +1031,9 @@ deep-linked under Settings with one sign-in.
 
 `tests/ui.sh` (wired into `tests/smoke.sh`) runs hermetically: sandboxed
 HOME, fake PAM oracle, throwaway loopback ports — and covers the bind
-guard's refusals, the TLS transport split, every route's 401s, the
-steer/daemon audit lines, the settings fold-in and the cross-command
-session isolation. The access guide — TLS setup, the firewall
-expectation, what `UI_ALLOW_INSECURE=1` exposes — is `docs/WEB-UI.md`
-(LOCA-92).
+policy's warn-and-allow start and warning, the `--local` / `--network`
+flags and their refusals, the TLS pair's refusals and transport split,
+every route's 401s, the steer/daemon audit lines, the settings fold-in
+and the cross-command session isolation. The access guide — TLS setup,
+the firewall expectation, what cleartext on the network exposes — is
+`docs/WEB-UI.md` (LOCA-92, updated by LOCA-96).

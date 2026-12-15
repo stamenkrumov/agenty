@@ -140,8 +140,8 @@ Environment:
   AGENTY_ENABLE_UI=1
                 install + enable the agenty-ui web-UI service. Default
                 OFF: the web UI serves a PAM login and the operational API
-                on a network bind (default 0.0.0.0 — its bind guard refuses
-                without TLS or UI_ALLOW_INSECURE), so nothing ui-related is
+                on a network bind (default 0.0.0.0 — it starts with a loud
+                warning, LOCA-96 bind policy), so nothing ui-related is
                 seeded or enabled without this opt-in (LOCA-87). An existing
                 ui unit is never overwritten — a differing file is left in
                 place.
@@ -763,7 +763,7 @@ if [[ $UI_OPTIN -eq 1 && $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
     note "would run: systemctl --user enable $UI_SERVICE"
   elif systemctl --user enable "$UI_SERVICE" >/dev/null 2>&1; then
     note "enabled $UI_SERVICE — start it with: systemctl --user start $UI_SERVICE"
-    note "         (it refuses to start until ui.conf carries a TLS pair or UI_ALLOW_INSECURE=1 — LOCA-87 bind guard)"
+    note "         (it starts on the default 0.0.0.0 bind with a loud warning — narrow the scope with 'agenty ui --local', '--network <addr>' or UI_BIND; a broken TLS pair still refuses — LOCA-96 bind policy)"
   else
     note "warning: ui enable failed — run: systemctl --user enable --now $UI_SERVICE"
   fi

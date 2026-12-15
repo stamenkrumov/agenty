@@ -11,13 +11,14 @@ Description=agenty web UI (whole-experience operational face)
 Type=simple
 # %h = this user's home (systemd user-unit specifier) — keeps the unit portable.
 ExecStart=%h/.local/bin/agenty ui
-# Restart=on-failure mirrors the watcher's house style. The bind guard's
-# refusal is a CONFIG error, not a transient failure: on a bare host (no TLS
-# pair, no UI_ALLOW_INSECURE opt-in) `agenty ui` refuses to start BY DESIGN
-# (fail closed, LOCA-32 precedent), so the restart cycle is bounded — after
-# 3 attempts systemd leaves the unit failed and the journal keeps the
-# refusal reason instead of looping every 15 s forever. No other agenty
-# unit needs this: their defaults start.
+# Restart=on-failure mirrors the watcher's house style. The default network
+# bind starts with a loud warning (LOCA-96 bind policy — warn and allow),
+# so what is left to refuse is a CONFIG error, not a transient failure: a
+# broken or half-configured TLS pair, a bad flag, a taken port. For those
+# the restart cycle stays bounded — after 3 attempts systemd leaves the
+# unit failed and the journal keeps the refusal reason instead of looping
+# every 15 s forever. No other agenty unit needs this: their defaults
+# start.
 Restart=on-failure
 RestartSec=15
 StartLimitIntervalSec=60

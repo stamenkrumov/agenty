@@ -5,10 +5,12 @@ package main
 // with `go test -run Ui` (tests/ui.sh runs them as part of the suite).
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // clearUIEnv blanks every ui knob in the process env for the duration of a
@@ -172,5 +174,42 @@ func TestUiBindAllowed(t *testing.T) {
 	}
 	if !uiBindAllowed("0.0.0.0", false, "true") {
 		t.Errorf(`0.0.0.0 with UI_ALLOW_INSECURE=true must be allowed`)
+	}
+}
+
+// TestUiShellFaces — LOCA-90: the shell document is face-aware. The ui face
+// carries the grouped operational nav (Monitor / Operate / Configure) and a
+// data-face marker; the panel face keeps its flat settings nav, so adding
+// the operational screens to the shared route allowlist never changes what
+// `agenty panel` shows (PLAN-web-ui §2: the panel stays unchanged).
+func TestUiShellFaces(t *testing.T) {
+	for _, tc := range []struct {
+		face   string
+		want   []string
+		absent []string
+	}{
+		{"ui",
+			[]string{`data-face="ui"`, `data-nav="dashboard"`, `data-nav="sessions"`,
+				`data-nav="activity"`, `nav-group`},
+			[]string{`data-nav="overview"`}},
+		{"panel",
+			[]string{`data-face="panel"`, `data-nav="overview"`},
+			[]string{`data-nav="dashboard"`}},
+	} {
+		p := &panel{user: "i", ttl: 8 * time.Hour, bind: "127.0.0.1", port: 8421,
+			confDir: "/tmp/agenty-test", face: tc.face}
+		rec := httptest.NewRecorder()
+		p.renderShell(rec, "dashboard")
+		body := rec.Body.String()
+		for _, w := range tc.want {
+			if !strings.Contains(body, w) {
+				t.Errorf("face %q: shell missing %s", tc.face, w)
+			}
+		}
+		for _, a := range tc.absent {
+			if strings.Contains(body, a) {
+				t.Errorf("face %q: shell must not carry %s", tc.face, a)
+			}
+		}
 	}
 }

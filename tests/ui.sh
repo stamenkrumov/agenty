@@ -1063,6 +1063,94 @@ rm -f "$SUITE/fail-restart"
 
 rm -f "$CONF_DIR/watch.conf"
 
+# ------------------------------------- web-UI shell + screens (LOCA-90)
+# The operational screens ride the SAME embedded shell as the settings
+# screens: the routes serve the shell document marked data-screen=<screen>
+# (a route is auditable from the served HTML alone), the ui face's nav is
+# grouped Monitor / Operate / Configure, and nothing in the served document
+# or the assets reaches the network — the panel's offline rule stays (three
+# embedded assets, no fetches beyond this origin).
+shell_fail=""
+for s in dashboard sessions activity; do
+  body_s="$(curl -s --max-time 5 "$MBASE/ui/$s")"
+  code_s="$(http_code GET "$MBASE/ui/$s")"
+  if [[ "$code_s" != "200" || "$body_s" != *"data-screen=\"$s\""* ]]; then
+    shell_fail="$shell_fail $s=$code_s"
+  fi
+done
+if [[ -z "$shell_fail" ]]; then
+  ok "GET /ui/dashboard, /ui/sessions, /ui/activity serve the shell marked data-screen"
+else
+  bad "operational screens not the marked shell:$shell_fail"
+fi
+
+# the route allowlist: anything else under /ui/ is a 404, the two assets serve
+c="$(http_code GET "$MBASE/ui/nosuchscreen")"
+[[ "$c" == "404" ]] && ok "an unknown /ui/ screen answers 404 (allowlist)" \
+                    || bad "unknown screen returned $c (want 404)"
+c="$(http_code GET "$MBASE/ui/app.css")"
+[[ "$c" == "200" ]] && ok "GET /ui/app.css serves" || bad "app.css returned $c"
+c="$(http_code GET "$MBASE/ui/app.js")"
+[[ "$c" == "200" ]] && ok "GET /ui/app.js serves" || bad "app.js returned $c"
+
+# the ui face is marked and its nav grouped (the panel face keeps its flat
+# nav — panel.sh pins that; here only the ui face is checked)
+dash_body="$(curl -s --max-time 5 "$MBASE/ui/dashboard")"
+nav_fail=""
+[[ "$dash_body" == *'data-face="ui"'* ]] || nav_fail="$nav_fail face"
+for g in Monitor Operate Configure; do
+  [[ "$dash_body" == *">$g"* || "$dash_body" == *" $g"* ]] || nav_fail="$nav_fail group:$g"
+done
+for n in dashboard sessions activity; do
+  [[ "$dash_body" == *"data-nav=\"$n\""* ]] || nav_fail="$nav_fail nav:$n"
+done
+if [[ -z "$nav_fail" ]]; then
+  ok "ui-face shell is marked data-face=ui with the grouped nav"
+else
+  bad "ui-face shell nav wrong:$nav_fail"
+fi
+
+# acceptance 5: no network fetch beyond the embedded assets. The served shell
+# links exactly the two assets; the shell, app.js and app.css carry no
+# absolute URL at all (every fetch in app.js is a same-origin path).
+link_list="$(grep -oE '<(link|script)[^>]*(href|src)="[^"]*"' <<<"$dash_body" \
+  | grep -oE '(href|src)="[^"]*"' | sort -u | tr '\n' ' ')"
+js_body="$(curl -s --max-time 5 "$MBASE/ui/app.js")"
+css_body="$(curl -s --max-time 5 "$MBASE/ui/app.css")"
+net_fail=""
+if [[ "$link_list" == *"/ui/app.css"* && "$link_list" == *"/ui/app.js"* ]]; then
+  :
+else
+  net_fail="$net_fail links:$link_list"
+fi
+for src in "$dash_body" "$js_body" "$css_body"; do
+  grep -qE 'https?://' <<<"$src" && net_fail="$net_fail external-url"
+done
+if [[ -z "$net_fail" ]]; then
+  ok "no network fetch beyond the embedded assets (shell + app.css + app.js)"
+else
+  bad "asset hygiene:$net_fail"
+fi
+
+# the renderer wires the three screens to the monitoring + steering APIs
+wire_fail=""
+# The steer route is wired (the Sessions screen's buttons); the daemon route
+# (pass/restart) has NO face in frames 24/25/26 — its frame (27, Watcher &
+# daemon) is unowned by the story's outcome tasks, tracked as a backlog
+# follow-up — so it is deliberately not in this wiring list.
+for pat in '/api/ui/sessions' '/api/ui/trace/' '/api/ui/pane/' '/api/ui/queue' \
+           '/api/ui/log' '/api/ui/steer/'; do
+  grep -qF -- "$pat" <<<"$js_body" || wire_fail="$wire_fail $pat"
+done
+for r in renderDashboard renderSessions renderActivity; do
+  grep -qF -- "$r" <<<"$js_body" || wire_fail="$wire_fail $r"
+done
+if [[ -z "$wire_fail" ]]; then
+  ok "app.js renders the screens from the monitoring + steering APIs"
+else
+  bad "renderer wiring missing:$wire_fail"
+fi
+
 # -------------------------------------- ui.conf precedence + file opt-in
 # The file wins over the environment (watch.conf's contract): env says
 # UI_BIND=0.0.0.0 UI_PORT=$EPORT, the file says UI_BIND=127.0.0.1

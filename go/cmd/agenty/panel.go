@@ -111,6 +111,11 @@ type panel struct {
 	started  time.Time  // process start — the About card and /api/status report it
 	wmu      sync.Mutex // serializes config writes (one operator, cheap insurance)
 	statusMu sync.Mutex // serializes status passes (one probe burst at a time)
+	// face is which command's shell this process serves: "panel" (the
+	// default — the flat settings nav) or "ui" (the grouped operational
+	// nav of LOCA-90). The shell document is one template; the face picks
+	// its nav and labels (PLAN-web-ui §2: the panel stays unchanged).
+	face string
 }
 
 // panelDie is the panel's own fatal-error voice. die() in main.go hardcodes

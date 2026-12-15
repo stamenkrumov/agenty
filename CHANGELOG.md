@@ -8,6 +8,35 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.45.0 — 2026-12-15
+
+- **The operational screens — the web UI can now watch the machine**
+  (LOCA-90): the fourth outcome of the web-UI story
+  (`docs/PLAN-web-ui.md` §5/§7), built on the doop frames 24–26. Three
+  screens ride the embedded shell over the monitoring and steering APIs:
+  **Dashboard** (stat cards for engine, sessions, watcher and board queue,
+  the projects table with the daemon's own next action per folder, the
+  last log lines and the machine facts), **Sessions** (the project list,
+  the live pane tail, the marker grid — handoff, done, pause, watcher
+  state — the decision trace newest-first, and the steering buttons:
+  pause/resume, force rotate, stop, spawn now) and **Activity** (the log
+  tail with an optional follow, the "right now" counters and the
+  read-only board queue).
+- **One shell, two faces.** The `agenty ui` face groups its nav — Monitor /
+  Operate / Configure — and names itself in the title, the login card and
+  the sidebar; the `agenty panel` face keeps its flat settings nav exactly
+  as it was. The face is a server-side marker (`data-face`) on the same
+  embedded document, so a route stays auditable from the served HTML.
+- **Steering from the browser.** Every action button posts to the steering
+  API and reloads, so what the screen shows after an action is the
+  server's fresh answer — markers, counters and trace included. A refusal
+  (a gated spawn, an unregistered folder) shows the daemon's own wording,
+  the message an operator needs is the refusal's.
+- **Degrades, never breaks.** A board outage degrades the queue card with
+  the daemon's reason; a dead pane shows "no live session"; the screens
+  render on a machine with no internet — the only assets are the three
+  embedded files, and the suite asserts no network fetch beyond them.
+
 ## 0.44.0 — 2026-12-15
 
 - **Steering API — `agenty ui` can now act on the machine** (LOCA-89): the

@@ -70,6 +70,13 @@ var uiScreens = map[string]bool{
 	"tools":           true,
 	"agents":          true, // LOCA-69: the agents face (doop frame 16)
 	"endpoints":       true, // LOCA-76: the endpoints face (doop frame 20)
+	// LOCA-90: the operational screens (doop frames 24/25/26). They ride the
+	// same embedded shell; their nav entries live on the ui face only (the
+	// panel face keeps its flat settings nav), and their APIs are the ui
+	// server's monitoring + steering routes.
+	"dashboard": true,
+	"sessions":  true,
+	"activity":  true,
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the
@@ -169,6 +176,7 @@ func (p *panel) renderShell(w http.ResponseWriter, screen string) {
 		"GoVersion": runtime.Version(),
 		"ConfDir":   p.confDir,
 		"Screen":    screen,
+		"Face":      orDefault(p.face, "panel"),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

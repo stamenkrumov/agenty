@@ -8,6 +8,33 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.53.0 — 2026-12-16
+
+- **The remaining terminal surfaces speak with the framework's voice**
+  (LOCA-101, the fourth outcome of the CLI UX story LOCA-97): the wrapper's
+  model-select prompt and session notices, the setup wizard, the watcher's
+  pause/resume notices and the tools/agents/endpoints/watchers CLIs now
+  carry the same banner, guidance and semantic colour `agenty ui` and
+  `agenty panel` got in LOCA-99/100. A branded wrapper run (a machine whose
+  config is seeded, on a terminal) opens with the brand banner — once per
+  run — and its session-start card states how to detach (Ctrl-B D) and how
+  to come back (`agenty`); the empty-session list says to start one. The
+  setup wizard opens with the banner on an interactive terminal run, gives
+  each step a highlighted header over a faint why-line, and colours its
+  confirmations green, its failures red and the commands to run amber. The
+  watcher's pause notice puts the exact resume command in amber; the
+  terminal echo of `watch` log notices is coloured by meaning — a spawn or
+  a recovery green, a backoff or an autopark red, the routine "nothing to
+  do" lines plain — while the journal copy (`watch.log`) is never coloured,
+  so machine readers see byte-identical files. The config-gated brand rule
+  (LOCA-68/75) protects every compatibility surface: an unseeded machine,
+  or any piped output, shows exactly today's bytes — the banner and guide
+  lines exist only on a seeded terminal run — so the parity harnesses and
+  every smoke pin are unaffected. The rules pin as pure renderers
+  (`TestTerminalVoice*`), a new `tests/smoke.sh` section runs them over the
+  gate, and a pty check in the wizard section proves a terminal run shows
+  the banner once, arrowed question and coloured copy.
+
 ## 0.52.0 — 2026-12-16
 
 - **`agenty panel` now speaks to the person at the terminal** (LOCA-100, the

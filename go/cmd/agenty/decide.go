@@ -46,6 +46,10 @@ type watcher struct {
 	// metrics is logged once per run, never on every pass (the cap-change
 	// log's precedent).
 	metricsSkipLogged bool
+	// harnessGateLogged: under instance: harness the engine-reachability
+	// spawn gate does not apply (LOCA-108) — the non-application is logged
+	// once per run on the same precedent, never on every pass.
+	harnessGateLogged bool
 
 	globalSpawned int
 
@@ -246,12 +250,22 @@ func (w *watcher) computeSessCap() {
 	// to the CONFIGURED cap (logged once, naming the endpoint and why) and the
 	// free slot is reachability alone — load unmeasured, never a fake busy 0.
 	if w.engine.metrics == "" {
+		// LOCA-108: under harness there is no engine to measure AT ALL — the
+		// skip log names the instance instead of an endpoint ("no engine to
+		// probe", never "metrics unavailable": there is nothing whose metrics
+		// could be unavailable). The rest of the branch is the same honest
+		// degradation the metrics-less flavors already take.
+		harness := w.engine.instance == instanceHarness
 		name := w.endpointName()
 		w.vllmMaxConc = ""
 		w.vllmMaxSeqs = ""
 		if !w.metricsSkipLogged {
 			w.metricsSkipLogged = true
-			w.log("*", fmt.Sprintf("endpoint %s (%s): metrics unavailable — capacity gate falls back to the configured cap", name, w.engine.flavor))
+			if harness {
+				w.log("*", "instance harness: no engine to probe — capacity gate falls back to the configured cap")
+			} else {
+				w.log("*", fmt.Sprintf("endpoint %s (%s): metrics unavailable — capacity gate falls back to the configured cap", name, w.engine.flavor))
+			}
 		}
 		v, err := strconv.Atoi(w.cfg.MaxSessionsFallback)
 		if err != nil {
@@ -272,7 +286,11 @@ func (w *watcher) computeSessCap() {
 			w.freeSlot = 1
 		}
 		if w.lastSessCap != strconv.Itoa(w.sessCap) {
-			w.log("*", fmt.Sprintf("concurrency cap -> %d session(s) (endpoint %s: no metrics (flavor %s), using configured cap)", w.sessCap, name, w.engine.flavor))
+			if harness {
+				w.log("*", fmt.Sprintf("concurrency cap -> %d session(s) (instance harness: no engine to probe, using configured cap)", w.sessCap))
+			} else {
+				w.log("*", fmt.Sprintf("concurrency cap -> %d session(s) (endpoint %s: no metrics (flavor %s), using configured cap)", w.sessCap, name, w.engine.flavor))
+			}
 			w.lastSessCap = strconv.Itoa(w.sessCap)
 		}
 		return
@@ -346,8 +364,12 @@ func (w *watcher) endpointName() string {
 
 // loadNote is the load annotation on decision lines: today's busy count when
 // the engine exposes metrics, an honest "load unmeasured" note for a flavor
-// that declares none (LOCA-74 — never a fabricated busy count).
+// that declares none (LOCA-74 — never a fabricated busy count), and under
+// harness the instance named with what there is nothing to measure (LOCA-108).
 func (w *watcher) loadNote() string {
+	if w.engine.instance == instanceHarness {
+		return "instance harness, no engine to measure"
+	}
 	if w.engine.metrics == "" {
 		return fmt.Sprintf("endpoint %s, load unmeasured", w.endpointName())
 	}
@@ -362,6 +384,13 @@ func (w *watcher) loadNote() string {
 // honest degradation note for a flavor without metrics — the wording follows
 // the profile's FIELDS, never a flavor-name string).
 func (w *watcher) statusEngineParts() (epField, bracket string) {
+	if w.engine.instance == instanceHarness {
+		// LOCA-108: the subscription world — the instance is named in place
+		// of an endpoint id, and the bracket says plainly what there is
+		// nothing to measure (never "metrics unavailable": there is no engine
+		// at all, and never a vllm kv claim).
+		return " instance=harness", " [no engine to probe — using configured cap]"
+	}
 	if w.engine.id != "" {
 		epField = " endpoint=" + w.engine.id
 	}
@@ -849,13 +878,26 @@ func (w *watcher) passProject(proj string) {
 	gateOK := 1
 	gateWhy := ""
 	if w.freeSlot == 0 {
-		gateOK = 0
-		if w.engine.metrics == "" {
-			// LOCA-74: no metrics — the slot gate is reachability alone; the
-			// reason names the endpoint, never a fabricated busy count.
-			gateWhy = fmt.Sprintf("no free slot (endpoint %s unreachable)", w.endpointName())
+		if w.engine.instance == instanceHarness {
+			// LOCA-108: the engine-reachability spawn gate does NOT apply
+			// under harness — there is no engine to reach, and blocking
+			// spawns on a probe that can never succeed would be a fake gate.
+			// freeSlot stays the honest 0 (never a fabricated free slot);
+			// the gate simply does not close, and the non-application is
+			// logged once per run (the metricsSkipLogged precedent).
+			if !w.harnessGateLogged {
+				w.harnessGateLogged = true
+				w.log("*", "instance harness: engine-reachability spawn gate does not apply — no engine to reach (the agent's own subscription serves the sessions)")
+			}
 		} else {
-			gateWhy = fmt.Sprintf("no free slot (busy %d/%d)", w.vllmBusy, w.sessCap)
+			gateOK = 0
+			if w.engine.metrics == "" {
+				// LOCA-74: no metrics — the slot gate is reachability alone; the
+				// reason names the endpoint, never a fabricated busy count.
+				gateWhy = fmt.Sprintf("no free slot (endpoint %s unreachable)", w.endpointName())
+			} else {
+				gateWhy = fmt.Sprintf("no free slot (busy %d/%d)", w.vllmBusy, w.sessCap)
+			}
 		}
 	}
 	// LOCA-40: the tools-config gate (PLAN-pluggable-tools §3/§5). An
@@ -1180,7 +1222,10 @@ func (w *watcher) passProject(proj string) {
 					why = "cooldown/backoff/one-per-pass"
 				}
 				nextAction = "handoff left — spawn pending (" + why + ")"
-				if w.cfg.Preempt == 1 && isTop == 1 && w.freeSlot == 0 {
+				// LOCA-108: preempt frees an ENGINE slot — under harness there
+				// is no engine slot to free (the gate never closes on it); a
+				// pending spawn here is cooldown/backoff, not a full box.
+				if w.cfg.Preempt == 1 && isTop == 1 && w.freeSlot == 0 && w.engine.instance != instanceHarness {
 					w.preemptCheck(proj)
 				}
 			}
@@ -1583,10 +1628,17 @@ func (w *watcher) printStatus() {
 	// LOCA-74: the engine tail (endpoint field + bracket) is rendered by
 	// statusEngineParts — shared with the daemon's startup line; the
 	// override/default paths stay byte-identical to the pre-LOCA-74 header.
+	// LOCA-108: under harness there is no engine URL to name — the vllm=
+	// field drops out and epField carries "instance=harness" instead; the
+	// endpoint-mode bytes stay untouched (the parity contract).
 	epField, bracket := w.statusEngineParts()
-	fmt.Printf("agenty watch — %s (live=%d idle_run=%d/%d top_idle=%d vllm=%s mode=%s cap=%d%s%s)\n",
+	engineField := fmt.Sprintf("vllm=%s ", w.engine.url)
+	if w.engine.instance == instanceHarness {
+		engineField = ""
+	}
+	fmt.Printf("agenty watch — %s (live=%d idle_run=%d/%d top_idle=%d %smode=%s cap=%d%s%s)\n",
 		time.Now().Format("2006-01-02 15:04:05"), live, w.idleRun, w.cfg.IdleSamples,
-		w.cfg.TopIdleSamples, w.engine.url, mode, w.sessCap, epField, bracket)
+		w.cfg.TopIdleSamples, engineField, mode, w.sessCap, epField, bracket)
 	fmt.Printf("%-14s %-5s %-9s %-24s %-36s %s\n", "PROJECT", "PRIO", "STATE", "SESSION", "HANDOFF", "NEXT ACTION")
 	for _, line := range w.ordered {
 		p := line.proj

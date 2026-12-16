@@ -85,7 +85,10 @@ func (s *uiServer) uiWatcher() *watcher {
 // watcher's live fields (updateIdleRun + computeSessCap) before calling —
 // the guard reads them, it never recomputes them.
 func uiSpawnGuard(w *watcher, sf string) string {
-	if w.freeSlot == 0 {
+	// LOCA-108: under harness the slot gate does not apply — there is no
+	// engine to reach and no slot to be full (the same rule as passProject's
+	// gate; refusing an explicit spawn here would be a fake gate).
+	if w.freeSlot == 0 && w.engine.instance != instanceHarness {
 		if w.engine.metrics == "" {
 			// LOCA-74 wording, byte-identical to passProject's gate: no
 			// metrics means reachability alone — name the endpoint, never a

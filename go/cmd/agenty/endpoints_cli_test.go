@@ -252,6 +252,78 @@ func TestAgentsEndpointsCliAddWrite(t *testing.T) {
 	}
 }
 
+// TestAgentsEndpointsCliInstanceShow — the show rendering (LOCA-109,
+// PLAN-cloud-llm-toggle §4 CLI): the mode, its plain-language meaning and
+// the registry's state, from the registry FILE alone (show never probes —
+// probe facts belong to `check`). Under harness the idle state names which
+// endpoints are pinned and kept waiting untouched; the probe line is the
+// honest "none". Under endpoint the registry line carries the selection and
+// the candidate order as the file holds them.
+func TestAgentsEndpointsCliInstanceShow(t *testing.T) {
+	eps := map[string]endpointEntry{"idle-gw": {ID: "idle-gw"}, "idle-gw2": {ID: "idle-gw2"}}
+	// harness with a pin: the idle state names the pin as kept waiting.
+	lines := endpointsInstanceShowLines(endpointsConfig{
+		Instance: instanceHarness, Candidates: []string{"idle-gw", "idle-gw2"},
+		Selected: "idle-gw", Endpoints: eps,
+	})
+	if len(lines) != 3 {
+		t.Fatalf("harness show: got %d lines, want 3: %v", len(lines), lines)
+	}
+	if lines[0] != "instance: harness — the agent's own subscription serves the sessions" {
+		t.Errorf("harness show line 1 = %q", lines[0])
+	}
+	if lines[1] != `registry: 2 endpoints idle — pinned endpoint "idle-gw" kept waiting untouched · pin and candidate order survive the switch` {
+		t.Errorf("harness show line 2 = %q", lines[1])
+	}
+	if lines[2] != "probe: none — no local engine, nothing faked" {
+		t.Errorf("harness show line 3 = %q", lines[2])
+	}
+	// harness without a pin: nothing is named as waiting.
+	lines = endpointsInstanceShowLines(endpointsConfig{
+		Instance: instanceHarness, Candidates: []string{"idle-gw", "idle-gw2"},
+		Selected: "", Endpoints: eps,
+	})
+	if lines[1] != "registry: 2 endpoints idle — nothing pinned · pin and candidate order survive the switch" {
+		t.Errorf("harness no-pin show line 2 = %q", lines[1])
+	}
+	// endpoint with a pin: the selection and the candidate order, file order.
+	lines = endpointsInstanceShowLines(endpointsConfig{
+		Instance: instanceEndpoint, Candidates: []string{"a", "b"},
+		Selected: "a", Endpoints: map[string]endpointEntry{"a": {ID: "a"}, "b": {ID: "b"}},
+	})
+	if len(lines) != 2 {
+		t.Fatalf("endpoint show: got %d lines, want 2: %v", len(lines), lines)
+	}
+	if lines[0] != "instance: endpoint — a configured endpoint serves the sessions" {
+		t.Errorf("endpoint show line 1 = %q", lines[0])
+	}
+	if lines[1] != `registry: 2 endpoints — selected "a" · candidates: a, b` {
+		t.Errorf("endpoint show line 2 = %q", lines[1])
+	}
+	// endpoint without a pin, and the singular grammar for one endpoint.
+	lines = endpointsInstanceShowLines(endpointsConfig{
+		Instance: instanceEndpoint, Candidates: []string{"a", "b"},
+		Selected: "", Endpoints: map[string]endpointEntry{"a": {ID: "a"}, "b": {ID: "b"}},
+	})
+	if lines[1] != `registry: 2 endpoints — nothing selected · candidates: a, b` {
+		t.Errorf("endpoint no-pin show line 2 = %q", lines[1])
+	}
+	lines = endpointsInstanceShowLines(endpointsConfig{
+		Instance: instanceHarness, Candidates: []string{"a"},
+		Selected: "", Endpoints: map[string]endpointEntry{"a": {ID: "a"}},
+	})
+	if lines[1] != "registry: 1 endpoint idle — nothing pinned · pin and candidate order survive the switch" {
+		t.Errorf("singular show line 2 = %q", lines[1])
+	}
+	lines = endpointsInstanceShowLines(endpointsConfig{
+		Instance: instanceEndpoint, Candidates: nil,
+		Selected: "a", Endpoints: map[string]endpointEntry{"a": {ID: "a"}},
+	})
+	if lines[1] != `registry: 1 endpoint — selected "a" · no candidates` {
+		t.Errorf("no-candidates show line 2 = %q", lines[1])
+	}
+}
+
 // TestAgentsEndpointsCliBannerLine — the startup banner line renders ONLY
 // when the seeded registry drove the resolution: an override or an unseeded
 // machine keeps today's byte-identical output (the LOCA-68 config-driven

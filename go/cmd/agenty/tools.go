@@ -418,14 +418,17 @@ func toolsMain(args []string) {
 func toolsCmdList(confDir string) {
 	res := toolsScan(agentMcpServersFile(currentAgent()), confDir) // LOCA-80: adapter-declared registration file
 	confPath := filepath.Join(confDir, "tools.json")
+	// LOCA-101: the inactive-resolver line is meta (an unseeded machine is
+	// today's world, not a failure) — faint; an unreadable config is exposure
+	// — red. Piped runs keep today's bytes exactly.
 	if !res.Active {
-		fmt.Printf("tools config: missing (%s) — resolver inactive\n", confPath)
+		fmt.Printf("%s\n", dim(fmt.Sprintf("tools config: missing (%s) — resolver inactive", confPath)))
 		fmt.Printf("known tool ids: %s\n", strings.Join(toolsKnownIDs(), ", "))
 		return
 	}
 	fmt.Printf("tools config: %s\n", confPath)
 	if res.Unreadable {
-		fmt.Println("tools config unreadable")
+		fmt.Println(red("tools config unreadable"))
 		fmt.Printf("known tool ids: %s\n", strings.Join(toolsKnownIDs(), ", "))
 		return
 	}
@@ -444,7 +447,7 @@ func toolsCmdList(confDir string) {
 		}
 	}
 	if res.Refusal != "" {
-		fmt.Printf("refused: %s\n", res.Refusal)
+		fmt.Printf("refused: %s\n", red(res.Refusal))
 	}
 }
 
@@ -456,13 +459,14 @@ func toolsCmdCheck(confDir string, probe bool) {
 	res := toolsScan(regFile, confDir)
 	confPath := filepath.Join(confDir, "tools.json")
 	if !res.Active {
-		fmt.Printf("tools config: missing (%s) — resolver inactive\n", confPath)
-		fmt.Println("RESULT: ok")
+		// LOCA-101: inactive is meta (faint); the verdict carries the colour.
+		fmt.Printf("%s\n", dim(fmt.Sprintf("tools config: missing (%s) — resolver inactive", confPath)))
+		fmt.Println(sage("RESULT: ok"))
 		return
 	}
 	if res.Unreadable {
-		fmt.Printf("tools config: %s — unreadable\n", confPath)
-		fmt.Println("RESULT: FAIL")
+		fmt.Printf("tools config: %s — %s\n", confPath, red("unreadable"))
+		fmt.Println(red("RESULT: FAIL"))
 		os.Exit(1)
 	}
 	for _, c := range res.Categories {
@@ -476,7 +480,7 @@ func toolsCmdCheck(confDir string, probe bool) {
 		case c.Resolved != "":
 			fmt.Printf("%s%s: resolved %s\n", c.Name, mark, c.Resolved)
 		default:
-			fmt.Printf("%s%s: UNRESOLVED (%s)\n", c.Name, mark, toolsPairList(c))
+			fmt.Printf("%s%s: %s (%s)\n", c.Name, mark, red("UNRESOLVED"), toolsPairList(c))
 		}
 		if probe {
 			for _, id := range c.Tools {

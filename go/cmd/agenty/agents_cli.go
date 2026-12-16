@@ -166,13 +166,15 @@ func agentsCmdList(confDir string) {
 	for _, r := range rows {
 		fmt.Println(line(r.id, r.name, r.binary, r.state, r.source))
 	}
+	// LOCA-101: the note lines are meta — faint on a terminal, plain in a
+	// pipe (the bytes never change).
 	if !hasCfg {
-		fmt.Printf("\nnote: no agents.json at %s — the installer seeds it (config/agents.json); no selection can resolve until then\n",
-			filepath.Join(confDir, "agents.json"))
+		fmt.Printf("\n%s\n", dim(fmt.Sprintf("note: no agents.json at %s — the installer seeds it (config/agents.json); no selection can resolve until then",
+			filepath.Join(confDir, "agents.json"))))
 	} else if cfg.Selected != "" {
 		if _, ok := reg.byID[cfg.Selected]; !ok {
-			fmt.Printf("\nnote: selected agent %q is not in the registry (known ids: %s)\n",
-				cfg.Selected, agentsKnownIDs(reg.ids))
+			fmt.Printf("\n%s\n", dim(fmt.Sprintf("note: selected agent %q is not in the registry (known ids: %s)",
+				cfg.Selected, agentsKnownIDs(reg.ids))))
 		}
 	}
 }
@@ -185,7 +187,7 @@ func agentsCmdSelect(confDir string, id string) {
 	if err != nil {
 		agentsDie(err)
 	}
-	fmt.Printf("ok: selected = %s — written to %s · effective at next spawn\n", id, confPath)
+	fmt.Printf("%s selected = %s — written to %s · effective at next spawn\n", sage("ok:"), id, confPath)
 }
 
 // agentsPinSelection is the ONE pin-write path — CLI `select`, the wizard's
@@ -303,25 +305,28 @@ func agentsCmdCheck(confDir string, probe bool) {
 		if !ok && inCandidates[id] {
 			note = " (skipped in the fallback chain)"
 		}
+		// LOCA-101: the status tokens carry the colour (exposure red, healthy
+		// sage); the id column stays plain, so the table alignment is never
+		// at the mercy of an escape sequence.
 		switch {
 		case !ok && probe:
-			fmt.Printf("%s · not probed — missing%s\n", id, note)
+			fmt.Printf("%s · %s — %s%s\n", id, red("not probed"), red("missing"), note)
 		case !ok:
-			fmt.Printf("%s · missing · %s%s\n", id, why, note)
+			fmt.Printf("%s · %s · %s%s\n", id, red("missing"), why, note)
 		case probe:
 			v, perr := agentsProbeVersion(&a)
 			if perr != nil {
-				fmt.Printf("%s · probe failed — %v\n", id, perr)
+				fmt.Printf("%s · %s — %v\n", id, red("probe failed"), perr)
 			} else {
-				fmt.Printf("%s · ok · %s\n", id, v)
+				fmt.Printf("%s · %s · %s\n", id, sage("ok"), v)
 			}
 		default:
-			fmt.Printf("%s · ok · binary on PATH\n", id)
+			fmt.Printf("%s · %s · binary on PATH\n", id, sage("ok"))
 		}
 	}
 	if !hasCfg {
-		fmt.Printf("\nnote: no agents.json at %s — nothing can resolve until the installer seeds it\n",
-			filepath.Join(confDir, "agents.json"))
+		fmt.Printf("\n%s\n", dim(fmt.Sprintf("note: no agents.json at %s — nothing can resolve until the installer seeds it",
+			filepath.Join(confDir, "agents.json"))))
 	}
 }
 

@@ -205,13 +205,15 @@ func endpointsCmdList(confDir string) {
 	for _, r := range rows {
 		fmt.Println(line(r.id, r.name, r.flavor, r.base, r.state, r.model))
 	}
+	// LOCA-101: the note lines are meta — faint on a terminal, plain in a
+	// pipe (the bytes never change).
 	if !hasCfg {
-		fmt.Printf("\nnote: no endpoints.json at %s — the installer seeds it (config/endpoints.json); nothing resolves from the registry until then\n",
-			filepath.Join(confDir, "endpoints.json"))
+		fmt.Printf("\n%s\n", dim(fmt.Sprintf("note: no endpoints.json at %s — the installer seeds it (config/endpoints.json); nothing resolves from the registry until then",
+			filepath.Join(confDir, "endpoints.json"))))
 	} else if cfg.Selected != "" {
 		if _, ok := cfg.Endpoints[cfg.Selected]; !ok {
-			fmt.Printf("\nnote: selected endpoint %q is not in the registry (known ids: %s)\n",
-				cfg.Selected, endpointsKnownIDs(cfg.Endpoints))
+			fmt.Printf("\n%s\n", dim(fmt.Sprintf("note: selected endpoint %q is not in the registry (known ids: %s)",
+				cfg.Selected, endpointsKnownIDs(cfg.Endpoints))))
 		}
 	}
 }
@@ -344,20 +346,22 @@ func endpointsCmdAdd(confDir string, args []string) {
 	if reachable, why := defaultEndpointProbe(ep); !reachable {
 		endpointsDie(fmt.Errorf("endpoint %q is unreachable — %s", id, why))
 	}
+	// LOCA-101: the validation confirmation is healthy (sage); the next
+	// command is the action (amber). Piped runs keep today's bytes.
 	if prof.ListsModels {
 		if n, ok := endpointsServedModelCount(ep); ok {
-			fmt.Printf("ok: %s validated against %s (%d models served)\n", id, prof.ProbePath, n)
+			fmt.Printf("%s %s validated against %s (%d models served)\n", sage("ok:"), id, prof.ProbePath, n)
 		} else {
-			fmt.Printf("ok: %s validated against %s (model list unreadable)\n", id, prof.ProbePath)
+			fmt.Printf("%s %s validated against %s (model list unreadable)\n", sage("ok:"), id, prof.ProbePath)
 		}
 	} else {
-		fmt.Printf("ok: %s validated by dial (%s)\n", id, ep.BaseURL)
+		fmt.Printf("%s %s validated by dial (%s)\n", sage("ok:"), id, ep.BaseURL)
 	}
 	if err := endpointsAddWrite(confDir, ep); err != nil {
 		endpointsDie(err)
 	}
-	fmt.Printf("added to %s · select it with 'agenty endpoints select %s'\n",
-		filepath.Join(confDir, "endpoints.json"), id)
+	fmt.Printf("added to %s · select it with %s\n",
+		filepath.Join(confDir, "endpoints.json"), amber("'agenty endpoints select "+id+"'"))
 }
 
 // endpointsAddWrite merges a new endpoint into the registry: the entry joins
@@ -456,7 +460,7 @@ func endpointsCmdSelect(confDir string, id string) {
 	if err != nil {
 		endpointsDie(err)
 	}
-	fmt.Printf("ok: selected = %s — written to %s · effective at next spawn\n", id, confPath)
+	fmt.Printf("%s selected = %s — written to %s · effective at next spawn\n", sage("ok:"), id, confPath)
 }
 
 // endpointsPinSelection is the ONE pin-write path — CLI `select`, the
@@ -567,8 +571,8 @@ func endpointsCmdCurrent(confDir string) {
 		os.Exit(1)
 	}
 	if len(out.Skipped) > 0 {
-		fmt.Printf("note: unknown candidate id(s): %s (not in the registry — resolution skipped them)\n",
-			strings.Join(out.Skipped, ", "))
+		fmt.Printf("%s\n", dim(fmt.Sprintf("note: unknown candidate id(s): %s (not in the registry — resolution skipped them)",
+			strings.Join(out.Skipped, ", "))))
 	}
 }
 
@@ -586,8 +590,8 @@ func endpointsCmdCheck(confDir string, probe bool) {
 		endpointsDie(err)
 	}
 	if !hasCfg {
-		fmt.Printf("note: no endpoints.json at %s — the installer seeds it (config/endpoints.json); nothing to check until then\n",
-			filepath.Join(confDir, "endpoints.json"))
+		fmt.Printf("%s\n", dim(fmt.Sprintf("note: no endpoints.json at %s — the installer seeds it (config/endpoints.json); nothing to check until then",
+			filepath.Join(confDir, "endpoints.json"))))
 		return
 	}
 	ids := make([]string, 0, len(cfg.Endpoints))
@@ -597,17 +601,19 @@ func endpointsCmdCheck(confDir string, probe bool) {
 	sort.Strings(ids)
 	for _, id := range ids {
 		ep := cfg.Endpoints[id]
+		// LOCA-101: the status tokens carry the colour — exposure red, meta
+		// faint, healthy sage; the id column stays plain.
 		if ep.APIKeyEnv != "" && os.Getenv(ep.APIKeyEnv) == "" {
-			fmt.Printf("%s · missing · key env var %s is not set\n", id, ep.APIKeyEnv)
+			fmt.Printf("%s · %s · key env var %s is not set\n", id, red("missing"), ep.APIKeyEnv)
 			continue
 		}
 		prof, _ := endpointProfileFor(ep.Flavor)
 		if prof.ProbePath == "" {
-			fmt.Printf("%s · unprobed · flavor declares no models endpoint — connect check only\n", id)
+			fmt.Printf("%s · %s · flavor declares no models endpoint — connect check only\n", id, dim("unprobed"))
 			continue
 		}
 		if ok, why := defaultEndpointProbe(ep); !ok {
-			fmt.Printf("%s · unreachable · %s\n", id, why)
+			fmt.Printf("%s · %s · %s\n", id, red("unreachable"), why)
 			continue
 		}
 		facts := prof.ProbePath + " answers"
@@ -629,7 +635,7 @@ func endpointsCmdCheck(confDir string, probe bool) {
 				facts += " · no metrics for flavor " + ep.Flavor + " (capacity gate falls back — logged)"
 			}
 		}
-		fmt.Printf("%s · ok · %s\n", id, facts)
+		fmt.Printf("%s · %s · %s\n", id, sage("ok"), facts)
 	}
 }
 

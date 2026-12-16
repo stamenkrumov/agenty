@@ -87,6 +87,145 @@ func wBold(s string) string {
 	return s
 }
 
+// ---------------------------------------------------------------------------
+// LOCA-101: the wrapper's brand gate and voice renderers
+// (docs/PLAN-cli-ux-guidance.md §2, §3.5). The wrapper is the parity
+// surface — go-wrapper-parity.sh D25 byte-pins the tmux pane, and every
+// piped smoke pin reads these exact bytes — so everything new here is
+// gated twice:
+//
+//   - wBrand: a SEEDED config drove this launch (agents.json through
+//     resolveLaunchAgent, or endpoints.json through endpointsResolve) AND
+//     stdout is a terminal. This is the LOCA-68/75 rule applied to the
+//     wrapper's whole voice: an unseeded machine — the parity harnesses'
+//     world, a bare `env -i` run — renders today's bytes exactly.
+//     wrapperMain sets it once, after endpoint resolution and before the
+//     first human-facing surface.
+//   - colour itself rides cliui (cliui.go), so R4's gate (terminal +
+//     NO_COLOR + TERM) covers every coloured span. The NEW lines — the
+//     banner, the guide arrow — exist only on a branded terminal run, so
+//     no piped surface gains a byte.
+// ---------------------------------------------------------------------------
+
+var (
+	wBrand       bool // seeded config drove this launch, and stdout is a terminal
+	wBannerShown bool // R3 is once-per-run: a surface already showed the banner
+)
+
+// wBannerOnce renders the brand banner at most once per run (R3, "discrete").
+// The first branded surface that asks for it gets it; every later one — and
+// every unbranded one — gets "".
+func wBannerOnce() string {
+	if !wBrand || wBannerShown {
+		return ""
+	}
+	wBannerShown = true
+	return Banner("")
+}
+
+// wAmber/wSage/wRed/wDim are the cliui hues behind the brand gate: on an
+// unbranded run (parity world, pipe, or plain terminal) they are identity
+// functions, so the legacy bytes cannot drift.
+func wAmber(s string) string {
+	if wBrand {
+		return amber(s)
+	}
+	return s
+}
+
+func wSage(s string) string {
+	if wBrand {
+		return sage(s)
+	}
+	return s
+}
+
+func wRed(s string) string {
+	if wBrand {
+		return red(s)
+	}
+	return s
+}
+
+func wDim(s string) string {
+	if wBrand {
+		return dim(s)
+	}
+	return s
+}
+
+// wrapperModelListText renders the served-models list — pickModelPrompt's
+// first surface. Unbranded: today's exact text. Branded: the run's one banner
+// above the same list (R3); the list itself keeps its bytes, so the numbers
+// and the (default) tag stay readable in both worlds.
+func wrapperModelListText(models []vllmModel, vllmURL, def string) string {
+	lines := []string{fmt.Sprintf("Multiple models served by vLLM at %s:", vllmURL)}
+	for i, m := range models {
+		tag := ""
+		if m.ID == def {
+			tag = "   (default)"
+		}
+		lines = append(lines, fmt.Sprintf("  [%d]  %s%s", i+1, wBold(m.ID), tag))
+	}
+	body := strings.Join(lines, "\n")
+	if banner := wBannerOnce(); banner != "" {
+		return banner + "\n\n" + body
+	}
+	return body
+}
+
+// wrapperPickPromptText renders the choice prompt. The operator's words
+// survive verbatim in both worlds (R1 — this is the operator's prompt); a
+// branded run leads it with the guidance arrow (R2).
+func wrapperPickPromptText(n int, def string) string {
+	prompt := fmt.Sprintf("Pick a model [1-%d], Enter for default (%s): ", n, def)
+	if !wBrand {
+		return prompt
+	}
+	return amber("›") + " " + prompt
+}
+
+// wrapperStartedText renders the session-start report. Unbranded: today's
+// line. Branded: the run's one banner (if no earlier surface consumed it),
+// a sage status dot, and the two facts a person needs after this line —
+// how to detach and how to come back (R2, R3).
+func wrapperStartedText(session, root, model, mode, mcpTag, maxSub string) string {
+	status := fmt.Sprintf("Started tmux session '%s' in %s (model: %s, mode: %s, mcp: %s, subagents<=%s).",
+		session, root, wBold(model), mode, mcpTag, maxSub)
+	if !wBrand {
+		return status
+	}
+	card := strings.Join([]string{
+		sage("●") + " " + status,
+		Guide([]string{"Detach with Ctrl-B D — come back any time: " + amber("agenty")}),
+	}, "\n")
+	if banner := wBannerOnce(); banner != "" {
+		return banner + "\n\n" + card
+	}
+	return card
+}
+
+// wrapperAlreadyText renders the already-running report. The information
+// survives verbatim in both worlds (the parity harnesses read it
+// byte-for-byte); a branded run colours the session name only.
+func wrapperAlreadyText(session, root, mDisp, started string) string {
+	tail := fmt.Sprintf(" for %s is already running (model: %s, started: %s).", root, mDisp, started)
+	if !wBrand {
+		return "tmux session '" + session + "'" + tail
+	}
+	return "tmux session '" + amber(session) + "'" + tail
+}
+
+// wrapperNoSessionsText renders the empty-session report. A branded run
+// states the next action (R2): there is nothing to attach to, so start one.
+func wrapperNoSessionsText() string {
+	line := "No active tmux sessions."
+	if !wBrand {
+		return line
+	}
+	return line + "\n" + Guide([]string{"Start one: " + amber("agenty")})
+}
+
 // bashQuoted quotes one word the way bash's printf %q does — enough for sh
 // -c to reparse it into the same argv. Every byte outside the safe set is
 // backslash-escaped (bash yields the byte literally after a backslash, so
@@ -244,17 +383,12 @@ func pickModelPrompt(models []vllmModel, vllmURL, def string) string {
 	if len(models) < 2 {
 		return ""
 	}
-	fmt.Printf("Multiple models served by vLLM at %s:\n", vllmURL)
-	for i, m := range models {
-		tag := ""
-		if m.ID == def {
-			tag = "   (default)"
-		}
-		fmt.Printf("  [%d]  %s%s\n", i+1, wBold(m.ID), tag)
-	}
+	// LOCA-101: the list and the prompt render through the brand gate —
+	// an unbranded run (the parity world) prints today's bytes exactly.
+	fmt.Println(wrapperModelListText(models, vllmURL, def))
 	r := bufio.NewReader(os.Stdin)
 	for {
-		fmt.Printf("Pick a model [1-%d], Enter for default (%s): ", len(models), def)
+		fmt.Print(wrapperPickPromptText(len(models), def))
 		line, rerr := r.ReadString('\n')
 		sel := strings.TrimSpace(line)
 		if sel == "" {
@@ -461,6 +595,13 @@ func wrapperMain(args []string) {
 		return defaultEngineURL // unreachable — wDie exits
 	}
 
+	// LOCA-101: the brand gate — set once, here, before the first
+	// human-facing surface: a SEEDED config drove this launch and stdout is a
+	// terminal. The parity world (unseeded, piped, or pane-captured) keeps
+	// today's bytes; a seeded machine's human sees the brand (LOCA-68/75's
+	// rule, applied to the wrapper's whole voice).
+	wBrand = (configDriven || epOutcome.Endpoint != nil) && wTTY(os.Stdout)
+
 	// ---- --list-models (bin/agenty:196–206)
 	if listModels {
 		modelsURL := engineURLFor(false)
@@ -481,7 +622,9 @@ func wrapperMain(args []string) {
 			fmt.Println(line)
 		}
 		fmt.Println()
-		fmt.Println("Pick one:  AGENTY_MODEL=<id> agenty     (or:  agenty --model <id>)")
+		// LOCA-101: the pick-commands ride the brand gate — a piped or
+		// unbranded run keeps today's plain bytes.
+		fmt.Println("Pick one:  " + wAmber("AGENTY_MODEL=<id> agenty") + "     (or:  " + wAmber("agenty --model <id>") + ")")
 		os.Exit(0)
 	}
 
@@ -891,8 +1034,13 @@ func wrapperMain(args []string) {
 	if line := endpointBannerLine(epOutcome); line != "" {
 		fmt.Println(line)
 	}
-	fmt.Printf("Started tmux session '%s' in %s (model: %s, mode: %s, mcp: %s, subagents<=%s).\n",
-		session, projectRoot, wBold(model), mode, mcpTag, maxSubagents)
+	// LOCA-101: the run's one brand mark (R3) opens a branded run; on an
+	// unbranded run wBannerOnce returns "" and nothing is printed.
+	if b := wBannerOnce(); b != "" {
+		fmt.Println(b)
+		fmt.Println()
+	}
+	fmt.Println(wrapperStartedText(session, projectRoot, model, mode, mcpTag, maxSubagents))
 	attachSession(session)
 }
 
@@ -948,8 +1096,9 @@ func attachOrReport(s, marker, projectRoot, vllmURL string, agentArgs []string, 
 		}
 		mDisp = wBold(mInfo) + dtag
 	}
-	fmt.Printf("tmux session '%s' for %s is already running (model: %s, started: %s).\n",
-		s, projectRoot, orUnknown(mDisp), orUnknown(sInfo))
+	// LOCA-101: the information line survives verbatim (the parity harnesses
+	// read it byte-for-byte); a branded run colours the session name only.
+	fmt.Println(wrapperAlreadyText(s, projectRoot, orUnknown(mDisp), orUnknown(sInfo)))
 	if len(agentArgs) > 0 {
 		wWarn("reloading the live session - these " + agentName + " args are ignored: " + strings.Join(agentArgs, " "))
 	}
@@ -968,7 +1117,8 @@ func orUnknown(s string) string {
 func listTmuxSessions(vllmURL string) {
 	out, err := tmuxOutput("list-sessions", "-F", "#{session_name}\t#{session_windows}\t#{session_created}\t#{session_path}")
 	if err != nil || out == "" {
-		fmt.Println("No active tmux sessions.")
+		// LOCA-101: the empty-list report; a branded run adds the next action.
+		fmt.Println(wrapperNoSessionsText())
 		return
 	}
 	root := gitTopLevel()
@@ -1001,12 +1151,14 @@ func listTmuxSessions(vllmURL string) {
 			f = append(f, "")
 		}
 		name, wins, created, path := f[0], f[1], f[2], f[3]
+		// LOCA-101: the marks ride the brand gate (piped and unbranded runs
+		// keep today's plain text).
 		mark := ""
 		if name == derived || name == legacyDerived {
-			mark = " [this project]"
+			mark = wAmber(" [this project]")
 		}
 		if cur != "" && name == cur {
-			mark += " [current]"
+			mark += wSage(" [current]")
 		}
 		model := ""
 		if path != "" && fileExists(filepath.Join(path, ".agenty-session")) {
@@ -1049,7 +1201,11 @@ func listTmuxSessions(vllmURL string) {
 		return
 	}
 	fmt.Println()
-	fmt.Print("Attach to session [1-" + strconv.Itoa(i-1) + "], Enter to cancel: ")
+	attachPrompt := "Attach to session [1-" + strconv.Itoa(i-1) + "], Enter to cancel: "
+	if wBrand {
+		attachPrompt = amber("›") + " " + attachPrompt
+	}
+	fmt.Print(attachPrompt)
 	sel, rerr := bufio.NewReader(os.Stdin).ReadString('\n')
 	if rerr != nil {
 		return // EOF — bash's `read … || return 0`

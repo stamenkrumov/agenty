@@ -286,7 +286,7 @@ func watchMain(args []string) {
 		if f, err := os.OpenFile(filepath.Join(pauseTarget, ".agenty-watch-pause"), os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 			f.Close()
 		}
-		fmt.Printf("watcher will skip %s — resume with: agenty watch --resume %s\n", pauseTarget, pauseTarget)
+		fmt.Println(watchPauseText(pauseTarget))
 		os.Exit(0)
 	}
 	if resumeTarget != "" {
@@ -298,7 +298,7 @@ func watchMain(args []string) {
 		if pf := w.markerPath(resumeTarget, "watch-pause"); pf != "" {
 			os.Remove(pf)
 		}
-		fmt.Printf("watcher will manage %s again\n", resumeTarget)
+		fmt.Println(watchResumeText(resumeTarget))
 		os.Exit(0)
 	}
 	if project != "" {
@@ -366,6 +366,19 @@ func watchMain(args []string) {
 // paths resolve against the cwd, trailing slashes are stripped, a missing
 // folder dies BEFORE any write, and the value stays double-quoted with the
 // original trailing comment preserved.
+// watchPauseText / watchResumeText — the watcher's pause and resume notices
+// (LOCA-101). The words stay identical in every world; colour rides R4's one
+// gate, so a piped or scripted run reads today's bytes exactly: the command
+// that undoes the pause in the action amber, the resumed state in healthy
+// sage (docs/PLAN-cli-ux-guidance.md §2 R4).
+func watchPauseText(target string) string {
+	return fmt.Sprintf("watcher will skip %s — resume with: %s", target, amber("agenty watch --resume "+target))
+}
+
+func watchResumeText(target string) string {
+	return sage(fmt.Sprintf("watcher will manage %s again", target))
+}
+
 func registerFolders(folders []string) {
 	home := os.Getenv("HOME")
 	confPath := envStr("AGENTY_CONFIG", filepath.Join(home, ".config", "agenty", "watch.conf"))
@@ -432,7 +445,8 @@ func registerFolders(folders []string) {
 				}
 			}
 			if dup {
-				fmt.Printf("already watched: %s\n", p)
+				// LOCA-101: meta in the faint colour — piped runs stay plain.
+				fmt.Printf("already watched: %s\n", dim(p))
 				continue
 			}
 			if value != "" {
@@ -442,13 +456,13 @@ func registerFolders(folders []string) {
 			}
 			lines[idx] = `WATCH_SCAN_DIRS="` + value + `"` + rest
 			changed = true
-			fmt.Printf("watching %s\n", p)
+			fmt.Printf("watching %s\n", sage(p))
 		} else {
 			// no WATCH_SCAN_DIRS line yet — create one (the first folder wins)
 			lines = append(lines, `WATCH_SCAN_DIRS="`+p+`"`)
 			idx = len(lines) - 1
 			changed = true
-			fmt.Printf("watching %s\n", p)
+			fmt.Printf("watching %s\n", sage(p))
 		}
 	}
 	if changed {

@@ -360,6 +360,33 @@ if [[ -n "$SMOKE_GO" ]]; then
   fi
 fi
 
+echo "== CLI presentation layer (LOCA-98) =="
+# docs/PLAN-cli-ux-guidance.md §2/§3.1: the framework's terminal voice is
+# implemented ONCE — go/cmd/agenty/cliui.go — so "apply the rules everywhere"
+# is a property of the code rather than a per-command effort, and every later
+# surface (LOCA-99…102) reuses it instead of hand-rolling its own banner. The
+# rules pinned here are R2 (a guidance row carries its concrete value), R3
+# (the discrete start-up banner) and R4 (colour only on a terminal — never into
+# a pipe, a log file or the journal). The behaviour itself is the package's own
+# unit test; the file guard below catches the layer never landing at all,
+# which is the failure mode that would leave every surface reinventing it.
+# SKIPs cleanly with no toolchain reachable, like the gofmt and parity checks.
+# Red until cliui.go lands (TDD, written before it).
+if [[ ! -f go/cmd/agenty/cliui.go ]]; then
+  bad "go/cmd/agenty/cliui.go missing — the terminal voice has no single implementation"
+elif [[ -z "$SMOKE_GO" ]]; then
+  skip "cliui presentation layer" "no Go toolchain reachable"
+else
+  cliui_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestCLIUI' -count=1) >"$cliui_log" 2>&1; then
+    ok "cliui pins the banner, the colour gate and the guidance rules"
+  else
+    bad "cliui rules failed:"
+    sed -n '1,12p' "$cliui_log" | sed 's/^/  | /'
+  fi
+  rm -f "$cliui_log"
+fi
+
 echo "== usage.go <-> watch.sh parity (LOCA-86) =="
 # Sister of the LOCA-79 wording guard above: usageText in go/cmd/agenty/
 # usage.go is a mechanical extraction of watch.sh's usage block (lines 2-26,

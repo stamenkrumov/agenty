@@ -576,6 +576,14 @@ func wrapperMain(args []string) {
 			endpointKey = os.Getenv(epOutcome.Endpoint.APIKeyEnv)
 		}
 	}
+	// LOCA-107 (PLAN-cloud-llm-toggle §4): the instance source decides the
+	// spawn's shape. Under harness the registry answered "the agent's own
+	// subscription" — the framework injects no endpoint env, fetches,
+	// validates or pins no model, and probes nothing; the agent's own
+	// environment and login win, untouched. Under endpoint — and on the
+	// override or an unseeded machine, where Instance is EMPTY (the mode was
+	// not consulted) — every line below stays today's, byte for byte.
+	harnessMode := epOutcome.Instance == instanceHarness
 	// engineURLFor is the URL engine-facing surfaces talk to. A SEEDED
 	// registry that resolved to nothing is a launch-surface refusal: die
 	// naming every candidate and why — never silence, never a guess (PLAN
@@ -604,6 +612,12 @@ func wrapperMain(args []string) {
 
 	// ---- --list-models (bin/agenty:196–206)
 	if listModels {
+		// LOCA-107: under harness there is no endpoint to list — the refusal
+		// is honest and names the subscription (PLAN §4): never an empty
+		// list, never a probe of the catalog that waits untouched.
+		if harnessMode {
+			wDie("the agent's subscription serves the sessions — there is no endpoint to list")
+		}
 		modelsURL := engineURLFor(false)
 		body := fetchModelsJSON(modelsURL)
 		if body == "" {
@@ -637,64 +651,75 @@ func wrapperMain(args []string) {
 		os.Exit(0)
 	}
 
-	// ---- model selection (bin/agenty:287–304)
-	engineURL := engineURLFor(false)
-	model := wEnvStrC("AGENTY_MODEL", "")
-	if model == "" && modelPin != "" {
-		// LOCA-73: the resolved endpoint's model pin stands in for an
-		// explicit AGENTY_MODEL — the operator's configured decision, validated
-		// against the served list below exactly like one (never a guess). An
-		// explicit AGENTY_MODEL already won over the pin above.
-		model = modelPin
-	}
-	body := fetchModelsJSON(engineURL)
+	// ---- model selection (bin/agenty:287–304). Under harness (LOCA-107,
+	// PLAN-cloud-llm-toggle §4) this whole stage is SKIPPED: there is
+	// nothing to list, no pin to stand in for an explicit AGENTY_MODEL and no
+	// served list to validate against — the subscription decides its own
+	// model. The operator's own AGENTY_MODEL export passes through untouched
+	// (their environment, their choice — the framework neither validates nor
+	// overrides it), engineURL stays "" and every engine-facing surface
+	// below degrades honestly: nothing is fetched, because there is no
+	// engine to fetch from. Under endpoint: today's stage, byte for byte.
+	var engineURL string
 	var models []vllmModel
-	if body != "" {
-		if ms, err := parseModels(body); err == nil {
-			models = ms
+	model := wEnvStrC("AGENTY_MODEL", "")
+	if !harnessMode {
+		engineURL = engineURLFor(false)
+		if model == "" && modelPin != "" {
+			// LOCA-73: the resolved endpoint's model pin stands in for an
+			// explicit AGENTY_MODEL — the operator's configured decision, validated
+			// against the served list below exactly like one (never a guess). An
+			// explicit AGENTY_MODEL already won over the pin above.
+			model = modelPin
 		}
-	}
-	if model != "" {
+		body := fetchModelsJSON(engineURL)
 		if body != "" {
-			// LOCA-29 quirk-1 FIX (operator decision 2026-12-09): the old oracle
-			// validated with `jq -e '.data[].id == $m'`, whose exit status follows
-			// its LAST output line — with several served models only the LAST one
-			// validated, and this port mirrored that. Both sides now check the
-			// WHOLE served list; a valid non-last model is accepted and its own
-			// max_model_len drives the caps below.
-			served := false
-			for _, m := range models {
-				if m.ID == model {
-					served = true
-					break
-				}
+			if ms, err := parseModels(body); err == nil {
+				models = ms
 			}
-			if !served {
-				wWarn("'" + model + "' is not served by vLLM. Available models:")
+		}
+		if model != "" {
+			if body != "" {
+				// LOCA-29 quirk-1 FIX (operator decision 2026-12-09): the old oracle
+				// validated with `jq -e '.data[].id == $m'`, whose exit status follows
+				// its LAST output line — with several served models only the LAST one
+				// validated, and this port mirrored that. Both sides now check the
+				// WHOLE served list; a valid non-last model is accepted and its own
+				// max_model_len drives the caps below.
+				served := false
 				for _, m := range models {
-					fmt.Fprintf(os.Stderr, "  - %s\n", m.ID)
+					if m.ID == model {
+						served = true
+						break
+					}
 				}
-				wDie("set AGENTY_MODEL to one of the above (or drop it to use the default)")
+				if !served {
+					wWarn("'" + model + "' is not served by vLLM. Available models:")
+					for _, m := range models {
+						fmt.Fprintf(os.Stderr, "  - %s\n", m.ID)
+					}
+					wDie("set AGENTY_MODEL to one of the above (or drop it to use the default)")
+				}
+			} else {
+				wWarn("vLLM at " + engineURL + " unreachable - using AGENTY_MODEL='" + model + "' without validation")
 			}
 		} else {
-			wWarn("vLLM at " + engineURL + " unreachable - using AGENTY_MODEL='" + model + "' without validation")
-		}
-	} else {
-		if body == "" {
-			wDie("cannot reach vLLM at " + engineURL + " - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)")
-		}
-		// LOCA-29 (operator decision 2026-12-09): an INTERACTIVE start — TTY on
-		// both ends, not watcher-automated (LC_WORKER!=1) — with more than one
-		// served model lets the USER pick; everything else stays deterministic
-		// (the default large-context model, first wins ties). An explicit
-		// AGENTY_MODEL above is already the user's decision and never prompts.
-		if len(models) >= 2 && wTTY(os.Stdin) && wTTY(os.Stdout) && os.Getenv("LC_WORKER") != "1" {
-			model = pickModelPrompt(models, engineURL, defaultModelID(models))
-		}
-		if model == "" {
-			model = defaultModelID(models)
+			if body == "" {
+				wDie("cannot reach vLLM at " + engineURL + " - is it running? (AGENTY_MODEL=<id> bypasses auto-detection)")
+			}
+			// LOCA-29 (operator decision 2026-12-09): an INTERACTIVE start — TTY on
+			// both ends, not watcher-automated (LC_WORKER!=1) — with more than one
+			// served model lets the USER pick; everything else stays deterministic
+			// (the default large-context model, first wins ties). An explicit
+			// AGENTY_MODEL above is already the user's decision and never prompts.
+			if len(models) >= 2 && wTTY(os.Stdin) && wTTY(os.Stdout) && os.Getenv("LC_WORKER") != "1" {
+				model = pickModelPrompt(models, engineURL, defaultModelID(models))
+			}
 			if model == "" {
-				wDie("vLLM at " + engineURL + " reports no models")
+				model = defaultModelID(models)
+				if model == "" {
+					wDie("vLLM at " + engineURL + " reports no models")
+				}
 			}
 		}
 	}
@@ -711,27 +736,38 @@ func wrapperMain(args []string) {
 	// one resolve call above) — the mapping follows the registry, never an
 	// agent id, and an exported ${VAR} still wins over the resolved value
 	// exactly as before (the parity contract).
+	// LOCA-107 (PLAN-cloud-llm-toggle §4): under harness the adapter's
+	// ENDPOINT env-roles stay UNSET — no base URL, no key, no model vars
+	// exported by the framework; the agent's own environment and
+	// subscription login win, untouched. The static launch-env above and
+	// the unset list below still apply: they sanitize the harness's
+	// health, not its endpoint. The timeouts and the caps ride in BOTH
+	// modes — under harness the caps' clamp simply has no max_model_len
+	// to bite against (mml stays 0): static defaults for unset vars,
+	// exported values pass through unclamped.
 	envv := os.Environ()
 	for _, k := range sortedEnvKeys(agent.LaunchEnv) {
 		envv = setEnv(envv, k, agent.LaunchEnv[k])
 	}
 	er := agent.EnvRoles
-	if er.BaseURLVar != "" {
-		envv = setEnv(envv, er.BaseURLVar, wEnvStrC(er.BaseURLVar, engineURL))
-	}
-	if er.APIKeyVar != "" {
-		// The endpoint's key — read from the env var it names, at resolve
-		// time — replaces the static placeholder as the ${VAR:-default}
-		// fallback; an exported value still wins, and the key travels
-		// nowhere else (no new exposure surface, PLAN §8).
-		keyFallback := er.APIKeyDefault
-		if endpointKey != "" {
-			keyFallback = endpointKey
+	if !harnessMode {
+		if er.BaseURLVar != "" {
+			envv = setEnv(envv, er.BaseURLVar, wEnvStrC(er.BaseURLVar, engineURL))
 		}
-		envv = setEnv(envv, er.APIKeyVar, wEnvStrC(er.APIKeyVar, keyFallback))
-	}
-	for _, mv := range er.ModelVars {
-		envv = setEnv(envv, mv, model)
+		if er.APIKeyVar != "" {
+			// The endpoint's key — read from the env var it names, at resolve
+			// time — replaces the static placeholder as the ${VAR:-default}
+			// fallback; an exported value still wins, and the key travels
+			// nowhere else (no new exposure surface, PLAN §8).
+			keyFallback := er.APIKeyDefault
+			if endpointKey != "" {
+				keyFallback = endpointKey
+			}
+			envv = setEnv(envv, er.APIKeyVar, wEnvStrC(er.APIKeyVar, keyFallback))
+		}
+		for _, mv := range er.ModelVars {
+			envv = setEnv(envv, mv, model)
+		}
 	}
 	mcpTimeout := wEnvStrC("MCP_TIMEOUT", "120000")
 	apiTimeoutMS := wEnvStrC("API_TIMEOUT_MS", "1200000")
@@ -976,11 +1012,19 @@ func wrapperMain(args []string) {
 	// AGENTY_MODEL or an interactive prompt pick. Passing the resolved model
 	// makes this process's choice authoritative end to end (bin/agenty's
 	// new-session -e list carries the same variable).
+	// LOCA-107: under harness the model is the operator's own export or
+	// nothing at all — the framework exports no model to the pane when it
+	// has none (an empty -e would OVERRIDE the pane's inherited
+	// environment with a guess). Under endpoint the model is always
+	// resolved by this point (the stage above dies otherwise), so the
+	// entry rides exactly as today — byte for byte.
 	newArgs := []string{"new-session", "-d", "-s", session,
 		"-e", "MCP_TIMEOUT=" + mcpTimeout,
 		"-e", "API_TIMEOUT_MS=" + apiTimeoutMS,
-		"-e", "LC_WORKER=" + wEnvStrC("LC_WORKER", "0"),
-		"-e", "AGENTY_MODEL=" + model}
+		"-e", "LC_WORKER=" + wEnvStrC("LC_WORKER", "0")}
+	if model != "" {
+		newArgs = append(newArgs, "-e", "AGENTY_MODEL="+model)
+	}
 	// The adapter's caps ride along as -e entries (LOCA-65): the values are
 	// the ones the exec env above computed — clamp and all — so the pane's
 	// inner re-run derives the same numbers from the same inputs.
@@ -1032,6 +1076,17 @@ func wrapperMain(args []string) {
 	// unseeded machine (the LOCA-68 config-driven rule, applied to endpoints),
 	// so those worlds keep today's byte-identical output.
 	if line := endpointBannerLine(epOutcome); line != "" {
+		fmt.Println(line)
+	}
+	// LOCA-107: the instance-source banner — under harness the registry's
+	// answer IS the instance ("cloud instance — the agent's own
+	// subscription"), named beside the agent banner (PLAN-cloud-llm-toggle
+	// §4). It renders ONLY when the seeded registry drove the mode: the
+	// override and the unseeded machine never consulted it, and under
+	// endpoint the endpoint line above already names the resolved
+	// instance — today's bytes, unchanged (the LOCA-68 config-driven rule,
+	// applied to the instance source).
+	if line := instanceBannerLine(epOutcome); line != "" {
 		fmt.Println(line)
 	}
 	// LOCA-101: the run's one brand mark (R3) opens a branded run; on an

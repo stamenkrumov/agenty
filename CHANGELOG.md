@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.50.0 — 2026-12-16
+
+- **The framework's terminal voice is now one shared layer** (LOCA-98, the
+  first outcome of the CLI UX story LOCA-97): `go/cmd/agenty/cliui.go`
+  carries the discrete ASCII brand banner, the single colour gate (colour
+  only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not
+  `dumb`) over the four semantic colours the design names — amber for brand
+  and action, sage for healthy, oxide red for exposure, faint for meta — the
+  arrow-led guidance block renderer, and the `--verbose` escape hatch for
+  the internal start-up detail. Nothing a user sees changes yet: this is the
+  foundation the next four outcomes build on, so `agenty ui`, `agenty
+  panel`, the wrapper and the web UI each reuse one implementation instead
+  of hand-rolling a banner, and piped output, log files and the journal stay
+  plain by construction. `tests/smoke.sh` gains a CLI presentation layer
+  section running the package's own unit test over the gate, the banner's
+  shape and alignment, the guidance carrying its port, and the start-up
+  detail staying silent without `--verbose`.
+
 ## 0.49.1 — 2026-12-16
 
 - **The CLI UX guidance story is planned and designed** (LOCA-97):

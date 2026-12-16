@@ -496,6 +496,9 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("GET /api/endpoints", p.requireAuth(p.handleEndpointsGet))
 	mux.HandleFunc("POST /api/endpoints/select", p.requireAuth(p.jsonGuard(p.handleEndpointsSelect)))
 	mux.HandleFunc("POST /api/endpoints/add", p.requireAuth(p.jsonGuard(p.handleEndpointsAdd)))
+	// LOCA-111: the instance-source switch — the mode both browser faces
+	// write through the shared writer and re-render from.
+	mux.HandleFunc("POST /api/endpoints/instance", p.requireAuth(p.jsonGuard(p.handleEndpointsInstance)))
 	// LOCA-51: the setup wizard's face — same lock and refusal rules as
 	// the CLI, serialized for the browser (panel_setup.go).
 	mux.HandleFunc("GET /api/setup", p.requireAuth(p.handleSetupGet))

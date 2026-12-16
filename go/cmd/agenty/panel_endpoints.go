@@ -51,6 +51,10 @@ func (p *panel) endpointsDoc() map[string]any {
 		"resolved":   view.ResolvedID,
 		"reason":     view.Reason,
 		"skipped":    skipped,
+		// the instance source (LOCA-111, PLAN-cloud-llm-toggle §4): the mode
+		// both browser faces switch over and re-render from — the same value
+		// the CLI's `endpoints instance` show reads from this file.
+		"instance": view.Instance,
 		// the flavors the shipped profiles know — the add form's select
 		// renders from the server, never from a hardcoded list.
 		"flavors": strings.Split(endpointFlavorNames(), ", "),
@@ -96,6 +100,47 @@ func (p *panel) handleEndpointsSelect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc["id"] = id
+	doc["conf_path"] = confPath
+	jsonOut(w, http.StatusOK, doc)
+}
+
+// handleEndpointsInstance is the mode switch both browser faces use
+// (LOCA-111, PLAN-cloud-llm-toggle §4 panel/Web UI paragraph): the body names
+// the mode, the write goes through the ONE shared writer the CLI's
+// `endpoints instance` uses (endpointsSetInstance, LOCA-106) — so the same
+// refusals apply (an unknown value refuses naming the accepted ones, a
+// missing endpoints.json refuses by name; the wizard stays the one surface
+// allowed to create it) — and the answer is the reloaded document, so the
+// screen re-renders from the server's answer, never from a client guess.
+// The switch never rewrites the catalog: the writer's read-modify-write
+// keeps every other key untouched (PLAN §5).
+func (p *panel) handleEndpointsInstance(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Instance string `json:"instance"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	value := strings.TrimSpace(body.Instance)
+	if value == "" {
+		jsonError(w, http.StatusBadRequest,
+			fmt.Sprintf("instance is required (accepted: %s)", endpointInstanceList()))
+		return
+	}
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
+	confPath, err := endpointsSetInstance(p.confDir, value)
+	if err != nil {
+		// the writer's own wording — unknown value, malformed or missing
+		// registry: the same refusals `agenty endpoints instance` prints.
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	doc := p.endpointsDoc()
+	if doc == nil {
+		jsonError(w, http.StatusInternalServerError, "switched, but the catalog could not be reloaded")
+		return
+	}
 	doc["conf_path"] = confPath
 	jsonOut(w, http.StatusOK, doc)
 }

@@ -44,15 +44,29 @@ import (
 // whether a credential is already set (the CLI's masked-entry contract, in
 // GUI form).
 type setupField struct {
-	Key          string        `json:"key"`
-	Label        string        `json:"label"`
-	Type         string        `json:"type"`
-	Hint         string        `json:"hint,omitempty"`
-	Value        string        `json:"value,omitempty"`
-	Options      []string      `json:"options,omitempty"`
-	Secret       bool          `json:"secret,omitempty"`
-	Choices      []agentRow    `json:"choices,omitempty"`       // "agents" type (LOCA-69)
-	EndpointRows []endpointRow `json:"endpoint_rows,omitempty"` // "endpoints" type (LOCA-76)
+	Key          string         `json:"key"`
+	Label        string         `json:"label"`
+	Type         string         `json:"type"`
+	Hint         string         `json:"hint,omitempty"`
+	Value        string         `json:"value,omitempty"`
+	Options      []string       `json:"options,omitempty"`
+	Secret       bool           `json:"secret,omitempty"`
+	Choices      []agentRow     `json:"choices,omitempty"`       // "agents" type (LOCA-69)
+	EndpointRows []endpointRow  `json:"endpoint_rows,omitempty"` // "endpoints" type (LOCA-76)
+	Cards        []instanceCard `json:"cards,omitempty"`         // "instance" type (LOCA-111)
+}
+
+// instanceCard is one option of the wizard's two-card choice (LOCA-111,
+// design frame 33): the value written, the card's title and its one-paragraph
+// meaning, and the tag the terminal wizard marks it with ("default" /
+// "opt-in"). The wording is single-sourced from the terminal wizard's
+// constants (setup_endpoints.go), so the browser face and the terminal face
+// can never show different words for the same choice.
+type instanceCard struct {
+	Value   string `json:"value"`
+	Title   string `json:"title"`
+	Meaning string `json:"meaning"`
+	Tag     string `json:"tag,omitempty"`
 }
 
 // setHint is the "already set, blank keeps it" voice of a secret field.
@@ -105,13 +119,17 @@ func setupStepFields(c *setupRun, s setupStep) []setupField {
 		}
 		return []setupField{
 			// LOCA-110: the instance-source choice is the step's first question
-			// on this face too — the two equivalent answers as options; the
-			// hint compresses the cards' wording (frame 33) until the browser
-			// face gives the choice its cards (LOCA-111).
-			{Key: "instance", Label: "Instance source", Type: "select",
-				Options: []string{instanceEndpoint, instanceHarness},
-				Value:   firstAnswer(recorded, "instance", view.Instance, instanceEndpoint),
-				Hint:    instanceSourceHint()},
+			// on this face too; LOCA-111 gives it the browser face's own
+			// rendering — the two option cards of frame 33, wording and tags
+			// carried from the terminal wizard's constants.
+			{Key: "instance", Label: "Instance source", Type: "instance",
+				Value: firstAnswer(recorded, "instance", view.Instance, instanceEndpoint),
+				Cards: []instanceCard{
+					{Value: instanceEndpoint, Title: instanceCardEndpointTitle,
+						Meaning: instanceCardEndpointMeaning, Tag: "default"},
+					{Value: instanceHarness, Title: instanceCardHarnessTitle,
+						Meaning: instanceCardHarnessMeaning, Tag: "opt-in"},
+				}},
 			{Key: "endpoint", Label: "Endpoint", Type: "endpoints",
 				Value:        view.DefaultID,
 				EndpointRows: view.Rows,

@@ -2741,6 +2741,263 @@ EOF
   fi
 fi
 
+echo "== instance source: CLI (LOCA-109) =="
+# docs/PLAN-cloud-llm-toggle.md §4 (CLI paragraph): one new verb —
+# `agenty endpoints instance` shows the mode (the instance, its plain-language
+# meaning and the registry's idle state — which endpoints are pinned and kept
+# waiting untouched) and switches through the shared writer
+# endpointsSetInstance (LOCA-106); `endpoints current` names the instance
+# alongside the resolved endpoint (or its absence under harness); the catalog
+# verbs (add/select/check) keep working under either instance. Hermetic like
+# the endpoints section: throwaway HOME under env -i and a python3 stub engine
+# for the catalog verbs' live facts. NOT behind the watcher-suite skip flag
+# (the endpoints section's placement — fast, every commit).
+if [[ -z "$SMOKE_GO" || "${TOOLS_BUILT:-0}" != 1 ]]; then
+  skip "instance source (CLI)" "no Go toolchain reachable"
+elif ! command -v python3 >/dev/null 2>&1; then
+  skip "instance source (CLI)" "python3 missing — stub engine not run"
+else
+  ICHOME="$TMPHOME5/instance-cli"
+  ICCFG="$ICHOME/.config/agenty"
+  mkdir -p "$ICHOME/www/v1" "$ICCFG"
+  # Stub engine for the catalog verbs' live facts (add validates against the
+  # flavor's probe, select probes the pin) — the endpoints section's shape:
+  # serves www per request, ephemeral port in $ICHOME/port.
+  cat > "$ICHOME/ic-stub.py" <<'PYEOF'
+import http.server, socketserver, os, sys
+root, portfile = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        p = os.path.normpath(os.path.join(root, self.path.lstrip("/")))
+        if not p.startswith(root) or not os.path.isfile(p):
+            self.send_error(404); return
+        body = open(p, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+srv = S(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYEOF
+  printf '{"data":[{"id":"qwen-stub-7b","max_model_len":32768}]}\n' \
+    > "$ICHOME/www/v1/models"
+  python3 "$ICHOME/ic-stub.py" "$ICHOME/www" "$ICHOME/port" &
+  IC_SERVER_PID=$!
+  i=0
+  while (( i < 50 )) && [[ ! -s "$ICHOME/port" ]]; do sleep 0.1; i=$((i+1)); done
+  if [[ ! -s "$ICHOME/port" ]]; then
+    bad "instance source (CLI): stub engine server did not start"
+    kill "$IC_SERVER_PID" 2>/dev/null
+  else
+  IC_URL="http://127.0.0.1:$(cat "$ICHOME/port")"
+  IC_DEAD_URL="http://127.0.0.1:1"   # instantly refused — deterministic
+  icRun() { env -i HOME="$ICHOME" PATH="/usr/bin:/bin" \
+              AGENTY_MCP=off "$TOOLS_BIN" endpoints "$@"; }
+  # The harness fixture: instance harness and a catalog that WAITS — dead
+  # candidates on purpose: under harness nothing is probed, and a surface that
+  # probed them would answer differently (or slowly). One endpoint IS pinned
+  # (idle-gw): show must name it as kept waiting untouched.
+  seed_ic_harness() {
+    cat > "$ICCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — LOCA-109 instance CLI",
+  "instance": "harness",
+  "candidates": ["idle-gw", "idle-gw2"],
+  "selected": "idle-gw",
+  "endpoints": {
+    "idle-gw": {
+      "name": "Idle Gateway",
+      "flavor": "openai",
+      "base_url": "$IC_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    },
+    "idle-gw2": {
+      "name": "Idle Gateway Two",
+      "flavor": "vllm",
+      "base_url": "$IC_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  }
+  # The endpoint-mode fixture: a LIVE selected endpoint (the stub engine) —
+  # current must resolve it and name the instance beside it.
+  seed_ic_endpoint() {
+    cat > "$ICCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — LOCA-109 instance CLI (endpoint)",
+  "instance": "endpoint",
+  "candidates": ["live-gw", "dead-gw"],
+  "selected": "live-gw",
+  "endpoints": {
+    "live-gw": {
+      "name": "Live Gateway",
+      "flavor": "openai",
+      "base_url": "$IC_URL",
+      "api_key_env": "",
+      "model": ""
+    },
+    "dead-gw": {
+      "name": "Dead Gateway",
+      "flavor": "openai",
+      "base_url": "$IC_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  }
+
+  # 1) show under harness: the mode, its plain-language meaning, the
+  # registry's idle state (the PIN named as kept waiting untouched) and the
+  # honest probe line. The dead candidates prove nothing was probed: a
+  # probing surface would answer differently (or take five seconds a row).
+  seed_ic_harness
+  out="$(icRun instance 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"instance: harness"* \
+                        && "$out" == *"the agent's own subscription serves the sessions"* ]] \
+     && grep -qE 'registry: 2 endpoints idle — pinned endpoint "idle-gw"' <<<"$out" \
+     && [[ "$out" == *"kept waiting untouched"* && "$out" == *"probe: none"* ]]; then
+    ok "instance source (CLI): show under harness names the mode, the idle pin and the honest probe line"
+  else
+    bad "instance source (CLI): show harness — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 2) show under endpoint mode: the mode, its meaning and the registry
+  # state as the FILE holds it (the selection and the candidate order — show
+  # never probes; probe facts belong to check).
+  seed_ic_endpoint
+  out="$(icRun instance 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"instance: endpoint"* \
+                        && "$out" == *"a configured endpoint serves the sessions"* ]] \
+     && grep -qE 'registry: 2 endpoints — selected "live-gw" · candidates: live-gw, dead-gw' <<<"$out"; then
+    ok "instance source (CLI): show under endpoint names the mode and the registry state"
+  else
+    bad "instance source (CLI): show endpoint — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 3) the override note: the escape hatch stays above the mode (PLAN §5) —
+  # show says so when AGENTY_VLLM_URL is set.
+  out="$(env -i HOME="$ICHOME" PATH="/usr/bin:/bin" AGENTY_MCP=off \
+          AGENTY_VLLM_URL="$IC_URL" "$TOOLS_BIN" endpoints instance 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"AGENTY_VLLM_URL is set"* \
+                        && "$out" == *"override wins over the mode"* ]]; then
+    ok "instance source (CLI): show notes the override above the mode"
+  else
+    bad "instance source (CLI): override note — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 4) set through the shared writer: instance harness from endpoint mode —
+  # the file's every other key survives (note, pin, candidate order, the
+  # catalog — the switch never rewrites it, PLAN §5) and the answer names the
+  # file and the next spawn.
+  seed_ic_endpoint
+  out="$(icRun instance harness 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"instance harness"* && "$out" == *"pinned into"* \
+                        && "$out" == *"effective at next spawn"* ]] \
+     && jq -e '.instance == "harness" and .selected == "live-gw" and (.candidates == ["live-gw","dead-gw"]) and (.endpoints | length == 2) and (."$schema-note" != null)' \
+        "$ICCFG/endpoints.json" >/dev/null 2>&1; then
+    ok "instance source (CLI): set writes through the shared writer, every other key preserved"
+  else
+    bad "instance source (CLI): set harness — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # Round trip back: instance endpoint — lossless (the switch never rewrites
+  # the catalog, so switching back resumes exactly what waited).
+  out="$(icRun instance endpoint 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"instance endpoint"* ]] \
+     && jq -e '.instance == "endpoint" and .selected == "live-gw" and (.candidates | length == 2)' \
+        "$ICCFG/endpoints.json" >/dev/null 2>&1; then
+    ok "instance source (CLI): the switch back is lossless"
+  else
+    bad "instance source (CLI): set endpoint round trip — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 5) refusals: an unknown value refuses naming the accepted ones; a
+  # missing endpoints.json refuses by name on show AND set — the wizard stays
+  # the one surface that creates it; the file is never touched by a refusal.
+  seed_ic_endpoint
+  before="$(cat "$ICCFG/endpoints.json")"
+  out="$(icRun instance cloud 2>&1)"; rc=$?
+  after="$(cat "$ICCFG/endpoints.json")"
+  if (( rc == 1 )) && [[ "$out" == *"unknown instance"* && "$out" == *"endpoint, harness"* ]] \
+     && [[ "$before" == "$after" ]]; then
+    ok "instance source (CLI): unknown value refuses, naming the accepted ones — file untouched"
+  else
+    bad "instance source (CLI): unknown value — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  rm -f "$ICCFG/endpoints.json"
+  out="$(icRun instance 2>&1)"; rc=$?
+  out2="$(icRun instance harness 2>&1)"; rc2=$?
+  if (( rc == 1 && rc2 == 1 )) && [[ "$out" == *"no endpoints.json"* && "$out2" == *"no endpoints.json"* ]] \
+     && [[ ! -f "$ICCFG/endpoints.json" ]]; then
+    ok "instance source (CLI): missing registry refuses by name on show and set — never created"
+  else
+    bad "instance source (CLI): missing file — rc=$rc/$rc2: $(printf '%s;%s' "$out" "$out2" | tr '\n' ';')"
+  fi
+
+  # 6) current names the instance alongside the resolved endpoint (endpoint
+  # mode) — and under harness it reports the ABSENCE honestly: the instance
+  # line plus the resolver's own reason, exit HEALTHY (a subscription state is
+  # not a refusal, and the waiting catalog is never probed).
+  seed_ic_endpoint
+  out="$(icRun current 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"instance: endpoint"* && "$out" == *"live-gw (Live Gateway)"* ]]; then
+    ok "instance source (CLI): current names the instance beside the resolved endpoint"
+  else
+    bad "instance source (CLI): current endpoint — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  seed_ic_harness
+  out="$(icRun current 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"instance: harness"* && "$out" == *"no endpoint injected"* ]] \
+     && ! grep -q "unreachable" <<<"$out"; then
+    ok "instance source (CLI): current under harness reports the absence — no probe of the waiting catalog"
+  else
+    bad "instance source (CLI): current harness — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 7) the catalog verbs keep working under harness: add validates LIVE (the
+  # stub engine answers) and writes — the mode is untouched and the pin is
+  # kept; select pins for its turn; check reports the catalog's honest
+  # reachability per endpoint (the dead candidates unreachable — the
+  # catalog's facts, never the mode's).
+  seed_ic_harness
+  out="$(icRun add live-gw --url "$IC_URL" --flavor openai 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"validated against /v1/models"* && "$out" == *"added to"* ]] \
+     && jq -e '.instance == "harness" and (.candidates | index("live-gw") != null) and .selected == "idle-gw"' \
+        "$ICCFG/endpoints.json" >/dev/null 2>&1; then
+    ok "instance source (CLI): add works under harness — live validation, mode untouched, pin kept"
+  else
+    bad "instance source (CLI): add under harness — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(icRun select live-gw 2>&1)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"selected = live-gw"* ]] \
+     && jq -e '.instance == "harness" and .selected == "live-gw"' \
+        "$ICCFG/endpoints.json" >/dev/null 2>&1; then
+    ok "instance source (CLI): select pins for its turn under harness — mode untouched"
+  else
+    bad "instance source (CLI): select under harness — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(icRun check 2>&1)"; rc=$?
+  if (( rc == 0 )) && grep -qE 'live-gw · ok · /v1/models answers$' <<<"$out" \
+     && grep -qE 'idle-gw · unreachable' <<<"$out"; then
+    ok "instance source (CLI): check reports the catalog's reachability unchanged under harness"
+  else
+    bad "instance source (CLI): check under harness — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  kill "$IC_SERVER_PID" 2>/dev/null
+  fi
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers

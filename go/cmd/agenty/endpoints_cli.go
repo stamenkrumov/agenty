@@ -4,16 +4,18 @@ package main
 // (docs/PLAN-llm-api.md §3–§4; design: doop canvas "agenty — settings
 // panel", frame "22 · Endpoints — CLI").
 //
-// `agenty endpoints list|add|select|current|check [--probe]` is the
+// `agenty endpoints list|add|select|current|check|instance [--probe]` is the
 // operator's everyday path for the endpoint registry: see the catalog, add
-// and validate a new endpoint live, pin the selection, and see what a spawn
-// would resolve to and why. The rule the whole file obeys (the LOCA-68
-// agents CLI precedent): ONE resolve call — `current` asks endpointsResolve
-// exactly like the wrapper and the watcher do, so the CLI can never disagree
-// with them; list and check read the same registry the resolver loads
-// (endpoints.go), so the catalog they show is the catalog resolution walks.
-// Go-only subcommand (the LOCA-30 panel / LOCA-40 tools / LOCA-68 agents
-// precedent — the bash oracle and the parity harnesses never invoke it).
+// and validate a new endpoint live, pin the selection, see what a spawn would
+// resolve to and why, and read or switch the instance source (LOCA-109,
+// PLAN-cloud-llm-toggle §4 — the show/set semantics the wizard and the panel
+// mirror). The rule the whole file obeys (the LOCA-68 agents CLI precedent):
+// ONE resolve call — `current` asks endpointsResolve exactly like the wrapper
+// and the watcher do, so the CLI can never disagree with them; list and check
+// read the same registry the resolver loads (endpoints.go), so the catalog
+// they show is the catalog resolution walks. Go-only subcommand (the LOCA-30
+// panel / LOCA-40 tools / LOCA-68 agents precedent — the bash oracle and the
+// parity harnesses never invoke it).
 //
 // Honesty rules inherited from the registry and the agents CLI: `add`
 // validates the shape BEFORE anything is written, then probes the endpoint
@@ -51,7 +53,7 @@ func endpointsDie(err error) {
 }
 
 func endpointsUsage() {
-	fmt.Fprintln(os.Stderr, `usage: agenty endpoints <list|add|select|current|check> [--probe]
+	fmt.Fprintln(os.Stderr, `usage: agenty endpoints <list|add|select|current|check|instance> [--probe]
 
   list                the catalog: id, name, flavor, base URL, reachability,
                       the selected mark and the model pin
@@ -61,10 +63,14 @@ func endpointsUsage() {
                       as the env var NAME only, never its value
   select <id>         pin the selection — validates the id and its usability,
                       writes endpoints.json, refuses unknown and unreachable ids
-  current             the resolved endpoint, the resolution reason, the key
-                      source and the model pin
+  current             the resolved endpoint, the instance source, the
+                      resolution reason, the key source and the model pin
   check [--probe]     reachability per endpoint; --probe adds the served model
-                      count and the metrics fact per flavor`)
+                      count and the metrics fact per flavor
+  instance            the instance source: show prints the mode, its meaning
+                      and the registry's idle state; instance endpoint|harness
+                      switches through the shared write path — an unknown value
+                      refuses, naming the accepted ones`)
 	os.Exit(1)
 }
 
@@ -103,6 +109,8 @@ func endpointsMain(args []string) {
 			}
 		}
 		endpointsCmdCheck(confDir, probe)
+	case "instance":
+		endpointsCmdInstance(confDir, args[1:])
 	default:
 		endpointsUsage()
 	}
@@ -539,15 +547,23 @@ func endpointsPinSelection(confDir, id string, allowCreate bool, getenv func(str
 // not a crash: the reason (every candidate named with its why) goes to
 // stdout, exit 1. The override is reported as the override it is. Unknown
 // candidate ids the registry does not know are surfaced as a note — never
-// silently dropped.
+// silently dropped. Since LOCA-109 the instance source rides along: the
+// resolved path names the instance beside the endpoint it answered, and
+// under harness the subscription state is reported as what it is — a healthy
+// answer naming the absence (the resolver's own reason, exit 0), never the
+// refusal branch, and the waiting catalog is never probed.
 func endpointsCmdCurrent(confDir string) {
 	out, err := endpointsResolve(confDir, os.Getenv, defaultEndpointProbe)
 	if err != nil {
 		endpointsDie(err)
 	}
 	switch {
+	case out.Instance == instanceHarness:
+		fmt.Printf("instance: %s\n", instanceHarness)
+		fmt.Println(out.Reason)
 	case out.Endpoint != nil:
 		ep := out.Endpoint
+		fmt.Printf("instance: %s\n", out.Instance)
 		fmt.Printf("%s (%s) — %s\n", ep.ID, ep.Name, out.Reason)
 		fmt.Printf("url: %s\n", ep.BaseURL)
 		if ep.APIKeyEnv != "" {
@@ -636,6 +652,89 @@ func endpointsCmdCheck(confDir string, probe bool) {
 			}
 		}
 		fmt.Printf("%s · %s · %s\n", id, sage("ok"), facts)
+	}
+}
+
+// endpointsInstanceShowLines renders `endpoints instance` (show) — the mode,
+// its plain-language meaning and the registry's state, from the registry FILE
+// alone: show never probes (probe facts belong to `check` — never faked, and
+// a show that dialed the waiting catalog would answer slowly or wrong).
+// Under harness the idle state names which endpoints are pinned and kept
+// waiting untouched — the catalog waits, and the switch never rewrites it
+// (PLAN-cloud-llm-toggle §5).
+func endpointsInstanceShowLines(cfg endpointsConfig) []string {
+	n := len(cfg.Endpoints)
+	noun := "endpoints"
+	if n == 1 {
+		noun = "endpoint"
+	}
+	switch cfg.Instance {
+	case instanceHarness:
+		idle := "nothing pinned"
+		if cfg.Selected != "" {
+			idle = fmt.Sprintf("pinned endpoint %q kept waiting untouched", cfg.Selected)
+		}
+		return []string{
+			"instance: harness — the agent's own subscription serves the sessions",
+			fmt.Sprintf("registry: %d %s idle — %s · pin and candidate order survive the switch", n, noun, idle),
+			"probe: none — no local engine, nothing faked",
+		}
+	default: // endpoint (the default — a missing key means it)
+		state := "nothing selected"
+		if cfg.Selected != "" {
+			state = fmt.Sprintf("selected %q", cfg.Selected)
+		}
+		cands := "no candidates"
+		if len(cfg.Candidates) > 0 {
+			cands = "candidates: " + strings.Join(cfg.Candidates, ", ")
+		}
+		return []string{
+			"instance: endpoint — a configured endpoint serves the sessions",
+			fmt.Sprintf("registry: %d %s — %s · %s", n, noun, state, cands),
+		}
+	}
+}
+
+// endpointsCmdInstance is the instance-source verb (LOCA-109, PLAN §4 CLI
+// paragraph): SHOW (no argument) prints the mode, its plain-language meaning
+// and the registry's idle state from the registry file; SET (`instance
+// endpoint|harness`) switches through the ONE shared writer
+// (endpointsSetInstance, LOCA-106 — the wizard and the panel write through
+// the same path, so no surface can write a mode another would disagree with).
+// An unknown value is a refusal naming the accepted ones; a missing
+// endpoints.json refuses by name on both paths — the wizard stays the one
+// surface allowed to create it. The catalog verbs never change: under either
+// instance they work as today (selecting under harness pins for its turn).
+func endpointsCmdInstance(confDir string, args []string) {
+	if len(args) > 0 {
+		if len(args) != 1 {
+			endpointsUsage()
+		}
+		confPath, err := endpointsSetInstance(confDir, args[0])
+		if err != nil {
+			endpointsDie(err)
+		}
+		fmt.Printf("%s instance %s — pinned into %s · effective at next spawn\n",
+			sage("ok:"), args[0], confPath)
+		return
+	}
+	cfg, hasCfg, err := endpointsCLIConfig(confDir)
+	if err != nil {
+		endpointsDie(err)
+	}
+	if !hasCfg {
+		endpointsDie(fmt.Errorf("no endpoints.json at %s — the installer seeds it from the repo template (config/endpoints.json); the instance mode lives in that file, so nothing can be shown until then",
+			filepath.Join(confDir, "endpoints.json")))
+	}
+	for _, l := range endpointsInstanceShowLines(cfg) {
+		fmt.Println(l)
+	}
+	// The override stays above the mode (PLAN §5): when AGENTY_VLLM_URL is
+	// set the escape hatch — not the file's mode — drives the spawn, and show
+	// says so. The note is meta: dim on a terminal, plain in a pipe (the
+	// LOCA-101 rule — the bytes never change).
+	if os.Getenv("AGENTY_VLLM_URL") != "" {
+		fmt.Printf("\n%s\n", dim("note: AGENTY_VLLM_URL is set — the env override wins over the mode (the escape hatch stays above everything)"))
 	}
 }
 

@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.59.0 — 2026-12-16
+
+- **The endpoints CLI owns the instance source** (LOCA-109, outcome 4 of
+  the cloud-instance toggle, LOCA-105): a new `agenty endpoints instance`
+  verb shows the mode — `endpoint` or `harness` — in plain language
+  alongside the registry's state (under harness, the pinned endpoint is
+  named as kept waiting untouched and the probe line is the honest
+  "none"), and `instance endpoint|harness` switches through the shared
+  write path from LOCA-106, preserving every other key. An unknown value
+  refuses, naming the accepted ones; a missing endpoints.json refuses by
+  name on both paths — the file is never invented here. `endpoints
+  current` names the instance beside the resolved endpoint, and under
+  harness reports the absence as a healthy answer (the resolver's own
+  reason, exit 0) instead of a refusal. The catalog verbs (list, add,
+  select, check) keep working unchanged under either instance, and the
+  `AGENTY_VLLM_URL` override stays above the mode — `instance show` says
+  so when it is set.
+
 ## 0.58.0 — 2026-12-16
 
 - **The watcher observes honestly under the harness instance source**

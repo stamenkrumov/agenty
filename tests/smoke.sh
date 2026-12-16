@@ -436,6 +436,30 @@ else
   rm -f "$panelvoice_log"
 fi
 
+echo "== terminal surfaces voice (LOCA-101) =="
+# docs/PLAN-cli-ux-guidance.md §2/§3.5/§6 outcome 4: the remaining terminal
+# surfaces carry the framework's voice — the wrapper's model-select and
+# session notices, the setup wizard's step header and entry banner, the
+# watcher's pause/resume notices, and the terminal echo of watch.log notices
+# (the journal copy never gets colour). The rules pin as pure renderers
+# (TestTerminalVoice*): byte-identical when piped or unbranded (the parity
+# world and every smoke pin ride on that), semantic colour on a terminal,
+# and the new lines (banner, guide arrow) exist only on a branded terminal
+# run. SKIPs cleanly with no toolchain reachable, like the voice sections
+# above. Red until the surfaces carry the voice (TDD, written before it).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "terminal surfaces voice rules" "no Go toolchain reachable"
+else
+  tvoice_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestTerminalVoice' -count=1) >"$tvoice_log" 2>&1; then
+    ok "wrapper, wizard and watcher notices carry the voice; piped bytes unchanged"
+  else
+    bad "terminal surfaces voice rules failed:"
+    sed -n '1,12p' "$tvoice_log" | sed 's/^/  | /'
+  fi
+  rm -f "$tvoice_log"
+fi
+
 echo "== usage.go <-> watch.sh parity (LOCA-86) =="
 # Sister of the LOCA-79 wording guard above: usageText in go/cmd/agenty/
 # usage.go is a mechanical extraction of watch.sh's usage block (lines 2-26,
@@ -3662,6 +3686,27 @@ $STUB_URL
       ok "setup: engine step (interactive add) — new endpoint validated, merged and pinned"
     else
       bad "setup: engine interactive add wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
+    fi
+
+    # w8 — LOCA-101: a TERMINAL wizard run opens with the framework's banner
+    # (R3, once per run) and asks the guided-setup question under the
+    # guidance arrow, with the terminal copy coloured. One pty run pins all
+    # of it; every piped check above (w1–w7) keeps today's bytes — same
+    # banner code, the colour gate closed. q at the welcome exits 0.
+    H="$WIZ6/h20"; mkdir -p "$H"
+    WIZ_ENV=(TERM=xterm-256color)
+    out="$(wpty "$H" 'q
+')"; rc=$?
+    WIZ_ENV=()
+    wiz_plain="$(printf '%s' "$out" | sed -r 's/\x1b\[[0-9;]*[A-Za-z]//g')"
+    if (( rc == 0 )) && [[ "$wiz_plain" == *"local agent framework"* \
+                          && "$wiz_plain" == *"Step 1 of 8"* \
+                          && "$wiz_plain" == *"Run the guided setup?"* ]] \
+       && [[ "$(grep -c 'local agent framework' <<<"$wiz_plain")" == 1 ]] \
+       && [[ "$out" == *$'\033'* ]]; then
+      ok "setup: terminal run — banner once, arrowed question, coloured copy"
+    else
+      bad "setup: terminal-run voice wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
   fi
   kill "$WIZ6_SRV" 2>/dev/null || true

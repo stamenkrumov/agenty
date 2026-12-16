@@ -1242,8 +1242,10 @@ func cwList(c cfg) int {
 	enabled := 0
 	for _, d := range defs {
 		if d.Invalid != "" {
-			fmt.Printf("%-16s %-18s %-3s %-14s %-14s %-5s INVALID: %s\n",
-				d.Name, "—", "—", "—", "—", "—", d.Invalid)
+			// LOCA-101: the INVALID verdict is exposure — red. It rides the
+			// LAST (unpadded) column, so the table's alignment is untouched.
+			fmt.Printf("%-16s %-18s %-3s %-14s %-14s %-5s %s\n",
+				d.Name, "—", "—", "—", "—", "—", red("INVALID: "+d.Invalid))
 			continue
 		}
 		st := cwReadState(cwStatePath(c, d.Name))
@@ -1301,7 +1303,7 @@ func cwStatusOne(c cfg, d cwDef, now int64) {
 	st := cwReadState(cwStatePath(c, d.Name))
 	fmt.Printf("watcher %s\n", d.Name)
 	if d.Invalid != "" {
-		fmt.Printf("  status:   INVALID — %s\n", d.Invalid)
+		fmt.Printf("  status:   %s\n", red(fmt.Sprintf("INVALID — %s", d.Invalid)))
 		return
 	}
 	fmt.Printf("  schedule: %s\n  enabled:  %v\n", d.Schedule, d.Enabled)
@@ -1312,7 +1314,7 @@ func cwStatusOne(c cfg, d cwDef, now int64) {
 		fmt.Printf("  session:  %s\n", st.Session)
 	}
 	if st.Error != "" {
-		fmt.Printf("  error:    %s\n", st.Error)
+		fmt.Printf("  error:    %s\n", red(st.Error))
 	}
 	live := cwLiveSessions(c, d.Name)
 	if len(live) == 0 {

@@ -245,9 +245,21 @@ type setupRun struct {
 	boardGet    func(apiURL, key, agent string) (int, []boardItem, error)
 }
 
+// setupStepTitle / setupStepHeader render the step voice (LOCA-101,
+// docs/PLAN-cli-ux-guidance.md §2). The BYTES are today's in every world —
+// colour rides cliui's one gate, so a piped or unattended run reads exactly
+// the text the smoke suite pins — but a terminal run leads the eye: the step
+// number in the brand amber, the step name bold, the why-line faint.
+func setupStepTitle(s setupStep, total int) string {
+	return amber(fmt.Sprintf("Step %d of %d", s.Num, total)) + " — " + bold(s.Name) + " · " + s.Title
+}
+
+func setupStepHeader(s setupStep) string {
+	return setupStepTitle(s, len(setupStepCatalog())) + "\n  why: " + dim(s.Why)
+}
+
 func (c *setupRun) header(s setupStep) {
-	fmt.Printf("\nStep %d of %d — %s · %s\n", s.Num, len(setupStepCatalog()), s.Name, s.Title)
-	fmt.Printf("  why: %s\n", s.Why)
+	fmt.Printf("\n%s\n", setupStepHeader(s))
 }
 
 // readLine reads one prompt answer. EOF behaves as quit: a half-typed run
@@ -276,10 +288,12 @@ func (c *setupRun) readLine() string {
 func (c *setupRun) handoffOrSelf() string {
 	url, herr := setupWizardHandoff()
 	if herr != nil {
-		fmt.Printf("GUI handoff failed (%v) — continuing in the terminal.\n", herr)
+		// LOCA-101: a failed handoff is a degraded path — red, with the
+		// terminal fallback it falls back to.
+		fmt.Printf("%s\n", red(fmt.Sprintf("GUI handoff failed (%v) — continuing in the terminal.", herr)))
 		return "g"
 	}
-	fmt.Printf("Handed to the browser: %s\n", url)
+	fmt.Printf("Handed to the browser: %s\n", amber(url))
 	fmt.Println("The wizard continues there — this run ends; re-run `agenty setup` to come back to the terminal.")
 	if c.lock != nil {
 		_ = c.lock.Close() // the browser face drives the wizard now
@@ -316,7 +330,13 @@ func stepWelcomeRun(c *setupRun, s setupStep) error {
 		return c.recordStep(s, "done", map[string]string{"mode": "guided"})
 	}
 	for {
-		fmt.Print("\nRun the guided setup? [Enter = yes, r = redo this step, q = quit, g = hand to the browser]: ")
+		// LOCA-101: on a terminal run the guidance arrow leads the question;
+		// a piped run keeps today's bytes exactly (the smoke suite pins them).
+		prompt := "Run the guided setup? [Enter = yes, r = redo this step, q = quit, g = hand to the browser]: "
+		if colourOn() {
+			prompt = amber("›") + " " + prompt
+		}
+		fmt.Print("\n" + prompt)
 		switch strings.ToLower(strings.TrimSpace(c.readLine())) {
 		case "":
 			return c.recordStep(s, "done", map[string]string{"mode": "guided"})
@@ -355,8 +375,10 @@ func engineDefaultURL(recorded map[string]string, envGet func(string) string) st
 // the wizard's own memory; the shell's environment is what every OTHER
 // process (wrapper, watcher spawns) reads.
 func engineHint(url, model string) {
-	fmt.Printf("Recorded. To make the engine stick for every shell, add to ~/.bashrc:\n")
-	fmt.Printf("  export AGENTY_VLLM_URL=%s\n  export AGENTY_MODEL=%s\n", url, model)
+	// LOCA-101: the confirmation is healthy (sage); the lines to paste are
+	// the action (amber). Piped runs keep today's bytes.
+	fmt.Printf("%s To make the engine stick for every shell, add to ~/.bashrc:\n", sage("Recorded."))
+	fmt.Printf("  %s\n  %s\n", amber("export AGENTY_VLLM_URL="+url), amber("export AGENTY_MODEL="+model))
 }
 
 // stepEngineRun picks the world the step lives in: the escape hatch
@@ -407,7 +429,7 @@ func stepEngineOverrideRun(c *setupRun, s setupStep) error {
 		if err := c.recordStep(s, "done", map[string]string{"url": defaultURL, "model": model}); err != nil {
 			return err
 		}
-		fmt.Printf("Engine OK: %s · model %s\n", defaultURL, model)
+		fmt.Printf("%s %s · model %s\n", sage("Engine OK:"), defaultURL, model)
 		engineHint(defaultURL, model)
 		return nil
 	}
@@ -434,7 +456,7 @@ func stepEngineOverrideRun(c *setupRun, s setupStep) error {
 		}
 		body := c.fetchModels(url)
 		if body == "" {
-			fmt.Printf("vLLM at %s is unreachable — re-enter a URL, 's' skips this step, 'q' quits.\n", url)
+			fmt.Printf("%s\n", red(fmt.Sprintf("vLLM at %s is unreachable — re-enter a URL, 's' skips this step, 'q' quits.", url)))
 			continue
 		}
 		models, err := parseModels(body)
@@ -493,7 +515,7 @@ func stepEngineOverrideRun(c *setupRun, s setupStep) error {
 		if err := c.recordStep(s, "done", map[string]string{"url": url, "model": model}); err != nil {
 			return err
 		}
-		fmt.Printf("Engine OK: %s · model %s\n", url, model)
+		fmt.Printf("%s %s · model %s\n", sage("Engine OK:"), url, model)
 		engineHint(url, model)
 		return nil
 	}
@@ -701,7 +723,7 @@ func stepBoardRun(c *setupRun, s setupStep) error {
 		if err := c.recordStep(s, "done", map[string]string{"api_url": defaultURL, "agent_id": defaultAgent}); err != nil {
 			return err
 		}
-		fmt.Printf("Board OK: %s · %d projects visible · agent %s\n", defaultURL, len(items), agentOrNone(defaultAgent))
+		fmt.Printf("%s %s · %d projects visible · agent %s\n", sage("Board OK:"), defaultURL, len(items), agentOrNone(defaultAgent))
 		fmt.Println("Project mapping is skipped in unattended runs — paca-projects.json untouched;")
 		fmt.Println("re-run `agenty setup --step board` interactively to map the repo dirs.")
 		return nil
@@ -754,7 +776,7 @@ func stepBoardRun(c *setupRun, s setupStep) error {
 	for {
 		code, items, err := c.boardGet(url, key, agent)
 		if err != nil && code == 0 {
-			fmt.Printf("The board at %s is unreachable — re-enter the URL, 's' skips this step, 'q' quits.\n", url)
+			fmt.Printf("%s\n", red(fmt.Sprintf("The board at %s is unreachable — re-enter the URL, 's' skips this step, 'q' quits.", url)))
 			in := strings.TrimSpace(c.readLine())
 			if strings.ToLower(in) == "q" {
 				return errSetupQuit
@@ -785,7 +807,7 @@ func stepBoardRun(c *setupRun, s setupStep) error {
 			continue
 		}
 		if code == 401 || code == 403 {
-			fmt.Printf("The board rejected the key (HTTP %d) — re-enter, 's' skips this step, 'q' quits.\n", code)
+			fmt.Printf("%s\n", red(fmt.Sprintf("The board rejected the key (HTTP %d) — re-enter, 's' skips this step, 'q' quits.", code)))
 			in := strings.TrimSpace(c.readLine())
 			if strings.ToLower(in) == "q" {
 				return errSetupQuit
@@ -826,7 +848,7 @@ func stepBoardRun(c *setupRun, s setupStep) error {
 			return fmt.Errorf("cannot write %s: %w", c.mcpPath, err)
 		}
 		if changed {
-			fmt.Printf("Board credentials written to %s (mode 600, backup kept).\n", c.mcpPath)
+			fmt.Println(sage(fmt.Sprintf("Board credentials written to %s (mode 600, backup kept).", c.mcpPath)))
 		} else {
 			fmt.Println("Board credentials already recorded — mcp-keep.json unchanged.")
 		}
@@ -895,7 +917,7 @@ func (c *setupRun) mapProjects(items []boardItem) {
 		return
 	}
 	if changed {
-		fmt.Printf("  project map updated in %s (backup kept).\n", c.mapPath)
+		fmt.Printf("  %s\n", sage(fmt.Sprintf("project map updated in %s (backup kept).", c.mapPath)))
 	}
 }
 
@@ -1161,7 +1183,7 @@ func stepDesignRun(c *setupRun, s setupStep) error {
 			return fmt.Errorf("cannot write %s: %w", c.mcpPath, err)
 		}
 		if changed {
-			fmt.Printf("Doop entry written to %s (mode 600, backup kept) — the token is never echoed or logged.\n", c.mcpPath)
+			fmt.Println(sage(fmt.Sprintf("Doop entry written to %s (mode 600, backup kept) — the token is never echoed or logged.", c.mcpPath)))
 		} else {
 			fmt.Println("Doop entry already recorded — mcp-keep.json unchanged.")
 		}
@@ -1367,7 +1389,7 @@ func stepWatcherRun(c *setupRun, s setupStep) error {
 	if _, werr := writeAtomicModeTag(c.watchConf, renderConfLines(lines), 0o644, wizardBackupTag); werr != nil {
 		return fmt.Errorf("cannot write %s: %w", c.watchConf, werr)
 	}
-	fmt.Printf("Watcher knobs written to %s (backup kept): %s\n", c.watchConf, knobsAnswer)
+	fmt.Printf("%s: %s\n", sage(fmt.Sprintf("Watcher knobs written to %s (backup kept)", c.watchConf)), knobsAnswer)
 	return nil
 }
 
@@ -1512,7 +1534,7 @@ func stepPanelRun(c *setupRun, s setupStep) error {
 		if _, werr := writeAtomicModeTag(c.panelConf, renderConfLines(lines), 0o644, wizardBackupTag); werr != nil {
 			return fmt.Errorf("cannot write %s: %w", c.panelConf, werr)
 		}
-		fmt.Printf("Panel settings written to %s (backup kept).\n", c.panelConf)
+		fmt.Println(sage(fmt.Sprintf("Panel settings written to %s (backup kept).", c.panelConf)))
 	} else {
 		fmt.Println("Panel settings kept — panel.conf untouched.")
 	}
@@ -1893,14 +1915,14 @@ func setupMain(args []string) {
 
 	lock, err := acquireSetupLock(lockPath)
 	if err != nil {
-		fmt.Printf("setup refused: %s (%s).\n", err, lockPath)
+		fmt.Printf("%s\n", red(fmt.Sprintf("setup refused: %s (%s).", err, lockPath)))
 		os.Exit(1)
 	}
 	defer lock.Close()
 
 	st, _, err := setupStateLoad(statePath)
 	if err != nil {
-		fmt.Printf("setup refused: %s — fix or remove it, then re-run.\n", err)
+		fmt.Printf("%s\n", red(fmt.Sprintf("setup refused: %s — fix or remove it, then re-run.", err)))
 		os.Exit(1)
 	}
 
@@ -1933,9 +1955,9 @@ func setupMain(args []string) {
 		} else {
 			url, herr := setupWizardHandoff()
 			if herr != nil {
-				fmt.Printf("GUI handoff failed (%v) — continuing in the terminal.\n", herr)
+				fmt.Printf("%s\n", red(fmt.Sprintf("GUI handoff failed (%v) — continuing in the terminal.", herr)))
 			} else {
-				fmt.Printf("Wizard open in the browser: %s\n", url)
+				fmt.Printf("Wizard open in the browser: %s\n", amber(url))
 				_ = lock.Close() // the browser face drives the wizard now
 				wizardFollow(statePath)
 				return
@@ -1944,7 +1966,15 @@ func setupMain(args []string) {
 	}
 	if reconf {
 		fmt.Println("Reconfigure mode — every step shows the current value as its default; Enter keeps it.")
-		fmt.Println("Jump straight to any step: agenty setup --step <n|name>  (welcome|engine|agent|board|design|watcher|panel|finish).")
+		fmt.Println("Jump straight to any step: " + amber("agenty setup --step <n|name>") + "  (welcome|engine|agent|board|design|watcher|panel|finish).")
+	}
+
+	// LOCA-101: the run's brand mark (R3) opens a TERMINAL, interactive run
+	// of the wizard — an unattended (--yes) run has no one to brand for, and
+	// a piped run keeps today's bytes exactly (every smoke pin reads them).
+	if cliuiStdoutTTY() && !yes {
+		fmt.Println(Banner(""))
+		fmt.Println()
 	}
 
 	targets := steps
@@ -1958,7 +1988,7 @@ func setupMain(args []string) {
 			// user's earlier decision — an unattended run adopts them as-is;
 			// an interactive run asks keep/redo/quit. Only an explicit --step
 			// re-runs a recorded step (that is the whole point of --step).
-			fmt.Printf("\nStep %d of %d — %s · %s\n", s.Num, len(steps), s.Name, s.Title)
+			fmt.Printf("\n%s\n", setupStepTitle(s, len(steps)))
 			if prevStatus == "skipped" {
 				fmt.Println("  skipped earlier — nothing recorded for it.")
 			} else {
@@ -1984,11 +2014,14 @@ func setupMain(args []string) {
 			}
 			var ref *setupRefusal
 			if errors.As(err, &ref) {
-				fmt.Printf("%s step refused: %s — nothing written.\n", s.Name, ref.msg)
+				// LOCA-101: a refusal is the exposure colour — what went wrong
+				// and what nothing was written; the remedy line below it stays
+				// plain (it is the next action, in the operator's words).
+				fmt.Printf("%s\n", red(fmt.Sprintf("%s step refused: %s — nothing written.", s.Name, ref.msg)))
 				fmt.Println("Fix the input, or re-run interactively to retry, skip or quit.")
 				os.Exit(1)
 			}
-			fmt.Printf("wizard error: %v\n", err)
+			fmt.Printf("%s\n", red(fmt.Sprintf("wizard error: %v", err)))
 			os.Exit(1)
 		}
 	}
@@ -1996,6 +2029,6 @@ func setupMain(args []string) {
 		// The completion line belongs to the FULL run, not to the finish
 		// step: a resumed run whose steps are all recorded still reports
 		// completion (pinned by smoke w7's second unattended run).
-		fmt.Println("\nwizard run complete — every step recorded (done or skipped as chosen).")
+		fmt.Printf("\n%s\n", sage("wizard run complete — every step recorded (done or skipped as chosen)."))
 	}
 }

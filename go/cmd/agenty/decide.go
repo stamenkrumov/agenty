@@ -122,8 +122,43 @@ func (w *watcher) log(projBase, msg string) {
 		}
 	}
 	if w.ttyOut == 1 {
-		fmt.Println(line)
+		// LOCA-101: only the ECHO carries colour — the journal write above
+		// stays byte-identical for every reader (the parity harnesses pin
+		// watch.log), and a piped run (ttyOut=0) never reaches here at all.
+		fmt.Println(noticeEcho(line))
 	}
+}
+
+// noticeEcho colours the terminal echo of a watch.log notice by what the
+// line means (docs/PLAN-cli-ux-guidance.md §2 R4): a spawn or a recovery is
+// healthy (sage), an exposure or a failure is red, and the neutral majority —
+// the routine "nothing to do" lines — stays plain. Classification is keyword
+// order, deliberately: neutral beats everything (an informational skip is
+// never dressed up), then a positive recovery wins over the fear words that
+// often accompany it ("INTERRUPTED ... auto-recovered" reads as recovered),
+// then the red list, then the healthy verbs, else plain.
+func noticeEcho(line string) string {
+	l := strings.ToLower(line)
+	any := func(words ...string) bool {
+		for _, wd := range words {
+			if strings.Contains(l, wd) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case any("skipped", "no session", "waiting", "left alone"):
+		return line
+	case any("auto-recovered", "recovered", "reclaimed", "cleared"):
+		return sage(line)
+	case any("no-op", "backoff", "parked", "autopark", "unavailable", "refused",
+		"failed", "error", "stuck", "stalled", "zombie", "interrupted"):
+		return red(line)
+	case any("spawned", "resumed", "rotated", "written"):
+		return sage(line)
+	}
+	return line
 }
 
 // hash8 is bash's ${s:0:8} — at most 8 bytes, no panic on short values.

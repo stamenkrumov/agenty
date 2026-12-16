@@ -520,6 +520,14 @@ type engineProbe struct {
 	probe       string // HTTP probe path, "" = no HTTP probe (connect check only)
 	dialHost    bool   // reachability = TCP dial of the URL's host
 	listsModels bool   // the probe response is the served model list
+	// instance is the instance source that drove this contract (LOCA-108,
+	// PLAN-cloud-llm-toggle §3/§4): instanceHarness when the registry answered
+	// the subscription, "" otherwise (endpoint mode — today's world, byte
+	// identical). Branching on it is field branching like the rest (the
+	// LOCA-67 rule): under harness the contract carries no URL/probe/metrics,
+	// the capacity gate takes its logged-skip path and the engine-reachability
+	// spawn gate does not apply — there is no engine to reach.
+	instance string
 }
 
 // engineProbeDefault is today's world: the compiled-in default URL with the
@@ -557,11 +565,12 @@ func (e engineProbe) probeLabel() string {
 // it once on stderr and falls back to the compiled-in default — never a death
 // the way a launch surface would.
 //
-// The note is EMPTY for the two paths that must stay invisible: the env
-// override (vLLM-shaped, no id — the parity harnesses' contract) and the
-// unseeded machine (no endpoints.json — today's world, byte-identical). The
-// unseeded/refused distinction is made with fileExists, the LOCA-73 precedent
-// — never by string-matching the resolve reason.
+// The note is EMPTY for the paths that must stay invisible: the env override
+// (vLLM-shaped, no id — the parity harnesses' contract), the unseeded machine
+// (no endpoints.json — today's world, byte-identical) and the harness instance
+// (LOCA-108 — a chosen state, not a degradation; its skips are logged where
+// they happen). The unseeded/refused distinction is made with fileExists, the
+// LOCA-73 precedent — never by string-matching the resolve reason.
 func resolveEngineProbe(defaultURL, confDir string, getenv func(string) string, probe endpointProbe) (engineProbe, string) {
 	out, err := endpointsResolve(confDir, getenv, probe)
 	if err != nil {
@@ -570,12 +579,24 @@ func resolveEngineProbe(defaultURL, confDir string, getenv func(string) string, 
 	if out.Override != nil {
 		// The escape hatch wins before the file is even read (LOCA-72):
 		// vLLM-shaped at the override URL, no id — byte-identical output.
+		// It stays above the mode too (PLAN §5): a harness config under the
+		// override never reaches the branch below.
 		return engineProbe{
 			url:         out.Override.BaseURL,
 			metrics:     "/metrics",
 			probe:       "/v1/models",
 			listsModels: true,
 		}, ""
+	}
+	if out.Instance == instanceHarness {
+		// LOCA-108 (PLAN §4): the instance source is the agent's own
+		// subscription — the harness contract. No URL, no probe, no metrics,
+		// no endpoint identity: every consumer degrades honestly (the
+		// capacity gate's logged-skip path, the spawn gate's bypass) and
+		// nothing is invented. NO note: harness is a chosen state, not a
+		// degradation — the note channel is for registry errors and
+		// refusals, and the skips are logged where they happen.
+		return engineProbe{instance: instanceHarness}, ""
 	}
 	if out.Endpoint != nil {
 		ep := *out.Endpoint

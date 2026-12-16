@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.58.0 — 2026-12-16
+
+- **The watcher observes honestly under the harness instance source**
+  (LOCA-108, outcome 3 of the cloud-instance toggle, LOCA-105): with
+  `"instance": "harness"` in the endpoint registry the watcher's engine
+  contract becomes the subscription world — no probe path, no metrics, no
+  endpoint identity. The capacity gate takes its existing logged-skip path
+  (the configured cap, named honestly: "no engine to probe", never a
+  fabricated busy count or a kv claim), and the engine-reachability spawn
+  gate does not apply — there is no engine to reach, and blocking spawns on a
+  probe that can never succeed would be a fake gate; the non-application is
+  logged, in the rotation watcher's journal and the custom-watchers engine
+  journal alike. Session observation (tmux scraping, idle markers, rotation)
+  is harness-shaped and unchanged. The status header and the decision lines
+  name the instance instead of an endpoint, and the daemon's startup line
+  rides the same naming. The escape hatch stays above the mode, the catalog
+  waits untouched, and under `endpoint` — and on the unseeded machine — every
+  byte is today's (both parity harnesses pass unmodified).
+
 ## 0.57.0 — 2026-12-16
 
 - **The wrapper spawns under the harness instance source** (LOCA-107,

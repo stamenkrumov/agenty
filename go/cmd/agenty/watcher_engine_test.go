@@ -221,3 +221,87 @@ func TestAgentsWatcherEngineReachableDial(t *testing.T) {
 		t.Error("a closed port must read unreachable on the dial path")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// instance source: harness (LOCA-108, docs/PLAN-cloud-llm-toggle.md §4)
+// ---------------------------------------------------------------------------
+
+// Under instance: harness the agent's own subscription serves the sessions.
+// The watcher's contract becomes the subscription world: no URL, no probe, no
+// metrics, no endpoint identity — every consumer degrades honestly (the
+// capacity gate's logged skip, the spawn gate's bypass) and nothing is
+// invented. Harness is a CHOSEN state, not a degradation, so no note rides
+// with it (the note channel is for registry errors and refusals).
+const watcherEngineHarnessConfig = `{
+  "instance": "harness",
+  "candidates": ["gw"],
+  "selected": "gw",
+  "endpoints": {
+    "gw": {
+      "name": "Remote gateway",
+      "flavor": "openai",
+      "base_url": "https://gw.example/v1",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}`
+
+func TestAgentsWatcherEngineHarnessContract(t *testing.T) {
+	dir, _ := endpointsWriteFixture(t, watcherEngineHarnessConfig)
+	// The catalog's endpoint is reachable — and still never consulted: the
+	// harness short-circuit sits between the escape hatch and the catalog, so
+	// the recorder would catch any consultation.
+	rec := &endpointsProbeRecorder{ok: map[string]bool{"gw": true}}
+	ep, note := resolveEngineProbe("http://localhost:8000", dir,
+		endpointsFixtureEnv(nil), rec.probe)
+	if note != "" {
+		t.Errorf("harness is a chosen state, not a degradation — note = %q", note)
+	}
+	if ep.instance != instanceHarness {
+		t.Errorf("instance = %q, want harness", ep.instance)
+	}
+	if ep.url != "" || ep.metrics != "" || ep.probe != "" || ep.dialHost || ep.listsModels {
+		t.Errorf("harness contract = %+v, want no URL/probe/metrics — nothing to measure", ep)
+	}
+	if ep.id != "" || ep.name != "" || ep.flavor != "" {
+		t.Errorf("harness carries no endpoint identity, got %+v", ep)
+	}
+	if ep.probeLabel() != "" {
+		t.Errorf("probeLabel = %q, want empty — no probe exists", ep.probeLabel())
+	}
+	if rec.calls != 0 {
+		t.Errorf("the catalog must not be probed under harness, probe calls = %d", rec.calls)
+	}
+}
+
+// The escape hatch stays above the mode (PLAN §5): with AGENTY_VLLM_URL set,
+// the harness config never decides — the override's vLLM-shaped contract wins
+// and the subscription outcome never appears.
+func TestAgentsWatcherEngineOverrideBeatsHarness(t *testing.T) {
+	dir, _ := endpointsWriteFixture(t, watcherEngineHarnessConfig)
+	ep, note := resolveEngineProbe("http://localhost:8000", dir,
+		endpointsFixtureEnv(map[string]string{
+			"AGENTY_VLLM_URL": "https://gw.example/v1",
+			"AGENTY_MODEL":    "m1",
+		}),
+		endpointsProbeOnly(map[string]bool{}))
+	if ep.instance == instanceHarness {
+		t.Errorf("override must win over the mode, got harness contract %+v", ep)
+	}
+	if ep.url != "https://gw.example/v1" || ep.metrics != "/metrics" {
+		t.Errorf("override probe shape = %+v, want the vLLM-shaped default", ep)
+	}
+	if note != "" {
+		t.Errorf("override is not a degradation, note = %q", note)
+	}
+}
+
+// Under the harness contract, reachability is an honest "no engine" — and
+// critically it never touches the network: no probe path, no dial host.
+func TestAgentsWatcherEngineHarnessReachableIsHonest(t *testing.T) {
+	w := &watcher{engine: engineProbe{instance: instanceHarness}}
+	if w.engineReachable() {
+		t.Error("harness has no engine to reach — engineReachable must be false")
+	}
+}

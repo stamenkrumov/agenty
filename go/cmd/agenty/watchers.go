@@ -647,13 +647,25 @@ func cwResolveEngine(c cfg) engineProbe {
 	if note != "" {
 		fmt.Fprintf(os.Stderr, "agenty watchers: %s\n", note)
 	}
+	if ep.instance == instanceHarness {
+		// LOCA-108: the engine gate's non-application under harness is
+		// logged, never silent — the journal's engine-note channel (the
+		// refusal notes above ride it). cwDecide is the pure decision, so
+		// the line lives here: once per run on every path (timer, run-now,
+		// panel), and dry runs keep their untouched log/state promise.
+		fmt.Fprintf(os.Stderr, "agenty watchers: instance harness — the engine-reachability gate does not apply (no engine to reach)\n")
+	}
 	return ep
 }
 
 // cwDecide runs the guard chain for one due watcher: engine probe → memory
 // guard → live-session cap. Returns the action ("spawn") or the skip reason.
 func cwDecide(c cfg, d cwDef, ep engineProbe) (string, string) {
-	if !cwEngineReachable(c, ep) {
+	// LOCA-108: under harness the engine-reachability gate does NOT apply —
+	// there is no engine to reach, and blocking on a probe that can never
+	// succeed would be a fake gate. The non-application is journaled by
+	// cwResolveEngine (once per run); this function stays the pure decision.
+	if ep.instance != instanceHarness && !cwEngineReachable(c, ep) {
 		return "skip", "engine unreachable"
 	}
 	if avail, ok := memAvailableKB(); ok && avail < c.MinFreeMemKB {

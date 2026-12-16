@@ -2428,6 +2428,119 @@ s41_degraded_no_replacement_spawn() {
   fi
 }
 
+# S42–S43 — the watcher under instance: harness (LOCA-108, the cloud-LLM
+# toggle's observation half). Under harness the agent's own subscription serves
+# the sessions: there is NO engine to probe, so the watcher must neither block
+# spawns on a probe that can never succeed (a fake gate) nor invent engine
+# facts (the LOCA-74 honesty rule). What the family proves:
+#   S42  a seeded harness config (catalog present, waiting untouched) spawns
+#        and observes with ZERO engine probes, no spawn blocking, the skips
+#        LOGGED, and the status header / decision line naming the instance —
+#        never an endpoint id, never a busy count, never a kv metric
+#   S43  the custom-watchers engine gate does not apply under harness: a due
+#        watcher spawns, the non-application is journaled, no bogus "engine
+#        unreachable" skip, and again zero engine probes
+# Both SKIP cleanly with no Go toolchain (same semantics as S36–S38).
+
+s42_harness_honest_observation() {
+  echo "== S42 harness instance → zero engine probes, no spawn blocking, logged skips (LOCA-108) =="
+  if ! ensure_go_bin; then skipnote "s42_harness_honest_observation" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s42
+  local proj now
+  proj=$(new_project alpha)
+  now=$(date +%s)
+  write_marker "$proj" $((now - 600)) >/dev/null   # stale session marker:
+                                        # discovery + PULL decision (S01's shape)
+  write_metrics 0 0   # present but UNREAD under harness: if the watcher
+                      # probes the engine anyway, the request log catches it
+  write_models         # arms the /v1/models trap for the waiting catalog
+  board_fixtures work
+  write_boardmap "$proj"
+  # The catalog waits untouched under harness (the switch never rewrites it):
+  # a valid, REACHABLE candidate — if the watcher resolved or probed it, the
+  # request log and the endpoint assertions below both go red.
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"instance":"harness","candidates":["gw"],"selected":"gw","endpoints":{"gw":{"name":"Remote gateway","flavor":"openai","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_watch_registry "$SB/out.txt" WATCH_MAX_SESSIONS_FALLBACK=5
+  # the spawn is NOT blocked on an engine that will never be probed
+  assert_spawn_count 1 "the session spawned under harness — no fake gate"
+  # the skips are LOGGED, never invented zeros (LOCA-74 honesty rule)
+  assert_log "instance harness: no engine to probe — capacity gate falls back to the configured cap" "the capacity-gate skip is logged"
+  assert_log "concurrency cap -> 5 session(s) (instance harness: no engine to probe, using configured cap)" "the cap line names the fallback"
+  assert_log "engine-reachability spawn gate does not apply" "the spawn-gate bypass is logged"
+  # the status header and the decision line name the instance, no probe facts
+  assert_out "$SB/out.txt" "instance=harness" "the status header names the instance"
+  assert_out "$SB/out.txt" "no engine to probe — using configured cap" "the header's bracket is honest"
+  assert_out "$SB/out.txt" "spawned PULL" "the PULL decision still renders"
+  assert_out "$SB/out.txt" "instance harness, no engine to measure" "the decision line names the instance"
+  assert_no_out "$SB/out.txt" "endpoint=" "no endpoint id is named under harness"
+  assert_no_out "$SB/out.txt" "vllm=" "no engine URL is named under harness"
+  assert_no_out "$SB/out.txt" "busy 0/" "never a fake busy count"
+  assert_no_out "$SB/out.txt" "kv_cache_max_concurrency" "no vLLM-shaped metric is claimed"
+  assert_no_out "$SB/out.txt" "metrics unavailable" "harness does not pretend metrics are merely unavailable"
+  # zero engine probes: the request log is the only witness (board calls ride
+  # the same stub under /api/... — engine paths are /metrics and /v1/models)
+  if grep -qxF '/metrics' "$SUITE/live/requests.log" 2>/dev/null; then
+    bad "S42: the watcher read /metrics under harness — a probe that must not happen"
+  else
+    ok "S42: no /metrics read anywhere under harness"
+  fi
+  if grep -qxF '/v1/models' "$SUITE/live/requests.log" 2>/dev/null; then
+    bad "S42: the watcher probed /v1/models under harness — a probe that must not happen"
+  else
+    ok "S42: no /v1/models probe anywhere under harness"
+  fi
+}
+
+s43_harness_cw_gate_bypass() {
+  echo "== S43 harness instance → the custom-watchers engine gate does not apply (LOCA-108) =="
+  if ! ensure_go_bin; then skipnote "s43_harness_cw_gate_bypass" "$GO_BUILD_NOTE"; return 0; fi
+  local now wdir sdir proj
+  new_sandbox s43
+  write_models   # arms the /v1/models trap for the waiting catalog
+  wdir="$SB/home/.config/agenty/watchers.d"
+  sdir="$SB/home/.local/state/agenty/watchers"
+  mkdir -p "$wdir" "$sdir"
+  proj=$(new_project alpha)
+  now=$(date +%s)
+  cat > "$wdir/nightly.conf" <<EOF
+ENABLED=1
+SCHEDULE=1m
+DIR=$proj
+EOF
+  printf 'do the nightly digest\n' > "$wdir/nightly.prompt.md"
+  # due without waiting: the anchor (created) is 10 minutes old, SCHEDULE=1m
+  printf '{"created": %d}\n' "$((now - 600))" > "$sdir/nightly.json"
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"instance":"harness","candidates":["gw"],"selected":"gw","endpoints":{"gw":{"name":"Remote gateway","flavor":"openai","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_cw_check_due "$SB/out.txt"
+  # the due watcher SPAWNED — the engine gate did not block on an engine that
+  # will never be probed (the fake gate would have skipped here)
+  assert_spawn_count 1 "the due custom watcher spawned under harness"
+  # the non-application is JOURNALED (the engine-note channel), never silent
+  assert_out "$SB/out.txt" "engine-reachability gate does not apply" "the gate's non-application is journaled"
+  if grep -qF "engine unreachable" "$sdir/nightly.log" 2>/dev/null; then
+    bad "the gate logged 'engine unreachable' under harness — a fake gate is back"
+  else
+    ok "no bogus 'engine unreachable' skip"
+  fi
+  # state records the spawn
+  if grep -qF '"session":"agcw-nightly-' "$sdir/nightly.json" 2>/dev/null; then
+    ok "the state records the custom-watcher spawn"
+  else
+    bad "the state does not record the spawn: $(cat "$sdir/nightly.json" 2>/dev/null)"
+  fi
+  # zero engine probes — the request log is the only witness
+  if grep -qxF '/v1/models' "$SUITE/live/requests.log" 2>/dev/null ||
+     grep -qxF '/metrics' "$SUITE/live/requests.log" 2>/dev/null; then
+    bad "S43: an engine probe happened under harness"
+  else
+    ok "S43: no engine probe anywhere under harness"
+  fi
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -2952,6 +3065,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s39_degraded_no_zombie_reclaim
   s40_cw_engine_consumes_registry
   s41_degraded_no_replacement_spawn
+  s42_harness_honest_observation
+  s43_harness_cw_gate_bypass
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

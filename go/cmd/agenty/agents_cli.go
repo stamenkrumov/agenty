@@ -54,6 +54,9 @@ func agentsUsage() {
 }
 
 func agentsMain(args []string) {
+	// LOCA-114: the mark leads this surface's output — once per run on a
+	// terminal, never in a pipe (the gate lives in cliui.go).
+	printBannerOnce()
 	confDir := agentsConfDir()
 	if len(args) == 0 {
 		agentsUsage()

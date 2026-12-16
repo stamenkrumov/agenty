@@ -75,6 +75,9 @@ func endpointsUsage() {
 }
 
 func endpointsMain(args []string) {
+	// LOCA-114: the mark leads this surface's output — once per run on a
+	// terminal, never in a pipe (the gate lives in cliui.go).
+	printBannerOnce()
 	// The registry lives in the framework config dir (endpoints.json beside
 	// agents.json — the installer seeds both from config/).
 	confDir := agentsConfDir()

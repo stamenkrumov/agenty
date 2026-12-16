@@ -136,6 +136,33 @@ func Banner(version string) string {
 	}, "\n")
 }
 
+// cliBannerShown records that this run already led its output with the mark —
+// R3 is once-per-run and this flag is the one place that decision lives.
+var cliBannerShown bool
+
+// cliBannerOnce is R3's mark for EVERY CLI subcommand (LOCA-114): the first
+// human-facing surface of a terminal run leads with the banner, and every
+// later surface of the same run — and every run that is not a terminal
+// (a pipe, a log file, the journal, the daemon) — gets "" instead. Like
+// every renderer here it writes to no stream: the caller prints what it
+// hands back, so the decision (gate + once-per-run) stays single-sourced.
+//
+// The wrapper keeps its own stricter gate (wBannerOnce in wrapper.go — a
+// seeded config drove the launch AND stdout is a terminal): the wrapper is
+// the parity surface, and LOCA-101's rule that an unseeded machine renders
+// today's bytes exactly holds there. Every other subcommand carries the
+// mark through this one gate — watch, tools, agents, endpoints, watchers
+// call printBannerOnce (main.go) as their first statement; panel, ui and
+// setup already lead their interactive terminal surfaces with the banner
+// through their own start cards and help.
+func cliBannerOnce() string {
+	if cliBannerShown || !cliuiStdoutTTY() {
+		return ""
+	}
+	cliBannerShown = true
+	return Banner("")
+}
+
 // Guide is R2's renderer: the block that tells a person what to do next, one
 // arrow-led row per line, each row a verb phrase carrying its concrete value
 // (the URL with its port, the sign-in model, the command that changes

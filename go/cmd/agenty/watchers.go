@@ -1104,6 +1104,10 @@ func cwLock(c cfg, name string) *os.File {
 // ---------------------------------------------------------------------------
 
 func watchersMain(args []string) {
+	// LOCA-114: the mark leads this surface's output — once per run on a
+	// terminal, never in a pipe (the gate lives in cliui.go); the systemd
+	// timer run (`watchers check-due`) is not a terminal and gains no byte.
+	printBannerOnce()
 	initDaemonEnv()
 	c := loadCfg()
 	if len(args) == 0 {

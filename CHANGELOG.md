@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.0 — 2026-12-16
+
+- **The brand mark leads every CLI surface** (LOCA-114): the agenty banner
+  was visible only on the main invocation; every other CLI output from
+  agenty now carries the same mark in the same style. The `watch`
+  subcommand (status table, pause/resume notices, folder registration,
+  usage), `tools`, `agents`, `endpoints` and `watchers` each lead their
+  output with the banner exactly once per run. The mark stays R3's single
+  implementation (cliui.go) behind its two guarantees: once per run, and
+  never in a pipe, a log file or the journal — the parity harnesses and
+  every piped pin read the same bytes as before. The wrapper keeps its
+  stricter brand gate (a seeded config drove the launch AND stdout is a
+  terminal), and panel, ui and setup already led their interactive
+  terminal surfaces with the banner. Proven by `TestBannerEverySurface`
+  plus a binary-level pty run in the smoke suite (TDD, red first).
+
 ## 0.62.0 — 2026-12-16
 
 - **The instance source documented in every related place** (LOCA-112,

@@ -485,6 +485,79 @@ else
   rm -f "$va103_log"
 fi
 
+echo "== CLI banner on every surface (LOCA-114) =="
+# The operator's ask: the brand mark was visible only on the main
+# invocation; every CLI output from agenty should carry the same mark in
+# the same style. Two guarantees ride with it (R3/R4 in cliui.go, the
+# LOCA-98/101 layer): the mark leads a terminal run ONCE, and a pipe, a
+# log file or the journal gains no byte — the parity harnesses and every
+# piped pin read that. Pinned as the package's own unit test
+# (TestBannerEverySurface: the once-per-run rule, the TTY gate, the wiring
+# of the watch/tools/agents/endpoints/watchers surfaces, and the wrapper
+# keeping its stricter seeded-config gate) plus a binary-level run: the
+# same command over a pty leads with the mark, the same command piped
+# carries none. SKIPs cleanly with no toolchain reachable (the pty half
+# also needs `script`). Red until the surfaces carry the mark (TDD,
+# written before it).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "cli banner on every surface" "no Go toolchain reachable"
+else
+  b114_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestBannerEverySurface' -count=1) >"$b114_log" 2>&1; then
+    ok "banner gate: once per run on a terminal, never in a pipe, every surface wired"
+  else
+    bad "banner gate rules failed:"
+    sed -n '1,12p' "$b114_log" | sed 's/^/  | /'
+  fi
+  rm -f "$b114_log"
+
+  # Binary-level run: a real pty (script) against a throwaway HOME, so the
+  # gate's terminal side is exercised end to end — and the piped side is
+  # exercised next to it, byte for byte the world the parity harnesses
+  # pin. A missing `script` skips the half cleanly (ui.sh's convention).
+  if ! command -v script >/dev/null 2>&1; then
+    skip "cli banner pty run" "script(1) not available"
+  else
+    B114_SB="$(mktemp -d)"
+    if ! (cd go && "$SMOKE_GO" build -o "$B114_SB/agenty" ./cmd/agenty) >"$B114_SB/build.log" 2>&1; then
+      bad "cli banner: go build failed: $(sed -n '1,5p' "$B114_SB/build.log" | sed 's/^/ | /' | tr '\n' ';')"
+    else
+      B114_HOME="$B114_SB/home"
+      mkdir -p "$B114_HOME"
+      # pty run: `script` gives the command a terminal; `env -i` keeps the
+      # sandbox world (no real config, no WATCH_* leaks). timeout is the
+      # backstop — every command here is short-lived.
+      b114_pty() { # $1 = log; rest = the agenty argv
+        local log="$1"; shift
+        timeout 30 script -qec "env -i HOME='$B114_HOME' PATH='/usr/bin:/bin' '$B114_SB/agenty' $*" /dev/null >"$log" 2>&1
+      }
+      b114_pty "$B114_SB/pty-watch.log" watch --status; b114_rc=$?
+      if [[ $b114_rc -eq 0 ]] && grep -qF "local agent framework" "$B114_SB/pty-watch.log"; then
+        ok "watch --status over a pty leads with the mark"
+      else
+        bad "watch --status pty run: rc=$b114_rc mark-missing: $(sed -n '1,4p' "$B114_SB/pty-watch.log" | tr '\n' ';')"
+      fi
+      # The same command piped: the parity world — no mark, real output.
+      env -i HOME="$B114_HOME" PATH="/usr/bin:/bin" "$B114_SB/agenty" watch --status >"$B114_SB/pipe-watch.log" 2>&1
+      b114_rc2=$?
+      if [[ $b114_rc2 -eq 0 ]] && [[ -s "$B114_SB/pipe-watch.log" ]] && ! grep -qF "local agent framework" "$B114_SB/pipe-watch.log"; then
+        ok "watch --status piped gains no byte — the parity world is unchanged"
+      else
+        bad "piped watch --status changed: rc=$b114_rc2 size=$(wc -c <"$B114_SB/pipe-watch.log")"
+      fi
+      # A second surface family — agents list renders no start card of its
+      # own, so the mark must lead it too.
+      b114_pty "$B114_SB/pty-agents.log" agents list; b114_rc3=$?
+      if [[ $b114_rc3 -eq 0 ]] && grep -qF "local agent framework" "$B114_SB/pty-agents.log"; then
+        ok "agents list over a pty leads with the mark"
+      else
+        bad "agents list pty run: rc=$b114_rc3 mark-missing: $(sed -n '1,4p' "$B114_SB/pty-agents.log" | tr '\n' ';')"
+      fi
+    fi
+    rm -rf "$B114_SB"
+  fi
+fi
+
 echo "== usage.go <-> watch.sh parity (LOCA-86) =="
 # Sister of the LOCA-79 wording guard above: usageText in go/cmd/agenty/
 # usage.go is a mechanical extraction of watch.sh's usage block (lines 2-26,

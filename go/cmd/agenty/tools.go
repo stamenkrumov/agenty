@@ -377,6 +377,9 @@ func toolsConfDir() string {
 }
 
 func toolsMain(args []string) {
+	// LOCA-114: the mark leads this surface's output — once per run on a
+	// terminal, never in a pipe (the gate lives in cliui.go).
+	printBannerOnce()
 	confDir := toolsConfDir()
 	if len(args) == 0 {
 		toolsUsage()

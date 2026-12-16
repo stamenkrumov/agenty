@@ -31,6 +31,22 @@ func die(msg string) {
 	os.Exit(1)
 }
 
+// printBannerOnce leads this run's output with the brand mark (LOCA-114):
+// R3's banner once per run on a terminal, nothing at all in a pipe, a log
+// file or the journal. cliui.go decides whether the mark renders (its gate
+// and once-per-run flag); this emits it — cliui.go itself writes to no
+// stream, so the printer lives here, beside the dispatcher. Every
+// subcommand main that has no banner of its own calls this as its first
+// statement, so usage, lists, notices and the status table all carry the
+// mark exactly once. The wrapper is the exception: its start surfaces go
+// through wBannerOnce's stricter brand gate (wrapper.go).
+func printBannerOnce() {
+	if b := cliBannerOnce(); b != "" {
+		fmt.Println(b)
+		fmt.Println()
+	}
+}
+
 // main dispatches the two halves of the single binary, mirroring the bash
 // wrapper's line-81 rule: a leading `watch`/`--watch` argument runs the
 // watcher (the oracle receives the same leading word as a no-op flag), any
@@ -203,6 +219,10 @@ func verLess(a, b string) bool {
 // watchMain is the watcher's CLI (formerly cmd/agenty-watch main): flag
 // surface, pause/resume markers, --status/--once/daemon branches.
 func watchMain(args []string) {
+	// LOCA-114: the brand mark leads the watcher CLI's output — status
+	// table, pause/resume notices, registration lines, usage — once per
+	// run on a terminal; a piped or daemon run gains no byte.
+	printBannerOnce()
 	// watch.sh's PATH block runs at SOURCE time (watch.sh 62–70) — before
 	// any flag parsing, in every mode including --status. Mirror that placement.
 	initDaemonEnv()

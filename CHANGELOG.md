@@ -8,6 +8,32 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.55.0 — 2026-12-16
+
+- **The cloud-instance toggle is planned and designed** (LOCA-105, story):
+  the framework gains one named setting — the **instance source** — with two
+  equivalent answers to "where does a session's model come from?": the
+  configured **local endpoint** (today's behavior, default) or the agent
+  CLI's **own subscription** (opt-in: its own login, its own model, its own
+  quota; the framework injects no endpoint, probes no engine, and never
+  reads, stores or copies a credential). The choice lives in the endpoint
+  registry (`endpoints.json` grows one top-level `instance` key) and is
+  offered at the configuration stage where the LLM endpoint is configured —
+  the install wizard's engine step, the CLI (`agenty endpoints instance`),
+  the settings panel and the Web UI — so the two arrangements read as
+  equivalent settings for the same user feature. The plan
+  (`docs/PLAN-cloud-llm-toggle.md`) settles the schema, the resolve order
+  (override → instance → pin → candidates → refusal), the honest
+  degradation under the subscription (no faked probe, metrics or model
+  facts; logged skips, never invented zeros) and the parity contract (a
+  machine that never touches the feature resolves byte-identically to
+  today). The design is on the doop canvas "agenty — settings panel"
+  (frames 33–37: wizard engine step, Endpoints screen, Web UI engine card,
+  CLI, resolution flow). No runtime behavior changes in this release —
+  design precedes implementation; the feature lands through outcome tasks
+  LOCA-106 … LOCA-112 with verification LOCA-113, all in the Web UI
+  sprint's Todo lane.
+
 ## 0.54.1 — 2026-12-16
 
 - **The story's final verification audits every surface** (LOCA-103, the

@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.57.0 — 2026-12-16
+
+- **The wrapper spawns under the harness instance source** (LOCA-107,
+  outcome 2 of the cloud-instance toggle, LOCA-105): with
+  `"instance": "harness"` in the endpoint registry the wrapper injects no
+  endpoint — the adapter's base URL, key and model variables stay unset, so
+  the agent CLI's own subscription serves the sessions with its own login,
+  its own model, its own quota. The served-model fetch, validation and pin are
+  skipped; the operator's own `AGENTY_MODEL` export passes through untouched.
+  The startup banner names the instance ("cloud instance — the agent's own
+  subscription") beside the agent banner, and `--list-models` refuses
+  honestly, naming the subscription, instead of probing an engine that is not
+  there. The static launch-env, the unset list, the timeouts and the caps
+  still ride — the clamp simply has no `max_model_len` to bite against, so
+  exported values pass through unclamped and unset caps keep their static
+  defaults. Under `endpoint` — and on the unseeded machine, where the registry
+  is never consulted — the invocation is unchanged, byte for byte (both
+  parity harnesses pass unmodified).
+
 ## 0.56.0 — 2026-12-16
 
 - **The endpoint registry gains the instance source** (LOCA-106, outcome 1 of

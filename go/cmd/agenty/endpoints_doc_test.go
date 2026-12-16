@@ -47,6 +47,25 @@ func TestAgentsEndpointsDocFields(t *testing.T) {
 	} {
 		add("operator token", s)
 	}
+	// LOCA-112 — the instance source rides the same guard: the mode's CLI
+	// verb (the guide's verb block must document it), both accepted values
+	// single-sourced from the parser's constants, the section the guide must
+	// carry, and the honesty anchors PLAN-cloud-llm-toggle §5 names —
+	// nothing stored or copied, no faked facts, the catalog never rewritten
+	// by a switch, the override above the mode. A guide that drops any of
+	// them fails here instead of surprising an operator.
+	for _, s := range []string{
+		"endpoints instance",
+		"## Instance source",
+		"Nothing of the subscription is stored or copied",
+		"No faked facts",
+		"never rewrites the catalog",
+		"The override stays above everything",
+	} {
+		add("instance token", s)
+	}
+	add("instance value", instanceEndpoint)
+	add("instance value", instanceHarness)
 	if len(missing) > 0 {
 		t.Errorf("docs/LLM-ENDPOINTS.md must match the shipped schema field for field — missing: %s",
 			strings.Join(missing, "; "))

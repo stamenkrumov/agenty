@@ -3054,6 +3054,54 @@ else
   bad "instance source: a Web UI face is missing its instance-source surface (frames 34/35)"
 fi
 
+echo "== instance source: docs in every related place (LOCA-112) =="
+# docs/PLAN-cloud-llm-toggle.md §5/§7 + LOCA-112's acceptance criteria: the
+# feature lands in every related place — the operator guide carries the
+# instance-source section (what the mode means, where it lives, how to
+# switch from each surface, the honesty rules in plain language), README
+# names the toggle and points at the guide section, the guide names both
+# modes with the shipped card wording, and the doc-drift guard covers the
+# new key. Red until the docs land (TDD, written first). The Go side runs
+# the extended drift guard; SKIPs cleanly with no toolchain reachable.
+GUIDE_DOC="$ROOT/docs/LLM-ENDPOINTS.md"
+if grep -q "^## Instance source" "$GUIDE_DOC" \
+   && grep -q "agenty endpoints instance" "$GUIDE_DOC"; then
+  ok "docs: the guide carries the instance-source section and the endpoints instance verb"
+else
+  bad "docs: the guide is missing the instance-source section or the endpoints instance verb"
+fi
+if grep -q "Nothing of the subscription is stored or copied" "$GUIDE_DOC" \
+   && grep -q "No faked facts" "$GUIDE_DOC" \
+   && grep -q "never rewrites the catalog" "$GUIDE_DOC" \
+   && grep -q "The override stays above everything" "$GUIDE_DOC"; then
+  ok "docs: the guide carries the honesty rules (plan §5) in plain language"
+else
+  bad "docs: the guide is missing an honesty rule (stored/copied, faked facts, catalog rewrite, override)"
+fi
+if grep -q "Configured endpoint — local instance" "$GUIDE_DOC" \
+   && grep -q "Agent subscription — cloud instance" "$GUIDE_DOC"; then
+  ok "docs: the guide names both modes with the shipped card wording"
+else
+  bad "docs: the guide does not carry the shipped instance-card wording"
+fi
+if grep -qi "instance source" "$ROOT/README.md" && grep -q "instance-source section" "$ROOT/README.md"; then
+  ok "docs: README names the instance source and points at the guide section"
+else
+  bad "docs: README does not name the instance source / point at the guide section"
+fi
+if [[ -z "${SMOKE_GO:-}" ]]; then
+  skip "docs drift guard (LOCA-112)" "no Go toolchain reachable"
+else
+  docs_guard_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestAgentsEndpointsDocFields' -count=1) >"$docs_guard_log" 2>&1; then
+    ok "docs: the drift guard is green with the new key covered (guide matches the schema field for field)"
+  else
+    bad "docs: the drift guard failed:"
+    sed -n '1,12p' "$docs_guard_log" | sed 's/^/  | /'
+  fi
+  rm -f "$docs_guard_log"
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers

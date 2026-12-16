@@ -4,9 +4,10 @@ The framework used to talk to exactly one LLM engine, welded in as a single
 URL. It now talks to a **registry**: every LLM API endpoint you may use
 lives in `~/.config/agenty/endpoints.json`, and every surface that needs an
 engine — the wrapper's spawn, the watcher's probes, the CLI, the setup wizard
-and the settings panel — asks the same one resolution call "which endpoint?"
-and gets the same answer. This guide is the operator's face of the feature:
-what the file holds, what a flavor is, how to add, select and switch
+and the settings panel and Web UI — asks the same one resolution call "which
+endpoint?" and gets the same answer. This guide is the operator's face of
+the feature: what the file holds, what a flavor is, where the sessions'
+model comes from (the instance source), how to add, select and switch
 endpoints, and the honesty rules that decide what the framework will and
 will not claim about an endpoint.
 
@@ -42,6 +43,70 @@ all strings:
 | `base_url` | an absolute `http://` or `https://` URL — everything is probed against it |
 | `api_key_env` | the **name** of the environment variable holding the API key — `""` when the endpoint needs no key; never a key value (see below) |
 | `model` | `""` = auto-detect (the wrapper lists the served models and defaults to the largest), or a pinned model id |
+
+## Instance source — local endpoint or the agent's own subscription
+
+One question, two equivalent answers — **where does a session's model come
+from?** The answer is the `instance` key: one named setting in
+`endpoints.json`, next to the catalog, offered by every surface.
+
+| value | user-facing name | what it means |
+|---|---|---|
+| `endpoint` (default) | **Configured endpoint — local instance** | the sessions talk to an LLM API you registered: local vLLM, an OpenAI-compatible gateway, an API behind a key. The framework injects the endpoint at spawn and probes it for engine health. |
+| `harness` | **Agent subscription — cloud instance** | the sessions use the agent CLI's own subscription: its own login, its own model, its own quota. The framework injects no endpoint and probes no engine — the subscription stays entirely the agent's. Opt-in. |
+
+The mode is your statement that a subscription exists; proving it is the
+harness's own business. A missing key means `endpoint` — today's behavior
+exactly — and the shipped template states it explicitly (`"instance":
+"endpoint"`, seeded only when missing). The strict-parser rules carry over:
+a non-string or an unknown value is a config error naming the file.
+
+**Switching from each surface** — every face writes through the ONE shared
+writer, so no surface can write a mode another would disagree with:
+
+- **CLI** — `agenty endpoints instance` shows the mode, its meaning and the
+  registry's idle state; `agenty endpoints instance endpoint|harness`
+  switches through the shared write path (an unknown value refuses, naming
+  the accepted ones).
+- **Setup wizard** — the engine step opens with the two-card choice: the
+  endpoint marked *default*, the subscription marked *opt-in*, each carrying
+  what it means in one plain-language paragraph. Picking the subscription
+  explains the consequences (no endpoint injected, no engine probe — login
+  and quota stay the agent's), writes the mode and finishes the step; the
+  catalog renders idle beneath, dimmed, with the note that it resumes on
+  switch-back.
+- **Settings panel and Web UI** — the Endpoints screen leads with the
+  instance-source banner: the two-option switch over the same writer, the
+  active mode named in one line, and the catalog beneath dimmed with its
+  idle badge. The Web UI's settings Engine card carries the same switch, an
+  Endpoint row that reads idle under `harness`, and a State row that says
+  plainly "cloud — no local engine to probe" instead of a liveness probe.
+
+**Under `harness`, per surface:** the wrapper injects nothing — no endpoint
+URL, key or model vars from the framework — skips the served-model fetch and
+validation, and refuses `--list-models` honestly ("the agent's subscription
+serves the sessions — there is no endpoint to list"); the watcher resolves a
+harness contract — no probe, no metrics, the capacity gate on its
+logged-skip path, the engine-reachability spawn gate not applied (logged) —
+and its status and decision lines name the instance instead of an endpoint;
+the CLI's `current` reports the subscription state as a healthy answer
+naming the absence, never the refusal branch, and the waiting catalog is
+never probed.
+
+**The honesty rules around the mode:**
+
+- **Nothing of the subscription is stored or copied.** The framework never
+  reads the agent's credential store, never migrates a login, never writes a
+  token anywhere.
+- **No faked facts under `harness`.** No probe result, no metrics, no served
+  model list, no capacity number — the status screens name the instance and
+  say plainly what there is nothing to measure; the watcher's skips are
+  logged skips, never invented zeros.
+- **The switch never rewrites the catalog.** Pin, candidates and endpoint
+  definitions survive a mode change untouched; switching back is lossless.
+- **The override stays above everything.** `AGENTY_VLLM_URL` wins over the
+  mode exactly as it wins over the catalog — the escape hatch is the
+  documented way out of any config state.
 
 ## Flavors — what each endpoint type can be probed for
 
@@ -137,11 +202,18 @@ agenty endpoints select <id>         # pin the selection — validates the id an
                                      # its usability first; refuses unknown and
                                      # unreachable ids; a missing file is a
                                      # refusal naming the path, never a create
-agenty endpoints current              # the resolved endpoint, the resolution
-                                     # reason, the key source and the model pin
+agenty endpoints current              # the resolved endpoint, the instance
+                                     # source, the resolution reason, the key
+                                     # source and the model pin
 agenty endpoints check [--probe]     # reachability per endpoint; --probe adds
                                      # the served model count and the metrics
                                      # fact per flavor
+agenty endpoints instance            # the instance source: show prints the
+                                     # mode, its meaning and the registry's
+                                     # idle state; instance endpoint|harness
+                                     # switches through the shared write path
+                                     # — an unknown value refuses, naming the
+                                     # accepted ones
 ```
 
 **Switching** is `select` (or its wizard/panel twins): the pin moves, the
@@ -149,19 +221,22 @@ candidate order keeps its meaning, and every surface picks the new answer up
 by its own read cadence above.
 
 The **setup wizard** (`agenty setup`) engine step is the registry's face in
-the guided flow: it lists the catalog with live reach states, lets you pick
-one or add a new endpoint (name, flavor, base URL, the env var holding the
-key, optional model pin) with live validation, and pins through the same
+the guided flow: it opens with the instance-source choice (above), and on
+the endpoint path it lists the catalog with live reach states, lets you
+pick one or add a new endpoint (name, flavor, base URL, the env var holding
+the key, optional model pin) with live validation, and pins through the same
 write path the CLI uses. It is the ONE surface allowed to create
 `endpoints.json` — writing the file is its job; the CLI and the panel keep
 the refusal-naming-the-path rule.
 
 The **settings panel** carries an Endpoints screen over the same resolve and
-write path: catalog rows with flavor badge, base URL, reachability badge
-(the honest *unprobed* for dial-only flavors), the selected mark, an add
-action validated live before it saves, and the fallback explanation in plain
-language. Its foot says what the CLI foot says: `agenty endpoints select
-<id>` does exactly the same.
+write path: the instance-source banner at the top (the two-option switch,
+the active mode named in one line, and the catalog dimmed with its idle badge
+while the subscription instance is on), then catalog rows with flavor badge,
+base URL, reachability badge (the honest *unprobed* for dial-only flavors),
+the selected mark, an add action validated live before it saves, and the
+fallback explanation in plain language. Its foot says what the CLI foot
+says: `agenty endpoints select <id>` does exactly the same.
 
 ## What the resolved endpoint drives
 
@@ -170,10 +245,14 @@ language. Its foot says what the CLI foot says: `agenty endpoints select
   endpoint mapping; the wrapper never names an agent's variables itself. The
   startup banner names the active endpoint (id + name + flavor) beside the
   agent banner — but ONLY when the seeded registry drove the resolution.
+  Under `harness` nothing is injected and the banner names the instance
+  instead (the instance-source section above).
 - **Watcher** — one resolve call at startup derives the engine contract: the
   probe path, the metrics path (or none), and whether the probe response is
   the served model list. Status and decision lines name the endpoint id;
   a flavor without metrics degrades with the logged skip described above.
+  Under `harness` the contract is the harness one — no probe, no metrics,
+  logged skips — and the lines name the instance.
 
 ## The honesty rules, in one place
 
@@ -184,6 +263,13 @@ language. Its foot says what the CLI foot says: `agenty endpoints select
   or invented.
 - A broken or missing registry is an error naming the offending file — the
   override chain is the documented way out.
+- Nothing of the subscription is stored or copied — the mode is the user's
+  statement that a subscription exists.
+- Under `harness` there are no faked facts — the screens name the instance
+  and say plainly what there is nothing to measure.
+- The switch never rewrites the catalog — switching back is lossless.
+- The override stays above everything: `AGENTY_VLLM_URL` wins over the mode
+  exactly as it wins over the catalog.
 
 The guide matches the shipped schema field for field; a drift guard
 (`TestAgentsEndpointsDocFields`) fails the build when either side moves

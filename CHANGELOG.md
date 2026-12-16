@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.54.0 — 2026-12-16
+
+- **The web face speaks with the framework's voice** (LOCA-102, the fifth
+  outcome of the CLI UX story LOCA-97): the sign-in card gains a one-line
+  statement of what the product does — "Monitor and steer your local agent
+  sessions from anywhere." — before the password is typed, and keeps its
+  bind/transport line and brand mark. The wording audit removes the internal
+  register from the screens: the machine account is named in plain words
+  instead of "PAM" (login note, sidebar role line, access card), and the
+  parenthesised story reference on the watcher-folders screen is gone. The
+  brand mark is now the CLI banner's identity — an amber diamond under an
+  amber mono wordmark on both brand rows — so the terminal and web faces
+  read as one product. No information-architecture, behaviour or API change;
+  the existing ui/panel suites stay green.
+
 ## 0.53.0 — 2026-12-16
 
 - **The remaining terminal surfaces speak with the framework's voice**

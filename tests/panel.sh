@@ -692,10 +692,10 @@ else
 fi
 body="$(curl -s --max-time 5 "$BASE/")"
 if [[ "$body" == *'type="password"'* && "$body" == *"MCP Servers"* \
-   && "$body" == *'data-nav="tools"'* && "$body" == *"PAM"* ]]; then
+   && "$body" == *'data-nav="tools"'* && "$body" == *"machine account"* ]]; then
   ok "the shell serves the designed login form and the six-screen nav"
 else
-  bad "shell incomplete (login form, nav or PAM footnote missing)"
+  bad "shell incomplete (login form, nav or machine-account footnote missing)"
 fi
 # The nav highlight is CSS keyed on body[data-screen], so every screen needs
 # its selector row there — a screen that is added to the nav but not listed
@@ -719,15 +719,15 @@ for screen in overview general prompts watcher mcp tools; do
     bad "GET /ui/$screen did not serve the $screen shell"
   fi
   # LOCA-45: the sidebar footer matches the design frames on EVERY screen —
-  # username line `<user> @ <host>`, role line `signed in via PAM` (the doop
-  # Sidebar component's slot content). The shipped shell rendered the bare
-  # username and an old role line that hid the PAM session; pin both lines
-  # and the absence of the old role markup (the comment above it may echo
-  # the old phrase, so the pin is on the rendered line, not the string).
+  # username line `<user> @ <host>` and the role line (the doop Sidebar
+  # component's slot content). LOCA-102: the role line names the machine
+  # account in plain words — no mechanism names on the screen — so the pin
+  # is the rendered role line (a comment may echo old phrases, so the pin
+  # is on the rendered line, not the string).
   if [[ "$body" == *"<div class=\"sb-uname\">$MACHINE_USER @ $PANEL_HOST</div>"* \
-        && "$body" == *"<div class=\"sb-urole\">signed in via PAM</div>"* \
+        && "$body" == *"<div class=\"sb-urole\">signed in with your machine account</div>"* \
         && "$body" != *"<div class=\"sb-urole\">machine user</div>"* ]]; then
-    ok "GET /ui/$screen serves the design-footer sidebar (user @ host · signed in via PAM)"
+    ok "GET /ui/$screen serves the design-footer sidebar (user @ host · machine account)"
   else
     bad "GET /ui/$screen sidebar footer deviates from the design frames (LOCA-45)"
   fi

@@ -468,7 +468,7 @@ async function renderWatcher(v) {
               : '<span class="faint">—</span>'}</td>
         </tr>`;
       }).join('')
-    : `<tr><td colspan="5" class="empty">Nothing registered — the watcher manages only folders added here (LOCA-27 opt-in).</td></tr>`;
+    : `<tr><td colspan="5" class="empty">Nothing registered — the watcher manages only folders added here.</td></tr>`;
   const regCard = card('Registry', 'the WATCH_SCAN_DIRS folders the watcher manages',
     `<div class="table-wrap"><table class="table">
        <thead><tr><th>Folder</th><th>Prio</th><th>State</th><th>Valve</th><th></th></tr></thead>
@@ -2061,8 +2061,8 @@ async function renderSettings(v) {
       `<input class="input" id="acc-minutes" value="${esc(r.UI_SESSION_MINUTES || '')}" inputmode="numeric">`)
     + `<div class="setting-row">
          <div><div class="setting-label">Sign-in method</div>
-           <div class="setting-desc">The machine account and its password, verified through the system PAM stack. Never stored.</div></div>
-         <div class="setting-control"><span class="badge badge-ok">PAM · OS credentials</span></div>
+           <div class="setting-desc">The machine account and its password, checked against this machine at sign-in. Never stored.</div></div>
+         <div class="setting-control"><span class="badge badge-ok">machine account</span></div>
        </div>`,
     { actions: '<button class="btn btn-primary btn-sm" id="acc-save" type="button">Save access settings</button>',
       foot: '<span class="settings-note" id="acc-note">changes apply on the next agenty ui start — the bind guard runs at startup.</span>' }));

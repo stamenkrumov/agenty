@@ -1682,8 +1682,14 @@ fi
 # byte-identically to today (§6). The empty api_key_env / model also pin the
 # key contract: the file names no credential and no key value (the secrets-
 # hygiene check above guards the tracked tree; this pins the shape).
+# LOCA-106 (docs/PLAN-cloud-llm-toggle.md §3/§6): the template also STATES
+# its instance source explicitly — "instance": "endpoint" — so a fresh
+# install says its default instead of implying one. The key is optional at
+# load time (a missing key means endpoint, byte-identical to today); this
+# check pins the shipped file carries it.
 if jq -e '
     (."$schema-note" | type == "string" and length > 0)
+    and (.instance == "endpoint")
     and (.candidates == ["local-vllm"])
     and (.selected == "local-vllm")
     and (.endpoints | type == "object" and length == 1)

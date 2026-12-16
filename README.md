@@ -66,7 +66,11 @@ After installing, three things are yours to fill in:
    watcher pulls boards from.
 3. **Engines and agents** (optional) — `endpoints.json` registers LLM
    endpoints, `agents.json` registers pluggable agents; both have a setup
-   wizard (`agenty setup`) and CLI surfaces.
+   wizard (`agenty setup`) and CLI surfaces. The registry's `instance` key
+   picks the **instance source** — a configured endpoint (the default) or
+   the agent's own subscription (the cloud instance, opt-in); the guide's
+   instance-source section explains the modes and the honesty rules
+   (`docs/LLM-ENDPOINTS.md`).
 
 The watcher runs as a systemd user service:
 
@@ -95,7 +99,7 @@ agenty watch --pause / --resume   # hold or release the watcher
 agenty setup           # configuration wizard (endpoints, agents, board map)
 agenty tools           # pluggable-tools registry; `tools refresh` rebuilds the catalog
 agenty agents          # agent adapter registry
-agenty endpoints       # LLM endpoint registry
+agenty endpoints       # LLM endpoint registry + instance source
 agenty watchers        # custom watcher definitions (watchers.d/)
 ```
 
@@ -183,7 +187,7 @@ docs/
   DESIGN.md                watcher runtime design (authoritative)
   WEB-UI.md                web-UI access guide — TLS, firewall, opt-ins
   AGENT-PLUGINS.md        pluggable-agent adapters
-  LLM-ENDPOINTS.md        endpoint registry
+  LLM-ENDPOINTS.md        endpoint registry + instance source
   TOOL-CATALOG.md         the catalog: browse, refresh, curation
   ROADMAP.md              next features and design sketches
 CLAUDE.md                  the engineering rules for agent sessions

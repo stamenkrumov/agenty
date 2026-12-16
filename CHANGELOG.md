@@ -8,6 +8,35 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.52.0 — 2026-12-16
+
+- **`agenty panel` now speaks to the person at the terminal** (LOCA-100, the
+  third outcome of the CLI UX story LOCA-97): starting the panel in a
+  terminal shows the framework's brand banner, a one-line "agenty panel is
+  up." status, the exact URL to open with the port, how to sign in (your
+  machine account — the user you log in with on this machine), and how to
+  stop (Ctrl-C). When the panel is deliberately exposed beyond this machine
+  — PANEL_BIND pointed off loopback together with PANEL_ALLOW_NON_LOOPBACK=1
+  — the card also warns in plain words that it is reachable from other
+  machines, and names the config-level ways to narrow it: PANEL_BIND=
+  127.0.0.1 keeps it on this machine, and dropping PANEL_ALLOW_NON_LOOPBACK
+  makes it refuse to listen anywhere else again. The internal start-up
+  detail (listening address, settings source, session TTL, config path and
+  the PAM login state) surfaces only under `--verbose` — a flag the panel
+  now carries, the same one `agenty ui` got in LOCA-99 — and the hint
+  points at that flag instead of filling the screen. `agenty panel --help`
+  leads with what the command does and how to open it, then the flags, then
+  the settings knobs — no story references, no policy names. The journal
+  side is unchanged by design: a non-terminal launch (pipes, the test
+  suites) still writes exactly the same log lines, including the technical
+  bind warning, because the person/machine split is a content gate on the
+  terminal, not a second code path. The start-up checks land in
+  `tests/panel.sh` (a pty section asserting the card, the colour gate, the
+  warning's plain words and the `--verbose` detail, with the log polled
+  until the card's last line so the check can never read a half-flushed
+  file) and in a new `tests/smoke.sh` section running the voice rules over
+  the gate.
+
 ## 0.51.0 — 2026-12-16
 
 - **`agenty ui` now speaks to the person at the terminal** (LOCA-99, the

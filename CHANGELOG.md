@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.1 — 2026-12-16
+
+- **The maintenance idle gate no longer mistakes waiting for working**
+  (LOCA-116; operator decision 2026-12-16 — fix directions 1 + 3, direction
+  2 rejected): the rotation watcher now tags every backoff it writes with
+  `backoff_kind` — `noop` (no-op retry) and `board-empty` (recheck cooldown)
+  are waiting states, idle not product work — and the maintenance gate's
+  "spawn pending" condition closes only on backoffs that are NOT a tagged
+  waiting state. An untagged (legacy-shape) or unknown-kind future backoff
+  still closes the gate, fail-safe, and the skip reason now names the
+  unknown origin instead of a bare "spawn pending". A failed engine probe
+  also no longer zeroes the sustained-idle counter: a failed sample neither
+  increments nor resets `idle_run` — only a confirmed busy sample resets,
+  only a confirmed zero-load sample ticks (bash oracle and Go daemon change
+  identically; the parity harnesses stay byte-for-byte green). Both defects
+  made the daily 04:00 maintenance pass skip on every run since enablement
+  (the Dec 13/16 evidence lives in the task). Proven by hermetic checks
+  M14–M17 in `tests/watcher.sh` (TDD, red first): an armed board-empty
+  cooldown and an armed no-op backoff open the gate; untagged state fails
+  safe with an honest reason; a dead metrics endpoint keeps the counter.
+
 ## 0.63.0 — 2026-12-16
 
 - **The brand mark leads every CLI surface** (LOCA-114): the agenty banner

@@ -309,6 +309,189 @@ func TestUiLoginBindLine(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// LOCA-99 — the terminal voice of `agenty ui` (docs/PLAN-cli-ux-guidance.md
+// §3.2–3.4; doop canvas "agenty — settings panel", page "CLI UX (LOCA-97)",
+// frames 29–31). The start card, the bind-warning card and the help are pure
+// renderers, so the rules pin here: the guidance carries the openable URL
+// with its port, the sign-in model and how to stop; the warning names the
+// exposure and the two commands that narrow it; no terminal copy carries a
+// policy name or a LOCA reference. The journal side — uiBindWarning and the
+// listening logf line — is pinned by TestUiBindWarning and tests/ui.sh and
+// stays byte-identical. Run by tests/smoke.sh as -run 'TestUiVoice'.
+// ---------------------------------------------------------------------------
+
+// TestUiVoiceOpenURL — the guidance line a person acts on: the URL with its
+// port. A wildcard or loopback bind hands back localhost (the machine the
+// person is sitting at); a named address appears as itself; a TLS pair
+// upgrades the scheme.
+func TestUiVoiceOpenURL(t *testing.T) {
+	cases := []struct {
+		bind  string
+		port  int
+		tlsOK bool
+		want  string
+	}{
+		{"0.0.0.0", 8421, false, "http://localhost:8421"},
+		{"127.0.0.1", 9001, false, "http://localhost:9001"},
+		{"localhost", 8421, false, "http://localhost:8421"},
+		{"::", 8421, true, "https://localhost:8421"},
+		{"192.168.1.50", 8421, false, "http://192.168.1.50:8421"},
+	}
+	for _, c := range cases {
+		if got := uiOpenURL(c.bind, c.port, c.tlsOK); got != c.want {
+			t.Errorf("uiOpenURL(%q, %d, %v) = %q, want %q", c.bind, c.port, c.tlsOK, got, c.want)
+		}
+	}
+}
+
+// TestUiVoiceStartupCard — frame 29: the banner, the status line, the
+// guidance block (URL with port, sign-in model, Ctrl-C) and the --verbose
+// hint. A non-loopback bind joins the exposure warning (frame 30); the
+// internal start-up detail stays off the card until --verbose asks for it.
+func TestUiVoiceStartupCard(t *testing.T) {
+	withGate(t, false, "", "xterm-256color")
+	t.Cleanup(func() { SetVerbose(false) })
+
+	card := uiStartupCard("0.0.0.0", 8421, false, nil)
+	for _, want := range []string{
+		"agenty · local agent framework", // the banner (R3)
+		"agenty ui is up.",               // the status line
+		"http://localhost:8421",          // the URL with its port (R2)
+		"Sign in with your machine account — the user you log in with on this machine.",
+		"Press Ctrl-C to stop.",
+		"run with --verbose for the start-up detail",
+		// the exposure warning, in the end-user voice (R1/R2)
+		"reachable from other machines",
+		"not encrypted",
+		"--local",
+		"--network",
+	} {
+		if !strings.Contains(card, want) {
+			t.Errorf("start card missing %q:\n%s", want, card)
+		}
+	}
+	// No internal register on the terminal copy (R1).
+	for _, banned := range []string{
+		"LOCA", "policy", "fail closed", "fail-closed", "CLEARTXT",
+		"WARNING: binding", "listening on", "oracle",
+	} {
+		if strings.Contains(card, banned) {
+			t.Errorf("start card carries internal register %q:\n%s", banned, card)
+		}
+	}
+
+	// A loopback bind gets no warning — the card is the guidance alone.
+	loop := uiStartupCard("127.0.0.1", 8421, false, nil)
+	if strings.Contains(loop, "reachable from other machines") {
+		t.Errorf("loopback start card must not warn:\n%s", loop)
+	}
+	if !strings.Contains(loop, "http://localhost:8421") {
+		t.Errorf("loopback start card lost its URL:\n%s", loop)
+	}
+
+	// The internal detail stays behind --verbose.
+	detail := []string{"settings from cli; session TTL 480m"}
+	SetVerbose(false)
+	if c := uiStartupCard("127.0.0.1", 8421, false, detail); strings.Contains(c, "settings from cli") {
+		t.Errorf("detail reached the card without --verbose:\n%s", c)
+	}
+	SetVerbose(true)
+	if c := uiStartupCard("127.0.0.1", 8421, false, detail); !strings.Contains(c, "settings from cli") {
+		t.Errorf("--verbose did not surface the detail:\n%s", c)
+	}
+
+	// On a terminal the card carries the brand colour (R4's positive side).
+	withGate(t, true, "", "xterm-256color")
+	if c := uiStartupCard("127.0.0.1", 8421, false, nil); !strings.Contains(c, "\033[") {
+		t.Errorf("start card carried no colour on a terminal: %q", c)
+	}
+}
+
+// TestUiVoiceWarningCard — frame 30: the exposure warning in the person's
+// voice. It names what is exposed (the port, the interface wording, in plain
+// words), whether it is encrypted, and the two commands that narrow it — no
+// policy names, no mechanism history, no task references.
+func TestUiVoiceWarningCard(t *testing.T) {
+	withGate(t, false, "", "xterm-256color")
+
+	for _, host := range []string{"127.0.0.1", "localhost", "::1"} {
+		if got := uiBindWarningCard(host, 8421, false); got != "" {
+			t.Errorf("loopback %q must not warn: %q", host, got)
+		}
+	}
+
+	w := uiBindWarningCard("0.0.0.0", 8421, false)
+	for _, want := range []string{
+		"reachable from other machines",
+		"not encrypted",
+		"port 8421",
+		"every network interface",
+		"try to sign in",
+		"--local",
+		"--network",
+		"this machine only",
+		"one address",
+	} {
+		if !strings.Contains(w, want) {
+			t.Errorf("warning missing %q: %q", want, w)
+		}
+	}
+	for _, banned := range []string{
+		"LOCA", "policy", "fail closed", "fail-closed", "CLEARTXT",
+		"warn and allow", "oracle",
+	} {
+		if strings.Contains(w, banned) {
+			t.Errorf("warning carries internal register %q: %q", banned, w)
+		}
+	}
+
+	// A named address: the warning names that address and the port, and a TLS
+	// pair removes the cleartext claim — the exposure warning itself stands.
+	wtls := uiBindWarningCard("192.168.1.50", 9001, true)
+	for _, want := range []string{
+		"reachable from other machines", "192.168.1.50", "9001", "--local", "--network",
+	} {
+		if !strings.Contains(wtls, want) {
+			t.Errorf("TLS/named warning missing %q: %q", want, wtls)
+		}
+	}
+	if strings.Contains(wtls, "not encrypted") {
+		t.Errorf("a TLS bind must not claim the UI is not encrypted: %q", wtls)
+	}
+}
+
+// TestUiVoiceUsage — frame 31: the help leads with what the command does and
+// how to open it, then the flags, then the knobs. No LOCA references, no
+// policy names, no story history.
+func TestUiVoiceUsage(t *testing.T) {
+	for _, banned := range []string{
+		"LOCA", "policy", "fail closed", "fail-closed", "warn and allow", "oracle",
+	} {
+		if strings.Contains(uiUsage, banned) {
+			t.Errorf("help carries internal register %q", banned)
+		}
+	}
+	for _, want := range []string{
+		"the web interface for agenty",
+		"http://localhost:8421",
+		"machine account",
+		"--local",
+		"--network",
+		"UI_PORT",
+		"UI_BIND",
+		"UI_SESSION_MINUTES",
+		"UI_TLS_CERT",
+		"UI_TLS_KEY",
+		"8421",
+		"0.0.0.0",
+	} {
+		if !strings.Contains(uiUsage, want) {
+			t.Errorf("help missing %q", want)
+		}
+	}
+}
+
 // LOCA-94: the Watcher & daemon screen's uptime reads the CURRENT daemon
 // generation's start off watch.log — the last "watcher started" line wins
 // (a restart appends, it does not rewrite), and a log without one answers ""

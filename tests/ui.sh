@@ -154,16 +154,27 @@ http_code() { # method url [curl args...]
 # ------------------------------------------------------------ --help text
 help_out="$("$SUITE/agenty" ui --help 2>&1)"
 help_rc=$?
+# LOCA-99 (frame 31): the help leads with what the command does and how to
+# open it, then the flags, then the knobs. The legacy UI_ALLOW_INSECURE knob
+# is no longer advertised (the design's knob table drops it; the knob itself
+# still parses — pinned below). The banner marks the help as the framework's.
 if [[ $help_rc -eq 0 ]] \
    && grep -q "UI_BIND" <<<"$help_out" && grep -q "UI_PORT" <<<"$help_out" \
    && grep -q "UI_SESSION_MINUTES" <<<"$help_out" \
    && grep -q "UI_TLS_CERT" <<<"$help_out" && grep -q "UI_TLS_KEY" <<<"$help_out" \
-   && grep -q "UI_ALLOW_INSECURE" <<<"$help_out" \
    && grep -q "0.0.0.0" <<<"$help_out" && grep -q "8421" <<<"$help_out" \
-   && grep -q -e "--local" <<<"$help_out" && grep -q -e "--network" <<<"$help_out"; then
-  ok "agenty ui --help documents bind, port, TLS, the knobs and the bind-scope flags"
+   && grep -q -e "--local" <<<"$help_out" && grep -q -e "--network" <<<"$help_out" \
+   && grep -q "http://localhost:8421" <<<"$help_out" \
+   && grep -q "local agent framework" <<<"$help_out"; then
+  ok "agenty ui --help leads with the URL and documents the knobs and flags"
 else
   bad "agenty ui --help does not document every knob and flag (rc=$help_rc)"
+fi
+# LOCA-99 (R1): the help a person reads first carries no internal register.
+if grep -q "LOCA" <<<"$help_out"; then
+  bad "agenty ui --help carries a LOCA reference"
+else
+  ok "agenty ui --help is free of LOCA references"
 fi
 
 err_out="$("$SUITE/agenty" ui --bogus 2>&1)"
@@ -1507,6 +1518,133 @@ if [[ "$(http_code GET "http://127.0.0.1:$U91PORT/api/ui/auth-sessions")" == "40
   ok "the sessions list is auth'd"
 else
   bad "auth-sessions answered without a session"
+fi
+
+# ------------------------------------- start-up card on a terminal (LOCA-99)
+# docs/PLAN-cli-ux-guidance.md §3.2–3.3 (frames 29–30): on a TERMINAL the
+# start is the brand banner + the guidance card — the openable URL with its
+# port, the sign-in model, how to stop — and the internal start-up detail
+# moves behind --verbose. Piped output (the journal, a log file, these very
+# logs) keeps today's lines byte-for-byte: the same launch, the same journal
+# text (pinned by the greps above). `script` gives each launch a pty so the
+# terminal side actually renders; ANSI is stripped before matching, and
+# colour reaching the pty is asserted as-is. Fresh HOME per launch group so
+# no ui.conf from an earlier case leaks into the resolved settings.
+if command -v script >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
+  PTY_HOME="$SUITE/home-pty"
+  mkdir -p "$PTY_HOME/.config/agenty"
+  strip_ansi() { sed -r 's/\x1b\[[0-9;]*[A-Za-z]//g' "$1"; }
+
+  launch_ui_pty() { # $1 = log; $2 = env assignments (may be empty); $3 = ui flags (may be empty)
+    local plog="$1" penvs="$2" pflags="$3"
+    # setsid makes `timeout` the new session leader so the whole launch
+    # (script → sh → agenty) dies together on the group kill below; the
+    # timeout is the backstop if a kill ever misses.
+    setsid timeout 25 script -qec \
+      "env -i HOME='$PTY_HOME' PATH='$SUITE/bin:/usr/bin:/bin' SMOKE_SUDO_PW='$SMOKE_PW' $penvs '$SUITE/agenty' ui $pflags" \
+      /dev/null >"$plog" 2>&1 &
+    UI_PIDS+=($!)
+    last_pid
+  }
+  kill_ui_pty() { kill -TERM -- "-$1" 2>/dev/null || true; }
+
+  # The server can answer health before `script` has finished copying the
+  # start-up card from the pty into the log (the two processes are async), so
+  # grepping right after wait_ready can read a half-flushed — or empty — file.
+  # Poll for the card's LAST line first; the greps then always see the whole
+  # card. The marker is the last block the card prints (the --verbose hint, or
+  # the detail itself under --verbose).
+  wait_card() { # $1 = log; $2 = marker of the card's last line
+    local i
+    for i in $(seq 1 50); do
+      grep -qF "$2" "$1" 2>/dev/null && return 0
+      sleep 0.1
+    done
+    return 1
+  }
+
+  # (a) --local: the guidance card alone — banner, URL with port, sign-in,
+  # stop, and the --verbose hint; no warning, no journal lines, no policy
+  # names, and colour present (the gate's positive side).
+  PORTA="$(free_port)"
+  logA="$SUITE/tty-local.log"
+  pidA="$(launch_ui_pty "$logA" "UI_PORT=$PORTA" "--local")"
+  if wait_ready "$pidA" "http://127.0.0.1:$PORTA"; then
+    wait_card "$logA" "run with --verbose"
+    strip_ansi "$logA" > "$logA.clean"
+    if grep -q "local agent framework" "$logA.clean" \
+       && grep -q "agenty ui is up." "$logA.clean" \
+       && grep -q "http://localhost:$PORTA" "$logA.clean" \
+       && grep -q "Sign in with your machine account" "$logA.clean" \
+       && grep -q "Press Ctrl-C to stop." "$logA.clean" \
+       && grep -q "run with --verbose" "$logA.clean" \
+       && ! grep -q "reachable from other machines" "$logA.clean" \
+       && ! grep -q "LOCA" "$logA.clean" \
+       && ! grep -q "listening on" "$logA.clean" \
+       && ! grep -q "WARNING: binding" "$logA.clean"; then
+      ok "terminal start (--local): banner, URL with port, sign-in, stop — no journal lines, no policy names"
+    else
+      bad "terminal start card wrong for --local: $(sed -n '1,12p' "$logA.clean" | tr '\n' ';')"
+    fi
+    if grep -q "$(printf '\033')\[" "$logA"; then
+      ok "terminal start carries colour on a pty"
+    else
+      bad "terminal start carried no colour on a pty"
+    fi
+  else
+    bad "--local pty launch did not become ready: $(sed -n '1,6p' "$logA" | tr '\n' ';')"
+  fi
+  kill_ui_pty "$pidA"
+
+  # (b) the default network bind: the exposure warning joins the card — what
+  # is exposed, whether it is encrypted, and the two commands that narrow it,
+  # with no policy names and none of the journal's mechanism wording.
+  PORTB="$(free_port)"
+  logB="$SUITE/tty-network.log"
+  pidB="$(launch_ui_pty "$logB" "UI_PORT=$PORTB" "")"
+  if wait_ready "$pidB" "http://127.0.0.1:$PORTB"; then
+    wait_card "$logB" "run with --verbose"
+    strip_ansi "$logB" > "$logB.clean"
+    if grep -q "reachable from other machines" "$logB.clean" \
+       && grep -q "not encrypted" "$logB.clean" \
+       && grep -q "port $PORTB" "$logB.clean" \
+       && grep -q -e "--local" "$logB.clean" \
+       && grep -q -e "--network" "$logB.clean" \
+       && grep -q "http://localhost:$PORTB" "$logB.clean" \
+       && ! grep -q "LOCA" "$logB.clean" \
+       && ! grep -q "CLEARTXT" "$logB.clean" \
+       && ! grep -q "WARNING: binding" "$logB.clean"; then
+      ok "terminal start (network bind): exposure warning in plain words with the narrowing commands"
+    else
+      bad "terminal warning card wrong: $(sed -n '1,14p' "$logB.clean" | tr '\n' ';')"
+    fi
+  else
+    bad "network-bind pty launch did not become ready: $(sed -n '1,6p' "$logB" | tr '\n' ';')"
+  fi
+  kill_ui_pty "$pidB"
+
+  # (c) --verbose: the internal start-up detail surfaces on the terminal and
+  # the hint gives way to the detail itself.
+  PORTC="$(free_port)"
+  logC="$SUITE/tty-verbose.log"
+  pidC="$(launch_ui_pty "$logC" "UI_PORT=$PORTC" "--local --verbose")"
+  if wait_ready "$pidC" "http://127.0.0.1:$PORTC"; then
+    wait_card "$logC" "config dir"
+    strip_ansi "$logC" > "$logC.clean"
+    if grep -q "settings from" "$logC.clean" \
+       && grep -q "session TTL" "$logC.clean" \
+       && grep -q "config dir" "$logC.clean" \
+       && ! grep -q "run with --verbose" "$logC.clean"; then
+      ok "--verbose surfaces the start-up detail on the terminal (hint retires)"
+    else
+      bad "--verbose detail wrong: $(sed -n '1,14p' "$logC.clean" | tr '\n' ';')"
+    fi
+  else
+    bad "--verbose pty launch did not become ready: $(sed -n '1,6p' "$logC" | tr '\n' ';')"
+  fi
+  kill_ui_pty "$pidC"
+else
+  skip "terminal start-up card (pty)" "script/setsid not available"
 fi
 
 # ------------------------------------------------------------- hygiene

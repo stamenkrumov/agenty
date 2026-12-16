@@ -387,6 +387,30 @@ else
   rm -f "$cliui_log"
 fi
 
+echo "== agenty ui voice (LOCA-99) =="
+# docs/PLAN-cli-ux-guidance.md §3.2–3.4: `agenty ui` is the first surface to
+# speak the framework's voice — the start card carries the openable URL with
+# its port, the sign-in model and how to stop; the bind warning names the
+# exposure and the commands that narrow it; the help leads with what the
+# command does. The rules pin as pure renderers (TestUiVoice*): the port must
+# be in the guidance and no policy name or LOCA reference may reappear in the
+# terminal copy. The journal side stays byte-identical — tests/ui.sh pins the
+# piped startup lines and the terminal card over a pty. SKIPs cleanly with no
+# toolchain reachable, like the cliui section above. Red until ui.go carries
+# the card (TDD, written before it).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "ui voice rules" "no Go toolchain reachable"
+else
+  uivoice_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestUiVoice' -count=1) >"$uivoice_log" 2>&1; then
+    ok "ui start card, bind warning and help carry the end-user voice"
+  else
+    bad "ui voice rules failed:"
+    sed -n '1,12p' "$uivoice_log" | sed 's/^/  | /'
+  fi
+  rm -f "$uivoice_log"
+fi
+
 echo "== usage.go <-> watch.sh parity (LOCA-86) =="
 # Sister of the LOCA-79 wording guard above: usageText in go/cmd/agenty/
 # usage.go is a mechanical extraction of watch.sh's usage block (lines 2-26,

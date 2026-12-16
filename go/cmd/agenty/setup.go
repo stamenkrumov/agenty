@@ -1446,7 +1446,7 @@ func stepPanelRun(c *setupRun, s setupStep) error {
 	}
 
 	fmt.Println("The settings panel serves the framework's config screens in a browser")
-	fmt.Println("(PAM login, localhost-first bind — the LOCA-32 guard stays).")
+	fmt.Println("(sign in with your machine account — the panel stays on this machine by default).")
 	enable := "no"
 	fmt.Print("Enable the panel service (agenty-panel.service)? [Enter = yes, n = no]: ")
 	in := strings.ToLower(strings.TrimSpace(c.readLine()))
@@ -1509,7 +1509,7 @@ func stepPanelRun(c *setupRun, s setupStep) error {
 		}
 		if !isLoopbackBind(in) {
 			fmt.Println("  note: a non-loopback bind is REFUSED at panel startup unless")
-			fmt.Println("  PANEL_ALLOW_NON_LOOPBACK=1 — the localhost-first guard stays (LOCA-32).")
+			fmt.Println("  PANEL_ALLOW_NON_LOOPBACK=1 — the panel stays on this machine by default.")
 		}
 		bind = in
 		break
@@ -1538,7 +1538,7 @@ func stepPanelRun(c *setupRun, s setupStep) error {
 	} else {
 		fmt.Println("Panel settings kept — panel.conf untouched.")
 	}
-	fmt.Println("Panel sign-in uses your system account (PAM) — the same login as this machine.")
+	fmt.Println("Panel sign-in uses your machine account — the same login as this machine.")
 	if err := c.recordStep(s, "done", map[string]string{"port": port, "bind": bind, "enable": enable}); err != nil {
 		return err
 	}

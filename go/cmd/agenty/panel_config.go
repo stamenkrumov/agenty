@@ -88,7 +88,7 @@ var watchKnobs = map[string]knobSpec{
 	"WATCH_MIN_FREE_MEM_KB":         {"int", "spawn gate: minimum free memory (KB)", "8000000"},
 	"WATCH_VERIFY_FRESH_WINDOW":     {"int", "handoff freshness window (seconds)", "120"},
 	"WATCH_DRY_RUN":                 {"int", "1 = decide + log only, act on nothing", "0"},
-	"WATCH_SCAN_DIRS":               {"str", "dirs scanned (depth <= 3) for project markers — the opt-in registry (LOCA-27)", "$HOME/work"},
+	"WATCH_SCAN_DIRS":               {"str", "dirs scanned (depth <= 3) for project markers — the opt-in registry", "$HOME/work"},
 	"WATCH_HANDOFF_NAME":            {"str", "handoff marker file name", "HANDOFF.md"},
 	"WATCH_NEW_SESSION_MODE":        {"str", "\"\" = interactive REPL (default), \"-p\" = headless", ""},
 	"WATCH_BOARD_API":               {"str", "board REST API override", ""},
@@ -102,7 +102,7 @@ var watchKnobs = map[string]knobSpec{
 
 var panelKnobs = map[string]knobSpec{
 	"PANEL_PORT":            {"int", "port the panel listens on (design default 8420)", "8420"},
-	"PANEL_BIND":            {"str", "bind address — loopback by default; a non-loopback bind is refused without PANEL_ALLOW_NON_LOOPBACK=1 (LOCA-32 guard)", "127.0.0.1"},
+	"PANEL_BIND":            {"str", "bind address — loopback by default; a non-loopback bind is refused without PANEL_ALLOW_NON_LOOPBACK=1", "127.0.0.1"},
 	"PANEL_SESSION_MINUTES": {"int", "session token lifetime in minutes", "480"},
 }
 

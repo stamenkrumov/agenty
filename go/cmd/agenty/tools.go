@@ -362,9 +362,9 @@ func toolsUsage() {
   check  availability report (exit 1 when the required category is unresolved
          or the config is unreadable); --probe adds per-server depth (never launches)
   catalog [category]   browse the committed tool catalog + local overlay
-         (browsing data only — never affects tool resolution; LOCA-42)
+         (browsing data only — never affects tool resolution)
   refresh [--category <c>]  re-run the collector into the local overlay
-         ~/.config/agenty/tool-catalog.local.json (browsing only; LOCA-42)
+         ~/.config/agenty/tool-catalog.local.json (browsing only)
 known tool ids: `+strings.Join(toolsKnownIDs(), ", "))
 	os.Exit(1)
 }

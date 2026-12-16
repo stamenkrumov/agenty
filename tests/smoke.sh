@@ -460,6 +460,31 @@ else
   rm -f "$tvoice_log"
 fi
 
+echo "== terminal voice audit (LOCA-103) =="
+# docs/PLAN-cli-ux-guidance.md §2/§5, the story's final verification: the
+# surface audit found R1's "no internal identifiers in the default surface"
+# leaking into three places the per-surface renderer pins did not cover — the
+# setup wizard's own copy, the tools usage text and the knob documents (the
+# wizard echoes them at the prompt, the browser setup screen shows them as
+# field hints). The fix landed with this guard: every non-test source file is
+# scanned for LOCA- references in user-facing string literals, with only the
+# machine-facing worlds the plan exempts allowed (comments, journal calls,
+# the pinned technical bind warning, the board-comment and config-header
+# markers, the agent-facing prompts). Red while any surface leaks (TDD).
+# SKIPs cleanly with no Go toolchain reachable, like the sections above.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "terminal voice audit" "no Go toolchain reachable"
+else
+  va103_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestVoiceAudit' -count=1) >"$va103_log" 2>&1; then
+    ok "no internal task references in terminal or screen copy"
+  else
+    bad "terminal voice audit failed:"
+    sed -n '1,12p' "$va103_log" | sed 's/^/  | /'
+  fi
+  rm -f "$va103_log"
+fi
+
 echo "== usage.go <-> watch.sh parity (LOCA-86) =="
 # Sister of the LOCA-79 wording guard above: usageText in go/cmd/agenty/
 # usage.go is a mechanical extraction of watch.sh's usage block (lines 2-26,

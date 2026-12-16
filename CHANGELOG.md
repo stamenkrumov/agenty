@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.54.1 — 2026-12-16
+
+- **The story's final verification audits every surface** (LOCA-103, the
+  verification task of the CLI UX story LOCA-97): every user-facing surface —
+  `agenty ui` and `agenty panel` start-up and bind warnings, their help, the
+  wrapper, the setup wizard, the tools/agents/endpoints/watchers CLIs, the
+  watcher notices and the web UI — was captured on throwaway HOMEs and
+  ephemeral ports and checked against the plan's rules R1–R5
+  (docs/PLAN-cli-ux-guidance.md §2). The audit found the internal register
+  leaking into three places the per-surface renderer pins did not cover —
+  the setup wizard's own copy, the tools usage text and the knob documents
+  (the wizard echoes them at the prompt, the browser setup screen shows them
+  as field hints); all nine strings now speak to the person, while the
+  journal copies, the pinned technical bind warning, the config-file headers
+  and the agent-facing prompts keep their register by the plan's split. A
+  package-wide guard (`TestVoiceAuditNoInternalRefs`, run by the smoke
+  section "terminal voice audit") fails whenever a task reference
+  reappears in user-facing copy, so the rule holds for surfaces added after
+  this audit. No behaviour, journal-format or parity change; the gate ran
+  clean at 385 passed.
+
 ## 0.54.0 — 2026-12-16
 
 - **The web face speaks with the framework's voice** (LOCA-102, the fifth

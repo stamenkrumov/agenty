@@ -411,6 +411,31 @@ else
   rm -f "$uivoice_log"
 fi
 
+echo "== agenty panel voice (LOCA-100) =="
+# docs/PLAN-cli-ux-guidance.md §3.5: `agenty panel` carries the same
+# treatment as `agenty ui` on its localhost face — the start card with the
+# openable URL with its port, the sign-in model and how to stop; the bind
+# warning in plain words with the config-level ways to narrow it (the panel
+# has no --local/--network flags); the help free of LOCA references and
+# policy names. The rules pin as pure renderers (TestPanelVoice*): the port
+# must be in the guidance and no policy name or LOCA reference may reappear
+# in the terminal copy. The journal side stays byte-identical — tests/panel.sh
+# pins the piped startup line, the bind-guard refusal and the terminal card
+# over a pty. SKIPs cleanly with no toolchain reachable, like the ui voice
+# section above. Red until panel.go carries the card (TDD, written before it).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "panel voice rules" "no Go toolchain reachable"
+else
+  panelvoice_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestPanelVoice' -count=1) >"$panelvoice_log" 2>&1; then
+    ok "panel start card, bind warning and help carry the end-user voice"
+  else
+    bad "panel voice rules failed:"
+    sed -n '1,12p' "$panelvoice_log" | sed 's/^/  | /'
+  fi
+  rm -f "$panelvoice_log"
+fi
+
 echo "== usage.go <-> watch.sh parity (LOCA-86) =="
 # Sister of the LOCA-79 wording guard above: usageText in go/cmd/agenty/
 # usage.go is a mechanical extraction of watch.sh's usage block (lines 2-26,

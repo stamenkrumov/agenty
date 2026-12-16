@@ -339,3 +339,170 @@ func TestPanelBindGuard(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// LOCA-100 — the terminal voice of `agenty panel` (docs/PLAN-cli-ux-guidance.md
+// §3.5; doop canvas "agenty — settings panel", page "CLI UX (LOCA-97)", frame
+// 29's treatment on the panel's localhost face). The start card, the
+// bind-warning card and the help are pure renderers, so the rules pin here:
+// the guidance carries the openable URL with its port, the sign-in model and
+// how to stop; the warning names the exposure and the config-level ways to
+// narrow it (the panel has no --local/--network flags); no terminal copy
+// carries a policy name or a LOCA reference. The journal side — the technical
+// bind WARNING and the listening logf line — is pinned by tests/panel.sh and
+// stays byte-identical. Run by tests/smoke.sh as -run 'TestPanelVoice' (and
+// by the -run Panel unit pass above).
+// ---------------------------------------------------------------------------
+
+// TestPanelVoiceOpenURL — the guidance line a person acts on: the URL with
+// its port. The panel face has no TLS pair, so the scheme is always http; a
+// wildcard or loopback bind hands back localhost (the machine the person is
+// sitting at); a named address appears as itself.
+func TestPanelVoiceOpenURL(t *testing.T) {
+	cases := []struct {
+		bind string
+		port int
+		want string
+	}{
+		{"127.0.0.1", 8420, "http://localhost:8420"},
+		{"localhost", 9001, "http://localhost:9001"},
+		{"::", 8420, "http://localhost:8420"},
+		{"0.0.0.0", 8420, "http://localhost:8420"},
+		{"192.168.1.50", 8420, "http://192.168.1.50:8420"},
+	}
+	for _, c := range cases {
+		if got := panelOpenURL(c.bind, c.port); got != c.want {
+			t.Errorf("panelOpenURL(%q, %d) = %q, want %q", c.bind, c.port, got, c.want)
+		}
+	}
+}
+
+// TestPanelVoiceStartupCard — frame 29's treatment on the panel face: the
+// banner, the status line, the guidance block (URL with port, sign-in model,
+// Ctrl-C) and the --verbose hint. A non-loopback bind joins the exposure
+// warning; the internal start-up detail stays off the card until --verbose
+// asks for it.
+func TestPanelVoiceStartupCard(t *testing.T) {
+	withGate(t, false, "", "xterm-256color")
+	t.Cleanup(func() { SetVerbose(false) })
+
+	card := panelStartupCard("127.0.0.1", 8420, nil)
+	for _, want := range []string{
+		"agenty · local agent framework", // the banner (R3)
+		"agenty panel is up.",            // the status line
+		"http://localhost:8420",          // the URL with its port (R2)
+		"Sign in with your machine account — the user you log in with on this machine.",
+		"Press Ctrl-C to stop.",
+		"run with --verbose for the start-up detail",
+	} {
+		if !strings.Contains(card, want) {
+			t.Errorf("start card missing %q:\n%s", want, card)
+		}
+	}
+	// No internal register on the terminal copy (R1).
+	for _, banned := range []string{
+		"LOCA", "policy", "fail closed", "fail-closed", "CLEARTXT",
+		"WARNING: binding", "listening on", "oracle",
+	} {
+		if strings.Contains(card, banned) {
+			t.Errorf("start card carries internal register %q:\n%s", banned, card)
+		}
+	}
+
+	// A loopback bind gets no warning — the card is the guidance alone.
+	if strings.Contains(card, "reachable from other machines") {
+		t.Errorf("loopback start card must not warn:\n%s", card)
+	}
+
+	// The internal detail stays behind --verbose.
+	detail := []string{"settings from cli; session TTL 480m"}
+	SetVerbose(false)
+	if c := panelStartupCard("127.0.0.1", 8420, detail); strings.Contains(c, "settings from cli") {
+		t.Errorf("detail reached the card without --verbose:\n%s", c)
+	}
+	SetVerbose(true)
+	if c := panelStartupCard("127.0.0.1", 8420, detail); !strings.Contains(c, "settings from cli") {
+		t.Errorf("--verbose did not surface the detail:\n%s", c)
+	}
+
+	// On a terminal the card carries the brand colour (R4's positive side).
+	withGate(t, true, "", "xterm-256color")
+	if c := panelStartupCard("127.0.0.1", 8420, nil); !strings.Contains(c, "\033[") {
+		t.Errorf("start card carried no colour on a terminal: %q", c)
+	}
+}
+
+// TestPanelVoiceWarningCard — the exposure warning in the person's voice:
+// what is exposed (the port and the interface wording, in plain words), and
+// the config-level ways to narrow it — no policy names, no mechanism history,
+// no task references. The panel's narrowing story is its knobs, not flags.
+func TestPanelVoiceWarningCard(t *testing.T) {
+	withGate(t, false, "", "xterm-256color")
+
+	for _, host := range []string{"127.0.0.1", "localhost", "::1"} {
+		if got := panelBindWarningCard(host, 8420); got != "" {
+			t.Errorf("loopback %q must not warn: %q", host, got)
+		}
+	}
+
+	w := panelBindWarningCard("0.0.0.0", 8420)
+	for _, want := range []string{
+		"reachable from other machines",
+		"port 8420",
+		"every network interface",
+		"try to sign in",
+		"PANEL_BIND=127.0.0.1",
+		"PANEL_ALLOW_NON_LOOPBACK",
+		"this machine only",
+	} {
+		if !strings.Contains(w, want) {
+			t.Errorf("warning missing %q: %q", want, w)
+		}
+	}
+	for _, banned := range []string{
+		"LOCA", "policy", "fail closed", "fail-closed", "CLEARTXT",
+		"WARNING: binding", "oracle",
+	} {
+		if strings.Contains(w, banned) {
+			t.Errorf("warning carries internal register %q: %q", banned, w)
+		}
+	}
+
+	// A named address: the warning names that address and the port.
+	wnamed := panelBindWarningCard("192.168.1.50", 9001)
+	for _, want := range []string{"192.168.1.50", "9001", "PANEL_BIND=127.0.0.1"} {
+		if !strings.Contains(wnamed, want) {
+			t.Errorf("named-address warning missing %q: %q", want, wnamed)
+		}
+	}
+}
+
+// TestPanelVoiceUsage — the help leads with what the command does and how to
+// open it, then the flags, then the knobs. No LOCA references, no policy
+// names, no story history.
+func TestPanelVoiceUsage(t *testing.T) {
+	for _, banned := range []string{
+		"LOCA", "policy", "fail closed", "fail-closed", "oracle", "CLEARTXT",
+		"WARNING: binding",
+	} {
+		if strings.Contains(panelUsage, banned) {
+			t.Errorf("help carries internal register %q", banned)
+		}
+	}
+	for _, want := range []string{
+		"the settings panel for agenty",
+		"http://localhost:8420",
+		"machine account",
+		"--verbose",
+		"PANEL_PORT",
+		"PANEL_BIND",
+		"PANEL_SESSION_MINUTES",
+		"PANEL_ALLOW_NON_LOOPBACK",
+		"8420",
+		"127.0.0.1",
+	} {
+		if !strings.Contains(panelUsage, want) {
+			t.Errorf("help missing %q", want)
+		}
+	}
+}

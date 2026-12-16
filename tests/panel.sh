@@ -1669,6 +1669,149 @@ else
 fi
 kill "$EP_STUB_PID" 2>/dev/null || true
 
+# ------------------------------------- start-up card on a terminal (LOCA-100)
+# docs/PLAN-cli-ux-guidance.md §3.5 (frame 29's treatment on the panel's
+# localhost face): on a TERMINAL the start is the brand banner + the guidance
+# card — the openable URL with its port, the sign-in model, how to stop — and
+# the internal start-up detail moves behind --verbose. Piped output (the
+# journal, a log file, these very logs) keeps today's lines byte-for-byte:
+# the same launch, the same journal text (pinned by the greps above).
+# `script` gives each launch a pty so the terminal side actually renders;
+# ANSI is stripped before matching, and colour reaching the pty is asserted
+# as-is. Fresh HOME per launch group so no panel.conf from an earlier case
+# leaks into the resolved settings.
+if command -v script >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
+  PTY_HOME="$SUITE/home-pty"
+  mkdir -p "$PTY_HOME/.config/agenty"
+  strip_ansi() { sed -r 's/\x1b\[[0-9;]*[A-Za-z]//g' "$1"; }
+
+  launch_panel_pty() { # $1 = log; $2 = env assignments (may be empty); $3 = panel flags (may be empty)
+    local plog="$1" penvs="$2" pflags="$3"
+    # setsid makes `timeout` the new session leader so the whole launch
+    # (script → sh → agenty) dies together on the group kill below; the
+    # timeout is the backstop if a kill ever misses.
+    setsid timeout 25 script -qec \
+      "env -i HOME='$PTY_HOME' PATH='$SUITE/bin:/usr/bin:/bin' SMOKE_SUDO_PW='$SMOKE_PW' $penvs '$SUITE/agenty' panel $pflags" \
+      /dev/null >"$plog" 2>&1 &
+    echo $!
+  }
+  kill_panel_pty() { kill -TERM -- "-$1" 2>/dev/null || true; }
+
+  # The server can answer health before `script` has finished copying the
+  # start-up card from the pty into the log (the two processes are async), so
+  # grepping right after readiness can read a half-flushed — or empty — file.
+  # Poll for the card's LAST line first (the LOCA-99 wait_card lesson); the
+  # greps then always see the whole card.
+  wait_card() { # $1 = log; $2 = marker of the card's last line
+    local i
+    for i in $(seq 1 50); do
+      grep -qF "$2" "$1" 2>/dev/null && return 0
+      sleep 0.1
+    done
+    return 1
+  }
+  wait_health() { # $1 = pid; $2 = port — up to ~10 s for /api/health
+    local i code
+    for i in $(seq 1 100); do
+      kill -0 "$1" 2>/dev/null || return 1
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$2/api/health" 2>/dev/null)"
+      [[ "$code" == "200" ]] && return 0
+      sleep 0.1
+    done
+    return 1
+  }
+  free_port() {
+    python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()'
+  }
+
+  # (a) the default localhost bind: the guidance card alone — banner, URL
+  # with port, sign-in, stop, and the --verbose hint; no warning, no journal
+  # lines, no policy names, and colour present (the gate's positive side).
+  PPORTA="$(free_port)"
+  logA="$SUITE/tty-localhost.log"
+  pidA="$(launch_panel_pty "$logA" "PANEL_PORT=$PPORTA" "")"
+  if wait_health "$pidA" "$PPORTA"; then
+    wait_card "$logA" "run with --verbose"
+    strip_ansi "$logA" > "$logA.clean"
+    if grep -q "local agent framework" "$logA.clean" \
+       && grep -q "agenty panel is up." "$logA.clean" \
+       && grep -q "http://localhost:$PPORTA" "$logA.clean" \
+       && grep -q "Sign in with your machine account" "$logA.clean" \
+       && grep -q "Press Ctrl-C to stop." "$logA.clean" \
+       && grep -q "run with --verbose" "$logA.clean" \
+       && ! grep -q "reachable from other machines" "$logA.clean" \
+       && ! grep -q "LOCA" "$logA.clean" \
+       && ! grep -q "listening on" "$logA.clean" \
+       && ! grep -q "WARNING: binding" "$logA.clean"; then
+      ok "terminal start (localhost bind): banner, URL with port, sign-in, stop — no journal lines, no policy names"
+    else
+      bad "terminal start card wrong (localhost bind): $(sed -n '1,12p' "$logA.clean" | tr '\n' ';')"
+    fi
+    if grep -q "$(printf '\033')\[" "$logA"; then
+      ok "terminal start carries colour on a pty"
+    else
+      bad "terminal start carried no colour on a pty"
+    fi
+  else
+    bad "localhost-bind pty launch did not become ready: $(sed -n '1,6p' "$logA" | tr '\n' ';')"
+  fi
+  kill_panel_pty "$pidA"
+
+  # (b) the deliberate network bind (PANEL_ALLOW_NON_LOOPBACK=1): the
+  # exposure warning joins the card — what is exposed, in plain words, and
+  # the config-level ways to narrow it, with no policy names and none of the
+  # journal's mechanism wording.
+  PPORTB="$(free_port)"
+  logB="$SUITE/tty-exposed.log"
+  pidB="$(launch_panel_pty "$logB" "PANEL_PORT=$PPORTB PANEL_BIND=0.0.0.0 PANEL_ALLOW_NON_LOOPBACK=1" "")"
+  if wait_health "$pidB" "$PPORTB"; then
+    wait_card "$logB" "run with --verbose"
+    strip_ansi "$logB" > "$logB.clean"
+    if grep -q "reachable from other machines" "$logB.clean" \
+       && grep -q "port $PPORTB" "$logB.clean" \
+       && grep -q "every network interface" "$logB.clean" \
+       && grep -q "PANEL_BIND=127.0.0.1" "$logB.clean" \
+       && grep -q "PANEL_ALLOW_NON_LOOPBACK" "$logB.clean" \
+       && grep -q "http://localhost:$PPORTB" "$logB.clean" \
+       && ! grep -q "LOCA" "$logB.clean" \
+       && ! grep -q "WARNING: binding" "$logB.clean"; then
+      ok "terminal start (exposed bind): warning in plain words with the config-level narrowing"
+    else
+      bad "terminal warning card wrong: $(sed -n '1,14p' "$logB.clean" | tr '\n' ';')"
+    fi
+  else
+    bad "exposed-bind pty launch did not become ready: $(sed -n '1,6p' "$logB" | tr '\n' ';')"
+  fi
+  kill_panel_pty "$pidB"
+
+  # (c) --verbose: the internal start-up detail surfaces on the terminal and
+  # the hint gives way to the detail itself.
+  PPORTC="$(free_port)"
+  logC="$SUITE/tty-verbose.log"
+  pidC="$(launch_panel_pty "$logC" "PANEL_PORT=$PPORTC" "--verbose")"
+  if wait_health "$pidC" "$PPORTC"; then
+    wait_card "$logC" "config dir"
+    strip_ansi "$logC" > "$logC.clean"
+    if grep -q "settings from" "$logC.clean" \
+       && grep -q "session TTL" "$logC.clean" \
+       && grep -q "config dir" "$logC.clean" \
+       && ! grep -q "run with --verbose" "$logC.clean"; then
+      ok "--verbose surfaces the start-up detail on the terminal (hint retires)"
+    else
+      bad "--verbose detail wrong: $(sed -n '1,14p' "$logC.clean" | tr '\n' ';')"
+    fi
+  else
+    bad "--verbose pty launch did not become ready: $(sed -n '1,6p' "$logC" | tr '\n' ';')"
+  fi
+  kill_panel_pty "$pidC"
+else
+  skip "terminal start-up card (pty)" "script/setsid not available"
+fi
+
 # ------------------------------------------------------------ log hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW" "$FAKE_KEY" "$FAKE_DOOP" "$ROTATED_KEY"; do

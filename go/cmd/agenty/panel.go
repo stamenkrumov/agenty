@@ -68,29 +68,39 @@ import (
 	"time"
 )
 
-const panelUsage = `agenty panel — settings-panel backend (LOCA-30)
+// panelUsage is the help a person reads first (LOCA-100, frame 29's
+// treatment on the panel's localhost face): what the command does and how
+// to open it, then the flags, then the knobs — the same shape `agenty ui
+// --help` got in LOCA-99. The internal register — policy names, story
+// history, task references — lives in the code comments and docs, never
+// here; panelMain prints the brand banner above this text.
+const panelUsage = `agenty panel — the settings panel for agenty.
 
-Serves the framework's settings over localhost HTTP: PAM login (machine
-user + password, verified through the system PAM stack via setuid sudo),
-a read/write API over watch.conf, the two prompt files, the MCP
-allowlist and the panel's own knobs, and the designed UI — embedded in
-the binary at /ui/ (no network fetches, no external assets).
+Open http://localhost:8420 in your browser and sign in with your
+machine account — the user you log in with on this machine.
 
-usage: agenty panel [-h]
+USAGE
 
-  no flags beyond help — the knobs are configured through
-  ~/.config/agenty/panel.conf (PANEL_PORT / PANEL_BIND /
-  PANEL_SESSION_MINUTES), the environment (same names) or the defaults
-  (port 8420, bind 127.0.0.1, session TTL 480 minutes), with the file
-  winning over the environment exactly like watch.conf does for the
-  watcher.
+  agenty panel [-h] [--verbose]
 
-  panel.conf is written by the panel itself: sign in, then
-  PUT /api/config/panel (or the LOCA-31 General screen).
+FLAGS
 
-  The panel is localhost-first: a non-loopback bind is refused unless
-  PANEL_ALLOW_NON_LOOPBACK=1 is set in the environment, and even then it
-  starts behind a loud warning (LOCA-32 bind guard).`
+  --verbose   show the start-up detail on the terminal
+
+SETTINGS — in ~/.config/agenty/panel.conf, or the environment
+
+  PANEL_PORT              port to listen on               default 8420
+  PANEL_BIND               bind address                   default 127.0.0.1
+  PANEL_SESSION_MINUTES   session lifetime, in minutes    default 480
+
+The file wins over the environment, exactly like the watcher's own
+config.
+
+The panel is localhost-first: it stays on this machine unless you
+deliberately point PANEL_BIND somewhere else and set
+PANEL_ALLOW_NON_LOOPBACK=1 — it then warns loudly on every start. The
+panel writes its own settings: sign in and edit them on the General
+screen.`
 
 // panelSettings is the resolved startup configuration.
 type panelSettings struct {
@@ -140,8 +150,19 @@ func panelMain(args []string) {
 	for _, a := range args {
 		switch a {
 		case "-h", "--help", "help":
-			fmt.Print(panelUsage)
+			// LOCA-100 (frame 29's treatment): the help opens with the
+			// framework's brand mark, then what the command does and how
+			// to open it — the same shape `agenty ui --help` got in
+			// LOCA-99.
+			fmt.Println(Banner(""))
+			fmt.Println()
+			fmt.Println(panelUsage)
 			os.Exit(0)
+		case "--verbose":
+			// LOCA-100: the internal start-up detail's escape hatch — the
+			// same flag `agenty ui` carries (LOCA-99). It binds nothing;
+			// it only records the flag for cliui's Detail().
+			SetVerbose(true)
 		default:
 			panelDie("unknown option '" + a + "' (see --help)")
 		}
@@ -152,6 +173,12 @@ func panelMain(args []string) {
 	if err != nil {
 		panelDie(err.Error())
 	}
+
+	// LOCA-100 (docs/PLAN-cli-ux-guidance.md §2): the terminal is for the
+	// person, the journal is for the machine — the split LOCA-99 gave
+	// `agenty ui`. `tty` gates the two copies below; piped output (the
+	// journal, the suites' logs) keeps today's lines byte-identical.
+	tty := cliuiStdoutTTY()
 
 	// LOCA-32 bind guard: the panel is localhost-first. A non-loopback bind
 	// exposes the PAM login and the whole config API to the network, so it is
@@ -165,7 +192,13 @@ func panelMain(args []string) {
 			panelDie("refusing to bind " + sett.bind +
 				" — the panel is localhost-first. Set PANEL_ALLOW_NON_LOOPBACK=1 to expose it deliberately, and put it behind TLS and a firewall first.")
 		}
-		logf("WARNING: binding %s — the panel is exposed BEYOND this machine: anyone who can reach this address can attempt PAM login and edit the framework's config. (LOCA-32 guard — keep it behind TLS/firewall.)", sett.bind)
+		// LOCA-100: the technical warning is the JOURNAL copy — it goes to
+		// the log only when stdout is not a terminal, byte-identical to
+		// today's line. On a terminal the person gets panelBindWarningCard
+		// inside the start-up card below; a launch never shows both.
+		if !tty {
+			logf("WARNING: binding %s — the panel is exposed BEYOND this machine: anyone who can reach this address can attempt PAM login and edit the framework's config. (LOCA-32 guard — keep it behind TLS/firewall.)", sett.bind)
+		}
 	}
 
 	user, err := currentUsername()
@@ -199,9 +232,22 @@ func panelMain(args []string) {
 		logf("WARNING: no sudo in PATH — PAM login will answer 503 (fail closed)")
 	}
 
-	logf("agenty panel listening on %s (settings from %s; session TTL %dm; config dir %s; PAM oracle: %s)",
-		ln.Addr().String(), sett.source, sett.sessionMinutes, confDir,
-		orNone(sudoPath))
+	// LOCA-100 (frame 29's treatment): on a TTY the start-up is the brand
+	// banner + the guidance card (the openable URL with its port, the
+	// sign-in model, how to stop), and the internal start-up detail is one
+	// --verbose flag away. Piped output — the journal, a log file, the
+	// suites' logs — keeps today's lines byte-for-byte.
+	if tty {
+		fmt.Println(panelStartupCard(sett.bind, sett.port, []string{
+			"listening on " + ln.Addr().String(),
+			fmt.Sprintf("settings from %s; session TTL %dm", sett.source, sett.sessionMinutes),
+			fmt.Sprintf("config dir %s; PAM oracle: %s", confDir, orNone(sudoPath)),
+		}))
+	} else {
+		logf("agenty panel listening on %s (settings from %s; session TTL %dm; config dir %s; PAM oracle: %s)",
+			ln.Addr().String(), sett.source, sett.sessionMinutes, confDir,
+			orNone(sudoPath))
+	}
 
 	srv := &http.Server{
 		Handler:           p.routes(),
@@ -231,6 +277,73 @@ func orNone(s string) string {
 		return "NOT FOUND"
 	}
 	return s
+}
+
+// panelOpenURL is the panel face of uiOpenURL (LOCA-100, frame 29's
+// treatment): the guidance line a person acts on — the URL with its port.
+// The panel face has no TLS pair, so the scheme is always http; a wildcard
+// or loopback bind hands back localhost (the machine the person is sitting
+// at); a named address appears as itself.
+func panelOpenURL(bind string, port int) string {
+	return uiOpenURL(bind, port, false)
+}
+
+// panelBindWarningCard is the bind warning in the person's voice (LOCA-100):
+// what is exposed — the port and the interface wording, in plain language —
+// and the config-level ways to narrow it. The panel has no --local/--network
+// flags, so its narrowing story is its own knobs: PANEL_BIND=127.0.0.1 keeps
+// it on this machine, and dropping PANEL_ALLOW_NON_LOOPBACK makes it refuse
+// to listen anywhere else again. No policy names, no mechanism history, no
+// task references; the journal keeps the technical WARNING line (panelMain's
+// non-TTY path) byte-identical.
+func panelBindWarningCard(bind string, port int) string {
+	if isLoopbackBind(bind) {
+		return ""
+	}
+	body := fmt.Sprintf("It listens on port %d on every network interface, "+
+		"so anyone who can reach this machine can try to sign in and change the framework's settings.", port)
+	if bind != "0.0.0.0" && bind != "::" {
+		body = fmt.Sprintf("It listens on port %d on %s, "+
+			"so anyone who can reach that address can try to sign in and change the framework's settings.", port, bind)
+	}
+	return strings.Join([]string{
+		red("! This panel is reachable from other machines."),
+		body,
+		"To keep it on this machine:",
+		Guide([]string{
+			amber("PANEL_BIND=127.0.0.1") + dim(" — in ~/.config/agenty/panel.conf, this machine only"),
+			amber("unset PANEL_ALLOW_NON_LOOPBACK") + dim(" — the panel then refuses to listen anywhere else"),
+		}),
+	}, "\n")
+}
+
+// panelStartupCard is the terminal-side start-up (LOCA-100, frame 29's
+// treatment on the panel's localhost face): the banner, the status line,
+// the exposure warning when the bind is not loopback, the guidance block —
+// the openable URL with its port, the sign-in model, how to stop — and
+// either the --verbose start-up detail or the hint that it exists.
+// Everything internal stays out of it: the journal keeps the technical line
+// (panelMain's non-TTY path), and this card is the person's.
+func panelStartupCard(bind string, port int, detail []string) string {
+	blocks := []string{
+		Banner(""),
+		sage("●") + " agenty panel is up.",
+	}
+	if w := panelBindWarningCard(bind, port); w != "" {
+		blocks = append(blocks, w)
+	}
+	blocks = append(blocks, Guide([]string{
+		"Open the panel: " + amber(panelOpenURL(bind, port)),
+		"Sign in with your machine account — the user you log in with on this machine.",
+		"Press Ctrl-C to stop.",
+	}))
+	if d := Detail(detail); d != "" {
+		blocks = append(blocks, d)
+	} else {
+		blocks = append(blocks,
+			dim("run with --verbose for the start-up detail (settings source, session TTL, config path)"))
+	}
+	return strings.Join(blocks, "\n\n")
 }
 
 // resolvePanelSettings applies the documented precedence: built-in defaults,

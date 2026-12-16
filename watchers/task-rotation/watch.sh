@@ -813,7 +813,13 @@ update_idle_run() {
     VLLM_UP=1
     if [[ "$running" == "0" && "$waiting" == "0" ]]; then cur=$((cur + 1)); else cur=0; fi
   else
-    cur=0
+    # LOCA-116 (option 3, operator decision 2026-12-16): a FAILED sample is
+    # evidence of nothing — cur stays as it is: it neither increments nor
+    # resets (Dec 13: a degraded metrics surface held idle_run at 0 for a
+    # whole quiet Sunday). Only a confirmed busy sample resets; only a
+    # confirmed zero-load sample ticks. Mirror: go/cmd/agenty/decide.go
+    # updateIdleRun().
+    :
   fi
   IDLE_RUN=$cur
   (( SIM_STATE )) && jq -n --argjson v "$cur" '{idle_run: $v}' > "$g.tmp" 2>/dev/null && mv -f "$g.tmp" "$g"
@@ -2524,6 +2530,7 @@ pass_project() {
           bv=$(board_work "$proj"); brc=$?
           if (( brc == 1 )); then
             st_set "$sf" backoff_until "$(( now + WATCH_BOARD_EMPTY_COOLDOWN ))"
+            st_set "$sf" backoff_kind "board-empty" # LOCA-116: a recheck wait, not a queued spawn
             NEXT_ACTION["$proj"]="done marker consumed — board empty (REST ${bv#empty:}), PULL deferred ${WATCH_BOARD_EMPTY_COOLDOWN}s"
             log "$base" "done marker consumed; PULL deferred (REST board check: ${bv#empty:})"
           else
@@ -2656,6 +2663,12 @@ pass_project() {
         (( backoff > WATCH_SPAWN_BACKOFF_MAX )) && backoff=$WATCH_SPAWN_BACKOFF_MAX
         st_set "$sf" noop_streak "$noop_streak"
         st_set "$sf" backoff_until "$(( now + backoff ))"
+        # LOCA-116 (option 1, operator decision 2026-12-16): tag every backoff
+        # flavor. The maintenance gate's condition 2 closes ONLY on a backoff
+        # that is NOT a tagged waiting state — "noop" and "board-empty" are
+        # waits (idle, not product work); an untagged or unknown kind fails
+        # safe busy there. Mirror: watchers/maintenance/maintenance.sh box_idle().
+        st_set "$sf" backoff_kind "noop"
         local fds_now suspect_note=""
         fds_now=$(st_get "$sf" fast_done_streak 0)
         [[ "$fds_now" =~ ^[0-9]+$ ]] && (( fds_now > 0 )) && suspect_note=" — last verdict was a SUSPECT fast done-marker (fast_done_streak=$fds_now): suspect a mis-read board, not an empty queue"
@@ -2664,6 +2677,7 @@ pass_project() {
         (( noop_streak > 0 )) && log "$base" "progress detected — backoff cleared"
         st_set "$sf" noop_streak "0"
         st_set "$sf" backoff_until "0"
+        st_set "$sf" backoff_kind "" # LOCA-116: the tag dies with the backoff
         st_set "$sf" fast_done_streak "0"
         st_set "$sf" done_suspect_hash ""
       fi
@@ -2704,6 +2718,7 @@ pass_project() {
       bv=$(board_work "$proj"); brc=$?
       if (( brc == 1 )); then
         st_set "$sf" backoff_until "$(( now + WATCH_BOARD_EMPTY_COOLDOWN ))"
+        st_set "$sf" backoff_kind "board-empty" # LOCA-116: a recheck wait, not a queued spawn
         NEXT_ACTION["$proj"]="board empty (REST ${bv#empty:}) — PULL skipped, recheck ${WATCH_BOARD_EMPTY_COOLDOWN}s"
         log "$base" "PULL SKIPPED (REST board check: ${bv#empty:}) — no session spawned"
       elif (( brc == 2 )); then

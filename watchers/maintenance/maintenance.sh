@@ -7,7 +7,8 @@
 # technology stacks current — gradle / npm / pip dependency currency, tech-stack
 # LTS currency + vulnerability patches — without ever competing with product
 # work. It scans only while the box is idle (the rotation watcher's sustained-
-# idle signal + a live engine probe + no spawn-pending backoff), reports every
+# idle signal + a live engine probe + no QUEUED-spawn backoff — LOCA-116: the
+# waiting cooldowns no longer read as busy), reports every
 # finding as ONE Paca task inside the board's dedicated maintenance sprint
 # ("Maintanance" — the LOCA-37 canonical name; boards created under the LOCA-4
 # "Maintenance" name keep it), dedupes by fingerprint (repeat finding =
@@ -172,7 +173,13 @@ board_get() { board_api GET "$1"; }
 #      kill maintenance permanently on such machines. There the honest skip
 #      (rc 3, logged once per run in main) stands in for the engine evidence
 #      and the gate rests on condition 2.
-#   2. no project state shows a future backoff_until (a spawn is pending);
+#   2. no project state shows a future backoff_until that is NOT a tagged
+#      waiting state (LOCA-116, operator decision 2026-12-16): the rotation
+#      watcher tags every backoff it writes — "noop" (no-op retry) and
+#      "board-empty" (recheck cooldown) are WAITING states, idle not product
+#      work, and never close the gate; only a genuinely queued spawn may.
+#      An untagged (legacy-shape) or unknown-kind future backoff still
+#      closes it, fail-safe — unknown ≠ idle, the gate's cardinal rule;
 #   3. a LIVE engine probe shows zero running + waiting requests (guards a
 #      stale idle_run: the rotation daemon may be down while the box is busy).
 # An UNREACHABLE engine reads as BUSY (fail-safe): the gate exists to protect
@@ -282,7 +289,21 @@ box_idle() { # rc 0 = idle; else rc 1 with a reason on stdout
     bo=$(jq -r '.backoff_until // 0' "$f" 2>/dev/null || echo 0)
     [[ "$bo" =~ ^[0-9]+$ ]] || bo=0
     if (( bo > now )); then
-      echo "project state $(basename "$f") has a future backoff_until (spawn pending)"
+      # LOCA-116 (operator decision 2026-12-16): backoff_until carries WAITING
+      # states — the empty-board recheck cooldown and the no-op retry backoff —
+      # which are idle, not product work; only a genuinely queued spawn may
+      # close the gate. The rotation watcher tags every write with backoff_kind;
+      # the waiting kinds pass. An untagged (legacy) or unknown-kind future
+      # backoff still closes it, fail-safe — unknown ≠ idle.
+      bk=$(jq -r '.backoff_kind // ""' "$f" 2>/dev/null || echo "")
+      case "$bk" in
+        noop|board-empty) continue ;;
+      esac
+      if [[ -z "$bk" ]]; then
+        echo "project state $(basename "$f") has an untagged future backoff_until (legacy state — origin unknown; fail-safe: treated as spawn pending)"
+      else
+        echo "project state $(basename "$f") has a future backoff_until of unknown kind '$bk' (origin unknown; fail-safe: treated as spawn pending)"
+      fi
       return 1
     fi
   done

@@ -200,7 +200,13 @@ func (w *watcher) updateIdleRun() {
 				curN = 0
 			}
 		} else {
-			curN = 0
+			// LOCA-116 (option 3, operator decision 2026-12-16): a FAILED
+			// sample is evidence of nothing — curN stays as it is: it neither
+			// increments nor resets (Dec 13: a degraded metrics surface held
+			// idle_run at 0 for a whole quiet Sunday). Only a confirmed busy
+			// sample resets; only a confirmed zero-load sample ticks. The
+			// maintenance gate's own probe at scan time keeps its fail-safe-
+			// busy behavior — this is the rotation watcher's counter only.
 		}
 	} else {
 		// LOCA-74: a flavor whose profile declares NO metrics path (openai,
@@ -1147,6 +1153,13 @@ func (w *watcher) passProject(proj string) {
 				}
 				w.stSet(sf, "noop_streak", strconv.Itoa(ns))
 				w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(backoff), 10))
+				// LOCA-116 (option 1, operator decision 2026-12-16): tag every
+				// backoff flavor. The maintenance gate's condition 2 closes
+				// ONLY on a backoff that is NOT a tagged waiting state —
+				// "noop" and "board-empty" are waits (idle, not product
+				// work); an untagged or unknown kind fails safe busy there.
+				// Mirror: watchers/maintenance/maintenance.sh box_idle().
+				w.stSet(sf, "backoff_kind", "noop")
 				// The SUSPECT note rides the no-op line: a fast done-marker
 				// streak means the last "queue exhausted" verdict was probably
 				// a mis-read board, not a genuinely empty one.
@@ -1164,6 +1177,7 @@ func (w *watcher) passProject(proj string) {
 				}
 				w.stSet(sf, "noop_streak", "0")
 				w.stSet(sf, "backoff_until", "0")
+				w.stSet(sf, "backoff_kind", "") // LOCA-116: the tag dies with the backoff
 				w.stSet(sf, "fast_done_streak", "0")
 				w.stSet(sf, "done_suspect_hash", "")
 			}
@@ -1235,6 +1249,7 @@ func (w *watcher) passProject(proj string) {
 			bv, brc := w.boardWork(proj)
 			if brc == 1 {
 				w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
+				w.stSet(sf, "backoff_kind", "board-empty") // LOCA-116: a recheck wait, not a queued spawn
 				nextAction = fmt.Sprintf("board empty (REST %s) — PULL skipped, recheck %ds",
 					strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown)
 				w.log(base, fmt.Sprintf("PULL SKIPPED (REST board check: %s) — no session spawned", strings.TrimPrefix(bv, "empty:")))
@@ -1426,6 +1441,7 @@ func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64,
 		bv, brc := w.boardWork(proj)
 		if brc == 1 {
 			w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
+			w.stSet(sf, "backoff_kind", "board-empty") // LOCA-116: a recheck wait, not a queued spawn
 			w.log(base, fmt.Sprintf("done marker consumed; PULL deferred (REST board check: %s)", strings.TrimPrefix(bv, "empty:")))
 			return fmt.Sprintf("done marker consumed — board empty (REST %s), PULL deferred %ds",
 				strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown), fdNote

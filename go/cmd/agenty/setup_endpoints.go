@@ -220,14 +220,6 @@ const (
 	instanceCatalogIdleNote     = "The registry stays exactly as you left it — the pin and the candidate order resume the moment you switch back."
 )
 
-// instanceSourceHint is the GUI twin's one-line compression of the two cards
-// — the field hint the wizard screen renders today, until LOCA-111 gives the
-// choice its cards in the browser face.
-func instanceSourceHint() string {
-	return "endpoint = local instance (default) — an LLM API you registered serves the sessions; " +
-		"harness = cloud instance (opt-in) — the agent's own subscription serves them: no endpoint injected, no engine probe, login and quota stay the agent's"
-}
-
 // askInstanceSource is the choice's interactive face: the two option cards,
 // then the pick. Enter takes the default (the configured endpoint); a number
 // or a name picks; 'q' quits the run. A bad answer re-asks — the wizard never

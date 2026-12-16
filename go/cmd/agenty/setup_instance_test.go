@@ -267,9 +267,19 @@ func TestWizardInstanceChoiceGUI(t *testing.T) {
 		t.Fatalf("the choice is the step's first field, got %+v", fields)
 	}
 	f := fields[0]
-	if f.Type != "select" || len(f.Options) != 2 ||
-		f.Options[0] != instanceEndpoint || f.Options[1] != instanceHarness {
-		t.Fatalf("the field carries the two equivalent answers, got %+v", f)
+	// LOCA-111: the browser face gives the choice its cards (frame 33) — the
+	// field family carries the two option cards instead of a bare select.
+	if f.Type != "instance" || len(f.Cards) != 2 {
+		t.Fatalf("the field carries the two-card choice, got %+v", f)
+	}
+	if f.Cards[0].Value != instanceEndpoint || f.Cards[1].Value != instanceHarness {
+		t.Fatalf("the cards carry the two equivalent answers, got %+v", f.Cards)
+	}
+	if f.Cards[0].Title != instanceCardEndpointTitle || f.Cards[1].Title != instanceCardHarnessTitle {
+		t.Fatalf("the cards carry frame 33's wording, got %+v", f.Cards)
+	}
+	if f.Cards[0].Tag != "default" || f.Cards[1].Tag != "opt-in" {
+		t.Fatalf("the cards mark default and opt-in, got %+v", f.Cards)
 	}
 	if f.Value != instanceEndpoint {
 		t.Fatalf("the field starts at the parity default, got %q", f.Value)

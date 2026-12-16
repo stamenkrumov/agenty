@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.61.0 — 2026-12-16
+
+- **The browser screens own the instance-source switch** (LOCA-111,
+  outcome 6 of the cloud-instance toggle, LOCA-105): the Endpoints screen
+  opens with the mode banner (design frame 34) — the two-option switch,
+  the active mode named in one plain-language line, and the catalog
+  beneath dimmed with its idle badge while the subscription instance is
+  on, so nothing there pretends to be a live endpoint. The Web UI's
+  settings Engine card (frame 35) carries the same switch with an
+  Endpoint row that reads idle under `harness` and a State row that says
+  plainly "cloud — no local engine to probe" instead of a liveness
+  badge; the Overview's engine card hides its probe numbers under the
+  subscription instance too. The wizard face renders the two-card choice
+  from LOCA-110 with the card wording carried by the server, so no face
+  can drift from the terminal wizard's. Under the hood the Endpoints API
+  exposes the mode on `GET /api/endpoints` and takes it on a new
+  `POST /api/endpoints/instance` through the shared write path
+  (LOCA-106) — the same refusals as the CLI's (an unknown value names
+  the accepted ones; a missing endpoints.json refuses by name) — and
+  every switch answers with the reloaded document, so the screens
+  re-render from the server's answer, never from a client guess. The
+  switch never rewrites the catalog: the pin and the candidate order
+  resume untouched when you switch back.
+
 ## 0.60.0 — 2026-12-16
 
 - **The setup wizard asks where the sessions' model comes from first**

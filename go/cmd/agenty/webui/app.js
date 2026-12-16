@@ -23,6 +23,51 @@ const h = (html) => {
 const esc = (s) => String(s === undefined || s === null ? '' : s)
   .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ------------------------------------------------------- instance source
+// LOCA-111 (PLAN-cloud-llm-toggle §4, design frames 34/35): the instance
+// source — one question, two equivalent answers. The switch below is the
+// only control that changes the mode: it POSTs to the API's one write path
+// (POST /api/endpoints/instance, which runs the same shared writer the CLI's
+// `endpoints instance` uses) and then re-renders the current screen from the
+// server's answer via go() — never from a client-side guess. Under harness
+// no screen shows a probe fact, a model list or a capacity number: the State
+// row says plainly there is no local engine to probe.
+const CLOUD_STATE_LINE = 'cloud — no local engine to probe';
+const INSTANCE_MODES = [
+  { value: 'endpoint', label: 'Configured endpoint — local instance' },
+  { value: 'harness', label: 'Agent subscription — cloud instance' },
+];
+
+function instanceSwitchHtml(current) {
+  return '<div class="inst-switch" role="group" aria-label="Instance source">' +
+    INSTANCE_MODES.map((m) =>
+      `<button class="inst-opt${m.value === current ? ' inst-opt-on' : ''}" type="button"` +
+      ` data-inst="${esc(m.value)}">${esc(m.label)}</button>`).join('') +
+    '</div>';
+}
+
+// wireInstanceSwitch binds every switch inside scope: a click writes the
+// mode and re-renders from the server's answer; a refusal (unknown value,
+// missing registry) lands on the card that asked, in the CLI's own words.
+function wireInstanceSwitch(scope, onFailure) {
+  scope.querySelectorAll('[data-inst]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (btn.classList.contains('inst-opt-on')) return;
+      btn.disabled = true;
+      const rr = await api('/api/endpoints/instance', { method: 'POST', body: { instance: btn.dataset.inst } });
+      btn.disabled = false;
+      if (!rr.ok) { onFailure(rr); return; }
+      go(document.body.dataset.screen);
+    });
+  });
+}
+
+// idleEndpointRow is the Endpoint row under harness: the pinned id (if any)
+// kept waiting untouched — a registry fact, never a probe fact.
+function idleEndpointRow(sel) {
+  return `<span class="mono dim">${esc(sel) || '—'} — idle while the subscription instance is on</span>`;
+}
+
 // --------------------------------------------------------------- API call
 async function api(path, opts) {
   opts = opts || {};
@@ -177,16 +222,24 @@ function logTailCard(st) {
 
 // ---------------------------------------------------------------- overview
 async function renderOverview(v) {
-  const st = await mustStatus();
+  // LOCA-111: the mode rides along, so the engine facts below can be honest
+  // about what there is to probe under harness (no probe facts, no model
+  // list, no capacity number on any screen).
+  const [st, epRes] = await Promise.all([mustStatus(), api('/api/endpoints')]);
+  const harness = epRes.ok && epRes.body && epRes.body.instance === 'harness';
   v.innerHTML = '';
   v.appendChild(screenHeader('Overview',
-    `${esc(st.machine.hostname)} · engine ${st.engine.up ? 'reachable' : 'DOWN'} · refreshed ${esc(new Date().toLocaleTimeString())}`,
+    harness
+      ? `${esc(st.machine.hostname)} · instance cloud — ${CLOUD_STATE_LINE} · refreshed ${esc(new Date().toLocaleTimeString())}`
+      : `${esc(st.machine.hostname)} · engine ${st.engine.up ? 'reachable' : 'DOWN'} · refreshed ${esc(new Date().toLocaleTimeString())}`,
     '<button class="btn btn-secondary btn-sm" id="ov-refresh" type="button">Refresh</button>'));
 
   const running = st.projects.filter((p) => p.state === 'RUNNING').length;
   v.appendChild(h(`<div class="stat-grid">
-    ${statCard(st.engine.up ? 'ok' : 'danger', 'Engine', st.engine.up ? 'reachable' : 'down',
-               st.engine.model || st.engine.url)}
+    ${harness
+      ? statCard('info', 'Engine', 'cloud instance', "the agent's own subscription serves the sessions — nothing faked")
+      : statCard(st.engine.up ? 'ok' : 'danger', 'Engine', st.engine.up ? 'reachable' : 'down',
+                 st.engine.model || st.engine.url)}
     ${statCard(running ? 'accent' : 'ink', 'Sessions', String(running),
                `cap ${st.engine.cap} · free ${st.engine.free_slot}`)}
     ${statCard(st.watcher.live ? 'ok' : 'info', 'Watcher', st.watcher.live ? 'live' : 'dry-run',
@@ -220,22 +273,30 @@ async function renderOverview(v) {
     { foot: 'Full path per row lives in the Watcher screen.' });
   v.appendChild(projCard);
 
-  v.appendChild(card('Engine', 'the endpoint the sessions talk to',
-    settingRow('Endpoint', 'the resolved registry endpoint — the AGENTY_VLLM_URL override wins when set',
-                st.engine.endpoint_id
-                  ? `<span class="mono dim">${esc(st.engine.endpoint_id)}</span>` +
-                    (st.engine.flavor ? ` <span class="dim">· ${esc(st.engine.flavor)}</span>` : '')
-                  : '<span class="dim">—</span>') +
-    settingRow('URL', 'the endpoint URL the wrapper exports (AGENTY_VLLM_URL)',
-                `<span class="mono dim">${esc(st.engine.url)}</span>`) +
-    settingRow('State', 'liveness probe of the endpoint',
-                st.engine.up ? badge('ok', 'reachable') : badge('danger', 'down')) +
-    settingRow('Served model', 'what /v1/models answers with',
-                `<span class="mono dim">${esc(st.engine.model) || '—'}</span>`) +
-    settingRow('KV cache concurrency', 'live engine metric (kv_cache_max_concurrency)',
-                `<span class="mono dim">${esc(st.engine.kv_max) || '?'}</span>`) +
-    settingRow('Max sequences', 'engine cap (--max-num-seqs)',
-                `<span class="mono dim">${esc(st.engine.kv_seqs) || '?'}</span>`),
+  // Under harness the engine facts are absent by choice, not by failure: the
+  // Endpoint row reads idle and the State row says there is no local engine to
+  // probe — no URL, no served model, no capacity number (PLAN §5).
+  v.appendChild(card('Engine', harness ? "the model source the sessions run on — the agent's own subscription" : 'the endpoint the sessions talk to',
+    (harness
+      ? settingRow('Endpoint', 'the resolved registry endpoint — the AGENTY_VLLM_URL override wins when set',
+                   idleEndpointRow(epRes.body && epRes.body.selected)) +
+        settingRow('State', 'liveness of the engine — honest about what there is to probe',
+                   badge('info', CLOUD_STATE_LINE))
+      : settingRow('Endpoint', 'the resolved registry endpoint — the AGENTY_VLLM_URL override wins when set',
+                   st.engine.endpoint_id
+                     ? `<span class="mono dim">${esc(st.engine.endpoint_id)}</span>` +
+                       (st.engine.flavor ? ` <span class="dim">· ${esc(st.engine.flavor)}</span>` : '')
+                     : '<span class="dim">—</span>') +
+        settingRow('URL', 'the endpoint URL the wrapper exports (AGENTY_VLLM_URL)',
+                   `<span class="mono dim">${esc(st.engine.url)}</span>`) +
+        settingRow('State', 'liveness probe of the endpoint',
+                   st.engine.up ? badge('ok', 'reachable') : badge('danger', 'down')) +
+        settingRow('Served model', 'what /v1/models answers with',
+                   `<span class="mono dim">${esc(st.engine.model) || '—'}</span>`) +
+        settingRow('KV cache concurrency', 'live engine metric (kv_cache_max_concurrency)',
+                   `<span class="mono dim">${esc(st.engine.kv_max) || '?'}</span>`) +
+        settingRow('Max sequences', 'engine cap (--max-num-seqs)',
+                   `<span class="mono dim">${esc(st.engine.kv_seqs) || '?'}</span>`)),
     { foot: 'The catalog and the pin live on the Endpoints screen; the engine environment stays the watcher\'s.' }));
 
   v.appendChild(logTailCard(st));
@@ -1038,6 +1099,26 @@ async function renderSetup(v) {
         ${hint ? `<span class="field-hint">${hint}</span>` : ''}
       </div>`;
     }
+    if (f.type === 'instance') {
+      // LOCA-111 (frame 33): the choice renders as the two option cards the
+      // terminal wizard shows — title, one-paragraph meaning, default/opt-in
+      // tag — not a bare select. The hidden input carries the pick so
+      // collect() stays generic; wireInstancePick keeps it in sync.
+      const cards = (f.cards || []).map((c) => {
+        const chk = c.value === f.value ? ' checked' : '';
+        const tag = c.value === f.value ? badge('ok', 'selected') : badge('neutral', c.tag || '');
+        return `<label class="inst-card">
+          <input type="radio" name="wiz-f-instance-radio" value="${esc(c.value)}"${chk}>
+          <span class="inst-card-head"><span class="inst-card-title">${esc(c.title)}</span> ${tag}</span>
+          <span class="inst-card-meaning">${esc(c.meaning)}</span>
+        </label>`;
+      }).join('');
+      return `<div class="field">
+        <span class="field-label">${esc(f.label)}</span>
+        <div class="inst-pick" id="wiz-inst-pick">${cards || '<p class="empty">The instance-source choice is unavailable.</p>'}</div>
+        <input type="hidden" id="${esc(id)}" value="${esc(f.value || '')}">
+      </div>`;
+    }
     return fieldInput(id, f.label, f.value || '', hint, f.type === 'password' ? 'password' : 'text');
   }
 
@@ -1095,9 +1176,11 @@ async function renderSetup(v) {
     nextBtn.disabled = doc.complete && !viewName;
     if (step.name === 'engine' && !doc.complete) {
       // probeEngine() no-ops without the URL field (the registry world has
-      // none); wireEndpointPick is that world's radio sync.
+      // none); wireEndpointPick is that world's radio sync; wireInstancePick
+      // is the LOCA-111 choice's radio sync (frame 33's cards).
       probeEngine();
       wireEndpointPick();
+      wireInstancePick();
     }
     if (step.name === 'agent' && !doc.complete) wireAgentPick();
   }
@@ -1117,6 +1200,16 @@ async function renderSetup(v) {
   function wireEndpointPick() {
     const hidden = document.getElementById('wiz-f-endpoint');
     const pick = document.getElementById('wiz-endpoint-pick');
+    if (!hidden || !pick) return;
+    pick.querySelectorAll('input[type="radio"]').forEach((r) =>
+      r.addEventListener('change', () => { if (r.checked) hidden.value = r.value; }));
+  }
+
+  // wireInstancePick is the LOCA-111 twin: the hidden instance input follows
+  // the two option cards' radio group (collect() reads wiz-f-instance.value).
+  function wireInstancePick() {
+    const hidden = document.getElementById('wiz-f-instance');
+    const pick = document.getElementById('wiz-inst-pick');
     if (!hidden || !pick) return;
     pick.querySelectorAll('input[type="radio"]').forEach((r) =>
       r.addEventListener('change', () => { if (r.checked) hidden.value = r.value; }));
@@ -1478,9 +1571,23 @@ async function renderEndpoints(v) {
   const t = await api('/api/endpoints');
   if (!t.ok) throw new Error((t.body && t.body.error) || 'endpoints failed');
   const b = t.body;
+  // LOCA-111 (design frame 34): the instance source leads the screen — the
+  // same question the wizard asks, switched over the API's one write path.
+  const harness = b.instance === 'harness';
   v.innerHTML = '';
   v.appendChild(screenHeader('Endpoints',
-    'Where the sessions\' LLM API lives. Reachability is checked live; pinning writes <code>endpoints.json</code> and takes effect at the next spawn.'));
+    'Where the sessions\' model comes from, and which endpoint it is when the source is a registered one. The catalog is every endpoint you have registered; priority order decides the fallback and "selected" pins one. Keys are named as environment variables, never stored.'));
+
+  const banner = card('Instance source',
+    'The same question the wizard asks at install — which of the two equivalent settings is on.',
+    instanceSwitchHtml(b.instance || 'endpoint') +
+    `<p class="note">${harness
+      ? "active: <strong>agent subscription</strong> — the agent's own login serves the sessions"
+      : 'active: <strong>configured endpoint</strong> — a configured endpoint serves the sessions'}</p>`,
+    { foot: 'Switching writes the one mode key in <code>endpoints.json</code> through the same path the wizard and the CLI use — the catalog, its pin and the candidate order are never touched by the switch.' });
+  v.appendChild(banner);
+  wireInstanceSwitch(banner, (rr) =>
+    statusLine(banner, (rr.body && rr.body.error) || `switch failed (${rr.status})`, false));
 
   const rows = b.endpoints || [];
   const reachCount = rows.filter((r) => r.reach === 'ok').length;
@@ -1488,14 +1595,24 @@ async function renderEndpoints(v) {
     : !b.selected ? 'no pin — first reachable candidate'
       : b.resolved === b.selected ? 'the pinned selection'
         : 'pinned is unusable — fallback won';
+  // Under harness the probe stats would be probe facts; the honest trio
+  // (frame 34) names the source, the waiting registry and the absent probe.
   v.appendChild(h(`<div class="stat-grid">
-    ${statCard(b.resolved ? 'ok' : 'danger', 'Active endpoint', b.resolved || '—', activeNote)}
-    ${statCard(reachCount ? 'ok' : 'danger', 'Reachable', `${reachCount} / ${rows.length}`, 'probed live just now')}
-    ${statCard('ink', 'Flavors', String((b.flavors || []).length), (b.flavors || []).join(' · '))}
+    ${harness
+      ? statCard('ok', 'Active source', 'subscription', "the agent's own login, model and quota serve the sessions") +
+        statCard('ink', 'Registry', `${rows.length} · idle`, 'registered endpoints wait — pin and candidate order untouched') +
+        statCard('ink', 'Engine probe', 'none', 'no local engine to probe — nothing faked, nothing gated')
+      : statCard(b.resolved ? 'ok' : 'danger', 'Active endpoint', b.resolved || '—', activeNote) +
+        statCard(reachCount ? 'ok' : 'danger', 'Reachable', `${reachCount} / ${rows.length}`, 'probed live just now') +
+        statCard('ink', 'Flavors', String((b.flavors || []).length), (b.flavors || []).join(' · '))}
   </div>`));
 
   let topNote = '';
-  if (b.reason && !b.resolved) topNote = `<p class="err-text">${esc(b.reason)}</p>`;
+  if (harness) {
+    // The harness reason is a chosen state, not a refusal — the catalog card
+    // carries the idle note below instead of an error line here.
+    topNote = '';
+  } else if (b.reason && !b.resolved) topNote = `<p class="err-text">${esc(b.reason)}</p>`;
   else if (!b.configured) topNote = `<p class="note">No endpoints.json at <code>${esc(b.conf_path)}</code> yet — the wizard and <code>agenty endpoints add</code> seed it; an add here is validated live before it saves.</p>`;
   else if (b.resolved) {
     const skip = (b.skipped || []).length ? ` · skipped unknown candidate ids: ${esc(b.skipped.join(', '))}` : '';
@@ -1506,12 +1623,16 @@ async function renderEndpoints(v) {
     `<span class="ep-chip${id === b.selected ? ' ep-chip-on' : ''}">${esc(id)}</span>`).join('');
 
   const rowHtml = (r) => {
-    let reach;
-    if (r.reach === 'ok') reach = badge('ok', 'ok');
-    else if (r.reach === 'unreachable' || r.reach === 'missing') reach = badge('danger', r.reach);
-    else reach = badge('neutral', 'unprobed');
+    // Under harness no reach badge: the rows are catalog facts, and a probe
+    // fact on a waiting registry would be a fabricated one (PLAN §5).
+    let reach = '';
+    if (!harness) {
+      if (r.reach === 'ok') reach = badge('ok', 'ok');
+      else if (r.reach === 'unreachable' || r.reach === 'missing') reach = badge('danger', r.reach);
+      else reach = badge('neutral', 'unprobed');
+    }
     const marks = [r.selected ? badge('neutral', 'selected') : '',
-      r.id === b.resolved ? badge('info', 'resolved') : ''].filter(Boolean).join(' ');
+      (!harness && r.id === b.resolved) ? badge('info', 'resolved') : ''].filter(Boolean).join(' ');
     // every row keeps its Select button: the server validates the pin live,
     // and a row that is missing-key or unreachable now may be fine in a
     // minute — a dead button would hide that.
@@ -1534,11 +1655,19 @@ async function renderEndpoints(v) {
     </div>`;
   };
 
-  const catalogCard = card('Endpoint catalog',
-    `<code>${esc(b.conf_path)}</code> — the pick is pinned; the resolver walks the candidates`,
-    (chips ? `<div class="ep-chips">${chips}</div>` : '') + topNote +
-    (rows.map(rowHtml).join('') || '<p class="empty-note">No endpoints registered — add one below.</p>'),
-    { actions: badge('neutral', `${rows.length} endpoints`),
+  // Under harness the catalog waits: dimmed, badged idle, and the note that
+  // says it resumes on switch-back (frame 34). Selecting stays allowed — the
+  // pin waits for its turn, exactly as the CLI's contract says.
+  const catalogDesc = harness
+    ? `<code>${esc(b.conf_path)}</code> — idle while the subscription instance is on; the rows wait untouched`
+    : `<code>${esc(b.conf_path)}</code> — the pick is pinned; the resolver walks the candidates`;
+  const catalogBody = (chips ? `<div class="ep-chips">${chips}</div>` : '') + topNote +
+    `<div${harness ? ' class="ep-idle"' : ''}>${rows.map(rowHtml).join('') || '<p class="empty-note">No endpoints registered — add one below.</p>'}</div>` +
+    (harness
+      ? '<p class="note">The rows stay exactly as you left them and light up again the moment the source switches back to a configured endpoint. Selecting an endpoint here is allowed even in subscription mode — the pin waits for its turn.</p>'
+      : '');
+  const catalogCard = card('Endpoint catalog', catalogDesc, catalogBody,
+    { actions: harness ? badge('info', 'idle — subscription instance on') : badge('neutral', `${rows.length} endpoints`),
       foot: 'Same write path as the CLI: <code>agenty endpoints select &lt;id&gt;</code> — only <code>selected</code> changes, the candidates order is preserved.' });
   v.appendChild(catalogCard);
 
@@ -1589,17 +1718,37 @@ async function renderEndpoints(v) {
     go('endpoints');
   });
 
-  // --- the two explainer cards (design: grid-2 of info cards)
+  // --- the explainer pair (design: grid-2 of info cards). Under harness the
+  // fallback chain is not what runs, so the honest pair (frame 34) takes its
+  // place: what the subscription mode changes, and what stays the same.
   const grid = h('<div class="grid-2"></div>');
-  grid.appendChild(card('How fallback works', '',
-    '<p><strong>1.</strong> The pinned <code>selected</code> endpoint wins when it is usable.<br>' +
-    '<strong>2.</strong> Otherwise the first reachable candidate in the order wins.<br>' +
-    '<strong>3.</strong> Nothing reachable is a refusal that names every candidate — sessions never guess.</p>',
-    { cls: 'info-card' }));
-  grid.appendChild(card('Keys stay in the environment', '',
-    '<p>An endpoint never carries a credential: the file names the <em>env var</em> that holds the key, and the resolver reads it from the environment at resolve time. A row whose key env var is unset shows <strong>missing</strong> — that is the fact, not a failure to probe.</p>',
-    { cls: 'info-card' }));
+  if (harness) {
+    grid.appendChild(card('What subscription mode changes', 'the honest list — nothing else is claimed',
+      '<ul class="honest-list">' +
+      '<li>no endpoint URL, key or model pin is injected into the agent at spawn</li>' +
+      '<li>no engine probe, no capacity gate — there is no local engine to measure</li>' +
+      "<li>model choice, quota and login stay the agent's own; the framework never reads them</li>" +
+      '<li>the watcher keeps observing sessions exactly as before — it simply has no engine to watch</li>' +
+      '</ul>', { cls: 'info-card' }));
+    grid.appendChild(card('What stays the same', 'the equivalence, in one place',
+      '<ul class="honest-list">' +
+      "<li>one write path, three faces: this screen, the wizard's engine step, <code>agenty endpoints instance</code></li>" +
+      '<li>the registry file keeps its shape — one new mode key, everything else untouched</li>' +
+      '<li>the <code>AGENTY_VLLM_URL</code> override still wins over both settings, as always</li>' +
+      '<li>sessions, steering and observation are identical under either source</li>' +
+      '</ul>', { cls: 'info-card' }));
+  } else {
+    grid.appendChild(card('How fallback works', '',
+      '<p><strong>1.</strong> The pinned <code>selected</code> endpoint wins when it is usable.<br>' +
+      '<strong>2.</strong> Otherwise the first reachable candidate in the order wins.<br>' +
+      '<strong>3.</strong> Nothing reachable is a refusal that names every candidate — sessions never guess.</p>',
+      { cls: 'info-card' }));
+    grid.appendChild(card('Keys stay in the environment', '',
+      '<p>An endpoint never carries a credential: the file names the <em>env var</em> that holds the key, and the resolver reads it from the environment at resolve time. A row whose key env var is unset shows <strong>missing</strong> — that is the fact, not a failure to probe.</p>',
+      { cls: 'info-card' }));
+  }
   v.appendChild(grid);
+  v.appendChild(h(`<p class="note">The mode lives in <code>endpoints.json</code> next to the catalog — one engine-config file, one resolve call, every surface. <code>agenty endpoints instance endpoint</code> does exactly what this screen's switch does.</p>`));
 }
 
 // ------------------------------------------------ operational screens (LOCA-90)
@@ -2038,9 +2187,48 @@ async function renderSettings(v) {
   v.innerHTML = '';
   v.appendChild(screenHeader('Settings',
     'the settings panel folded into the whole experience. agenty panel still serves the same screens on localhost — this screen is the same API, one sign-in away.'));
-  const [acc, sess] = await Promise.all([api('/api/ui/access'), api('/api/ui/auth-sessions')]);
+  const [acc, sess, epRes, st] = await Promise.all(
+    [api('/api/ui/access'), api('/api/ui/auth-sessions'), api('/api/endpoints'), mustStatus()]);
   const r = acc.body.resolved || {};
   const host = document.body.dataset.hostname || '';
+
+  // LOCA-111 (design frame 35): the engine card — the model source the
+  // sessions run on. The Instance-source row is the same switch the Endpoints
+  // screen and the wizard carry; the Endpoint row reads idle and the State
+  // row says there is no local engine to probe under harness (no probe fact,
+  // model list or capacity number anywhere on this card).
+  const harness = epRes.ok && epRes.body && epRes.body.instance === 'harness';
+  const engineCard = card('Engine', 'the model source the sessions run on, and what they talk to when it is an endpoint',
+    settingRow('Instance source', 'one question, two equivalent settings — a registered endpoint (local instance) or the agent\'s own subscription (cloud instance)',
+      instanceSwitchHtml(epRes.ok ? epRes.body.instance : 'endpoint')) +
+    settingRow('Endpoint', 'the resolved registry endpoint — the AGENTY_VLLM_URL override wins when set',
+      harness
+        ? idleEndpointRow(epRes.body && epRes.body.selected)
+        : `<span class="mono dim">${esc((epRes.body && epRes.body.resolved) || '—')}</span>`) +
+    settingRow('State', 'liveness of the engine — honest about what there is to probe',
+      harness
+        ? badge('info', CLOUD_STATE_LINE)
+        : (st.engine.up ? badge('ok', 'reachable') : badge('danger', 'down'))),
+    { foot: 'The same switch lives in the wizard\'s engine step and in <code>agenty endpoints instance</code> — one write path, every face. Switching never touches the catalog, its pin or the candidate order.' });
+  v.appendChild(engineCard);
+  wireInstanceSwitch(engineCard, (rr) =>
+    statusLine(engineCard, (rr.body && rr.body.error) || `switch failed (${rr.status})`, false));
+  if (harness) {
+    const grid = h('<div class="grid-2"></div>');
+    grid.appendChild(card('Under the subscription instance', 'the honest list — nothing else is claimed',
+      '<ul class="honest-list">' +
+      '<li>no endpoint URL, key or model pin reaches the agent at spawn</li>' +
+      '<li>no engine probe and no capacity gate — there is no local engine to measure</li>' +
+      '<li>login, quota and model choice stay the agent\'s own; the framework never reads them</li>' +
+      '</ul>', { cls: 'info-card' }));
+    grid.appendChild(card('Observation is unchanged', "the watcher's honesty rule, applied",
+      '<ul class="honest-list">' +
+      '<li>sessions, steering and activity look exactly the same under either source</li>' +
+      '<li>the status screen names the instance instead of an endpoint — never a faked health</li>' +
+      '<li>the registry and its escape hatch keep working: the override still wins over both</li>' +
+      '</ul>', { cls: 'info-card' }));
+    v.appendChild(grid);
+  }
 
   v.appendChild(card('Access & security', 'How this UI is reachable, and who may sign in to it.',
     settingRow('Bind & port', 'Where the UI listens. ui.conf: UI_BIND / UI_PORT.',

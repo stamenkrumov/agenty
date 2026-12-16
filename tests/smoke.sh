@@ -3021,6 +3021,39 @@ else
   rm -f "$wiz_inst_log"
 fi
 
+echo "== instance source: panel + Web UI faces (LOCA-111) =="
+# docs/PLAN-cloud-llm-toggle.md §4 (panel/Web UI paragraph; design frames
+# 34/35 on the doop canvas): the Endpoints screen and the Web UI's engine
+# card switch the mode through the API's one write path —
+# POST /api/endpoints/instance over the shared writer (LOCA-106) with the
+# CLI's refusals (LOCA-109) — and every face re-renders from the server's
+# answer, never a client guess. The behavior is the package's own unit tests
+# (TestPanelInstanceSource*); the Web UI checks pin the honest copy the faces
+# must show under harness and the wizard face's cards. SKIPs cleanly with no
+# toolchain reachable. Red until the faces land (TDD, written first).
+if [[ -z "${SMOKE_GO:-}" ]]; then
+  skip "instance source (panel + Web UI)" "no Go toolchain reachable"
+else
+  inst_face_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestPanelInstanceSource|TestWizardInstanceChoiceGUI' -count=1) >"$inst_face_log" 2>&1; then
+    ok "instance source: API switch writes losslessly through the shared writer, refusals match the CLI's, the wizard face carries the two-card choice"
+  else
+    bad "instance source (panel + Web UI) failed:"
+    sed -n '1,12p' "$inst_face_log" | sed 's/^/  | /'
+  fi
+  rm -f "$inst_face_log"
+fi
+# The served Web UI: the honest State wording under harness, the switch's
+# write path and the wizard's card renderer must exist in the app the panel
+# serves (frames 34/35's copy and idiom).
+if grep -q "cloud — no local engine to probe" "$ROOT/go/cmd/agenty/webui/app.js" \
+   && grep -q "/api/endpoints/instance" "$ROOT/go/cmd/agenty/webui/app.js" \
+   && grep -q "f.type === 'instance'" "$ROOT/go/cmd/agenty/webui/app.js"; then
+  ok "instance source: Web UI faces carry the honest State wording, the switch write path and the wizard's cards"
+else
+  bad "instance source: a Web UI face is missing its instance-source surface (frames 34/35)"
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers

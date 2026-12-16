@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.62.0 — 2026-12-16
+
+- **The instance source documented in every related place** (LOCA-112,
+  outcome 7 of the cloud-instance toggle, LOCA-105): the operator guide
+  (`docs/LLM-ENDPOINTS.md`) gains the instance-source section — the two
+  equivalent modes with the shipped card wording, where the mode lives
+  (`endpoints.json`; a missing key means `endpoint`), how to switch from
+  the CLI, the wizard, the panel and the Web UI, what changes under
+  `harness` per surface, and the honesty rules (nothing of the
+  subscription stored or copied; no faked facts; the switch never
+  rewrites the catalog; the override stays above everything). The CLI
+  block gains the `endpoints instance` verb; the wizard and panel
+  paragraphs describe the shipped flows. README names the toggle and
+  points at the guide section. The doc-drift guard
+  (`TestAgentsEndpointsDocFields`) now covers the new key — the mode's
+  verb, both accepted values single-sourced from the parser's constants,
+  the section and the honesty anchors — so guide and schema cannot drift
+  apart silently, and the smoke suite gained the matching checks (TDD,
+  red first).
+
 ## 0.61.0 — 2026-12-16
 
 - **The browser screens own the instance-source switch** (LOCA-111,

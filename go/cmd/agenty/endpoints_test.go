@@ -138,6 +138,11 @@ func TestAgentsEndpointsShippedTemplateValid(t *testing.T) {
 	if cfg.Selected != "local-vllm" || len(cfg.Candidates) != 1 || cfg.Candidates[0] != "local-vllm" {
 		t.Errorf("seed selection: got selected=%q candidates=%v", cfg.Selected, cfg.Candidates)
 	}
+	// LOCA-106: the template states its default instance source explicitly —
+	// a fresh install says "endpoint" instead of implying it (PLAN §3/§6).
+	if cfg.Instance != "endpoint" {
+		t.Errorf("shipped template must state its instance source: got %q", cfg.Instance)
+	}
 }
 
 func TestAgentsEndpointsParseConfigUnknownTopKey(t *testing.T) {
@@ -468,5 +473,234 @@ func TestAgentsEndpointsDefaultProbeRefused(t *testing.T) {
 	tcpEP := endpointEntry{ID: "a", Flavor: "anthropic", BaseURL: "https://127.0.0.1:1"}
 	if ok, why := defaultEndpointProbe(tcpEP); ok || !strings.Contains(why, "unreachable") {
 		t.Errorf("refused TCP dial (anthropic): ok=%v why=%q", ok, why)
+	}
+}
+
+// ---- instance source (LOCA-106, docs/PLAN-cloud-llm-toggle.md §3) ----
+//
+// One new top-level key — "instance": "endpoint" (the default; today's
+// behavior byte for byte) or "harness" (the agent CLI's own subscription
+// serves the sessions). The strict-parser rules carry over (an unknown value
+// or a non-string is a config error naming the file), the resolve step sits
+// between the escape hatch and the catalog, and the shared writer mirrors
+// endpointsPinSelection's contract: validate, read-modify-write preserving
+// every other key, refuse a missing file by name.
+
+func TestAgentsEndpointsParseConfigInstance(t *testing.T) {
+	// A missing key means endpoint — the parity contract (PLAN §6).
+	cfg, err := endpointsParseConfig([]byte(endpointsValidConfig), "fixture")
+	if err != nil {
+		t.Fatalf("key-less config must parse: %v", err)
+	}
+	if cfg.Instance != "endpoint" {
+		t.Errorf("missing instance key must mean endpoint: got %q", cfg.Instance)
+	}
+	// Both accepted values parse.
+	for _, want := range []string{"endpoint", "harness"} {
+		raw := `{"instance":` + sprintfJSON(want) + `,"endpoints":{"a":{"name":"A","flavor":"vllm","base_url":"http://h:1","api_key_env":"","model":""}}}`
+		_, path := endpointsWriteFixture(t, raw)
+		cfg, err := endpointsParseConfig([]byte(raw), path)
+		if err != nil || cfg.Instance != want {
+			t.Errorf("instance %q: got %q, err=%v", want, cfg.Instance, err)
+		}
+	}
+	// An unknown value is a config error naming the file, the value and the
+	// accepted ones — and so is the empty string (a string, but not one the
+	// registry knows).
+	for _, bad := range []string{"cloud", ""} {
+		raw := `{"instance":` + sprintfJSON(bad) + `,"endpoints":{"a":{"name":"A","flavor":"vllm","base_url":"http://h:1","api_key_env":"","model":""}}}`
+		_, path := endpointsWriteFixture(t, raw)
+		_, err := endpointsParseConfig([]byte(raw), path)
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "instance") ||
+			!strings.Contains(err.Error(), "endpoint") || !strings.Contains(err.Error(), "harness") {
+			t.Errorf("instance %q: must error naming file+accepted values: %v", bad, err)
+		}
+	}
+	// A non-string is the same class of error; null gets its own message (the
+	// endpointsRequiredString precedent).
+	for _, bad := range []string{"5", "true", "null", "{}", "[]"} {
+		raw := `{"instance":` + bad + `,"endpoints":{"a":{"name":"A","flavor":"vllm","base_url":"http://h:1","api_key_env":"","model":""}}}`
+		_, path := endpointsWriteFixture(t, raw)
+		_, err := endpointsParseConfig([]byte(raw), path)
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "string") {
+			t.Errorf("instance %s: must be a config error naming the file: %v", bad, err)
+		}
+	}
+}
+
+func TestAgentsEndpointsResolveHarnessShortCircuits(t *testing.T) {
+	// A seeded harness config: the catalog is full and reachable, and still
+	// nothing of it is consulted — no probe, no endpoint, no refusal.
+	raw := `{"instance":"harness","candidates":["local-vllm"],"selected":"local-vllm","endpoints":{"local-vllm":{"name":"L","flavor":"vllm","base_url":"http://localhost:8000","api_key_env":"","model":""}}}`
+	dir, _ := endpointsWriteFixture(t, raw)
+	rec := &endpointsProbeRecorder{ok: map[string]bool{"local-vllm": true}}
+	out, err := endpointsResolve(dir, endpointsFixtureEnv(nil), rec.probe)
+	if err != nil {
+		t.Fatalf("harness resolve: %v", err)
+	}
+	if out.Instance != "harness" {
+		t.Errorf("outcome must carry the instance: got %q", out.Instance)
+	}
+	if out.Endpoint != nil || out.Override != nil {
+		t.Fatalf("harness outcome carries no endpoint and no override: %+v", out)
+	}
+	if rec.calls != 0 {
+		t.Errorf("harness must not probe the catalog: %d calls %v", rec.calls, rec.probed)
+	}
+	if !strings.Contains(out.Reason, "subscription") {
+		t.Errorf("reason must say the agent's own subscription serves the sessions: %q", out.Reason)
+	}
+}
+
+func TestAgentsEndpointsResolveHarnessRefusalUnreachable(t *testing.T) {
+	// The refusal path is unreachable under harness: even an EMPTY catalog
+	// (no pin, no candidates — today a "nothing resolves" refusal) resolves
+	// to the subscription outcome. There is no catalog resolve to fail.
+	raw := `{"instance":"harness","candidates":[],"selected":"","endpoints":{}}`
+	dir, _ := endpointsWriteFixture(t, raw)
+	out, err := endpointsResolve(dir, endpointsFixtureEnv(nil), nil) // nil probe — never called
+	if err != nil {
+		t.Fatalf("harness resolve: %v", err)
+	}
+	if out.Instance != "harness" || out.Endpoint != nil || !strings.Contains(out.Reason, "subscription") {
+		t.Fatalf("empty catalog under harness must still be the subscription outcome: %+v", out)
+	}
+	// The catalog waits untouched: a stale pin under harness is not a hard
+	// error — an idle catalog cannot block a subscription session, and the
+	// hard error returns with the mode when it flips back (the switch never
+	// rewrites the catalog, PLAN §5).
+	raw = `{"instance":"harness","candidates":["ghost"],"selected":"ghost","endpoints":{}}`
+	dir, _ = endpointsWriteFixture(t, raw)
+	out, err = endpointsResolve(dir, endpointsFixtureEnv(nil), nil)
+	if err != nil {
+		t.Fatalf("stale pin under harness must not error: %v", err)
+	}
+	if out.Instance != "harness" || out.Endpoint != nil {
+		t.Fatalf("stale pin under harness: got %+v", out)
+	}
+}
+
+func TestAgentsEndpointsResolveInstanceEndpointUnchanged(t *testing.T) {
+	// instance: endpoint — today's algorithm untouched: the selected pin
+	// wins when reachable, the outcome carries the instance, and the reason
+	// reads exactly as it does without the key (the parity contract).
+	raw := `{"instance":"endpoint","candidates":["local-vllm"],"selected":"local-vllm","endpoints":{"local-vllm":{"name":"L","flavor":"vllm","base_url":"http://localhost:8000","api_key_env":"","model":""}}}`
+	dir, _ := endpointsWriteFixture(t, raw)
+	out, err := endpointsResolve(dir, endpointsFixtureEnv(nil), endpointsProbeOnly(map[string]bool{"local-vllm": true}))
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if out.Instance != "endpoint" || out.Endpoint == nil || out.Endpoint.ID != "local-vllm" {
+		t.Fatalf("instance endpoint: got %+v", out)
+	}
+	if !strings.Contains(out.Reason, "selected endpoint") {
+		t.Errorf("reason must read as today: %q", out.Reason)
+	}
+	// The key-less fixture resolves identically and now carries the default.
+	dir2, _ := endpointsWriteFixture(t, endpointsValidConfig)
+	out2, err := endpointsResolve(dir2, endpointsFixtureEnv(map[string]string{"GW_KEY": "x"}),
+		endpointsProbeOnly(map[string]bool{"local-vllm": true}))
+	if err != nil || out2.Instance != "endpoint" || out2.Endpoint == nil || out2.Endpoint.ID != "local-vllm" {
+		t.Fatalf("key-less parity: %+v err=%v", out2, err)
+	}
+}
+
+func TestAgentsEndpointsResolveOverrideWinsUnderHarness(t *testing.T) {
+	// The override stays above the mode, harness included: AGENTY_VLLM_URL
+	// wins before the registry is read, so the instance never comes into it.
+	raw := `{"instance":"harness","candidates":[],"selected":"","endpoints":{}}`
+	dir, _ := endpointsWriteFixture(t, raw)
+	rec := &endpointsProbeRecorder{}
+	out, err := endpointsResolve(dir, endpointsFixtureEnv(map[string]string{"AGENTY_VLLM_URL": "http://override:9000"}), rec.probe)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if out.Override == nil || out.Override.BaseURL != "http://override:9000" {
+		t.Fatalf("override must win under harness: %+v", out)
+	}
+	if rec.calls != 0 {
+		t.Errorf("override must short-circuit before the registry: %d calls", rec.calls)
+	}
+	// The mode was not consulted — the registry is not even read under the
+	// override, so the outcome carries no instance.
+	if out.Instance != "" {
+		t.Errorf("override outcome must not claim an instance: %q", out.Instance)
+	}
+}
+
+func TestAgentsEndpointsSetInstanceWrites(t *testing.T) {
+	dir, _ := endpointsWriteFixture(t, endpointsValidConfig)
+	path, err := endpointsSetInstance(dir, "harness")
+	if err != nil {
+		t.Fatalf("set instance: %v", err)
+	}
+	if path != filepath.Join(dir, "endpoints.json") {
+		t.Errorf("writer must return the path it wrote: %q", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading written file: %v", err)
+	}
+	cfg, err := endpointsParseConfig(raw, path)
+	if err != nil {
+		t.Fatalf("written file must parse: %v", err)
+	}
+	if cfg.Instance != "harness" {
+		t.Errorf("instance: got %q", cfg.Instance)
+	}
+	// Every other key survives the switch — note, pin, candidate order,
+	// catalog (PLAN §5: the switch never rewrites the catalog).
+	if cfg.Selected != "local-vllm" {
+		t.Errorf("pin: got %q", cfg.Selected)
+	}
+	if len(cfg.Candidates) != 2 || cfg.Candidates[0] != "local-vllm" || cfg.Candidates[1] != "backup-openai" {
+		t.Errorf("candidate order: got %v", cfg.Candidates)
+	}
+	if len(cfg.Endpoints) != 2 {
+		t.Errorf("catalog: got %v", cfg.Endpoints)
+	}
+	if _, ok := cfg.Endpoints["backup-openai"]; !ok {
+		t.Errorf("catalog entries must survive: %v", cfg.Endpoints)
+	}
+	if !strings.Contains(string(raw), "test fixture") {
+		t.Errorf("the note must survive verbatim: %s", raw)
+	}
+	// Switching back is lossless.
+	if _, err := endpointsSetInstance(dir, "endpoint"); err != nil {
+		t.Fatalf("switch back: %v", err)
+	}
+	raw, _ = os.ReadFile(path)
+	cfg, err = endpointsParseConfig(raw, path)
+	if err != nil || cfg.Instance != "endpoint" || cfg.Selected != "local-vllm" || len(cfg.Endpoints) != 2 {
+		t.Fatalf("switch back: %+v err=%v", cfg, err)
+	}
+}
+
+func TestAgentsEndpointsSetInstanceRefusals(t *testing.T) {
+	// An unknown value refuses, naming the accepted ones — and the file is
+	// untouched by the refusal.
+	dir, path := endpointsWriteFixture(t, endpointsValidConfig)
+	if _, err := endpointsSetInstance(dir, "cloud"); err == nil ||
+		!strings.Contains(err.Error(), "cloud") || !strings.Contains(err.Error(), "endpoint") || !strings.Contains(err.Error(), "harness") {
+		t.Errorf("unknown value must refuse naming the accepted ones: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "cloud") {
+		t.Errorf("a refused write must not touch the file: %s", raw)
+	}
+	// A missing file refuses by name — the wizard stays the one surface
+	// allowed to create it (the endpointsPinSelection rule, mirrored).
+	empty := t.TempDir()
+	if _, err := endpointsSetInstance(empty, "harness"); err == nil ||
+		!strings.Contains(err.Error(), filepath.Join(empty, "endpoints.json")) {
+		t.Errorf("missing file must refuse naming the path: %v", err)
+	}
+	// A malformed file is refused, never partially patched.
+	bad := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bad, "endpoints.json"), []byte(`{"instance":"harness","endpoints":{"a":{}}}`), 0o644); err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	if _, err := endpointsSetInstance(bad, "harness"); err == nil {
+		t.Errorf("malformed file must be refused before any write")
 	}
 }

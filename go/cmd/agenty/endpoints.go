@@ -23,11 +23,27 @@ package main
 //	explicit env override (AGENTY_VLLM_URL, with AGENTY_MODEL riding along)
 //	  wins FIRST — backward compatibility and the parity harnesses' contract;
 //	  the escape hatch works even with no endpoints.json on the machine
+//	else the instance source decides (LOCA-106, PLAN-cloud-llm-toggle §3):
+//	  "harness" → the agent CLI's own subscription serves the sessions — no
+//	  endpoint, no probe, no model pin, no refusal (the catalog waits
+//	  untouched); "endpoint" (the default — a missing key means endpoint) →
+//	  the algorithm below, untouched
 //	else the selected endpoint, if present, key-set and reachable → it wins
 //	else the first reachable candidate → it wins (the reason states the
 //	  selection's fall-through)
 //	else → refusal naming every candidate and why (unreachable / missing key
 //	  env / unknown id) — never silence, never a guess
+//
+// LOCA-106 (docs/PLAN-cloud-llm-toggle.md §3) grows the registry one level
+// up: the top-level "instance" key names WHERE a session's model comes from
+// — "endpoint" (the registry, today's behavior, byte for byte) or "harness"
+// (the agent CLI's own subscription — its own login, its own model, its own
+// quota; the framework injects no endpoint and probes no engine, and never
+// reads, stores or copies a credential). One resolve step sits between the
+// escape hatch and the catalog, and endpointsSetInstance is the one write
+// path the CLI, the wizard and the panel share. A machine that never
+// touches the feature has no key and resolves exactly as today (the parity
+// contract, PLAN §6).
 //
 // Honesty rules (the LOCA-64 precedent, verbatim): a malformed
 // endpoints.json, an unknown key, a missing field or a credential-shaped
@@ -113,6 +129,33 @@ func endpointFlavorNames() string {
 	return strings.Join(names, ", ")
 }
 
+// ------------------------------------------------------- instance source
+
+// The instance source (LOCA-106, PLAN-cloud-llm-toggle §2/§3): one named
+// setting with two equivalent answers to "where does a session's model come
+// from?". endpointInstances is single-sourced the way the key lists are —
+// the parser validates against it, the writer validates against it, and the
+// error messages render it.
+const (
+	instanceEndpoint = "endpoint" // the default — the registry serves the sessions (today's behavior)
+	instanceHarness  = "harness"  // the agent CLI's own subscription serves the sessions (opt-in)
+)
+
+var endpointInstances = []string{instanceEndpoint, instanceHarness}
+
+func endpointInstanceKnown(value string) bool {
+	for _, v := range endpointInstances {
+		if v == value {
+			return true
+		}
+	}
+	return false
+}
+
+func endpointInstanceList() string {
+	return strings.Join(endpointInstances, ", ")
+}
+
 // ------------------------------------------------------------------ schema
 
 // endpointEntry is one parsed registry member. APIKeyEnv is the NAME of the
@@ -127,10 +170,12 @@ type endpointEntry struct {
 	Model     string // "" = auto-detect (today's behavior); else a pinned model id
 }
 
-// endpointsConfig is the parsed endpoints.json (PLAN §2).
+// endpointsConfig is the parsed endpoints.json (PLAN §2; the "instance" key
+// is LOCA-106, PLAN-cloud-llm-toggle §3).
 type endpointsConfig struct {
 	Candidates []string
 	Selected   string
+	Instance   string // "endpoint" (the default — a missing key means it) or "harness"
 	Endpoints  map[string]endpointEntry
 }
 
@@ -153,7 +198,7 @@ var endpointCredentialRe = regexp.MustCompile(`sk-[A-Za-z0-9]{20,}|paca_[A-Za-z0
 // messages render them, and the doc-drift guard (TestAgentsEndpointsDocFields)
 // asserts the guide carries the same set — docs and schema can never drift
 // silently (the LOCA-70 doc-matches-code rule).
-var endpointTopKeys = []string{"$schema-note", "candidates", "selected", "endpoints"}
+var endpointTopKeys = []string{"$schema-note", "instance", "candidates", "selected", "endpoints"}
 var endpointEntryKeys = []string{"name", "flavor", "base_url", "api_key_env", "model"}
 
 func endpointKeySet(keys []string) map[string]bool {
@@ -232,6 +277,25 @@ func endpointsParseConfig(raw []byte, path string) (endpointsConfig, error) {
 			return endpointsConfig{}, fmt.Errorf("endpoints: %s: \"selected\" must be a string", path)
 		}
 		cfg.Selected = s
+	}
+	// The instance source (LOCA-106) — optional, and the strict-parser rules
+	// carry over: a non-string or an unknown value is a config error naming
+	// the file. A missing key means endpoint (the parity contract, PLAN §6).
+	if v, ok := top["instance"]; ok {
+		if string(v) == "null" {
+			return endpointsConfig{}, fmt.Errorf("endpoints: %s: \"instance\" must be a string, not null", path)
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return endpointsConfig{}, fmt.Errorf("endpoints: %s: \"instance\" must be a string", path)
+		}
+		if !endpointInstanceKnown(s) {
+			return endpointsConfig{}, fmt.Errorf("endpoints: %s: unknown instance %q (accepted: %s)", path, s, endpointInstanceList())
+		}
+		cfg.Instance = s
+	}
+	if cfg.Instance == "" {
+		cfg.Instance = instanceEndpoint
 	}
 	rawEps, ok := top["endpoints"]
 	if !ok {
@@ -315,12 +379,19 @@ type endpointOverride struct {
 }
 
 // endpointResolveOutcome is what every surface gets from the one resolve
-// call: either a registry Endpoint, an Override (the escape hatch), or a
-// refusal named in Reason. Skipped lists unknown candidate ids — reported,
-// never fatal (the agents precedent, LOCA-64).
+// call: either a registry Endpoint, an Override (the escape hatch), the
+// subscription outcome under instance: harness (LOCA-106 — no endpoint, no
+// probe, no model pin), or a refusal named in Reason. Skipped lists unknown
+// candidate ids — reported, never fatal (the agents precedent, LOCA-64).
 type endpointResolveOutcome struct {
 	Endpoint *endpointEntry
 	Override *endpointOverride
+	// Instance is the instance source that drove the resolution (LOCA-106):
+	// "endpoint" or "harness" whenever the registry was read. It is EMPTY
+	// under the override and the missing-file outcome — the mode was not
+	// consulted (the registry is not read / does not exist). Surfaces branch
+	// on Instance == instanceHarness, never on the empty value.
+	Instance string
 	Reason   string
 	Skipped  []string
 }
@@ -369,6 +440,22 @@ func endpointsResolve(confDir string, getenv func(string) string, probe endpoint
 	if err != nil {
 		return endpointResolveOutcome{}, err
 	}
+	// The instance source (LOCA-106 — PLAN-cloud-llm-toggle §3 step 1) sits
+	// between the escape hatch and the catalog: harness short-circuits to
+	// the subscription outcome — no endpoint, no probe, no model pin, and no
+	// refusal path, because no catalog resolve is attempted. The catalog
+	// (pin, candidates, endpoints) waits untouched: a stale pin cannot
+	// block a subscription session, and the endpoint algorithm's hard errors
+	// return with the mode when it flips back (the switch never rewrites the
+	// catalog, PLAN §5).
+	if cfg.Instance == instanceHarness {
+		return endpointResolveOutcome{
+			Instance: instanceHarness,
+			Reason:   "the agent's own subscription serves the sessions — instance source is harness (no endpoint injected, no engine probed; the catalog waits untouched)",
+		}, nil
+	}
+	// instance == endpoint (the default — a missing key means it): today's
+	// algorithm below, untouched.
 	// An unknown SELECTED id is a config error (the pin names nothing the
 	// registry knows); an unknown candidate id is reported and skipped.
 	if cfg.Selected != "" {
@@ -376,7 +463,7 @@ func endpointsResolve(confDir string, getenv func(string) string, probe endpoint
 			return endpointResolveOutcome{}, fmt.Errorf("endpoints: %s: unknown endpoint id %q in \"selected\" (known ids: %s)", confPath, cfg.Selected, endpointsKnownIDs(cfg.Endpoints))
 		}
 	}
-	out := endpointResolveOutcome{}
+	out := endpointResolveOutcome{Instance: instanceEndpoint}
 	for _, id := range cfg.Candidates {
 		if _, ok := cfg.Endpoints[id]; !ok {
 			out.Skipped = append(out.Skipped, id)
@@ -428,6 +515,58 @@ func endpointsResolve(confDir string, getenv func(string) string, probe endpoint
 	}
 	out.Reason = fallbackNote + reason
 	return out, nil
+}
+
+// ------------------------------------------------------------------ write path
+
+// endpointsSetInstance is the ONE instance-write path (LOCA-106, PLAN §3) —
+// the CLI's `endpoints instance` (LOCA-109), the wizard's engine step
+// (LOCA-110) and the panel's Endpoints screen (LOCA-111) all switch through
+// it, so no surface can write a mode another surface would disagree with
+// (the endpointsPinSelection contract, mirrored). It validates the value,
+// read-modify-writes the file preserving every other key (the note, the pin,
+// the candidate order, the catalog — the switch never rewrites the catalog,
+// PLAN §5), and keeps the file-missing rule: a refusal naming the path —
+// the wizard remains the one surface allowed to create the file.
+func endpointsSetInstance(confDir, value string) (string, error) {
+	if !endpointInstanceKnown(value) {
+		return "", fmt.Errorf("unknown instance %q (accepted: %s)", value, endpointInstanceList())
+	}
+	confPath := filepath.Join(confDir, "endpoints.json")
+	raw, rerr := os.ReadFile(confPath)
+	top := map[string]json.RawMessage{}
+	switch {
+	case rerr == nil:
+		if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+			return "", fmt.Errorf("%s: malformed endpoints.json — fix or remove it first", confPath)
+		}
+		// The file is validated in full before anything is written — a
+		// writer never patches a shape the loader would refuse.
+		if _, err := endpointsParseConfig(raw, confPath); err != nil {
+			return "", err
+		}
+	case os.IsNotExist(rerr):
+		return "", fmt.Errorf("no endpoints.json at %s — the installer seeds it from the repo template (config/endpoints.json); nothing can resolve until then", confPath)
+	default:
+		return "", fmt.Errorf("%s: unreadable: %w", confPath, rerr)
+	}
+	v, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	top["instance"] = v
+	out, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	out = append(out, '\n')
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(confPath, out, 0o644); err != nil {
+		return "", err
+	}
+	return confPath, nil
 }
 
 // ------------------------------------------------------------------ probe

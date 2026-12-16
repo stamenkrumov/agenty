@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.56.0 — 2026-12-16
+
+- **The endpoint registry gains the instance source** (LOCA-106, outcome 1 of
+  the cloud-instance toggle, LOCA-105): `endpoints.json` grows one top-level
+  key — `"instance"` — answering "where does a session's model come from?":
+  `"endpoint"` (the default — today's behavior, byte for byte) or
+  `"harness"` (the agent CLI's own subscription serves the sessions — its own
+  login, its own model, its own quota; the framework injects no endpoint,
+  probes no engine, and never reads, stores or copies a credential).
+  Resolution grows one step between the `AGENTY_VLLM_URL` escape hatch (still
+  above everything, `harness` included) and the catalog: under `harness` the
+  catalog waits untouched — no probe, no model pin, no refusal — and under
+  `endpoint` the algorithm is unchanged. One shared writer
+  (`endpointsSetInstance`) mirrors the pin-write path for the CLI, the wizard
+  and the panel to switch through (the surfaces themselves land in
+  LOCA-109…111): it validates the value, preserves every other key, and
+  refuses a missing file by name. The shipped template states its default
+  explicitly (`"instance": "endpoint"`), the guide's schema table and resolve
+  order follow, and the doc-drift guard covers the new key. A machine that
+  never touches the feature has no key and resolves exactly as today — both
+  parity harnesses pass unmodified.
+
 ## 0.55.0 — 2026-12-16
 
 - **The cloud-instance toggle is planned and designed** (LOCA-105, story):

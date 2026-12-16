@@ -27,6 +27,7 @@ can never pass unnoticed):
 | key | what it is |
 |---|---|
 | `$schema-note` | optional free-text note about the file (the shipped template uses it to say what the file means) |
+| `instance` | the instance source — `"endpoint"` (the default: the registry below serves the sessions) or `"harness"` (the agent CLI's own subscription serves them — no endpoint injected, no engine probed; the catalog waits untouched). A missing key means `endpoint` |
 | `candidates` | the ordered candidate list — priority order; the first reachable member wins when the pin falls through |
 | `selected` | the pin — the endpoint resolution prefers when it is present, key-set and reachable |
 | `endpoints` | the catalog: an object of endpoint definitions keyed by id |
@@ -82,18 +83,26 @@ unset is reported `missing` (by name) and is never probed, never selected.
 ```
 1. the env override wins FIRST — AGENTY_VLLM_URL (see below); the registry
    is not even read
-2. else the selected pin, if present, key-set and reachable → it wins
-3. else the first reachable candidate wins — the reason states why the pin
+2. else the instance source decides — `instance: harness` → the agent CLI's
+   own subscription serves the sessions: no endpoint, no probe, no model
+   pin, and no refusal (there is no catalog resolve to fail);
+   `instance: endpoint` (the default — a missing key means `endpoint`) →
+   the algorithm below, untouched
+3. else the selected pin, if present, key-set and reachable → it wins
+4. else the first reachable candidate wins — the reason states why the pin
    fell through, so you see the whole story
-4. else → a refusal naming EVERY candidate and why (unreachable / missing
+5. else → a refusal naming EVERY candidate and why (unreachable / missing
    key env / unknown id) — never silence, never a guess
 ```
 
 The honesty rules around the edges: an unknown id in `selected` is a hard
-config error (the pin names nothing the registry knows); an unknown id in
-`candidates` is reported and skipped, never fatal; a missing
-`endpoints.json` is a refusal naming the path (the installer seeds it) —
-never a silent default. A launch surface (the wrapper's spawn) dies on a
+config error (the pin names nothing the registry knows) — under
+`instance: endpoint`; under `instance: harness` the catalog waits untouched,
+so the pin is not consulted at all and a stale pin cannot block a
+subscription session (the hard error returns with the mode when it flips
+back); an unknown id in `candidates` is reported and skipped, never fatal; a
+missing `endpoints.json` is a refusal naming the path (the installer seeds
+it) — never a silent default. A launch surface (the wrapper's spawn) dies on a
 refusal, naming every candidate; an observation surface (the watcher) warns
 once and falls back to its default.
 

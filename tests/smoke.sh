@@ -2511,6 +2511,236 @@ EOF
   fi
 fi
 
+echo "== instance source: wrapper under harness (LOCA-107) =="
+# docs/PLAN-cloud-llm-toggle.md §4 (wrapper paragraph): under instance: harness
+# the wrapper stops injecting — the adapter's endpoint env-roles stay unset,
+# the served-model fetch/validation/pin are skipped, the model-derived caps
+# lose their clamp while the static cap defaults still apply, the startup
+# banner names the instance beside the agent banner and --list-models
+# refuses honestly. Under endpoint (and unseeded): unchanged, byte for byte
+# — the parity harnesses' contract, pinned here on the faces the parity
+# harnesses do not cover (a seeded endpoint registry's injection and clamp,
+# and the override's rise above the mode). Hermetic like the endpoints
+# section: throwaway HOME under env -i, a stub agent that dumps its OWN
+# environment (the exec-time truth), a stub tmux (has-session "not alive",
+# everything else succeeds) and a python3 stub engine for the endpoint-mode
+# control. Reuses the tools section's binary; NOT behind the watcher-suite
+# skip flag (the endpoints section's placement — fast, every commit).
+if [[ -z "$SMOKE_GO" || "${TOOLS_BUILT:-0}" != 1 ]]; then
+  skip "instance source (wrapper)" "no Go toolchain reachable"
+elif ! command -v python3 >/dev/null 2>&1; then
+  skip "instance source (wrapper)" "python3 missing — stub engine not run"
+else
+  HWHOME="$TMPHOME5/harness-wrapper"
+  HWCFG="$HWHOME/.config/agenty"
+  mkdir -p "$HWHOME/bin" "$HWHOME/proj" "$HWHOME/proj2" "$HWHOME/proj3" \
+           "$HWHOME/www/v1" "$HWCFG"
+  # Stub agent: dumps its OWN environment — what the exec actually carried.
+  printf '#!/bin/sh\nenv > "%s/agent-env.txt"\nexit 0\n' "$HWHOME" \
+    > "$HWHOME/bin/claude"
+  chmod +x "$HWHOME/bin/claude"
+  # Stub tmux — the agents/endpoints section's shape.
+  printf '#!/bin/sh\ncase "$1" in has-session) exit 1;; *) exit 0;; esac\n' \
+    > "$HWHOME/bin/tmux"
+  chmod +x "$HWHOME/bin/tmux"
+  # Stub engine for the endpoint-mode control — the endpoints section's
+  # shape: serves www per request (ONE model: the single-model stub never
+  # reaches the interactive picker), ephemeral port in $HWHOME/port.
+  cat > "$HWHOME/hw-stub.py" <<'PYEOF'
+import http.server, socketserver, os, sys
+root, portfile = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        p = os.path.normpath(os.path.join(root, self.path.lstrip("/")))
+        if not p.startswith(root) or not os.path.isfile(p):
+            self.send_error(404); return
+        body = open(p, "rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+srv = S(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYEOF
+  printf '{"data":[{"id":"qwen-stub-7b","max_model_len":32768}]}\n' \
+    > "$HWHOME/www/v1/models"
+  python3 "$HWHOME/hw-stub.py" "$HWHOME/www" "$HWHOME/port" &
+  HW_SERVER_PID=$!
+  i=0
+  while (( i < 50 )) && [[ ! -s "$HWHOME/port" ]]; do sleep 0.1; i=$((i+1)); done
+  if [[ ! -s "$HWHOME/port" ]]; then
+    bad "instance source: stub engine server did not start"
+    kill "$HW_SERVER_PID" 2>/dev/null
+  else
+  HW_URL="http://127.0.0.1:$(cat "$HWHOME/port")"
+  HW_DEAD_URL="http://127.0.0.1:1"   # instantly refused — deterministic
+  # hwSpawn: the wrapper under env -i — NO AGENTY_VLLM_URL by default (the
+  # registry must answer, not the override; the mode is only consulted when
+  # the registry is read). $1 = project dir, then env assignments, then
+  # wrapper args (the endpoints section's epSpawn shape).
+  hwSpawn() { # $1 = project dir, rest = env assignments, then wrapper args
+    local d="$1"; shift
+    local envs=()
+    while [[ $# -gt 0 && "$1" == *=* ]]; do envs+=("$1"); shift; done
+    ( cd "$d" && env -i HOME="$HWHOME" PATH="$HWHOME/bin:/usr/bin:/bin" \
+        AGENTY_AGENTS_DIR="$ROOT/agents" AGENTY_MCP=off \
+        "${envs[@]}" "$TOOLS_BIN" "$@" 2>&1 )
+  }
+  # The harness fixture: instance harness, and a catalog that WAITS — a dead
+  # candidate on purpose: under harness nothing is probed, and a surface that
+  # probed it would answer differently (or slowly).
+  seed_hw_harness() {
+    cat > "$HWCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — LOCA-107 harness spawn",
+  "instance": "harness",
+  "candidates": ["idle-gw"],
+  "selected": "",
+  "endpoints": {
+    "idle-gw": {
+      "name": "Idle Gateway",
+      "flavor": "openai",
+      "base_url": "$HW_DEAD_URL",
+      "api_key_env": "",
+      "model": ""
+    }
+  }
+}
+EOF
+  }
+  # The endpoint-mode control fixture: instance endpoint (explicit), one
+  # LIVE vllm candidate serving qwen-stub-7b (max_model_len 32768 — the
+  # clamp arithmetic below pins it).
+  seed_hw_endpoint() {
+    cat > "$HWCFG/endpoints.json" <<EOF
+{
+  "\$schema-note": "fixture — LOCA-107 endpoint control",
+  "instance": "endpoint",
+  "candidates": ["stub-vllm"],
+  "selected": "stub-vllm",
+  "endpoints": {
+    "stub-vllm": {
+      "name": "Local vLLM",
+      "flavor": "vllm",
+      "base_url": "$HW_URL",
+      "api_key_env": "",
+      "model": "qwen-stub-7b"
+    }
+  }
+}
+EOF
+  }
+  seed_agents_hw() {
+    printf '{"$schema-note":"fixture","candidates":["claude-code"],"selected":"claude-code"}\n' \
+      > "$HWCFG/agents.json"
+  }
+
+  # 1) the spawn under harness injects NOTHING of the endpoint: the dumped
+  # agent environment carries no adapter base-URL/key/model var, the poison
+  # unset-list vars are gone, and the framework's own hygiene still rides —
+  # the timeouts, the static cap defaults — while the operator's own cap
+  # export passes through UNCLAMPED (no max_model_len to clamp against).
+  seed_hw_harness
+  rm -f "$HWHOME/agent-env.txt"
+  out="$(hwSpawn "$HWHOME/proj" CLAUDECODE=poison CLAUDE_CODE_SIMPLE=poison \
+           CLAUDE_CODE_CHILD_SESSION=poison CLAUDE_CODE_ENTRYPOINT=poison \
+           CLAUDE_CODE_MAX_CONTEXT_TOKENS=999999999 --in-session)"; rc=$?
+  dump="$HWHOME/agent-env.txt"
+  if (( rc == 0 )) && [[ -s "$dump" ]] \
+     && ! grep -q '^ANTHROPIC_BASE_URL=' "$dump" \
+     && ! grep -q '^ANTHROPIC_API_KEY=' "$dump" \
+     && ! grep -q '^ANTHROPIC_MODEL=' "$dump" \
+     && ! grep -q '^ANTHROPIC_DEFAULT_SONNET_MODEL=' "$dump" \
+     && ! grep -q '^ANTHROPIC_DEFAULT_OPUS_MODEL=' "$dump" \
+     && ! grep -q '^ANTHROPIC_DEFAULT_HAIKU_MODEL=' "$dump" \
+     && ! grep -q '^CLAUDECODE=' "$dump" \
+     && ! grep -q '^CLAUDE_CODE_SIMPLE=' "$dump" \
+     && ! grep -q '^CLAUDE_CODE_CHILD_SESSION=' "$dump" \
+     && ! grep -q '^CLAUDE_CODE_ENTRYPOINT=' "$dump" \
+     && grep -q '^MCP_TIMEOUT=120000$' "$dump" \
+     && grep -q '^API_TIMEOUT_MS=1200000$' "$dump" \
+     && grep -q '^CLAUDE_CODE_AUTO_COMPACT_WINDOW=230000$' "$dump" \
+     && grep -q '^CLAUDE_CODE_MAX_CONTEXT_TOKENS=999999999$' "$dump" \
+     && grep -q '^CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=2$' "$dump"; then
+    ok "instance source: harness spawn injects no endpoint env; unset list, timeouts and static cap defaults still ride; the operator's cap export passes unclamped"
+  else
+    bad "instance source: harness spawn env — rc=$rc: $(printf '%s' "$out" | tr '\n' ';') dump: $( [[ -s "$dump" ]] && echo present || echo missing)"
+  fi
+
+  # 2) --list-models refuses honestly under harness — the subscription
+  # serves the sessions; there is no endpoint to list (never an empty list,
+  # never a probe of the waiting catalog).
+  out="$(hwSpawn "$HWHOME/proj2" --list-models)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"subscription serves the sessions"* && "$out" == *"no endpoint to list"* ]] \
+     && ! grep -q 'Models served' <<<"$out"; then
+    ok "instance source: --list-models refuses under harness, naming the subscription"
+  else
+    bad "instance source: --list-models refusal — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 3) the startup banner names the instance beside the agent banner — the
+  # registry drove the mode, so the line prints (LOCA-68's config-driven
+  # rule, applied to the instance source); no endpoint line rides under
+  # harness (nothing resolved).
+  seed_hw_harness
+  seed_agents_hw
+  out="$(hwSpawn "$HWHOME/proj3" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"agent: claude-code (Claude Code)"* ]] \
+     && [[ "$out" == *"instance: cloud instance — the agent's own subscription"* ]] \
+     && [[ "$out" == *"Started tmux session"* ]] \
+     && ! grep -q '^endpoint: ' <<<"$out"; then
+    ok "instance source: startup banner names the instance beside the agent banner"
+  else
+    bad "instance source: instance banner — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 4) the instance line is config-driven ONLY: the unseeded machine and
+  # the override never consulted the registry, so the banner keeps today's
+  # bytes — and the override wins over the mode exactly as it wins over the
+  # catalog (PLAN §5: the escape hatch stays above everything).
+  rm -f "$HWCFG/endpoints.json"
+  out="$(hwSpawn "$HWHOME/proj2" "AGENTY_VLLM_URL=$HW_DEAD_URL" "AGENTY_MODEL=fixture-model" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"Started tmux session"* ]] && ! grep -q '^instance: ' <<<"$out"; then
+    ok "instance source: no instance line unseeded (the parity world)"
+  else
+    bad "instance source: unseeded banner — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  seed_hw_harness
+  out="$(hwSpawn "$HWHOME/proj2" "AGENTY_VLLM_URL=$HW_DEAD_URL" "AGENTY_MODEL=fixture-model" --new)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"Started tmux session"* ]] && ! grep -q '^instance: ' <<<"$out"; then
+    ok "instance source: the override wins over the mode — no instance line, no harness behavior"
+  else
+    bad "instance source: override banner — rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 5) the endpoint-mode control: a seeded registry under instance: endpoint
+  # injects exactly as today — the adapter's base URL, key fallback and
+  # model vars land in the agent's env, and a cap export ABOVE max_model_len
+  # is clamped (32768 - 32768/8 = 28672). The contrast with check 1 is the
+  # proof the skip is mode-driven, not a blanket removal.
+  seed_hw_endpoint
+  rm -f "$HWHOME/agent-env.txt"
+  out="$(hwSpawn "$HWHOME/proj2" CLAUDE_CODE_MAX_CONTEXT_TOKENS=999999999 --in-session)"; rc=$?
+  dump="$HWHOME/agent-env.txt"
+  if (( rc == 0 )) && [[ -s "$dump" ]] \
+     && grep -q "^ANTHROPIC_BASE_URL=$HW_URL$" "$dump" \
+     && grep -q '^ANTHROPIC_API_KEY=vllm$' "$dump" \
+     && grep -q '^ANTHROPIC_MODEL=qwen-stub-7b$' "$dump" \
+     && grep -q '^CLAUDE_CODE_MAX_CONTEXT_TOKENS=28672$' "$dump"; then
+    ok "instance source: endpoint mode unchanged — injection and the max_model_len clamp ride"
+  else
+    bad "instance source: endpoint control — rc=$rc: $(printf '%s' "$out" | tr '\n' ';') dump: $(sed -n '1,25p' "$dump" 2>/dev/null | tr '\n' ';')"
+  fi
+
+  kill "$HW_SERVER_PID" 2>/dev/null
+  fi
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers

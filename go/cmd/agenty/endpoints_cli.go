@@ -651,3 +651,16 @@ func endpointBannerLine(out endpointResolveOutcome) string {
 	ep := out.Endpoint
 	return fmt.Sprintf("endpoint: %s (%s, %s)", ep.ID, ep.Name, ep.Flavor)
 }
+
+// instanceBannerLine is the startup banner's instance-source line (LOCA-107,
+// PLAN-cloud-llm-toggle §4): the harness mode named in one line — and ONLY
+// then. Under endpoint the endpoint line already names the resolved
+// endpoint (today's bytes, unchanged); an override or an unseeded machine
+// never consulted the registry, so the mode was not asked and nothing
+// renders (the LOCA-68 config-driven rule, applied to the instance source).
+func instanceBannerLine(out endpointResolveOutcome) string {
+	if out.Instance != instanceHarness {
+		return ""
+	}
+	return "instance: cloud instance — the agent's own subscription"
+}

@@ -39,11 +39,11 @@ import (
 // save validates and writes through the panel's proven conf machinery.
 var uiKnobs = map[string]knobSpec{
 	"UI_PORT":            {"int", "port the UI listens on (default 8421)", "8421"},
-	"UI_BIND":            {"str", "bind address — 0.0.0.0 by default; a non-loopback bind starts with a loud warning (LOCA-96) — narrow it with --local, --network <addr> or 127.0.0.1", "0.0.0.0"},
+	"UI_BIND":            {"str", "bind address — 0.0.0.0 by default; a non-loopback bind starts with a loud warning — narrow it with --local, --network <addr> or 127.0.0.1", "0.0.0.0"},
 	"UI_SESSION_MINUTES": {"int", "session token lifetime in minutes", "480"},
 	"UI_TLS_CERT":        {"str", "TLS certificate file — a TLS pair is both files or neither", ""},
 	"UI_TLS_KEY":         {"str", "TLS key file matching the certificate above", ""},
-	"UI_ALLOW_INSECURE":  {"str", "legacy — non-loopback binds now start with a warning by default (LOCA-96); kept so existing configs keep working", ""},
+	"UI_ALLOW_INSECURE":  {"str", "legacy — non-loopback binds now start with a warning by default; kept so existing configs keep working", ""},
 }
 
 func (s *uiServer) uiConfPath() string { return filepath.Join(s.shell.confDir, "ui.conf") }

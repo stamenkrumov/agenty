@@ -457,6 +457,21 @@ write_global_idle() { # $1=idle_run count
     > "$SB/home/.local/state/agenty/watch/global.json"
 }
 
+# A per-project rotation-watcher state file (LOCA-116): the shape the
+# maintenance gate's condition 2 reads. $3 empty = an untagged (legacy-shape)
+# backoff — no backoff_kind field at all, exactly what the watcher wrote
+# before LOCA-116 tagged every backoff flavor.
+write_project_backoff() { # $1=filename $2=until-epoch $3=backoff-kind ("" = untagged)
+  mkdir -p "$SB/home/.local/state/agenty/watch"
+  local f="$SB/home/.local/state/agenty/watch/$1" kind="${3:-}"
+  if [[ -n "$kind" ]]; then
+    jq -n --argjson t "$2" --arg k "$kind" \
+      '{backoff_until: $t, backoff_kind: $k, noop_streak: 0}' > "$f"
+  else
+    jq -n --argjson t "$2" '{backoff_until: $t, noop_streak: 0}' > "$f"
+  fi
+}
+
 # npm read fixtures for the stub npm (empty string = no fixture → stub prints
 # nothing; the watcher must treat that as "no findings", not as a crash).
 write_maint_npm() { # $1=outdated-json $2=audit-json
@@ -2579,6 +2594,14 @@ EOF
 #       declares no metrics surface logs ONE honest skip and the cycle runs;
 #       the vacuous idle_run signal never closes the gate and no hardcoded
 #       /metrics read ever reaches the stub
+#   M14–M17 idle-gate semantics on a USED box (LOCA-116, operator decision
+#       2026-12-16 — option 1 + option 3, option 2 rejected):
+#       M14 an armed empty-board cooldown is a WAITING state — the gate opens
+#       M15 an armed no-op retry backoff is a WAITING state — the gate opens
+#       M16 an untagged (legacy-shape) future backoff still closes the gate,
+#           fail-safe, with a skip reason that names the unknown origin
+#       M17 a FAILED engine probe neither increments nor resets idle_run
+#           (oracle + Go); confirmed-busy still resets, confirmed-idle ticks
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -3024,6 +3047,136 @@ EOF
   fi
 }
 
+# M14–M17 — the idle gate on a used box (LOCA-116). The Dec 13/16 evidence:
+# every maintenance pass since enablement skipped, for two independent
+# reasons — the gate read the rotation watcher's WAITING states (empty-board
+# cooldown, no-op retry backoff) as "spawn pending → box busy", and a single
+# failed engine probe zeroed the 10-sample idle counter. The operator's
+# decision (task comment, 2026-12-16): option 1 (tag the backoff flavors;
+# condition 2 counts only genuinely queued spawns) + option 3 (a failed
+# probe neither increments nor resets the counter); option 2 rejected.
+#
+# Discriminators: M14/M15 seed a state file carrying the watcher's post-fix
+# shape (backoff_until + backoff_kind) — pre-fix the gate closes on ANY
+# future backoff_until, so "box idle — scanning" is red before / green
+# after. M16 seeds the LEGACY shape (backoff_until, no kind) — the gate must
+# still close (fail-safe: unknown ≠ idle) but the skip reason must name the
+# untagged origin, never the old bare "spawn pending". M17 drives both
+# watcher engines with a dead metrics endpoint (no fixture → stub 500).
+
+m14_board_empty_cooldown_opens_gate() {
+  echo "== M14 armed empty-board cooldown → the gate opens (waiting, not product work) =="
+  new_sandbox m14
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  write_boardmap "$proj"
+  # The rotation watcher's shape after LOCA-116: a recheck cooldown armed.
+  write_project_backoff deadbeef.json "$(( $(date +%s) + 600 ))" board-empty
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "box idle — scanning" \
+    "M14: an armed empty-board cooldown does not close the gate"
+  assert_no_out "$SB/out1.txt" "box NOT idle" "M14: the cycle was not skipped"
+  [[ -e "$SUITE/live/npm-calls.log" ]] \
+    && ok "M14: the scan ran on an idle box with a cooldown armed" \
+    || bad "M14: the gate closed despite the waiting-kind cooldown"
+}
+
+m15_noop_backoff_opens_gate() {
+  echo "== M15 armed no-op retry backoff → the gate opens (waiting, not product work) =="
+  new_sandbox m15
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  write_boardmap "$proj"
+  # The other waiting flavor (the Dec 15 runs were blocked by these too):
+  # the exponential no-op retry backoff, kind-tagged like every other wait.
+  write_project_backoff deadbeef.json "$(( $(date +%s) + 600 ))" noop
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "box idle — scanning" \
+    "M15: an armed no-op retry backoff does not close the gate"
+  assert_no_out "$SB/out1.txt" "box NOT idle" "M15: the cycle was not skipped"
+  [[ -e "$SUITE/live/npm-calls.log" ]] \
+    && ok "M15: the scan ran on an idle box with a backoff armed" \
+    || bad "M15: the gate closed despite the waiting-kind backoff"
+}
+
+m16_untagged_backoff_fails_safe() {
+  echo "== M16 untagged (legacy) backoff → fail-safe BUSY, reason names the origin =="
+  new_sandbox m16
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  write_boardmap "$proj"
+  # The pre-LOCA-116 shape: a future backoff_until with NO kind tag. The
+  # gate's cardinal rule (unknown ≠ idle) still applies — it closes, but
+  # the skip must say WHY (legacy/unknown origin), never a bare "spawn
+  # pending" that mislabels a wait as product work.
+  write_project_backoff deadbeef.json "$(( $(date +%s) + 600 ))"
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "box NOT idle" "M16: the cycle is skipped (fail-safe)"
+  assert_out "$SB/out1.txt" "untagged future backoff_until" \
+    "M16: the skip reason names the unknown origin"
+  assert_out "$SB/out1.txt" "origin unknown" \
+    "M16: the skip says WHY it fails safe (not a bare spawn-pending label)"
+  [[ ! -e "$SUITE/live/npm-calls.log" ]] \
+    && ok "M16: nothing scanned while the gate is closed" \
+    || bad "M16: a scan ran despite the closed gate"
+}
+
+m17_probe_failure_keeps_idle_counter() {
+  echo "== M17 a failed engine probe neither increments nor resets idle_run (LOCA-116 option 3) =="
+  new_sandbox m17
+  local g="$SB/home/.local/state/agenty/watch/global.json" v
+  # No metrics.txt fixture at all → the stub answers 500 → the probe fails.
+  write_global_idle 5
+  run_watch "$SB/out1.txt"
+  v=$(jq -r '.idle_run // "missing"' "$g")
+  [[ "$v" == 5 ]] \
+    && ok "M17: oracle — a failed probe left idle_run=5 (neither ticked nor zeroed)" \
+    || bad "M17: oracle — idle_run=$v after a failed probe (want 5)"
+  # Control 1: a CONFIRMED busy sample still resets the counter.
+  write_metrics 3 0
+  run_watch "$SB/out2.txt"
+  v=$(jq -r '.idle_run // "missing"' "$g")
+  [[ "$v" == 0 ]] \
+    && ok "M17: oracle — a confirmed busy sample resets" \
+    || bad "M17: oracle — idle_run=$v after a busy sample (want 0)"
+  # Control 2: a CONFIRMED zero-load sample still ticks.
+  write_global_idle 5
+  write_metrics 0 0
+  run_watch "$SB/out3.txt"
+  v=$(jq -r '.idle_run // "missing"' "$g")
+  [[ "$v" == 6 ]] \
+    && ok "M17: oracle — a confirmed idle sample ticks" \
+    || bad "M17: oracle — idle_run=$v after an idle sample (want 6)"
+  # The Go watcher (the deployed engine): same three behaviors.
+  if ! ensure_go_bin; then skipnote "m17_probe_failure_keeps_idle_counter" "$GO_BUILD_NOTE"; return 0; fi
+  rm -f "$SUITE/live/metrics.txt"
+  write_global_idle 5
+  run_watch_go "$SB/out4.txt"
+  v=$(jq -r '.idle_run // "missing"' "$g")
+  [[ "$v" == 5 ]] \
+    && ok "M17: go — a failed probe left idle_run=5" \
+    || bad "M17: go — idle_run=$v after a failed probe (want 5)"
+  write_metrics 3 0
+  run_watch_go "$SB/out5.txt"
+  v=$(jq -r '.idle_run // "missing"' "$g")
+  [[ "$v" == 0 ]] \
+    && ok "M17: go — a confirmed busy sample resets" \
+    || bad "M17: go — idle_run=$v after a busy sample (want 0)"
+  write_global_idle 5
+  write_metrics 0 0
+  run_watch_go "$SB/out6.txt"
+  v=$(jq -r '.idle_run // "missing"' "$g")
+  [[ "$v" == 6 ]] \
+    && ok "M17: go — a confirmed idle sample ticks" \
+    || bad "M17: go — idle_run=$v after an idle sample (want 6)"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -3079,7 +3232,11 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m10_node_lts
   m11_java_lts
   m12_coverage_guard
-  m13_registry_no_metrics_honest_skip)
+  m13_registry_no_metrics_honest_skip
+  m14_board_empty_cooldown_opens_gate
+  m15_noop_backoff_opens_gate
+  m16_untagged_backoff_fails_safe
+  m17_probe_failure_keeps_idle_counter)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

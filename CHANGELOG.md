@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.51.0 — 2026-12-16
+
+- **`agenty ui` now speaks to the person at the terminal** (LOCA-99, the
+  second outcome of the CLI UX story LOCA-97): starting the UI in a
+  terminal shows the framework's brand banner, a one-line "agenty ui is
+  up." status, the exact URL to open with the port, how to sign in (your
+  machine account — the user you log in with on this machine), and how to
+  stop (Ctrl-C). When the UI binds beyond this machine, the card also
+  warns in plain words that it is reachable from other machines — and not
+  encrypted without a TLS pair — naming the two commands that narrow it,
+  `--local` and `--network <addr>`. The internal start-up detail (settings
+  source, session TTL, config path, TLS and PAM state) surfaces only under
+  `--verbose`, and the hint now points at that flag instead of filling the
+  screen. `agenty ui --help` leads with what the command does and how to
+  open it, then the flags, then the settings knobs — no story references,
+  no policy names. The journal side is unchanged by design: a non-terminal
+  launch (systemd, pipes, the test suites) still writes exactly the same
+  log lines, because the person/machine split is a content gate on the
+  terminal, not a second code path. The start-up checks land in
+  `tests/ui.sh` (a pty section asserting the card, the colour gate and the
+  warning's plain words, with the log polled until the card's last line so
+  the check can never read a half-flushed file) and in a new
+  `tests/smoke.sh` section running the voice rules over the gate.
+
 ## 0.50.0 — 2026-12-16
 
 - **The framework's terminal voice is now one shared layer** (LOCA-98, the

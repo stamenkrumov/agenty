@@ -3931,6 +3931,72 @@ else
   fi
 fi
 
+echo "== web UI voice (LOCA-102) =="
+# LOCA-102 (story LOCA-97 outcome 5, PLAN-cli-ux-guidance §3.6, doop frame
+# 32): the web face speaks the framework's voice in its own medium — the
+# sign-in card states what the product does before the password is typed,
+# the screens carry no internal register (LOCA story references, mechanism
+# names), and the brand mark is the CLI banner's amber wordmark identity so
+# the two faces read as one product. The shell's copy lives in the repo, so
+# these static checks guard it without serving anything.
+UIWEB=go/cmd/agenty/webui
+# The sign-in card gains the one-line product statement (frame 32's wording)
+# and it, with the bind/transport line, sits before the password field —
+# guidance arrives before the secret, not after.
+if grep -q "Monitor and steer your local agent sessions from anywhere." "$UIWEB/index.html"; then
+  ok "sign-in card states what the product does (frame 32)"
+else
+  bad "sign-in card lacks the one-line product statement"
+fi
+guide_ln=$(grep -n "Monitor and steer" "$UIWEB/index.html" | head -1 | cut -d: -f1)
+bind_ln=$(grep -n 'class="login-bind"' "$UIWEB/index.html" | head -1 | cut -d: -f1)
+pass_ln=$(grep -n 'id="login-pass"' "$UIWEB/index.html" | head -1 | cut -d: -f1)
+if [[ -n $guide_ln && -n $bind_ln && -n $pass_ln && $guide_ln -lt $pass_ln && $bind_ln -lt $pass_ln ]]; then
+  ok "product statement and bind/transport line precede the password field"
+else
+  bad "the guidance (statement or bind line) does not precede the password field"
+fi
+# The wording audit: no internal register in the visible copy. The machine
+# account is named in plain words (frame 32's note); PAM is the mechanism
+# underneath and stays in the code, out of the screen. The daemon screen's
+# `LOCA-<number>` queue prefix is a board-data identifier (the
+# operator-pinned board identity, not prose), so the audit pins prose
+# references — not that rendered number.
+if grep -q "via PAM\|system PAM stack\|PAM · OS credentials" "$UIWEB/index.html" "$UIWEB/app.js"; then
+  bad "a screen still names the PAM mechanism (LOCA-102 wording audit)"
+else
+  ok "no mechanism name in the screen copy (wording audit)"
+fi
+# Code comments may cite LOCA references (the repo's convention for why a
+# line exists); the audit targets screen copy, so app.js is stripped of its
+# full-line `//` comments before the grep.
+if grep -q "(LOCA-" "$UIWEB/index.html" \
+   || grep -vE '^[[:space:]]*//' "$UIWEB/app.js" | grep -q "(LOCA-"; then
+  bad "a screen copy still carries a LOCA story reference (LOCA-102 wording audit)"
+else
+  ok "no LOCA story reference in the screen copy (wording audit)"
+fi
+if grep -q "fail closed\|fail-closed\|warn-and-allow" "$UIWEB/index.html" "$UIWEB/app.js" "$UIWEB/app.css"; then
+  bad "a web surface still carries mechanism history in its copy (LOCA-102)"
+else
+  ok "no mechanism history in the web copy"
+fi
+# The brand mark is the CLI banner's mark: the banner is the amber wordmark
+# on the dark ground (R3), so the shell's brand rows carry the same amber
+# wordmark under the frame-32 diamond — one product across both faces.
+if awk '/^\.brand-mark \{/,/\}/' "$UIWEB/app.css" | grep -q "rotate(45deg)" \
+   && awk '/^\.brand-mark \{/,/\}/' "$UIWEB/app.css" | grep -q "var(--color-accent)"; then
+  ok "brand mark is the frame-32 amber diamond"
+else
+  bad "brand mark deviates from the frame-32 amber diamond"
+fi
+if awk '/^\.login-brand \{/,/\}/' "$UIWEB/app.css" | grep -q "var(--color-accent)" \
+   && awk '/^\.sb-logo \{/,/\}/' "$UIWEB/app.css" | grep -q "var(--color-accent)"; then
+  ok "both brand rows carry the amber wordmark (one product with the CLI)"
+else
+  bad "a brand row is not the CLI banner's amber wordmark"
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

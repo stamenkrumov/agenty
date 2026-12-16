@@ -21,6 +21,9 @@
     <!-- LOCA-90: one shell, two faces — the ui face names itself; the panel
          keeps its name (PLAN-web-ui §2). -->
     <h1 class="login-title">{{if eq .Face "ui"}}agenty ui{{else}}agenty panel{{end}}</h1>
+    <!-- LOCA-102 (doop frame 32): the guidance rule in web form — one line
+         of what the product does, before the password is typed. -->
+    <p class="login-guide">Monitor and steer your local agent sessions from anywhere.</p>
     <p class="login-sub">settings for {{.Hostname}} · session lifetime {{.TTLLabel}}</p>
     <!-- LOCA-91: the ui face names the bind and the transport before the
          password is typed (PLAN-web-ui §5) — an operator on the network sees
@@ -39,8 +42,8 @@
     </label>
     <button class="btn btn-primary login-btn" id="login-btn" type="submit">Sign in</button>
     <p class="login-err" id="login-err" role="alert"></p>
-    <p class="login-note">Signed in via PAM — the machine account and its
-    password; the panel never stores them.</p>
+    <p class="login-note">Signed in with your machine account — the user you
+    log in with on this machine. agenty never stores it.</p>
   </form>
 </div>
 
@@ -146,11 +149,13 @@
         <div class="sb-ava">{{.UserInit}}</div>
         <div class="sb-id">
           <!-- LOCA-45: the doop Sidebar component specifies `<user> @ <host>`
-               and `signed in via PAM` — the old bare username and the
+               and the role line — the old bare username and the
                `machine user` role line hid which host and which auth the
-               session runs against. -->
+               session runs against. LOCA-102: the role line names the
+               machine account in plain words — no mechanism names on the
+               screen (the wording audit, doop frame 32). -->
           <div class="sb-uname">{{.User}} @ {{.Hostname}}</div>
-          <div class="sb-urole">signed in via PAM</div>
+          <div class="sb-urole">signed in with your machine account</div>
         </div>
       </div>
       <button class="btn btn-ghost btn-sm" id="signout" type="button">Sign out</button>

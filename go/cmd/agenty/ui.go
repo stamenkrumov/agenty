@@ -44,53 +44,37 @@ import (
 	"time"
 )
 
-const uiUsage = `agenty ui — the web-UI server: the whole experience (LOCA-87)
+// uiUsage is the help a person reads first (LOCA-99, frame 31): what the
+// command does and how to open it, then the flags, then the knobs. The
+// internal register — policy names, story history, task references — lives in
+// the code comments and docs, never here; uiMain prints the brand banner
+// above this text.
+const uiUsage = `agenty ui — the web interface for agenty.
 
-The operational face of the framework over HTTP(S): PAM login (the
-machine user + password, verified through the system PAM stack via
-setuid sudo — the panel's auth, reused verbatim), an in-memory session
-store, and the embedded UI (three static assets, no network fetches).
-The monitoring and steering APIs hang on this server in the story's
-later outcomes; this command is the server, its access model and its
-bind policy.
+Open http://localhost:8421 in your browser and sign in with your
+machine account — the user you log in with on this machine.
 
-usage: agenty ui [-h] [--local] [--network <addr>]
+USAGE
 
-  the knobs live in ~/.config/agenty/ui.conf, the environment (same
-  names) and the defaults, with the file winning over the environment
-  exactly like watch.conf does for the watcher:
+  agenty ui [-h] [--local] [--network <addr>]
 
-  UI_PORT             port to listen on             (default 8421)
-  UI_BIND             bind address                  (default 0.0.0.0)
-  UI_SESSION_MINUTES  session-token lifetime (min)  (default 480)
-  UI_TLS_CERT         TLS certificate file    (a TLS pair is both
-  UI_TLS_KEY          TLS key file             files or neither)
-  UI_ALLOW_INSECURE   legacy — see the bind policy below
+FLAGS
 
-  bind-scope flags (override UI_BIND for this run — the most
-  explicit input wins over ui.conf and the environment):
+  --local             keep the UI on this machine (loopback only)
+  --network <addr>    expose the UI on one address,
+                      e.g. --network 192.168.1.50
 
-  --local             bind 127.0.0.1 — loopback only; nothing beyond
-                      this machine can reach the UI
-  --network <addr>    bind one address (an IP or localhost), e.g.
-                      --network 192.168.1.50 — the box's LAN address
+SETTINGS — in ~/.config/agenty/ui.conf, or the environment
 
-  the bind policy is warn and allow (LOCA-96; it replaces the LOCA-87
-  fail-closed refusal at the operator's ask): the default bind IS
-  0.0.0.0, so a plain "agenty ui" on a reachable network STARTS and
-  logs a loud warning naming the exposure — cleartext included when no
-  TLS pair is configured. Narrow the scope with --local, --network
-  <addr> or UI_BIND=127.0.0.1, and keep the box behind a firewall; a
-  TLS pair (UI_TLS_CERT + UI_TLS_KEY) is the recommended posture for
-  encrypted transport. A half-configured or broken TLS pair is still a
-  refusal — never a silent downgrade to cleartext. UI_ALLOW_INSECURE
-  is kept only so existing configs and environments keep working; a
-  non-loopback bind no longer needs it.
+  UI_PORT             port to listen on               default 8421
+  UI_BIND             bind address                    default 0.0.0.0
+  UI_SESSION_MINUTES  session lifetime, in minutes    default 480
+  UI_TLS_CERT         TLS certificate and key —
+  UI_TLS_KEY          both files, or neither
 
-  The systemd unit agenty-ui.service is OFF by default like the
-  panel's: AGENTY_ENABLE_UI=1 ./install.sh seeds and enables it.
-  "agenty panel" is unchanged — its own localhost face, its own
-  sessions (a panel session never authorizes the UI, and vice versa).`
+By default the UI listens on every network interface. On a reachable
+network it warns and starts — use --local or --network to narrow it, and a
+TLS pair to encrypt traffic.`
 
 // uiSettings is the resolved startup configuration.
 type uiSettings struct {
@@ -138,7 +122,11 @@ func uiMain(args []string) {
 	for _, a := range args {
 		switch a {
 		case "-h", "--help", "help":
-			fmt.Print(uiUsage)
+			// LOCA-99 (frame 31): the help opens with the framework's
+			// brand mark, then what the command does and how to open it.
+			fmt.Println(Banner(""))
+			fmt.Println()
+			fmt.Println(uiUsage)
 			os.Exit(0)
 		}
 	}
@@ -178,7 +166,14 @@ func uiMain(args []string) {
 	// it runs on the RESOLVED settings (cli flag > ui.conf > env > default)
 	// and every restart path — the only way a bind change takes effect —
 	// passes through here.
-	if warn := uiBindWarning(sett.bind, tlsCert != ""); warn != "" {
+	//
+	// LOCA-99: the technical warning is the JOURNAL copy — it goes to the
+	// log only when stdout is not a terminal. On a terminal the person gets
+	// uiBindWarningCard inside the start-up card below; the journal (which
+	// is stdout when nothing reads it interactively) keeps today's line
+	// byte-identical.
+	tty := cliuiStdoutTTY()
+	if warn := uiBindWarning(sett.bind, tlsCert != ""); warn != "" && !tty {
 		logf("%s", warn)
 	}
 
@@ -238,8 +233,22 @@ func uiMain(args []string) {
 	if tlsCert != "" {
 		tlsMode = "yes"
 	}
-	logf("agenty ui listening on %s (settings from %s; session TTL %dm; config dir %s; TLS: %s; PAM oracle: %s)",
-		ln.Addr().String(), sett.source, sett.sessionMinutes, confDir, tlsMode, orNone(sudoPath))
+	// LOCA-99 (docs/PLAN-cli-ux-guidance.md §2): the terminal is for the
+	// person, the journal is for the machine. On a TTY the start-up is the
+	// brand banner + the guidance card (the openable URL with its port, the
+	// sign-in model, how to stop), and the internal start-up detail is one
+	// --verbose flag away. Piped output — the journal, a log file, the
+	// suites' logs — keeps today's lines byte-for-byte.
+	if tty {
+		fmt.Println(uiStartupCard(sett.bind, sett.port, tlsCert != "", []string{
+			"listening on " + ln.Addr().String(),
+			fmt.Sprintf("settings from %s; session TTL %dm", sett.source, sett.sessionMinutes),
+			fmt.Sprintf("config dir %s; TLS: %s; PAM oracle: %s", confDir, tlsMode, orNone(sudoPath)),
+		}))
+	} else {
+		logf("agenty ui listening on %s (settings from %s; session TTL %dm; config dir %s; TLS: %s; PAM oracle: %s)",
+			ln.Addr().String(), sett.source, sett.sessionMinutes, confDir, tlsMode, orNone(sudoPath))
+	}
 
 	srv := &http.Server{
 		Handler:           s.routes(),
@@ -390,6 +399,10 @@ func resolveUITLS(s uiSettings) (cert, key string, err error) {
 // fail-closed refusal (LOCA-87) is gone by operator ask, the warning is the
 // guard now. It names the bind, the exposure and the ways to narrow the
 // scope; the cleartext line appears only when no TLS pair is configured.
+//
+// LOCA-99: this is the JOURNAL copy — the technical line the journal and
+// the piped logs keep byte-identical. The terminal's person-facing warning
+// is uiBindWarningCard below; uiMain sends one or the other, never both.
 func uiBindWarning(bind string, tlsOK bool) string {
 	if isLoopbackBind(bind) {
 		return ""
@@ -406,16 +419,94 @@ func uiBindWarning(bind string, tlsOK bool) string {
 	return w
 }
 
+// uiOpenURL is the guidance line a person acts on (frame 29): the URL with
+// its port. A wildcard or loopback bind hands back localhost — the machine
+// the person is sitting at; a named address appears as itself; a TLS pair
+// upgrades the scheme.
+func uiOpenURL(bind string, port int, tlsOK bool) string {
+	scheme := "http"
+	if tlsOK {
+		scheme = "https"
+	}
+	host := bind
+	if bind == "0.0.0.0" || bind == "::" || isLoopbackBind(bind) {
+		host = "localhost"
+	}
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// uiBindWarningCard is the bind warning in the person's voice (frame 30):
+// what is exposed — the port and the interface wording, in plain language —
+// whether it is encrypted, and the two commands that narrow it. No policy
+// names, no mechanism history, no task references; the journal keeps the
+// technical uiBindWarning line above.
+func uiBindWarningCard(bind string, port int, tlsOK bool) string {
+	if isLoopbackBind(bind) {
+		return ""
+	}
+	head := "! This UI is reachable from other machines"
+	if !tlsOK {
+		head += " — and not encrypted"
+	}
+	body := fmt.Sprintf("It listens on port %d on every network interface, "+
+		"so anyone who can reach this machine can try to sign in.", port)
+	if bind != "0.0.0.0" && bind != "::" {
+		body = fmt.Sprintf("It listens on port %d on %s, "+
+			"so anyone who can reach that address can try to sign in.", port, bind)
+	}
+	return strings.Join([]string{
+		red(head + "."),
+		body,
+		"To narrow who can reach it:",
+		Guide([]string{
+			amber("agenty ui --local") + dim(" — this machine only"),
+			amber("agenty ui --network <addr>") + dim(" — one address"),
+		}),
+	}, "\n")
+}
+
+// uiStartupCard is the terminal-side start-up (frames 29–30): the banner,
+// the status line, the exposure warning when the bind is not loopback, the
+// guidance block — the openable URL with its port, the sign-in model, how
+// to stop — and either the --verbose start-up detail or the hint that it
+// exists. Everything internal stays out of it: the journal keeps the
+// technical line (uiMain's non-TTY path), and this card is the person's.
+func uiStartupCard(bind string, port int, tlsOK bool, detail []string) string {
+	blocks := []string{
+		Banner(""),
+		sage("●") + " agenty ui is up.",
+	}
+	if w := uiBindWarningCard(bind, port, tlsOK); w != "" {
+		blocks = append(blocks, w)
+	}
+	blocks = append(blocks, Guide([]string{
+		"Open the UI: " + amber(uiOpenURL(bind, port, tlsOK)),
+		"Sign in with your machine account — the user you log in with on this machine.",
+		"Press Ctrl-C to stop.",
+	}))
+	if d := Detail(detail); d != "" {
+		blocks = append(blocks, d)
+	} else {
+		blocks = append(blocks,
+			dim("run with --verbose for the start-up detail (settings source, session TTL, config path)"))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
 // parseUiBindFlags reads the optional bind-scope flags (LOCA-96): --local
 // binds loopback, --network <addr> binds one address; the two are mutually
 // exclusive, and the flag's bind overrides UI_BIND (conf and env alike) for
-// this run. An unknown option is refused here with the ui's own wording so
-// `agenty ui --bogus` keeps failing cleanly (the old parse loop's contract).
+// this run. --verbose (LOCA-99) records the start-up detail's escape hatch
+// in cliui and binds nothing. An unknown option is refused here with the
+// ui's own wording so `agenty ui --bogus` keeps failing cleanly (the old
+// parse loop's contract).
 func parseUiBindFlags(args []string) (string, error) {
 	var bind string
 	var setLocal, setNetwork bool
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--verbose":
+			SetVerbose(true)
 		case "--local":
 			if setNetwork {
 				return "", errors.New("--local and --network cannot be combined — pick one bind scope")

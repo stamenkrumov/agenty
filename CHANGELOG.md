@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.49.1 — 2026-12-16
+
+- **The CLI UX guidance story is planned and designed** (LOCA-97):
+  `docs/PLAN-cli-ux-guidance.md` lays out the framework's terminal and web
+  voice — an end-user voice (internal identifiers stay out of the default
+  surface), actionable guidance (the URL with its port, the sign-in model,
+  the next action), a small discrete ASCII brand banner, colour gated on
+  TTY/`NO_COLOR`, and UI-mode parity. The split it commits to: the terminal
+  is for the person, the journal for the machine — the structured start-up
+  detail moves to the journal log and a `--verbose` flag. The design lives in
+  the doop canvas "agenty — settings panel" (page "CLI UX (LOCA-97)", frames
+  29–32: start, network warning, help, UI-mode sign-in), and the story is
+  broken into five outcome tasks plus a final verification task in the Web UI
+  sprint (LOCA-98…103). No code ships in this release — the outcome tasks
+  carry it.
+
 ## 0.49.0 — 2026-12-15
 
 - **Web UI bind policy: warn and allow** (LOCA-96): the operator's ask,

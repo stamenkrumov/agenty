@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.60.0 — 2026-12-16
+
+- **The setup wizard asks where the sessions' model comes from first**
+  (LOCA-110, outcome 5 of the cloud-instance toggle, LOCA-105): the engine
+  step — the configuration stage the story names — opens with the
+  instance-source choice: two equivalent option cards, the configured
+  endpoint marked "default" and the agent subscription "opt-in", each
+  carrying what it means in one plain-language paragraph (design frame 33).
+  Picking subscription explains the consequences (no endpoint injected, no
+  engine probe, login and quota stay the agent's), writes `instance:
+  harness` through the shared write path — the wizard seeds endpoints.json
+  when missing, being the one surface allowed to create it — and finishes
+  the step with the catalog waiting dimmed beneath, noted to resume on
+  switch-back. Picking endpoint is today's catalog flow, byte-identical. A
+  resumed wizard re-asks nothing already answered; `--yes` never writes a
+  guess — an invalid recorded answer is a live refusal naming the accepted
+  ones. The GUI wizard twin carries the same choice as the step's first
+  field.
+
 ## 0.59.0 — 2026-12-16
 
 - **The endpoints CLI owns the instance source** (LOCA-109, outcome 4 of

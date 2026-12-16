@@ -104,6 +104,14 @@ func setupStepFields(c *setupRun, s setupStep) []setupField {
 				Hint: "the endpoint registry could not be loaded: " + err.Error()}}
 		}
 		return []setupField{
+			// LOCA-110: the instance-source choice is the step's first question
+			// on this face too — the two equivalent answers as options; the
+			// hint compresses the cards' wording (frame 33) until the browser
+			// face gives the choice its cards (LOCA-111).
+			{Key: "instance", Label: "Instance source", Type: "select",
+				Options: []string{instanceEndpoint, instanceHarness},
+				Value:   firstAnswer(recorded, "instance", view.Instance, instanceEndpoint),
+				Hint:    instanceSourceHint()},
 			{Key: "endpoint", Label: "Endpoint", Type: "endpoints",
 				Value:        view.DefaultID,
 				EndpointRows: view.Rows,
@@ -253,18 +261,38 @@ func applyEngineAnswers(c *setupRun, s setupStep, answers map[string]string) err
 		return applyEngineOverrideAnswers(c, s, answers)
 	}
 	confDir := agentsConfDir()
+	recorded := c.state.Steps[s.Name].Answers
+	view, err := endpointStepLoadView(confDir, recorded)
+	if err != nil {
+		return err // a broken registry is a refusal, not a guess
+	}
+	// LOCA-110: the instance-source choice is the step's first question here
+	// too — the submitted answer wins, then the recorded one, then the live
+	// config's value (a missing key reads endpoint, the parity contract). An
+	// unknown answer refuses naming the accepted ones, the CLI's refusal.
+	inst := strings.TrimSpace(answers["instance"])
+	if inst == "" {
+		inst = strings.TrimSpace(recorded["instance"])
+	}
+	if inst == "" {
+		inst = view.Instance
+	}
+	if !endpointInstanceKnown(inst) {
+		return fmt.Errorf("unknown instance %q (accepted: %s)", inst, endpointInstanceList())
+	}
+	if inst == instanceHarness {
+		if _, werr := endpointInstanceWrite(confDir, c, s, inst); werr != nil {
+			return werr
+		}
+		return nil
+	}
 	// The add form: an id or a base URL submitted turns the form in — the
 	// flavor select always carries a default, so it can never trigger the
 	// flow alone.
 	addID := strings.TrimSpace(answers["add_id"])
 	addURL := strings.TrimSpace(answers["add_url"])
 	if addID != "" || addURL != "" {
-		return applyEngineAdd(c, s, confDir, answers, addID, addURL)
-	}
-	recorded := c.state.Steps[s.Name].Answers
-	view, err := endpointStepLoadView(confDir, recorded)
-	if err != nil {
-		return err // a broken registry is a refusal, not a guess
+		return applyEngineAdd(c, s, confDir, answers, addID, addURL, inst)
 	}
 	id := strings.TrimSpace(answers["endpoint"])
 	if id == "" {
@@ -287,14 +315,14 @@ func applyEngineAnswers(c *setupRun, s setupStep, answers map[string]string) err
 	if _, err := endpointsPinSelection(confDir, id, true, os.Getenv, defaultEndpointProbe); err != nil {
 		return err
 	}
-	return c.recordStep(s, "done", map[string]string{"endpoint": id})
+	return c.recordStep(s, "done", map[string]string{"endpoint": id, "instance": inst})
 }
 
 // applyEngineAdd is the GUI's add flow: shape gate with the registry parser's
 // own patterns, duplicate check, live probe, then the add write and the pin —
 // the wizard leaves the system configured, so the add selects what it added
 // (the CLI's add-not-select contract belongs to `agenty endpoints add` alone).
-func applyEngineAdd(c *setupRun, s setupStep, confDir string, answers map[string]string, addID, addURL string) error {
+func applyEngineAdd(c *setupRun, s setupStep, confDir string, answers map[string]string, addID, addURL, inst string) error {
 	addName := strings.TrimSpace(answers["add_name"])
 	addFlavor := strings.TrimSpace(answers["add_flavor"])
 	if addFlavor == "" {
@@ -325,7 +353,7 @@ func applyEngineAdd(c *setupRun, s setupStep, confDir string, answers map[string
 	if _, err := endpointsPinSelection(confDir, addID, true, os.Getenv, defaultEndpointProbe); err != nil {
 		return err
 	}
-	return c.recordStep(s, "done", map[string]string{"endpoint": addID})
+	return c.recordStep(s, "done", map[string]string{"endpoint": addID, "instance": inst})
 }
 
 // applyEngineOverrideAnswers is the legacy URL+model contract — the

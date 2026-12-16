@@ -93,7 +93,7 @@ func setupStepCatalog() []setupStep {
 			"the overview, the resume/lock rules and the mode choice",
 			true, stepWelcomeRun},
 		{2, "engine", "LLM endpoint + model",
-			"where the sessions' LLM API lives — pick a registered endpoint or add one; AGENTY_VLLM_URL still overrides everything",
+			"where the sessions' model comes from — the instance source first (registered endpoint or the agent's subscription), then the pick; AGENTY_VLLM_URL still overrides everything",
 			true, stepEngineRun},
 		{3, "agent", "Agent — which CLI the framework drives",
 			"the pick is pinned into agents.json; the registry decides availability, resolution walks the candidates",

@@ -2998,6 +2998,29 @@ EOF
   fi
 fi
 
+echo "== wizard instance source (LOCA-110) =="
+# docs/PLAN-cloud-llm-toggle.md §4 (wizard paragraph): the engine step — the
+# configuration stage the story names — opens with the instance-source choice:
+# two equivalent option cards (design frame 33), subscription writes
+# instance: harness through the shared writer (the wizard seeds endpoints.json
+# when missing — the one surface allowed to create it), endpoint runs today's
+# catalog flow, a resumed wizard re-asks nothing, and --yes never writes a
+# guess. The behavior is the package's own unit tests (TestWizardInstanceChoice*);
+# this section runs them so the task-end gate covers the mode. SKIPs cleanly
+# with no toolchain reachable. Red until the choice lands (TDD, written first).
+if [[ -z "${SMOKE_GO:-}" ]]; then
+  skip "wizard instance source" "no Go toolchain reachable"
+else
+  wiz_inst_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestWizardInstanceChoice' -count=1) >"$wiz_inst_log" 2>&1; then
+    ok "wizard instance source: choice first on both faces, subscription writes through the shared writer, endpoint flow unchanged, --yes refuses guesses"
+  else
+    bad "wizard instance source failed:"
+    sed -n '1,12p' "$wiz_inst_log" | sed 's/^/  | /'
+  fi
+  rm -f "$wiz_inst_log"
+fi
+
 echo "== custom watchers engine (LOCA-54) =="
 # User-defined watcher definitions (~/.config/agenty/watchers.d/<name>.conf +
 # <name>.prompt.md) and the generic engine that runs them (`agenty watchers
@@ -4165,15 +4188,18 @@ sys.exit(code)
       bad "setup: engine no-registry refusal wrong (rc=$rc): $(printf '%s' "$out" | tr '\n' ';')"
     fi
 
-    # e4 — interactive pick over a PTY: the second catalog row is chosen and
-    # pinned (the pin path validates usability before it writes).
+    # e4 — interactive pick over a PTY: the instance-source choice answers
+    # first (LOCA-110: 1 = the configured endpoint), then the second catalog
+    # row is chosen and pinned (the pin path validates usability before it
+    # writes).
     H="$WIZ6/h18"; mkdir -p "$H"
     seed_wiz_ep "$H" "stub-vllm"
-    out="$(wpty "$H" '2
+    out="$(wpty "$H" '1
+2
 ' --step engine)"; rc=$?
     if (( rc == 0 )) && [[ "$out" == *"Endpoint OK: mirror-gw"* ]] \
        && jq -e '.selected == "mirror-gw"' "$H/.config/agenty/endpoints.json" >/dev/null 2>&1 \
-       && jq -e '.steps.engine.status == "done" and .steps.engine.answers.endpoint == "mirror-gw"' \
+       && jq -e '.steps.engine.status == "done" and .steps.engine.answers.endpoint == "mirror-gw" and .steps.engine.answers.instance == "endpoint"' \
             "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
       ok "setup: engine step (interactive) — catalog pick pinned through the pin path"
     else
@@ -4185,7 +4211,8 @@ sys.exit(code)
     # is to leave the system configured, so the add selects what it added.
     H="$WIZ6/h19"; mkdir -p "$H"
     seed_wiz_ep "$H" "stub-vllm"
-    out="$(wpty "$H" "a
+    out="$(wpty "$H" "1
+a
 wiz-new
 
 vllm
@@ -4199,7 +4226,7 @@ $STUB_URL
          and (.candidates | index("wiz-new") != null)
          and (.candidates | length == 5)' \
             "$H/.config/agenty/endpoints.json" >/dev/null 2>&1 \
-       && jq -e '.steps.engine.answers.endpoint == "wiz-new"' \
+       && jq -e '.steps.engine.answers.endpoint == "wiz-new" and .steps.engine.answers.instance == "endpoint"' \
             "$H/.local/state/agenty/setup.json" >/dev/null 2>&1; then
       ok "setup: engine step (interactive add) — new endpoint validated, merged and pinned"
     else

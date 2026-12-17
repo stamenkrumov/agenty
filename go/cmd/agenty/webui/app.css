@@ -126,7 +126,30 @@ code, pre, .mono { font-family: var(--font-mono); }
 .settings-note { color: var(--color-faint); font-size: var(--text-xs); }
 
 /* ------------------------------------------------------------------- app */
-.app { display: flex; min-height: 100vh; }
+/* LOCA-122: the shell is a column — topbar (phone only, hidden here) over
+   the body row that holds the sidebar and the screen. */
+.app { display: flex; flex-direction: column; min-height: 100vh; }
+.topbar { display: none; }
+.app-body { display: flex; flex: 1; min-height: 0; }
+.nav-toggle { padding: 8px; }
+.nav-toggle svg {
+  width: 18px; height: 18px;
+  fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round;
+}
+.topbar-brand {
+  display: flex; align-items: center;
+  font: 600 var(--text-lg)/1 var(--font-mono); color: var(--color-accent);
+}
+.topbar-ver {
+  margin-left: auto;
+  font: var(--text-xs)/1.4 var(--font-mono); color: var(--color-faint);
+}
+.nav-backdrop {
+  position: fixed; inset: 0; z-index: 35;
+  background: rgba(0, 0, 0, 0.55);
+  opacity: 0; pointer-events: none;
+  transition: opacity 160ms ease;
+}
 
 .sidebar {
   width: 240px; flex: 0 0 240px;
@@ -202,6 +225,31 @@ body[data-face="ui"][data-screen="endpoints"] .nav-item[data-nav="settings"] {
 
 .main { flex: 1; min-width: 0; padding: var(--space-6) var(--space-7) var(--space-8); }
 .main > * { max-width: 1080px; }
+
+/* LOCA-122 (doop frames 38/39): the phone shell. Below 900px the sidebar
+   leaves the flow — a topbar menu button slides it in as a drawer over a
+   scrim that closes it on tap — and the screen takes the full width the
+   fixed rail used to eat. */
+@media (max-width: 900px) {
+  .topbar { display: flex; align-items: center; gap: var(--space-3); position: sticky; top: 0; z-index: 30; padding: var(--space-2) var(--space-3); background: var(--color-surface); border-bottom: 1px solid var(--color-line); }
+  .nav-backdrop { display: block; }
+  body.nav-open .nav-backdrop { opacity: 1; pointer-events: auto; }
+  .sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 40; height: auto; transform: translateX(-105%); transition: transform 160ms ease; box-shadow: 12px 0 32px rgba(0, 0, 0, 0.45); }
+  body.nav-open .sidebar { transform: translateX(0); }
+  .main { padding: var(--space-4) var(--space-4) var(--space-6); }
+}
+/* One reading lane for the stat cards and a wrapped screen head on a phone:
+   a 390px viewport cannot hold four columns, a 30px title and its actions on
+   one line without clipping (the LOCA-122 screenshot's second symptom). */
+@media (max-width: 640px) {
+  .stat-grid { grid-template-columns: 1fr; }
+  .screen-title { font-size: var(--text-xl); }
+  .screen-head { flex-wrap: wrap; }
+  .card-head { flex-wrap: wrap; }
+  .wiz-foot { flex-wrap: wrap; }
+  .settings-grid { grid-template-columns: 1fr; }
+  .settings-grid .sg-desc { text-align: left; }
+}
 
 /* ------------------------------------------------------------- scaffolding */
 .screen-head {

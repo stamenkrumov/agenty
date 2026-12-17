@@ -2376,5 +2376,22 @@ $('#signout').addEventListener('click', async () => {
   location.href = '/';
 });
 
+// LOCA-122: the phone shell's drawer. The topbar menu button slides the
+// sidebar in; the scrim, a nav tap or Escape closes it again — a nav link is
+// a full page load, so the drawer must not survive it into the next screen.
+const navToggle = $('#nav-toggle');
+function setNav(open) {
+  document.body.classList.toggle('nav-open', open);
+  navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+navToggle.addEventListener('click', () => {
+  setNav(!document.body.classList.contains('nav-open'));
+});
+$('#nav-backdrop').addEventListener('click', () => setNav(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setNav(false); });
+document.querySelectorAll('.nav-item').forEach((a) => {
+  a.addEventListener('click', () => setNav(false));
+});
+
 boot();
 })();

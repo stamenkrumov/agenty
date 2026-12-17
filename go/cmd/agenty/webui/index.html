@@ -47,9 +47,20 @@
   </form>
 </div>
 
-<!-- The app scaffold: sidebar + the screen container app.js renders into. -->
+<!-- The app scaffold: on a phone the topbar carries the menu, LOCA-122, and
+     the sidebar + screen container sit in .app-body — the sidebar leaves the
+     flow below 900px and becomes a drawer (doop frames 38/39). -->
 <div id="app" class="app" hidden>
-  <aside class="sidebar">
+  <header class="topbar">
+    <button class="btn btn-ghost btn-sm nav-toggle" id="nav-toggle" type="button"
+            aria-label="Open navigation" aria-controls="app-nav" aria-expanded="false">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><line x1="2" y1="4.5" x2="14" y2="4.5"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="11.5" x2="14" y2="11.5"/></svg>
+    </button>
+    <div class="topbar-brand"><span class="brand-mark"></span>agenty</div>
+    <div class="topbar-ver">{{if eq .Face "ui"}}web ui · {{.FwVersion}}{{else}}panel · {{.BuildRev}}{{end}}</div>
+  </header>
+  <div class="app-body">
+  <aside class="sidebar" id="app-nav">
     <div class="sb-brand">
       <div class="sb-logo"><span class="brand-mark"></span>agenty</div>
       <div class="sb-sub">{{if eq .Face "ui"}}web ui · {{.FwVersion}}{{else}}settings panel · {{.BuildRev}}{{end}}</div>
@@ -162,6 +173,8 @@
     </div>
   </aside>
   <main class="main" id="view"><!-- app.js renders the screen here --></main>
+  </div>
+  <div class="nav-backdrop" id="nav-backdrop"></div>
 </div>
 
 <script src="/ui/app.js"></script>

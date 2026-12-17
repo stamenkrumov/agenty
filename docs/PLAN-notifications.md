@@ -1,6 +1,8 @@
 # Plan — notifications: browser + email, framework-level (LOCA-123)
 
-**Status:** planned 2026-12-17. **Design:** doop canvas "agenty — settings
+**Status:** planned 2026-12-17, shipped the same day — all outcomes
+landed (0.64.0–0.67.0) and LOCA-128 verified the story end to end on the
+deployed system. **Design:** doop canvas "agenty — settings
 panel" (`MgQy45lKWS`), page "Notifications (LOCA-123)" — frame **40**
 (settings screen), **41** (opt-in & permission), **42** (what arrives).
 Outcome tasks live in the Web UI sprint's Todo lane; the final verification

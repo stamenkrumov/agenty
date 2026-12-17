@@ -1,4 +1,4 @@
-# Web UI — access guide (LOCA-92, updated by LOCA-96 and LOCA-125)
+# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126 and LOCA-127)
 
 How to turn on, reach and safely operate the web UI (`agenty ui`) — the
 browser face over the whole framework: what is running, what the daemon

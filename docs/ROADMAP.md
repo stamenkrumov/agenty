@@ -104,7 +104,7 @@ land, and the Watcher & daemon operational screen (doop frame 27, LOCA-94)
 awaits activation. Access guide: **`docs/WEB-UI.md`**; runtime design:
 `docs/DESIGN.md` §17.
 
-## 7. Framework-level notifications — event stream shipped (outcome 1/5; story LOCA-123, first outcome LOCA-124, v0.64.0)
+## 7. Framework-level notifications — story complete (LOCA-123, v0.64.0–0.67.0)
 
 The machine speaks up about what needs a human instead of the operator
 watching for it. Story planned in LOCA-123: **one event stream**
@@ -112,21 +112,27 @@ watching for it. Story planned in LOCA-123: **one event stream**
 **two delivery channels** (in-tab browser notifications and SMTP mail),
 **one settings screen** over a shared filter list. Full plan:
 **`docs/PLAN-notifications.md`**; frames in the doop canvas "agenty —
-settings panel", page "Notifications (LOCA-123)" (frames 40–42).
+settings panel", page "Notifications (LOCA-123)" (frames 40–42). Runtime
+design: **`docs/DESIGN.md` §18**; access guide: **`docs/WEB-UI.md`**.
 
-**Landed (LOCA-124, 0.64.0):** the stream and its config — the emitter
-with nine fixed-severity kinds, 1 MiB rotation into one backup, the
-`notify.conf` gate (seeded from the template at mode 0600, never
-overwritten — an unconfigured machine grows nothing), the engine
-transition tracker, the CLI (`agenty notify emit|tail|kinds`), the events
-and config API behind the panel/UI auth, the `deploy.failed` hook in
-`install.sh`, and the hermetic `tests/notify.sh`. Runtime design:
-**`docs/DESIGN.md` §18**.
-
-**Remaining outcomes:** LOCA-125 the notifications settings screen,
-LOCA-126 the browser channel, LOCA-127 the email (SMTP) channel, and
-LOCA-128 the final verification (parks in Blocked while any outcome is
-open, per `docs/STORY-PROCEDURE.md`).
+**Landed, outcome by outcome:** LOCA-124 (0.64.0) the stream and its
+config — the emitter with nine fixed-severity kinds, 1 MiB rotation into
+one backup, the `notify.conf` gate (seeded from the template at mode
+0600, never overwritten — an unconfigured machine grows nothing), the
+engine transition tracker, the CLI (`agenty notify emit|tail|kinds`), the
+events and config API behind the panel/UI auth, the `deploy.failed` hook
+in `install.sh`, and the hermetic `tests/notify.sh`. LOCA-125 (0.65.0)
+the Notifications settings screen — the two channels and the shared
+filter list in one place, over the existing conf face. LOCA-126 (0.66.0)
+the browser channel — in-tab delivery through a service worker, a
+one-press opt-in that is the only permission ask, the filter governing
+what a tab shows. LOCA-127 (0.67.0) the email channel — SMTP with an
+explicit security choice, the write-only password, one audit line per
+send in `watch.log`. LOCA-128 verified the story end to end on the
+deployed system (real events through a sandboxed HOME, both channels
+against a localhost sink and an open tab, restart persistence, credential
+hygiene) and corrected this entry, which still described the story as
+open — 0.67.1.
 
 ## Done in v0 (2026-12-06)
 

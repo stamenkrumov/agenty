@@ -96,6 +96,8 @@ agenty watch --status  # read-only decision table: what the watcher is doing
 agenty watch --once    # one evaluation pass, then exit
 agenty watch --pause / --resume   # hold or release the watcher
 
+agenty notify tail     # the recent event stream — what the framework noticed
+
 agenty setup           # configuration wizard (endpoints, agents, board map)
 agenty tools           # pluggable-tools registry; `tools refresh` rebuilds the catalog
 agenty agents          # agent adapter registry
@@ -126,6 +128,18 @@ systemctl --user start agenty-ui
 expectation, and what cleartext on the network exposes in plain terms. The
 settings panel (`agenty panel`, `AGENTY_ENABLE_PANEL=1`) is the same idea for
 localhost-only configuration.
+
+### Notifications — the machine speaks up
+
+Notable events — a task parked in **Blocked**, an exhausted queue, a
+stalled session, the engine going down, a failed deploy — are appended to
+one stream (`~/.local/state/agenty/events.log`, one JSON line each) and
+can reach you two ways while you are away from the keyboard: an in-tab
+browser notification (opt-in with one press, while a UI tab is open) or
+SMTP mail. Both channels deliver the events your filter list names,
+configured together on the Notifications settings screen; every event is
+audited there, so nothing depends on a channel being on. Design:
+`docs/DESIGN.md` §18; the screen: `docs/WEB-UI.md`.
 
 ## How the work flows
 

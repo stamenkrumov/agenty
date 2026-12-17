@@ -135,6 +135,16 @@ func (p *panel) ttlLabel() string {
 	}
 }
 
+// handleSW serves the service worker at /sw.js — root scope, so the worker
+// can show a notification for every screen, `/` included (a worker served
+// under /ui/ would not control the root shell). Public like the shell
+// document: the worker script carries no secrets, and a service-worker
+// registration must not bounce off an auth wall — the worker itself never
+// reads the API; the signed-in page messages it (LOCA-126).
+func (p *panel) handleSW(w http.ResponseWriter, r *http.Request) {
+	p.serveAsset(w, "webui/sw.js", "application/javascript; charset=utf-8")
+}
+
 // handleUI serves the embedded assets and the screens.
 func (p *panel) handleUI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {

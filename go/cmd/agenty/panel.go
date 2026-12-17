@@ -480,7 +480,10 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("PUT /api/config/panel", p.requireAuth(p.jsonGuard(p.handlePanelPut)))
 	// LOCA-124: the notification stream and its config — the events tail and
 	// the notify.conf face (panel_notify.go), same auth as everything else.
+	// LOCA-126 adds the browser channel's permission face (supported on this
+	// origin? enabled? which kinds?).
 	mux.HandleFunc("GET /api/notify/events", p.requireAuth(p.handleNotifyEventsGet))
+	mux.HandleFunc("GET /api/notify/browser", p.requireAuth(p.handleNotifyBrowserGet))
 	mux.HandleFunc("GET /api/config/notify", p.requireAuth(p.handleNotifyConfigGet))
 	mux.HandleFunc("PUT /api/config/notify", p.requireAuth(p.jsonGuard(p.handleNotifyConfigPut)))
 	mux.HandleFunc("GET /api/status", p.requireAuth(p.handleStatus))
@@ -520,6 +523,10 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("PUT /api/watchers/{name}", p.requireAuth(p.jsonGuard(p.handleCwPut)))
 	mux.HandleFunc("DELETE /api/watchers/{name}", p.requireAuth(p.handleCwDelete))
 	mux.HandleFunc("POST /api/watchers/{name}/run", p.requireAuth(p.jsonGuard(p.handleCwRun)))
+	// LOCA-126: the service worker at root scope, before the `/` catch-all
+	// that would otherwise answer /sw.js with the shell (same route as the
+	// ui server's — both commands serve the same app.js).
+	mux.HandleFunc("GET /sw.js", p.handleSW)
 	mux.HandleFunc("/ui/", p.handleUI)
 	mux.HandleFunc("/", p.handleRoot)
 	return logging(mux)

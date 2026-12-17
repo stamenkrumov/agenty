@@ -348,6 +348,22 @@ func notifyKindList() []string {
 	return out
 }
 
+// notifyFilterKinds parses the NOTIFY_FILTER_KINDS knob into the effective
+// kind list. Empty parts are dropped; an EMPTY LIST means "every kind" — the
+// knob's documented contract, which the channels resolve to notifyKindList.
+// Unknown kinds stay in the list rather than being refused: the emitter never
+// produces them, so a stale entry matches nothing instead of breaking the
+// read (the settings screen owns validation of what it writes).
+func notifyFilterKinds(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // notifyUsage prints the CLI help and exits (toolsUsage's convention: help on
 // stderr, exit 1 — the oracle's usage text is pinned by the parity harnesses
 // and stays untouched; notify is a Go-only subcommand like panel/tools/ui).

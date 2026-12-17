@@ -1510,6 +1510,80 @@ else
   bad "served app.js missing the notifications renderer or still carries the read-only card"
 fi
 
+# --- LOCA-126 (doop frames 41/42): the browser channel's server face. The
+#     service worker ships at /sw.js (root scope — it must be able to show a
+#     notification for every screen, / included) under both commands; the
+#     permission face /api/notify/browser reports the origin truth (loopback
+#     is a secure context, a cleartext LAN origin is not, and says why); and
+#     the filter list it returns governs what the open tab delivers. The
+#     client-side invariants are pinned on the served app.js: the worker is
+#     registered, the permission ask exists exactly once (the opt-in press —
+#     nothing on page load can ask), and the screen states the open-tab scope.
+swcode="$(http_code GET "$NB/sw.js")"
+swbody="$(curl -s --max-time 5 "$NB/sw.js")"
+swct="$(curl -s -o /dev/null -w '%{content_type}' --max-time 5 "$NB/sw.js")"
+if [[ "$swcode" == "200" && "$swbody" == *"showNotification"* && "$swbody" == *"notificationclick"* ]]; then
+  ok "the service-worker asset is served at /sw.js (root scope)"
+else
+  bad "service worker not served at /sw.js (code=$swcode)"
+fi
+if [[ "$swct" == application/javascript* ]]; then
+  ok "/sw.js is served as JavaScript"
+else
+  bad "/sw.js content type is '$swct' (want application/javascript)"
+fi
+pbody="$(curl -s --max-time 5 "http://127.0.0.1:$PPORT/sw.js")"
+if [[ "$pbody" == *"showNotification"* && "$pbody" == *"notificationclick"* ]]; then
+  ok "the panel face serves the same service worker"
+else
+  bad "panel face does not serve the service worker (body starts: $(head -c 60 <<<"$pbody"))"
+fi
+if [[ "$(http_code GET "$NB/api/notify/browser")" == "401" ]]; then
+  ok "the browser permission face is auth'd like the other notify routes"
+else
+  bad "/api/notify/browser answered without a session"
+fi
+bbody="$(curl -s --max-time 5 -H "$AU" "$NB/api/notify/browser")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and d.get("supported") is True else 1)' <<<"$bbody"; then
+  ok "loopback reports a secure context (the channel can work here)"
+else
+  bad "browser face on loopback: $(head -c 200 <<<"$bbody")"
+fi
+lbody="$(curl -s --max-time 5 -H "$AU" -H 'Host: agenty-lan.example' "$NB/api/notify/browser")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and d.get("supported") is False and "secure context" in d.get("reason","") else 1)' <<<"$lbody"; then
+  ok "a cleartext origin reports unsupported with the reason (never a silent no-op)"
+else
+  bad "cleartext-origin browser face: $(head -c 200 <<<"$lbody")"
+fi
+curl -s --max-time 5 -X PUT "$NB/api/config/notify" -H "$AU" -H 'Content-Type: application/json' \
+  -d '{"NOTIFY_FILTER_KINDS":"task.blocked,engine.down"}' >/dev/null
+kbody="$(curl -s --max-time 5 -H "$AU" "$NB/api/notify/browser")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("kinds")==["task.blocked","engine.down"] else 1)' <<<"$kbody"; then
+  ok "the filter list governs the browser channel's kinds"
+else
+  bad "browser kinds did not follow the filter: $(head -c 200 <<<"$kbody")"
+fi
+curl -s --max-time 5 -X PUT "$NB/api/config/notify" -H "$AU" -H 'Content-Type: application/json' \
+  -d '{"NOTIFY_FILTER_KINDS":""}' >/dev/null
+ebod="$(curl -s --max-time 5 -H "$AU" "$NB/api/notify/browser")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if sorted(d.get("kinds",[]))==sorted(["task.blocked","task.done","queue.exhausted","session.stalled","session.reclaimed","engine.down","engine.up","watcher.error","deploy.failed"]) else 1)' <<<"$ebod"; then
+  ok "an empty filter delivers every kind (the knob's documented contract)"
+else
+  bad "empty filter did not widen to all nine kinds: $(head -c 200 <<<"$ebod")"
+fi
+appjs126="$(curl -s --max-time 5 "$NB/ui/app.js")"
+if grep -q "serviceWorker.register" <<<"$appjs126" && [[ "$(grep -c "requestPermission" <<<"$appjs126")" == "1" ]]; then
+  ok "the served app registers the worker and asks for permission exactly once (the press)"
+else
+  bad "app.js: worker registration missing, or the permission ask is not the single press (count=$(grep -c "requestPermission" <<<"$appjs126"))"
+fi
+if grep -q "notifyBrowserTick" <<<"$appjs126" && grep -q "agenty-notify" <<<"$appjs126" \
+   && grep -q "Delivery needs an open tab" <<<"$appjs126"; then
+  ok "app.js carries the in-tab delivery loop, the worker message channel and the open-tab scope note"
+else
+  bad "app.js missing the delivery loop, the worker channel or the open-tab note"
+fi
+
 # --- (2) the access & security card round-trips ui.conf, comments intact
 U91CONF="$CONF_DIR/ui.conf"
 SEEDPORT="$(free_port)"

@@ -178,7 +178,7 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
 
-## Notifications settings (LOCA-125)
+## Notifications settings (LOCA-125, browser channel LOCA-126)
 
 The **Notifications** screen (doop frame 40) is where the two delivery
 channels and their shared filter live: the browser card (permission state,
@@ -196,9 +196,40 @@ the Settings hub. The General screen's old read-only Notifications card —
 the one pointing at a user-level mail utility outside the framework — is
 replaced by a link to this screen.
 
+### The browser channel (LOCA-126, doop frames 41/42)
+
+The channel is live. While a UI tab is open, a loop (every 15 s, and again
+whenever the tab becomes visible) reads the event stream through
+`/api/notify/events` and shows the filtered events as notifications: title
+`agenty · <kind label>`, body naming the project and the task and saying
+where to look, click opening the screen the event came from — a Blocked
+task lands on Activity, an engine event on the Dashboard, a reclaimed
+session on Sessions. Delivery runs through the service worker served at
+`/sw.js` (root scope, so a notification click can reach every screen, `/`
+included); the worker is a display only — it never reads the API, the
+signed-in page messages it what passed the filter. A reload never replays
+history: delivery baselines on the stream's newest event the first time the
+channel is armed, and a key set in `localStorage` keeps the same event from
+showing twice.
+
+The card restates the four permission states (frame 41): **not asked yet**,
+**allowed**, **blocked**, **unsupported**. Permission is asked for in
+exactly one place — the "Enable notifications" press — and never on page
+load; the press first queries `navigator.permissions.query` (no dialog)
+and raises the browser's own dialog only from `prompt`. A refusal is
+explained, not nagged: the card names the site-settings re-allow path and
+points at mail, which keeps working. An unsupported browser or a cleartext
+origin disables the button with the reason — `GET /api/notify/browser`
+reports whether this request's origin is a secure context at all (loopback
+and https are; a cleartext LAN address is not, and says why), the enabled
+knob, and the effective filter kinds the open tab delivers (an empty filter
+means every kind). Once permission is granted the test button fires a real
+sample notification through the channel.
+
 Honest scope, stated on the screen itself: browser delivery needs an open
-tab (in-tab delivery, not Web Push), and the test buttons say "not
-configured yet" until their channel lands.
+tab (in-tab delivery, not Web Push — a closed tab means the event waits in
+`events.log`); the email channel's test mail still says "not configured
+yet" until LOCA-127 lands.
 
 Two steering capabilities live on the API but not on a screen yet:
 **spawn** (one spawn now through the daemon's guard chain) and the

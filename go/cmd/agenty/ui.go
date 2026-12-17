@@ -592,6 +592,8 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/notify/browser", s.requireAuth(p.handleNotifyBrowserGet))
 	mux.HandleFunc("GET /api/config/notify", s.requireAuth(p.handleNotifyConfigGet))
 	mux.HandleFunc("PUT /api/config/notify", s.requireAuth(p.jsonGuard(p.handleNotifyConfigPut)))
+	// LOCA-127: the email channel's test face (one sample mail, audited).
+	mux.HandleFunc("POST /api/notify/test", s.requireAuth(p.jsonGuard(p.handleNotifyTest)))
 	mux.HandleFunc("POST /api/watcher/pause", s.requireAuth(p.jsonGuard(p.handleWatcherPause)))
 	mux.HandleFunc("POST /api/watcher/resume", s.requireAuth(p.jsonGuard(p.handleWatcherResume)))
 	mux.HandleFunc("POST /api/watcher/register", s.requireAuth(p.jsonGuard(p.handleWatcherRegister)))

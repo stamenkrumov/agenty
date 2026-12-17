@@ -2476,13 +2476,15 @@ async function renderNotifications(v) {
 
   // --- the test buttons. The browser one FIRES (frame 41: granted arms the
   //     channel — the test button fires and the stream starts delivering);
-  //     the mail one still degrades honestly until the email channel lands,
-  //     a plain statement, never a silent no-op.
+  //     the mail one FIRES too since LOCA-127: it POSTs /api/notify/test,
+  //     and the server's answer — sent count, or the 400/502 reason — is
+  //     the note. A failure is always a plain statement, never a silent no-op.
   const noteIn = (cardEl, msg) => {
     let el = cardEl.querySelector('.save-note');
     if (!el) { el = h('<p class="save-note"></p>'); $('.card-body', cardEl).appendChild(el); }
     el.className = 'save-note warn-text';
     el.textContent = msg;
+    return el;
   };
   $('#n-test-browser').addEventListener('click', async () => {
     if (!supported) { noteIn(browserCard, `${unsupportedWhy} — the test cannot fire here.`); return; }
@@ -2502,8 +2504,25 @@ async function renderNotifications(v) {
     note.className = 'save-note ok-text';
     note.textContent = 'test notification fired — look for it in your system’s notification corner.';
   });
-  $('#n-test-mail').addEventListener('click', () =>
-    noteIn(emailCard, 'not configured yet — test mail lands with the email channel; the settings above save now.'));
+  $('#n-test-mail').addEventListener('click', async () => {
+    const btn = $('#n-test-mail');
+    btn.disabled = true;
+    noteIn(emailCard, 'sending test mail…');
+    try {
+      const r = await api('/api/notify/test', { method: 'POST', body: {} });
+      if (r.ok && r.body && r.body.ok) {
+        const el = noteIn(emailCard, '');
+        el.className = 'save-note ok-text';
+        el.textContent = `test mail sent to ${r.body.sent} recipient(s) — check the inbox; the send is audited to watch.log.`;
+      } else {
+        noteIn(emailCard, (r.body && r.body.error) || `test mail failed (${r.status})`);
+      }
+    } catch (e) {
+      noteIn(emailCard, `test mail failed — ${e.message || 'the request never completed'}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   // --- the opt-in press (frame 41): the ONLY place permission is ever asked
   //     for. Query first — navigator.permissions.query reports the state with

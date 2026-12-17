@@ -1049,8 +1049,9 @@ and boards nobody is watching. The notifications story (LOCA-123,
 up**: one event stream, two delivery channels (in-tab browser
 notifications and SMTP mail), one settings screen over a shared filter
 list. This section is the first outcome (LOCA-124) — the stream itself
-and its config file. The channels read from here and land as LOCA-126
-(browser) and LOCA-127 (email); the settings screen is LOCA-125.
+and its config file. The channels read from here and have landed: the
+browser channel is LOCA-126, the email channel is LOCA-127, the settings
+screen is LOCA-125 — all four outcomes are in.
 
 ### The stream
 
@@ -1099,6 +1100,24 @@ the watch state dir records the last known up/down and a pass emits
 state file re-baselines silently, so a restart never re-announces a
 stable engine.
 
+### The email channel (added LOCA-127)
+
+The second channel hangs inside the emitter itself: after a successful
+append, the delivery attempt runs for the event just written. It reads the
+same `notify.conf` (SMTP host, port, security, from, recipients, password
+— the template's `<REPLACE_ME:…>` placeholders read as *unset*, so a
+seeded-but-untouched file configures nothing), is gated on
+`NOTIFY_EMAIL_ENABLED=1` plus the shared filter list (empty = every kind),
+and never returns an error: a broken mail path audits itself to
+`watch.log` and the decision that produced the event stands. TLS is
+required unless `security=none` is explicit — no silent cleartext
+downgrade — and bounded deadlines (10 s dial, 30 s conversation) keep a
+dead SMTP host from stalling the decision loop. The password exists only
+in the 0600 config: never echoed by any response, never logged, never in
+a message body. Every send — automatic or the settings screen's test mail
+— leaves one audit line in `watch.log`'s steering format (`[<ts>]
+[<project|*>] notify: email <kind> → N recipients`, or `FAILED: <reason>`).
+
 ### Faces
 
 - **CLI** — `agenty notify emit | tail | kinds` (`emit` takes the event
@@ -1118,8 +1137,13 @@ stable engine.
   refused the Notification API and says why), the enabled knob and the
   effective filter kinds (empty = every kind) — plus the service worker
   itself at `/sw.js`, root scope, a display the signed-in page messages
-  rather than an API reader. All routes refuse unauthenticated
-  callers like the rest of the API.
+  rather than an API reader. LOCA-127 adds the email channel's face:
+  `POST /api/notify/test` — one sample mail to the configured recipients,
+  deliberately not gated by the enabled knob or the filter (verifying the
+  channel before switching it on is the point), answering 200 with the
+  recipient count, 400 naming the knob that is still a placeholder, or 502
+  with the SMTP reason — never a silent drop. All routes refuse
+  unauthenticated callers like the rest of the API.
 
 ### Verification
 
@@ -1129,8 +1153,16 @@ rotation shape, gated daemon emission against a stub engine (baseline
 silence, down/up flips only), emitter failure isolation on a real
 decision path (the stream *as a directory* — EISDIR for whoever runs the
 suite), and the panel API end to end including the sentinel and the
-masking. `go test -run Notify` pins the emitter internals (template ↔
-tracked file byte-identity, line shape and field order, gate, rotation,
-tail, marker parsing). The `tests/smoke.sh` installer section proves the
+masking. The email section (LOCA-127) drives a python SMTP sink on
+loopback through the panel's test endpoint: the no-downgrade refusal,
+plaintext / STARTTLS / implicit-TLS deliveries with one RCPT per address,
+the refused-connection 502, the audit lines, automatic delivery with its
+filter and enabled gating, and a credential-hygiene scan over every API
+body, sink record and log. `go test -run Notify` pins the emitter internals
+(template ↔ tracked file byte-identity, line shape and field order, gate,
+rotation, tail, marker parsing) and — under the same `TestNotify*` naming
+convention — the email channel's parser, message building (including the
+header-injection refusals) and transport against an in-process fake SMTP
+server. The `tests/smoke.sh` installer section proves the
 seeded `notify.conf` is template-identical at mode 0600 and survives a
 second install run.

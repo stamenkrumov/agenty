@@ -486,6 +486,9 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("GET /api/notify/browser", p.requireAuth(p.handleNotifyBrowserGet))
 	mux.HandleFunc("GET /api/config/notify", p.requireAuth(p.handleNotifyConfigGet))
 	mux.HandleFunc("PUT /api/config/notify", p.requireAuth(p.jsonGuard(p.handleNotifyConfigPut)))
+	// LOCA-127: the email channel's test face — one sample mail to the
+	// configured recipients, audited to watch.log like every send.
+	mux.HandleFunc("POST /api/notify/test", p.requireAuth(p.jsonGuard(p.handleNotifyTest)))
 	mux.HandleFunc("GET /api/status", p.requireAuth(p.handleStatus))
 	mux.HandleFunc("POST /api/watcher/pause", p.requireAuth(p.jsonGuard(p.handleWatcherPause)))
 	mux.HandleFunc("POST /api/watcher/resume", p.requireAuth(p.jsonGuard(p.handleWatcherResume)))

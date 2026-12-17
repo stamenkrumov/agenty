@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # tests/notify.sh — LOCA-124 hermetic behavior suite for the notification
-# event stream (docs/PLAN-notifications.md §2.1): the CLI (`agenty notify
-# emit|tail|kinds`), the gated daemon emission (config file present = the
-# gate opens), the engine-transition tracker, emitter failure isolation on a
-# real decision path, and the panel/UI API faces (events tail + notify.conf
-# config, secrets masked, sentinel-preserving writes).
+# event stream (docs/PLAN-notifications.md §2.1) and the LOCA-127 email
+# channel (§2.2): the CLI (`agenty notify emit|tail|kinds`), the gated
+# daemon emission (config file present = the gate opens), the engine-
+# transition tracker, emitter failure isolation on a real decision path,
+# the panel/UI API faces (events tail + notify.conf config, secrets masked,
+# sentinel-preserving writes), and the email channel end to end — the
+# /api/notify/test endpoint and the automatic delivery path against three
+# localhost SMTP sinks (plaintext, STARTTLS, implicit TLS) plus a dead port
+# for the refused-connection case.
 #
 # Hermetic by construction: throwaway HOMEs, env -i for every run, a stub
 # vLLM metrics server on a throwaway loopback port, a fake sudo for the
 # panel's PAM oracle (the panel binary is byte-identical to production —
-# only PATH differs), and a broken-stream fixture (events.log AS A
-# DIRECTORY — EISDIR on append regardless of who runs the suite, so the
-# root-isolation case needs no chmod trick). Nothing here touches the live
-# install, the running watcher, real config or real credentials.
+# only PATH differs), a sandbox-generated certificate the Go client trusts
+# via SSL_CERT_FILE (the sinks), and a broken-stream fixture (events.log
+# AS A DIRECTORY — EISDIR on append regardless of who runs the suite, so
+# the root-isolation case needs no chmod trick). Nothing here touches the
+# live install, the running watcher, real config or real credentials.
 #
 # SKIPs cleanly (exit 0) when the Go toolchain or required tools are
 # missing. Wired into tests/smoke.sh behind AGENTY_SKIP_WATCHER_SUITE.
@@ -33,7 +38,9 @@ result() { printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "
 
 # ------------------------------------------------------------- preflight
 missing=""
-for t in curl python3 sed awk grep date find stat bash id seq ls mktemp; do
+# openssl joins the list with LOCA-127: the email cases need a sandbox
+# certificate for the STARTTLS / implicit-TLS sinks (tests/ui.sh's recipe).
+for t in curl python3 sed awk grep date find stat bash id seq ls mktemp openssl; do
   command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
 done
 if [[ -n "$missing" ]]; then
@@ -53,8 +60,10 @@ if [[ -z "$GO" ]]; then
 fi
 
 SUITE="$(mktemp -d "${TMPDIR:-/tmp}/agenty-notify.XXXXXX")"
-PANEL_PID=""; STUB_PID=""
+PANEL_PID=""; STUB_PID=""; SINK_PIDS=()
 cleanup() {
+  local sp
+  for sp in "${SINK_PIDS[@]:-}"; do kill "$sp" 2>/dev/null; done
   [[ -n "$STUB_PID" ]] && kill "$STUB_PID" 2>/dev/null
   [[ -n "$PANEL_PID" ]] && kill "$PANEL_PID" 2>/dev/null
   wait "$PANEL_PID" "$STUB_PID" 2>/dev/null
@@ -525,6 +534,406 @@ c="$(http_code GET "$PBASE/api/notify/events?lines=0" -H "$AUTH")"
                     || bad "lines=0 returned $c (want 400)"
 
 kill "$PANEL_PID" 2>/dev/null; wait "$PANEL_PID" 2>/dev/null; PANEL_PID=""
+
+# =========================================================================
+echo "== email channel (LOCA-127): SMTP sender, test endpoint, audit =="
+# =========================================================================
+# Three localhost sinks (plaintext / STARTTLS / implicit TLS) and one dead
+# port, a throwaway HOME whose notify.conf is configured through the config
+# API itself (the writer under test), and the panel running with the
+# sandbox certificate on SSL_CERT_FILE — the Go client verifies the sinks
+# through the system roots, exactly like production would.
+EH="$SUITE/email-home"
+mkdir -p "$EH/.config/agenty" "$EH/.local/state/agenty" "$SUITE/ecerts"
+ECONF="$EH/.config/agenty/notify.conf"
+ELOG="$EH/.local/state/agenty/watch.log"
+EPORT="$(freep)"; EBASE="http://127.0.0.1:$EPORT"
+PP="$(freep)"; PS="$(freep)"; PT="$(freep)"; PD="$(freep)"
+
+if ! openssl req -x509 -newkey rsa:2048 \
+     -keyout "$SUITE/ecerts/key.pem" -out "$SUITE/ecerts/cert.pem" \
+     -days 1 -nodes -subj "/CN=agenty-smtp-test" \
+     -addext "subjectAltName=IP:127.0.0.1" >/dev/null 2>&1; then
+  bad "openssl could not generate the SMTP test certificate"
+  result; exit 1
+fi
+
+# --------------------------------------------- the SMTP sink (python)
+# Records protocol events to <record> and DATA bodies to <record>.data.
+# AUTH is logged by MECHANISM NAME ONLY — a sink that echoed credentials
+# would leak them into the very files the hygiene checks scan.
+cat > "$SUITE/smtp-sink.py" <<'PY'
+# usage: smtp-sink.py <port> <mode: plain|starttls|tls> <record> <ready> [cert key]
+import base64, socket, ssl, sys, threading
+
+port = int(sys.argv[1])
+mode = sys.argv[2]
+rec = sys.argv[3]
+ready = sys.argv[4]
+certfile = sys.argv[5] if len(sys.argv) > 5 else None
+keyfile = sys.argv[6] if len(sys.argv) > 6 else None
+datafile = rec + ".data"
+
+def log(line):
+    with open(rec, "a") as fh:
+        fh.write(line + "\n")
+
+def serve(conn, tls0):
+    is_tls = tls0
+    try:
+        rf = conn.makefile("rb")
+        def rd():
+            # None on true EOF — an EMPTY LINE is a line (the blank line
+            # between headers and body is one, and breaking on it killed
+            # every DATA phase: readline() cannot tell the two apart).
+            raw = rf.readline()
+            if raw == b"":
+                return None
+            return raw.decode("utf-8", "replace").strip()
+        def wr(s):
+            conn.sendall((s + "\r\n").encode())
+        log("CONN tls=%d" % (1 if is_tls else 0))
+        # The greeting is spoken in every mode — including implicit TLS,
+        # where the handshake already completed on accept.
+        wr("220 agenty-test-sink ESMTP")
+        ehlo = False
+        rcpts = 0
+        in_data = False
+        buf = []
+        while True:
+            line = rd()
+            if line is None:
+                break
+            up = line.upper()
+            # The DATA content is read verbatim until the terminator line —
+            # checked BEFORE the command keywords, or a body line that
+            # happens to start with MAIL/RCPT/AUTH would be misread.
+            if in_data:
+                if line == ".":
+                    in_data = False
+                    with open(datafile, "a") as fh:
+                        fh.write("\n".join(buf) + "\n--8<--\n")
+                    log("DATA-END rcpts=%d" % rcpts)
+                    wr("250 OK queued")
+                else:
+                    buf.append(line)
+            elif up.startswith(("EHLO", "HELO")):
+                dom = line.split(" ", 1)[1] if " " in line else ""
+                log("EHLO %s tls=%d" % (dom, 1 if is_tls else 0))
+                wr("250-agenty-test-sink")
+                if mode == "starttls" and not is_tls and not ehlo:
+                    wr("250-STARTTLS")
+                wr("250-AUTH PLAIN LOGIN")
+                wr("250 HELP")
+                ehlo = True
+            elif up.startswith("STARTTLS"):
+                log("STARTTLS")
+                wr("220 Ready to start TLS")
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.load_cert_chain(certfile, keyfile)
+                conn = ctx.wrap_socket(conn, server_side=True)
+                rf = conn.makefile("rb")
+                is_tls = True
+                ehlo = False
+            elif up.startswith("AUTH"):
+                parts = line.split()
+                mech = parts[1].upper() if len(parts) > 1 else "?"
+                log("AUTH %s" % mech)
+                if len(parts) >= 3 and mech == "PLAIN":
+                    wr("235 Authentication successful")
+                else:
+                    wr("334 " + base64.b64encode(b"Username:").decode())
+                    rd()
+                    wr("334 " + base64.b64encode(b"Password:").decode())
+                    rd()
+                    wr("235 Authentication successful")
+            elif up.startswith("MAIL"):
+                log("MAIL %s" % line)
+                wr("250 OK")
+            elif up.startswith("RCPT"):
+                rcpts += 1
+                log("RCPT %s" % line)
+                wr("250 OK")
+            elif up == "DATA":
+                log("DATA")
+                wr("354 End data with <CR><LF>.<CR><LF>")
+                in_data = True
+                buf = []
+            elif up.startswith("QUIT"):
+                log("QUIT")
+                wr("221 Bye")
+                break
+            else:
+                wr("250 OK")
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", port))
+srv.listen(8)
+with open(ready, "w") as fh:
+    fh.write("ready\n")
+while True:
+    try:
+        conn, _ = srv.accept()
+    except Exception:
+        break
+    tls0 = (mode == "tls")
+    if tls0:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile, keyfile)
+        try:
+            conn = ctx.wrap_socket(conn, server_side=True)
+        except Exception:
+            conn.close()
+            continue
+    threading.Thread(target=serve, args=(conn, tls0), daemon=True).start()
+PY
+
+SINK_REC=""; SINK_OUT=""
+start_sink() { # $1=port $2=mode → sets SINK_REC/SINK_OUT, waits for readiness
+  SINK_REC="$SUITE/sink-$1-$2.log"; SINK_OUT="$SUITE/sink-$1-$2.out"
+  local ready="$SUITE/sink-$1-$2.ready" i
+  python3 "$SUITE/smtp-sink.py" "$1" "$2" "$SINK_REC" "$ready" \
+    "$SUITE/ecerts/cert.pem" "$SUITE/ecerts/key.pem" >"$SINK_OUT" 2>&1 &
+  SINK_PIDS+=($!)
+  for i in $(seq 1 50); do [[ -f "$ready" ]] && break; sleep 0.1; done
+  if [[ ! -f "$ready" ]]; then
+    bad "smtp sink ($2) on port $1 never became ready: $(head -c 200 "$SINK_OUT" 2>/dev/null)"
+  fi
+}
+start_sink "$PP" plain;   REC_PLAIN="$SINK_REC"
+start_sink "$PS" starttls; REC_START="$SINK_REC"
+start_sink "$PT" tls;      REC_TLS="$SINK_REC"
+
+ecount() { # $1=literal substring, $2=file → count (0 when the file is absent)
+  local n=0
+  [[ -f "$2" ]] && n="$(grep -cF "$1" "$2" 2>/dev/null || true)"
+  echo "${n:-0}"
+}
+
+# --- the panel face for this section
+env -i HOME="$EH" PATH="$SUITE/bin:/usr/bin:/bin" \
+  SSL_CERT_FILE="$SUITE/ecerts/cert.pem" \
+  PANEL_PORT="$EPORT" PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
+  "$AG" panel > "$SUITE/panel-email.log" 2>&1 &
+PANEL_PID=$!
+eready=0
+for i in $(seq 1 50); do
+  if ! kill -0 "$PANEL_PID" 2>/dev/null; then break; fi
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "$EBASE/api/health" 2>/dev/null)"
+  [[ "$code" == "200" ]] && { eready=1; break; }
+  sleep 0.1
+done
+if [[ $eready -ne 1 ]]; then
+  bad "email-section panel did not become ready:$(sed -n '1,6p' "$SUITE/panel-email.log" | sed 's/^/ | /' | tr '\n' ';')"
+  result; exit 1
+fi
+
+ELOGIN="$(curl -s --max-time 5 -X POST "$EBASE/api/login" -H 'Content-Type: application/json' \
+  --data '{"username":"'"$MACHINE_USER"'","password":"'"$SMOKE_PW"'"}')"
+ETOKEN="$(python3 -c 'import sys,json; print(json.load(sys.stdin).get("token",""))' <<<"$ELOGIN")"
+if [[ -n "$ETOKEN" ]]; then
+  ok "the email section's panel starts and the machine user logs in"
+  EAUTH="Authorization: Bearer $ETOKEN"
+else
+  bad "email-section login failed: $ELOGIN"
+  result; exit 1
+fi
+
+EPUT_CODE=""; EPUT_RESP=""; ETEST_CODE=""; ETEST_RESP=""
+ep_put() { # $1=JSON → EPUT_CODE/EPUT_RESP (PUT /api/config/notify)
+  EPUT_CODE="$(curl -s --max-time 5 -o "$SUITE/eput.body" -w '%{http_code}' \
+    -X PUT "$EBASE/api/config/notify" -H "$EAUTH" -H 'Content-Type: application/json' --data "$1")"
+  EPUT_RESP="$(cat "$SUITE/eput.body")"
+}
+etest() { # POST /api/notify/test (empty JSON body — the endpoint reads config)
+  ETEST_CODE="$(curl -s --max-time 10 -o "$SUITE/etest.body" -w '%{http_code}' \
+    -X POST "$EBASE/api/notify/test" -H "$EAUTH" -H 'Content-Type: application/json' --data '{}')"
+  ETEST_RESP="$(cat "$SUITE/etest.body")"
+}
+
+# --- the shape of the endpoint: auth first, then the CSRF guard
+c="$(http_code POST "$EBASE/api/notify/test")"
+[[ "$c" == "401" ]] && ok "POST /api/notify/test refuses unauthenticated callers (401)" \
+                    || bad "POST /api/notify/test unauthenticated returned $c (want 401)"
+c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$EBASE/api/notify/test" \
+  -H "$EAUTH" --data '{}')"
+[[ "$c" == "415" ]] && ok "POST /api/notify/test without application/json is refused (415 — the CSRF guard)" \
+                    || bad "non-JSON POST returned $c (want 415)"
+
+# --- configure the channel through the config API itself
+ep_put '{"NOTIFY_EMAIL_ENABLED":"1","NOTIFY_SMTP_HOST":"127.0.0.1","NOTIFY_SMTP_PORT":"'"$PP"'","NOTIFY_SMTP_SECURITY":"none","NOTIFY_SMTP_FROM":"agenty@test.local","NOTIFY_SMTP_TO":"a@test.local,b@test.local","NOTIFY_SMTP_PASSWORD":"sink-secret-pw-123","NOTIFY_FILTER_KINDS":"task.blocked"}'
+if [[ "$EPUT_CODE" == "200" && "$(stat -c %a "$ECONF" 2>/dev/null)" == "600" ]]; then
+  ok "the email knobs save through the config API (notify.conf stays mode 0600)"
+else
+  bad "email knobs PUT: code=$EPUT_CODE mode=$(stat -c %a "$ECONF" 2>/dev/null)"
+fi
+if grep -q 'sink-secret-pw-123' <<<"$EPUT_RESP"; then
+  bad "the save response echoed the password"
+else
+  ok "the save response never echoes the password"
+fi
+# (control: the hygiene scans below are not vacuous — the password really is stored)
+if grep -q 'NOTIFY_SMTP_PASSWORD=sink-secret-pw-123' "$ECONF"; then
+  ok "(control) the sink's password is stored in notify.conf for the hygiene scans to catch"
+else
+  bad "control failed: the password never landed in notify.conf — the hygiene checks would prove nothing"
+fi
+
+# --- incomplete config: the placeholder is not an address (400, names the knob)
+ep_put '{"NOTIFY_SMTP_HOST":"<REPLACE_ME:smtp host, e.g. smtp.example.com>"}'
+etest
+if [[ "$ETEST_CODE" == "400" ]] && grep -q 'NOTIFY_SMTP_HOST' <<<"$ETEST_RESP"; then
+  ok "an unconfigured host is refused with 400 naming the knob (never a send attempt)"
+else
+  bad "placeholder-host test: code=$ETEST_CODE body=${ETEST_RESP:0:160}"
+fi
+
+# --- TLS required unless explicitly allowed: STARTTLS config vs a
+#     plaintext-only sink → visible failure, and NO cleartext delivery.
+ep_put '{"NOTIFY_SMTP_HOST":"127.0.0.1","NOTIFY_SMTP_PORT":"'"$PP"'","NOTIFY_SMTP_SECURITY":"starttls"}'
+etest
+if [[ "$ETEST_CODE" != "200" ]] && grep -qi 'starttls' <<<"$ETEST_RESP"; then
+  ok "STARTTLS is required: a server that does not offer it fails the send (no silent downgrade)"
+else
+  bad "downgrade case: code=$ETEST_CODE body=${ETEST_RESP:0:160}"
+fi
+if [[ "$(ecount 'MAIL FROM:' "$REC_PLAIN")" == "0" ]]; then
+  ok "nothing reached the plaintext sink in the cleartext"
+else
+  bad "the plaintext sink received mail despite STARTTLS being required"
+fi
+
+# --- explicit cleartext allowance (security=none): the send works, the
+#     recipient list is honoured, and the audit line lands in watch.log.
+ep_put '{"NOTIFY_SMTP_SECURITY":"none"}'
+etest
+sent="$(python3 -c 'import sys,json; print(json.load(sys.stdin).get("sent"))' <<<"$ETEST_RESP" 2>/dev/null)"
+if [[ "$ETEST_CODE" == "200" && "$sent" == "2" ]]; then
+  ok "explicit security=none delivers the test mail to both recipients (200, sent=2)"
+else
+  bad "plaintext-allowed test: code=$ETEST_CODE sent=$sent body=${ETEST_RESP:0:160}"
+fi
+if [[ "$(ecount 'MAIL FROM:<agenty@test.local>' "$REC_PLAIN")" == "1" ]] \
+   && [[ "$(ecount 'RCPT TO:<a@test.local>' "$REC_PLAIN")" == "1" ]] \
+   && [[ "$(ecount 'RCPT TO:<b@test.local>' "$REC_PLAIN")" == "1" ]]; then
+  ok "the recipient list is honoured (MAIL FROM + one RCPT per named address)"
+else
+  bad "recipient handling: $(cat "$REC_PLAIN" 2>/dev/null | tr '\n' ';')"
+fi
+if grep -q 'Subject: \[agenty\] test mail' "$REC_PLAIN.data" 2>/dev/null; then
+  ok "the test mail carries its subject (the DATA body reached the sink)"
+else
+  bad "test mail body missing from the sink record"
+fi
+if grep -q 'notify: email test → 2 recipients' "$ELOG" 2>/dev/null; then
+  ok "every send appends the audit line to watch.log (the steering convention)"
+else
+  bad "no audit line in watch.log: $(tail -n 3 "$ELOG" 2>/dev/null | tr '\n' ';')"
+fi
+
+# --- STARTTLS success (the sandbox cert is trusted via SSL_CERT_FILE)
+ep_put '{"NOTIFY_SMTP_PORT":"'"$PS"'","NOTIFY_SMTP_SECURITY":"starttls"}'
+etest
+[[ "$ETEST_CODE" == "200" ]] && ok "STARTTLS delivery works (certificate verified through the system roots)" \
+                              || bad "starttls test: code=$ETEST_CODE body=${ETEST_RESP:0:160}"
+if grep -q '^STARTTLS' "$REC_START" 2>/dev/null && grep -q '^EHLO .* tls=1' "$REC_START" 2>/dev/null \
+   && grep -q 'MAIL FROM:<agenty@test.local>' "$REC_START" 2>/dev/null; then
+  ok "the starttls sink saw the upgrade, the re-EHLO and then the mail"
+else
+  bad "starttls sink record wrong: $(cat "$REC_START" 2>/dev/null | tr '\n' ';')"
+fi
+
+# --- implicit TLS (port-465 style)
+ep_put '{"NOTIFY_SMTP_PORT":"'"$PT"'","NOTIFY_SMTP_SECURITY":"tls"}'
+etest
+[[ "$ETEST_CODE" == "200" ]] && ok "implicit TLS delivery works" \
+                              || bad "implicit-tls test: code=$ETEST_CODE body=${ETEST_RESP:0:160}"
+if grep -q '^CONN tls=1' "$REC_TLS" 2>/dev/null && grep -q 'MAIL FROM:<agenty@test.local>' "$REC_TLS" 2>/dev/null; then
+  ok "the tls sink saw a TLS connection from the first byte"
+else
+  bad "tls sink record wrong: $(cat "$REC_TLS" 2>/dev/null | tr '\n' ';')"
+fi
+
+# --- refused connection: a visible failure, never a silent drop
+ep_put '{"NOTIFY_SMTP_PORT":"'"$PD"'","NOTIFY_SMTP_SECURITY":"none"}'
+etest
+if [[ "$ETEST_CODE" == "502" ]] && grep -qi 'connect' <<<"$ETEST_RESP"; then
+  ok "a refused connection surfaces as a visible failure (502 + reason) — never a silent drop"
+else
+  bad "refused-connection case: code=$ETEST_CODE body=${ETEST_RESP:0:200}"
+fi
+if grep -q 'notify: email test FAILED' "$ELOG" 2>/dev/null; then
+  ok "the failed send is audited too (watch.log shows the failure)"
+else
+  bad "no FAILED audit line for the refused connection"
+fi
+
+# --- automatic delivery: the emit path feeds the channel, the filter
+#     governs it, and the enabled knob gates it (the test endpoint does not).
+ep_put '{"NOTIFY_SMTP_HOST":"127.0.0.1","NOTIFY_SMTP_PORT":"'"$PP"'","NOTIFY_SMTP_SECURITY":"none","NOTIFY_EMAIL_ENABLED":"1"}'
+m0="$(ecount 'MAIL FROM:' "$REC_PLAIN")"
+a0="$(ecount 'notify: email' "$ELOG")"
+env -i HOME="$EH" PATH=/usr/bin:/bin "$AG" notify emit \
+  --kind task.blocked --project demo --task LOCA-127 \
+  --title "suite probe" --detail "emitted by tests/notify.sh" >/dev/null
+m1="$(ecount 'MAIL FROM:' "$REC_PLAIN")"
+if [[ "$m1" == "$((m0 + 1))" ]] && grep -q '\[demo\] notify: email task.blocked → 2 recipients' "$ELOG" 2>/dev/null; then
+  ok "a filtered event auto-delivers by mail and audits with the event's project"
+else
+  bad "auto-delivery: m0=$m0 m1=$m1 log=$(grep 'notify: email' "$ELOG" 2>/dev/null | tail -n 1)"
+fi
+if grep -Eq '^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\] \[demo\] notify: email task\.blocked → 2 recipients$' "$ELOG" 2>/dev/null; then
+  ok "the audit line follows the watch.log convention ([ts] [proj] msg)"
+else
+  bad "audit line shape wrong: $(grep 'task.blocked' "$ELOG" 2>/dev/null | tail -n 1)"
+fi
+# a filtered-out kind: no mail, no audit line
+a1="$(ecount 'notify: email' "$ELOG")"
+env -i HOME="$EH" PATH=/usr/bin:/bin "$AG" notify emit \
+  --kind task.done --project demo --title "filtered out" >/dev/null
+m2="$(ecount 'MAIL FROM:' "$REC_PLAIN")"
+a2="$(ecount 'notify: email' "$ELOG")"
+if [[ "$m2" == "$m1" && "$a2" == "$a1" ]]; then
+  ok "a filtered-out kind produces no mail and no audit line"
+else
+  bad "filter leak: m1=$m1 m2=$m2 a1=$a1 a2=$a2"
+fi
+# the enabled knob gates the automatic path — but not the test endpoint
+ep_put '{"NOTIFY_EMAIL_ENABLED":"0"}'
+env -i HOME="$EH" PATH=/usr/bin:/bin "$AG" notify emit \
+  --kind task.blocked --project demo --title "channel off" >/dev/null
+m3="$(ecount 'MAIL FROM:' "$REC_PLAIN")"
+if [[ "$m3" == "$m2" ]]; then
+  ok "the enabled knob gates automatic delivery (off → no mail)"
+else
+  bad "channel-off emit still mailed: m2=$m2 m3=$m3"
+fi
+etest
+[[ "$ETEST_CODE" == "200" ]] && ok "the test endpoint is not gated by the enabled knob (verify before switching on)" \
+                              || bad "gated test endpoint: code=$ETEST_CODE body=${ETEST_RESP:0:160}"
+ep_put '{"NOTIFY_EMAIL_ENABLED":"1"}'
+
+# --- credential hygiene: the password never leaves notify.conf — not in an
+#     API response, not in a sink record, not in watch.log, not in a panel log.
+leak_scan="$SUITE/etest.body $SUITE/eput.body $SUITE/panel-email.log $ELOG \
+$REC_PLAIN $REC_START $REC_TLS $REC_PLAIN.data $REC_START.data $REC_TLS.data \
+$SUITE/sink-$PP-plain.out $SUITE/sink-$PS-starttls.out $SUITE/sink-$PT-tls.out"
+if grep -q 'sink-secret-pw-123' $leak_scan 2>/dev/null; then
+  bad "the SMTP password leaked outside notify.conf: $(grep -l 'sink-secret-pw-123' $leak_scan 2>/dev/null | tr '\n' ' ')"
+else
+  ok "the password never leaves notify.conf (API bodies, sink records, watch.log, panel logs)"
+fi
+
+kill "$PANEL_PID" 2>/dev/null; wait "$PANEL_PID" 2>/dev/null; PANEL_PID=""
+for sp in "${SINK_PIDS[@]:-}"; do kill "$sp" 2>/dev/null; done
 
 # =========================================================================
 echo "== template hygiene =="

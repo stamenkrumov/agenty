@@ -8,6 +8,32 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.65.0 — 2026-12-17
+
+- **A Notifications settings screen — the second layer of framework
+  notifications** (LOCA-125): the panel and web UI gain a **Notifications**
+  screen (doop frame 40) where the two delivery channels and the filter
+  they share live. The **browser** card shows the permission state this
+  browser allows for the origin and offers the one press that asks for it
+  (nothing is requested on page load); the **email** card carries the SMTP
+  host, port, security, from, recipient chips and a write-only password;
+  the **filter** list is one set of event kinds both channels read, with
+  each row badged by the most serious severity it covers. It reads and
+  writes `~/.config/agenty/notify.conf` through the existing
+  `/api/config/notify` API — the same line-preserving writer as every conf
+  face (comments and untouched keys survive, a no-op re-save rewrites
+  nothing) and the same write-only password semantics (masked on every
+  read, the `********` sentinel keeps the stored value, never echoed, never
+  logged). On the panel face it is a nav entry of its own; on the ui face
+  it hangs off the Settings hub. The General screen's old read-only
+  Notifications card — the one pointing at a user-level mail utility
+  outside the framework — is replaced by a link to this screen. Honest
+  scope, stated on the screen: browser delivery needs an open tab (in-tab,
+  not Web Push), and the two test buttons say "not configured yet" until
+  their delivery channels land (LOCA-126 browser, LOCA-127 email). Plan:
+  `docs/PLAN-notifications.md`; design: `docs/DESIGN.md` §18; access guide:
+  `docs/WEB-UI.md`; tests: `tests/ui.sh`.
+
 ## 0.64.0 — 2026-12-17
 
 - **The machine keeps an event stream — the first layer of framework

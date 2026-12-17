@@ -8,6 +8,18 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.9 — 2026-12-17
+
+- **Plan for framework-level notifications** (LOCA-123): the story behind
+  hearing about important events without watching for them — one event
+  stream (`~/.local/state/agenty/events.log`, one JSON line per notable
+  event), two channels (in-tab browser notifications the operator opts into,
+  and SMTP mail to named recipients), and one settings screen that controls
+  both from a shared filter list. The breakdown is outcome tasks LOCA-124…127
+  with the verification task LOCA-128 behind them. Plan:
+  `docs/PLAN-notifications.md`; design: doop canvas "agenty — settings
+  panel", page "Notifications (LOCA-123)" (frames 40–42).
+
 ## 0.63.8 — 2026-12-17
 
 - **The web UI renders on phones** (LOCA-122): an operator opened the UI on

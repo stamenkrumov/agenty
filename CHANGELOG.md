@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.7 — 2026-12-17
+
+- **The config seeds catch up with the live linux-phone onboarding**
+  (LOCA-120): linux-phone was added to the live config on 2026-12-15
+  (operator request; OnePlus 6T → Nura project, Paca board LNXPH), but the
+  repo seeds — the source of truth for what a fresh install reproduces —
+  never carried the entry. `templates/watch.conf.example` now registers it
+  in `WATCH_SCAN_DIRS` (template `$HOME/work/...` form, house style; same
+  directory as the live conf's absolute-path entry) and gives it
+  `linux-phone=9` in `WATCH_PRIORITY`, matching the live conf;
+  `config/paca-projects.json` maps it to its board id, byte-identical to
+  the live map. Before this, a fresh machine or a config restore could not
+  reproduce the Dec-15 onboarding: linux-phone would have had no
+  scan-dir registration for rotation and no board mapping. New hermetic
+  smoke checks read the copy-mode sandbox's seeded config and prove the
+  scan-dir registration, priority, board-map entry and JSON validity carry
+  linux-phone (red before the fix, green after). Config only — no watcher
+  code; the maintenance-side seed already carried an inert linux-phone
+  entry (LOCA-117), so the board map and `MAINT_TARGETS` stay consistent
+  with the coverage guard (LOCA-47).
+
 ## 0.63.6 — 2026-12-17
 
 - **The maintenance watcher files stable upgrade targets only** (LOCA-121,

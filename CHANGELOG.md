@@ -8,6 +8,18 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.8 — 2026-12-17
+
+- **The web UI renders on phones** (LOCA-122): an operator opened the UI on
+  a phone and got the desktop shell crushed into the viewport — the fixed
+  240px sidebar ate sixty percent of the width and the screen beside it was
+  clipped mid-heading. The shell now answers the phone: below 900px the
+  sidebar leaves the flow and becomes a drawer that a topbar menu button
+  slides in over a tap-to-close scrim (doop frames 38/39 on the design
+  canvas), the screen takes the full width, and below 640px the stat cards
+  stack into a single column so their long notes keep one reading lane.
+  Wide tables swipe inside their card; desktop above 900px is unchanged.
+
 ## 0.63.7 — 2026-12-17
 
 - **The config seeds catch up with the live linux-phone onboarding**

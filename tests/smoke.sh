@@ -4794,6 +4794,47 @@ else
   bad "a brand row is not the CLI banner's amber wordmark"
 fi
 
+echo "== web UI mobile layout (LOCA-122) =="
+# The phone screenshot that opened LOCA-122 showed the fixed 240px sidebar
+# eating a phone viewport and clipping the screen content beside it. The
+# shell answers with a drawer: below 900px the sidebar leaves the flow and
+# a topbar menu button slides it in over a scrim (doop frames 38/39); the
+# stat grid drops to one column below 640px so long notes keep a single
+# reading lane. The shell and its stylesheet live in the repo, so these
+# static checks guard the behavior without serving anything — the pattern
+# the LOCA-102 voice checks above set.
+if grep -q 'id="nav-toggle"' "$UIWEB/index.html" \
+   && grep -q 'id="nav-backdrop"' "$UIWEB/index.html" \
+   && grep -q 'class="app-body"' "$UIWEB/index.html"; then
+  ok "phone shell carries the topbar menu button, the scrim and the drawer wrapper"
+else
+  bad "phone shell lacks its topbar menu button / scrim / drawer wrapper"
+fi
+if grep -q "^\.topbar { display: none; }" "$UIWEB/app.css"; then
+  ok "topbar is desktop-hidden — the sidebar owns the shell above 900px"
+else
+  bad "topbar is not desktop-hidden (the drawer shell leaks onto desktop)"
+fi
+if grep -q "\.sidebar { position: fixed;" "$UIWEB/app.css" \
+   && grep -q "translateX(-105%)" "$UIWEB/app.css" \
+   && grep -q "body.nav-open .sidebar { transform: translateX(0);" "$UIWEB/app.css"; then
+  ok "sidebar becomes an off-canvas drawer behind body.nav-open"
+else
+  bad "sidebar does not become an off-canvas drawer (LOCA-122)"
+fi
+if grep -q "nav-open" "$UIWEB/app.js" \
+   && grep -q "'#nav-backdrop'" "$UIWEB/app.js"; then
+  ok "the menu button and the scrim are wired to open and close the drawer"
+else
+  bad "drawer is not wired (menu button / scrim dead)"
+fi
+if grep -A 6 "@media (max-width: 640px)" "$UIWEB/app.css" \
+   | grep -q "\.stat-grid { grid-template-columns: 1fr; }"; then
+  ok "stat grid drops to one column on a phone (single reading lane)"
+else
+  bad "stat grid does not drop to one column on a phone"
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

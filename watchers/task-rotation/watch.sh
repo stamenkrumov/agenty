@@ -2659,7 +2659,25 @@ pass_project() {
       commits=$(git -C "$proj" log --since="@${spawned_at}" --oneline 2>/dev/null | head -n 1)
       if [[ -z "$commits" && "$no_change" == "1" ]]; then
         noop_streak=$((noop_streak + 1))
-        local backoff=$(( WATCH_SPAWN_COOLDOWN * (1 << (noop_streak - 1)) ))
+        # LOCA-118 (2026-12-17): bound the exponential BEFORE it overflows.
+        # The 64-bit product wrapped negative past ~streak 56 and the >max
+        # clamp cannot catch a negative, so backoff_until landed in the PAST
+        # and the no-op protection disabled itself exactly when it mattered
+        # most (zasmeni carried noop_streak=61; the 2026-10-28 pass logged
+        # "backoff -5764607523034234880s"). Bound the doublings at
+        # SpawnBackoffMax — above that point the clamp makes every further
+        # streak equivalent anyway. Mirror: go/cmd/agenty/decide.go (same
+        # loop, same values, so the parity harnesses stay byte-for-byte).
+        local backoff=$WATCH_SPAWN_COOLDOWN bexp=$((noop_streak - 1))
+        # The 62 cap only ever binds for the degenerate cooldown<=0 shapes
+        # (where the doubling bound never triggers); for any real cooldown
+        # the loop stops after at most log2(max/cooldown)+1 doublings.
+        (( bexp > 62 )) && bexp=62
+        while (( bexp > 0 && backoff <= WATCH_SPAWN_BACKOFF_MAX / 2 )); do
+          backoff=$(( backoff * 2 ))
+          bexp=$(( bexp - 1 ))
+        done
+        if (( bexp > 0 )); then backoff=$WATCH_SPAWN_BACKOFF_MAX; fi
         (( backoff > WATCH_SPAWN_BACKOFF_MAX )) && backoff=$WATCH_SPAWN_BACKOFF_MAX
         st_set "$sf" noop_streak "$noop_streak"
         st_set "$sf" backoff_until "$(( now + backoff ))"

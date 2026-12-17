@@ -2556,6 +2556,46 @@ EOF
   fi
 }
 
+s44_noop_backoff_capped() {
+  echo "== S44 high no-op streak → backoff capped at SpawnBackoffMax on BOTH engines (LOCA-118) =="
+  # zasmeni evidence: noop_streak=61 live since Oct 28, and the Oct-28 pass
+  # logged "backoff -5764607523034234880s" — the 64-bit product wrapped
+  # negative, the >max clamp missed the negative, and backoff_until landed
+  # in the PAST, so the no-op protection silently disabled itself exactly
+  # when it was needed most. The check seeds streak 60 (→ 61 on this pass)
+  # with cooldown 300 / max 1800 and requires the oracle AND the Go daemon
+  # to log exactly 1800s into the FUTURE — never negative, never wrapped.
+  # Low streaks stay untouched: the parity harnesses keep proving byte-for-
+  # byte identity there.
+  local eng out proj now
+  for eng in bash go; do
+    new_sandbox "s44-$eng"
+    proj=$(new_project alpha); now=$(date +%s)
+    # A dead session (marker present, no tmux session → Monitor B) with a
+    # previously-spawned state: no commits, no handoff change → the no-op
+    # record path fires.
+    write_marker "$proj" $((now - 3600))
+    write_metrics 0 0
+    board_fixtures work
+    write_boardmap "$proj"
+    state_init "$proj"
+    state_set "$proj" spawned_at "$((now - 3600))"
+    state_set "$proj" noop_streak 60
+    out="$SB/out-$eng.txt"
+    if [[ "$eng" == "go" ]]; then
+      if ! ensure_go_bin; then skipnote "s44_go" "$GO_BUILD_NOTE"; continue; fi
+      run_watch_go "$out" WATCH_SPAWN_COOLDOWN=300
+    else
+      run_watch "$out" WATCH_SPAWN_COOLDOWN=300
+    fi
+    assert_log "backoff 1800s (streak=61)" "$eng: the no-op line logs the CAPPED backoff, not a wrapped value"
+    assert_nolog "backoff -" "$eng: no negative backoff anywhere in the log"
+    assert_state_num_gt "$proj" backoff_until "$now" "$eng: backoff_until lands in the FUTURE"
+    assert_state_eq "$proj" noop_streak "61" "$eng: streak incremented 60 → 61"
+    assert_state_eq "$proj" backoff_kind "noop" "$eng: the backoff carries the noop kind tag"
+  done
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -3297,6 +3337,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s41_degraded_no_replacement_spawn
   s42_harness_honest_observation
   s43_harness_cw_gate_bypass
+  s44_noop_backoff_capped
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

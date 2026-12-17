@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.68.0 — 2026-12-18
+
+- **Session chat, part 1: the transcript reader** (LOCA-130): the watcher
+  can now read the agent's own conversation log and turn it into a clean
+  chat event stream — operator turns, assistant text, tool calls (name,
+  one-line input summary, running/done/failed status), tool results and
+  system notices, each timestamped. It tails each project's log from a
+  byte cursor, so a poll returns only what is new; a half-written last line
+  is skipped, never fatal, and a rotated or truncated log file restarts
+  cleanly. An adapter that keeps its history outside a conversation log
+  (opencode) reports an honest capability gap instead of faking events —
+  the fallback decision in the UI keys off it. Backend only: the API
+  routes and the chat UI are the next outcome tasks of the story.
+
 ## 0.67.2 — 2026-12-18
 
 - **The session chat story is planned and designed** (LOCA-129): the story

@@ -186,16 +186,22 @@ board_get() { board_api GET "$1"; }
 # product work, and "unknown" must never mean "idle". A flavor that DECLARES
 # no metrics surface is different — the absence is structural, not an outage —
 # so it is an honest skip, never a fail-safe BUSY (LOCA-85, the bash side of
-# LOCA-83's defect class).
+# LOCA-83's defect class). Under "instance": "harness" there is NO engine at
+# all — the agent's own subscription serves the sessions — so the engine
+# evidence abstains the same honest way and the gate rests on condition 2
+# (LOCA-115, the bash mirror of the LOCA-108 Go contract; a dead catalog
+# endpoint must never fail-safe this gate into permanent starvation).
 #
 # WHICH engine is probed comes from the registry, not a hardcoded vLLM read:
 # engine_resolve mirrors the Go resolver's precedence (resolveEngineProbe) —
 # the AGENTY_VLLM_URL env override wins before the registry is even read
 # (vLLM-shaped, no id — the parity harnesses' anchor), then the registry's
-# selected endpoint, then the built-in default. ONE resolve per run (the
-# LOCA-83 precedent: a registry edit is picked up at restart, never mid-pass).
+# instance key (harness short-circuits to "no engine", LOCA-106/LOCA-115),
+# then the registry's selected endpoint, then the built-in default. ONE resolve
+# per run (the LOCA-83 precedent: a registry edit is picked up at restart,
+# never mid-pass).
 ENGINE_ID=""; ENGINE_FLAVOR=""; ENGINE_URL=""; ENGINE_METRICS=""
-ENGINE_DESC=""; ENGINE_NOTE=""
+ENGINE_DESC=""; ENGINE_NOTE=""; ENGINE_HARNESS=0
 
 # The flavor→capability table is a BASH MIRROR of go/cmd/agenty/endpoints.go's
 # endpointFlavorProfiles (the Go table is the single source of truth; bash
@@ -212,9 +218,9 @@ engine_metrics_path() { # $1=flavor → the profile's metrics path; rc 1 = unkno
 }
 
 engine_resolve() {
-  local sel entry base flavor name mp
+  local sel entry base flavor name mp inst
   ENGINE_ID=""; ENGINE_FLAVOR=""; ENGINE_URL=""; ENGINE_METRICS=""
-  ENGINE_DESC=""; ENGINE_NOTE=""
+  ENGINE_DESC=""; ENGINE_NOTE=""; ENGINE_HARNESS=0
   if [[ -n "${AGENTY_VLLM_URL:-}" ]]; then
     # LOCA-72 precedence: the env override wins before the registry is even
     # read — vLLM-shaped at the override URL, no id.
@@ -224,6 +230,24 @@ engine_resolve() {
     return 0
   fi
   if [[ -f "$ENDPOINTS_CONF" ]]; then
+    # LOCA-115: the instance key (LOCA-106) sits between the escape hatch and
+    # the catalog, exactly as in the Go resolver — under "harness" the agent's
+    # own subscription serves the sessions, so there is NO engine to resolve:
+    # the catalog is not consulted for engine evidence, no probe runs, and no
+    # refusal path applies (the Go outcome carries Instance=harness and never
+    # an endpoint). The empty metrics path sends engine_idle down its honest
+    # skip (rc 3) instead of probing a catalog endpoint a subscription machine
+    # may legitimately leave dead — a fail-safe BUSY there starves maintenance
+    # forever (LOCA-108's contract, mirrored). Only the exact string
+    # short-circuits; anything else (missing key, "endpoint", garbage) falls
+    # through to the resolution below, unchanged — the strict parse lives in
+    # the Go resolver, which owns the file's validity.
+    inst=$(jq -r '.instance // empty' "$ENDPOINTS_CONF" 2>/dev/null || true)
+    if [[ "$inst" == "harness" ]]; then
+      ENGINE_HARNESS=1
+      ENGINE_DESC="instance harness — the agent's own subscription serves the sessions (no engine, no probe)"
+      return 0
+    fi
     if ! sel=$(jq -r '.selected // empty' "$ENDPOINTS_CONF" 2>/dev/null); then
       sel=""
       ENGINE_NOTE="endpoint registry unreadable ($ENDPOINTS_CONF) — falling back to $VLLM_URL"
@@ -569,7 +593,14 @@ status_mode() {
   case $rc4 in
     0) probe="idle (zero running/waiting)" ;;
     1) probe="busy (requests in flight)" ;;
-    3) probe="honest skip — endpoint ${ENGINE_ID:-?} (${ENGINE_FLAVOR:-?}) declares no metrics surface; load unmeasured, the gate rests on the backoff state" ;;
+    3)
+      # LOCA-115: under harness the abstention names the instance, never a
+      # fabricated endpoint verdict (honest skips, never invented facts).
+      if (( ENGINE_HARNESS )); then
+        probe="honest skip — instance harness: no engine to probe (the agent's own subscription serves the sessions); load unmeasured, the gate rests on the backoff state"
+      else
+        probe="honest skip — endpoint ${ENGINE_ID:-?} (${ENGINE_FLAVOR:-?}) declares no metrics surface; load unmeasured, the gate rests on the backoff state"
+      fi ;;
     *) probe="unreachable (fail-safe: busy)" ;;
   esac
   printf 'engine probe: %s\n' "$probe"
@@ -879,7 +910,15 @@ case "$MODE" in
 esac
 mkdir -p "$STATE"
 if [[ -n "$ENGINE_NOTE" ]]; then log "$ENGINE_NOTE"; fi
-if [[ -z "$ENGINE_METRICS" ]]; then
+if (( ENGINE_HARNESS )); then
+  # LOCA-115 (LOCA-108's contract mirrored): under instance harness there is
+  # no engine to probe — the engine-reachability evidence abstains honestly,
+  # never fail-safes BUSY over a catalog endpoint the subscription machine
+  # left dead. ONE line per run, naming the decision (LOCA-74/LOCA-85
+  # precedent); the gate then rests on the backoff state (condition 2),
+  # like a metrics-less flavor (LOCA-85).
+  log "instance harness: no engine to probe — the engine-reachability gate does not apply (the agent's own subscription serves the sessions); idle gate rests on the backoff state (honest skip)"
+elif [[ -z "$ENGINE_METRICS" ]]; then
   # LOCA-85: the honest skip replaces the fail-safe BUSY — ONE line per run,
   # naming the selected endpoint and why the engine evidence abstains. The
   # gate then rests on the backoff state (condition 2).

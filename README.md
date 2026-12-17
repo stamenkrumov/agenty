@@ -79,7 +79,7 @@ systemctl --user status agenty-watch
 ```
 
 Two more timers ship with it, both installed but distinct from the watcher
-itself: a **daily dependency-maintenance** pass that updates the developed
+itself: an **hourly dependency-maintenance** pass that updates the developed
 projects' technology stacks — gradle/npm dependencies and the like, on a
 regular cadence, in a dedicated sprint (`watchers/maintenance/`) — and a
 **custom-watchers** tick (`agenty watchers`).
@@ -158,7 +158,7 @@ bin/mcp-doctor            MCP child-process doctor (dead-vs-transient diagnosis)
 watchers/
   task-rotation/watch.sh   the rotation daemon's bash oracle (retired in
                            Go-mode deploys; deployed as the fallback)
-  maintenance/             dependency-maintenance watcher (daily timer)
+  maintenance/             dependency-maintenance watcher (hourly timer)
   README.md                runtime conventions every watcher inherits
 adapters/                  tool registry — one dir per tool id: meta.json
                            (id/category/mcp-server/required) + rules.md

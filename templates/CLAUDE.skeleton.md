@@ -282,7 +282,8 @@ Per-task loop, all MCP tools take `projectId`:
 ## Dependency maintenance
 
 The agenty framework runs a **dependency-maintenance watcher** on this machine
-(`agenty-maintenance.timer`, weekly Sunday 04:00). When the box is idle it
+(`agenty-maintenance.timer`, hourly by default — every hour at :00; LOCA-119,
+the earlier cadences were weekly, then daily). When the box is idle it
 scans the configured projects for outdated dependencies (Gradle, npm, pip),
 tech-stack LTS currency (Node, JVM) and known security advisories, and files
 **one board task per finding** in the project's dedicated **Maintanance**
@@ -315,6 +316,14 @@ merge to **master**, so an unverified change must never reach production.
 **Regular (non-critical) watcher tasks keep the standard flow**: full
 verification, merge to the integration branch (`develop` where the project
 has one), then the operator triggers the deploy manually via a Paca task.
+
+**Maintenance tasks are self-contained — the project stays deployable.**
+Product work always takes priority over maintenance, but a maintenance task,
+once picked up, must be completed so the project is
+**deployable to production at any time** — never left broken mid-change,
+whatever the outcome of individual steps. A session that cannot finish cleanly
+restores the project to its last good state, or parks the task Blocked with
+the state documented.
 
 **Bugs are part of maintenance too.** Alongside dependency, security and LTS
 work, maintenance sessions also **find and fix bugs that do not change the

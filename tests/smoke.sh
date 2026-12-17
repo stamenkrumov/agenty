@@ -1413,41 +1413,45 @@ grep -q 'disable agenty-custom.timer' "$TMPHOME6/systemctl.log" \
   && ok "custom: uninstall kept watchers.d (config untouched)" \
   || bad "custom: uninstall removed watchers.d"
 
-echo "== maintenance watcher cadence (LOCA-81) =="
-# LOCA-81: the maintenance watcher runs DAILY by default (the operator wants
-# maintenance attempts frequent enough to keep projects up to date) and the
-# period stays configurable: MAINT_ON_CALENDAR in the live maintenance.conf
-# (seeded once, never overwritten) overrides the repo template's cadence, and
-# install.sh renders the installed timer from it. Checks: the shipped default
-# is daily, the conf template ships the key, a fresh sandbox install lands the
-# daily default, re-runs stay idempotent, a conf cadence wins (and its render
-# is stable across re-runs), and a conf predating the key falls back to the
-# daily default — the upgrade path for existing machines. Reuses the LOCA-57
-# sandbox (systemctl shim + full install); the custom block's uninstall
-# above removed the units, so the first install here is a fresh one.
+echo "== maintenance watcher cadence (LOCA-81, hourly default since LOCA-119) =="
+# LOCA-81: the cadence is an operator tunable — MAINT_ON_CALENDAR in the live
+# maintenance.conf (seeded once, never overwritten) overrides the repo
+# template's cadence, and install.sh renders the installed timer from it.
+# LOCA-119 (2026-12-17): the shipped DEFAULT moved daily → HOURLY — product
+# work plugged in between attempts can finish shortly, and a daily cadence
+# delayed maintenance findings by up to 24 h; the idle gate still decides at
+# run time whether the box is free (product work keeps priority). Checks: the
+# shipped default is hourly, the conf template ships the key at the hourly
+# default, a fresh sandbox install lands the hourly default, re-runs stay
+# idempotent, a conf cadence wins (and its render is stable across re-runs),
+# and a conf predating the key falls back to the hourly default — the upgrade
+# path for existing machines (this box's live conf predates the key). Reuses
+# the LOCA-57 sandbox (systemctl shim + full install); the custom block's
+# uninstall above removed the units, so the first install here is a fresh one.
 MAINT_TIMER="$TMPHOME6/.config/systemd/user/agenty-maintenance.timer"
 MAINT_CONF_LIVE="$TMPHOME6/.config/agenty/maintenance.conf"
 
-# static shape of the shipped default (house rules as elsewhere): daily 04:00,
-# no inline comment after a value, and the conf template documents the key.
-grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$ROOT/systemd/agenty-maintenance.timer" \
-  && ok "maint cadence: shipped default is daily 04:00" \
-  || bad "maint cadence: shipped default is not daily 04:00"
+# static shape of the shipped default (house rules as elsewhere): hourly
+# (every hour at :00), no inline comment after a value, and the conf template
+# ships the key at the same hourly default.
+grep -qE '^OnCalendar=\*-\*-\* \*:00:00$' "$ROOT/systemd/agenty-maintenance.timer" \
+  && ok "maint cadence: shipped default is hourly" \
+  || bad "maint cadence: shipped default is not hourly"
 if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-maintenance.timer"; then
   bad "maint cadence: timer has an inline comment after a value (house rule)"
 else
   ok "maint cadence: timer has no inline comments after values"
 fi
-grep -qE '^MAINT_ON_CALENDAR=' "$ROOT/watchers/maintenance/maintenance.conf" \
-  && ok "maint cadence: conf template ships MAINT_ON_CALENDAR" \
-  || bad "maint cadence: conf template does not ship MAINT_ON_CALENDAR"
+grep -qE '^MAINT_ON_CALENDAR="\*-\*-\* \*:00:00"' "$ROOT/watchers/maintenance/maintenance.conf" \
+  && ok "maint cadence: conf template ships MAINT_ON_CALENDAR at the hourly default" \
+  || bad "maint cadence: conf template does not ship MAINT_ON_CALENDAR at the hourly default"
 
-# 1) fresh install: the timer lands with the daily default
+# 1) fresh install: the timer lands with the hourly default
 sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
   && ok "maint cadence: install exits 0" || bad "maint cadence: install exited non-zero"
-grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$MAINT_TIMER" \
-  && ok "maint cadence: installed timer fires daily by default" \
-  || bad "maint cadence: installed timer is not daily by default"
+grep -qE '^OnCalendar=\*-\*-\* \*:00:00$' "$MAINT_TIMER" \
+  && ok "maint cadence: installed timer fires hourly by default" \
+  || bad "maint cadence: installed timer is not hourly by default"
 
 # 2) idempotence: a re-run with no conf change adds no unit backups
 bk_before="$(find "$TMPHOME6" -name 'agenty-maintenance.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
@@ -1475,14 +1479,40 @@ bk_after="$(find "$TMPHOME6" -name 'agenty-maintenance.timer.bak-pre-repo-*' 2>/
   || bad "maint cadence: conf-driven render is not stable"
 
 # 4) back-compat: a conf predating the key (or without it) falls back to the
-#    shipped daily default — the upgrade path for existing machines
+#    shipped hourly default — the upgrade path for existing machines (this
+#    box's live conf, seeded 2026-12-12, predates the key)
 grep -v '^MAINT_ON_CALENDAR=' "$MAINT_CONF_LIVE" > "$MAINT_CONF_LIVE.new" \
   && mv "$MAINT_CONF_LIVE.new" "$MAINT_CONF_LIVE"
 sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
   && ok "maint cadence: pre-key-conf run exits 0" || bad "maint cadence: pre-key-conf run exited non-zero"
-grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$MAINT_TIMER" \
-  && ok "maint cadence: conf without the key falls back to daily default" \
+grep -qE '^OnCalendar=\*-\*-\* \*:00:00$' "$MAINT_TIMER" \
+  && ok "maint cadence: conf without the key falls back to hourly default" \
   || bad "maint cadence: missing key did not fall back to the default"
+
+echo "== maintenance self-containment rule (LOCA-119) =="
+# LOCA-119 (operator task, 2026-12-17): product work stays higher priority,
+# but every maintenance task must be SELF-CONTAINED — after it, the project is
+# deployable to production at any time, never left broken mid-change. The rule
+# lives on three surfaces: the task description the watcher posts (travels
+# with every finding), the shared skeleton prompt every project inherits, and
+# the maintenance design doc. Checks: the rule phrase is present in the
+# watcher's description template and in the skeleton; the skeleton states the
+# hourly cadence and no longer carries the stale "weekly Sunday 04:00" claim
+# (LOCA-81 drift — fixed by LOCA-119).
+grep -q 'deployable to production at any time' "$ROOT/watchers/maintenance/maintenance.sh" \
+  && ok "maint rule: watcher task description carries the self-containment rule" \
+  || bad "maint rule: watcher task description lacks the self-containment rule"
+grep -q 'deployable to production at any time' "$ROOT/templates/CLAUDE.skeleton.md" \
+  && ok "maint rule: skeleton prompt carries the self-containment rule" \
+  || bad "maint rule: skeleton prompt lacks the self-containment rule"
+grep -q 'hourly by default' "$ROOT/templates/CLAUDE.skeleton.md" \
+  && ok "maint rule: skeleton states the hourly cadence" \
+  || bad "maint rule: skeleton does not state the hourly cadence"
+if grep -q 'weekly Sunday' "$ROOT/templates/CLAUDE.skeleton.md"; then
+  bad "maint rule: skeleton still claims the stale weekly Sunday cadence"
+else
+  ok "maint rule: skeleton no longer claims the stale weekly cadence"
+fi
 
 echo "== live probes (optional) =="
 if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then

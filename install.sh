@@ -45,10 +45,11 @@
 #                                           (skipped gracefully when no user bus)
 #   systemd/agenty-maintenance.{service,timer}
 #                            -> ~/.config/systemd/user/ + daemon-reload; only the
-#                                           TIMER is enabled (DAILY 04:00 by
-#                                           default; MAINT_ON_CALENDAR in the
-#                                           live maintenance.conf overrides the
-#                                           cadence — LOCA-81)
+#                                           TIMER is enabled (HOURLY by default;
+#                                           MAINT_ON_CALENDAR in the live
+#                                           maintenance.conf overrides the
+#                                           cadence — LOCA-81, hourly since
+#                                           LOCA-119)
 #   systemd/agenty-custom.{service,timer}
 #                            -> ~/.config/systemd/user/ + daemon-reload; only the
 #                                           TIMER is enabled (every minute →
@@ -779,7 +780,8 @@ fi
 # MAINT_ON_CALENDAR — a systemd OnCalendar expression; when it does, the
 # installed timer's OnCalendar line is rendered from it. No key (or an empty
 # value — a conf predating LOCA-81) keeps the repo template's shipped
-# default: DAILY 04:00. The render replaces exactly that one line, so a
+# default: HOURLY, every hour at :00 (LOCA-119, 2026-12-17; LOCA-81 had
+# shipped DAILY 04:00). The render replaces exactly that one line, so a
 # conf-less machine gets the template byte-for-byte and re-runs stay
 # idempotent (identical-content check below, no new backups).
 maint_timer_src="$REPO/systemd/agenty-maintenance.timer"
@@ -835,7 +837,7 @@ if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
     if [[ -n "$maint_cadence" ]]; then
       note "enabled agenty-maintenance.timer — first pass: next fire at $maint_cadence (maintenance.conf)"
     else
-      note "enabled agenty-maintenance.timer — first pass: next daily 04:00 fire"
+      note "enabled agenty-maintenance.timer — first pass: next hourly fire"
     fi
   else
     note "warning: timer enable failed — run: systemctl --user enable agenty-maintenance.timer"

@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.6 — 2026-12-17
+
+- **The maintenance watcher files stable upgrade targets only** (LOCA-121,
+  operator ruling on vodoravno VODO-584): upgrade targets are resolved to
+  stable releases in every scanned ecosystem (gradle / npm / pip). A currency
+  finding whose target is a pre-release — `rc`, `alpha`, `beta`, `-M`,
+  `-SNAPSHOT`, `dev`, `preview`, `canary`, `next`, `nightly`, `ea`, PEP 440
+  glued (`1.0rc1`) or dot-separated (`2024.1.dev1`) forms, or a bare numeric
+  semver suffix (`1.2.3-0`) — is dropped in `add_finding`, the single funnel
+  every scanner writes through, and logged for auditability. Stable
+  platform/classifier suffixes pass through (`-jre`, `-android`,
+  `-redhat-1`, `.Final`, `.post1`). The trigger was real: Maven Central
+  reports `jackson-annotations` `3.0-rc5` as both `<latest>` and `<release>`
+  (the 3.0 line was never finalized), so a pass filed a finding proposing an
+  rc for a security-critical coordinate. If no stable newer version exists,
+  no finding is filed; the MAINT-FP dedupe handles repeats when a stable
+  later appears. The policy travels with every filed currency task and is
+  documented in the shared skeleton prompt and the maintenance design doc.
+  New hermetic scenario M19 covers all three ecosystems (red before the
+  fix, green after), plus smoke checks for the documentation surfaces.
+
 ## 0.63.5 — 2026-12-17
 
 - **The no-op backoff can no longer overflow int64** (LOCA-118): the no-op

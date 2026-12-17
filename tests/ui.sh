@@ -1321,7 +1321,7 @@ fi
 
 # --- (1) every /ui/<screen> route works under BOTH commands
 SCREENS91="dashboard sessions activity daemon overview general setup prompts watcher \
-custom-watchers mcp tools agents endpoints settings"
+custom-watchers mcp tools agents endpoints settings notifications"
 s91_fail=""
 for s in $SCREENS91; do
   for pair in "ui:$U91PORT" "panel:$PPORT"; do
@@ -1334,7 +1334,7 @@ for s in $SCREENS91; do
   done
 done
 if [[ -z "$s91_fail" ]]; then
-  ok "every /ui/<screen> route serves its shell under both commands (14 screens x 2)"
+  ok "every /ui/<screen> route serves its shell under both commands ($(wc -w <<<"$SCREENS91") screens x 2)"
 else
   bad "screen routes missing or unmarked:$s91_fail"
 fi
@@ -1424,6 +1424,90 @@ if [[ "$(http_code GET "http://127.0.0.1:$U91PORT/api/config/watch")" == "401" ]
   ok "a settings API is auth'd on the ui server too"
 else
   bad "ui settings API answered without a session"
+fi
+
+# --- LOCA-125 (doop frame 40): the notifications screen's config round-trips
+#     through the ui server's copy of /api/config/notify in this throwaway
+#     HOME — the seed at mode 0600, the line-preserving writer, a re-save that
+#     changes nothing, the write-only password (masked on every read, never
+#     echoed, never logged) and the ******** sentinel keeping a stored secret.
+rm -f "$CONF_DIR/notify.conf"
+NCONF="$CONF_DIR/notify.conf"
+NB="http://127.0.0.1:$U91PORT"
+AU="Authorization: Bearer $U91TOK"
+gcode="$(http_code GET "$NB/api/config/notify" -H "$AU")"
+gbody="$(curl -s --max-time 5 -H "$AU" "$NB/api/config/notify")"
+if [[ "$gcode" == "200" && -f "$NCONF" ]]; then
+  ok "GET /api/config/notify seeds notify.conf on first read"
+else
+  bad "notify config GET failed (code=$gcode file=$([[ -f "$NCONF" ]] && echo yes || echo no))"
+fi
+if [[ "$(stat -c '%a' "$NCONF" 2>/dev/null)" == "600" ]]; then
+  ok "the seeded notify.conf is mode 0600"
+else
+  bad "notify.conf mode is $(stat -c '%a' "$NCONF" 2>/dev/null) (want 600)"
+fi
+if python3 -c 'import sys,json; d=json.load(sys.stdin); k=d["keys"]["NOTIFY_SMTP_PASSWORD"]; sys.exit(0 if k["value"]=="********" and k.get("secret") else 1)' <<<"$gbody"; then
+  ok "the password is masked on every read"
+else
+  bad "GET /api/config/notify did not mask the password: $(head -c 160 <<<"$gbody")"
+fi
+if grep -q 'NOTIFY_SMTP_PASSWORD="<REPLACE_ME' "$NCONF"; then
+  ok "the seed carries the template's placeholder password"
+else
+  bad "seeded notify.conf lost the template shape"
+fi
+nput='{"NOTIFY_SMTP_HOST":"smtp.smoke.lan","NOTIFY_SMTP_TO":"ops@smoke.lan","NOTIFY_FILTER_KINDS":"task.blocked,engine.down"}'
+nresp="$(curl -s --max-time 5 -X PUT "$NB/api/config/notify" -H "$AU" -H 'Content-Type: application/json' -d "$nput")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and len(d.get("changed",[]))==3 else 1)' <<<"$nresp"; then
+  ok "PUT /api/config/notify saves exactly the three knobs it was given"
+else
+  bad "notify config PUT did not round-trip: $(head -c 200 <<<"$nresp")"
+fi
+if grep -q "^# Browser channel" "$NCONF" && grep -q "^NOTIFY_SMTP_HOST=smtp.smoke.lan" "$NCONF" \
+   && grep -q "^NOTIFY_SMTP_TO=ops@smoke.lan" "$NCONF" && grep -q "^NOTIFY_FILTER_KINDS=task.blocked,engine.down" "$NCONF"; then
+  ok "the writer keeps comments and untouched keys (line-preserving)"
+else
+  bad "notify.conf lost comments or untouched keys after the save"
+fi
+nresp2="$(curl -s --max-time 5 -X PUT "$NB/api/config/notify" -H "$AU" -H 'Content-Type: application/json' -d "$nput")"
+if python3 -c 'import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") and d.get("changed")==[] and d.get("backup") is None else 1)' <<<"$nresp2"; then
+  ok "re-saving the same values changes nothing (no backup, no rewrite)"
+else
+  bad "a no-op re-save changed something: $(head -c 200 <<<"$nresp2")"
+fi
+curl -s --max-time 5 -X PUT "$NB/api/config/notify" -H "$AU" -H 'Content-Type: application/json' \
+  -d '{"NOTIFY_SMTP_PASSWORD":"smoke-secret-pw"}' >/dev/null
+if grep -q "^NOTIFY_SMTP_PASSWORD=smoke-secret-pw" "$NCONF"; then
+  ok "a typed password is written to the config file"
+else
+  bad "a typed password did not land in notify.conf"
+fi
+curl -s --max-time 5 -X PUT "$NB/api/config/notify" -H "$AU" -H 'Content-Type: application/json' \
+  -d '{"NOTIFY_SMTP_PASSWORD":"********"}' >/dev/null
+if grep -q "^NOTIFY_SMTP_PASSWORD=smoke-secret-pw" "$NCONF"; then
+  ok "the ******** sentinel keeps the stored password"
+else
+  bad "the mask sentinel overwrote the stored password"
+fi
+lastbody="$(curl -s --max-time 5 -H "$AU" "$NB/api/config/notify")"
+if ! grep -q "smoke-secret-pw" <<<"$lastbody"; then
+  ok "the password never comes back on a read"
+else
+  bad "a read echoed the stored password"
+fi
+if grep -q "smoke-secret-pw" "$SUITE/settings91.log"; then
+  bad "the server log repeats the password"
+else
+  ok "the server log never repeats the password"
+fi
+# --- the screen itself ships in the served app, and the General screen's
+#     read-only card is gone in its favour (frame 40 replaces it with a link).
+appjs="$(curl -s --max-time 5 "$NB/ui/app.js")"
+if grep -q "renderNotifications" <<<"$appjs" && ! grep -q "spark-mail notify.sh (TLS SMTP)" <<<"$appjs"; then
+  ok "the served app carries the notifications renderer and no read-only card copy"
+else
+  bad "served app.js missing the notifications renderer or still carries the read-only card"
 fi
 
 # --- (2) the access & security card round-trips ui.conf, comments intact

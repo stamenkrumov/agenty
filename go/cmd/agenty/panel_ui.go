@@ -86,6 +86,10 @@ var uiScreens = map[string]bool{
 	// its flat nav and never links here; the route answers under both
 	// commands like every other screen.
 	"settings": true,
+	// LOCA-125 (doop frame 40): the notifications settings screen — the
+	// browser and email channels and their shared filter, reading and
+	// writing notify.conf through the panel's config API.
+	"notifications": true,
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the

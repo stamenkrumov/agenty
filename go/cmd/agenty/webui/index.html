@@ -96,7 +96,7 @@
       <div class="nav-group">Configure</div>
       <!-- LOCA-91 (doop frame 28): the Configure group's single entry is the
            settings hub — the access & security card, the signed-in sessions
-           and the deep links to the ten panel screens, under one sign-in. -->
+           and the deep links to the panel screens, under one sign-in. -->
       <a class="nav-item" data-nav="settings" href="/ui/settings">
         <svg viewBox="0 0 16 16" aria-hidden="true"><line x1="2" y1="5" x2="14" y2="5"/><line x1="2" y1="11" x2="14" y2="11"/><circle cx="6" cy="5" r="1.9"/><circle cx="11" cy="11" r="1.9"/></svg>
         Settings
@@ -152,6 +152,13 @@
       <a class="nav-item" data-nav="endpoints" href="/ui/endpoints">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="8" r="1.9"/><circle cx="12.4" cy="4.4" r="1.9"/><circle cx="12.4" cy="11.6" r="1.9"/><line x1="5.3" y1="7.1" x2="10.7" y2="5.1"/><line x1="5.3" y1="8.9" x2="10.7" y2="10.9"/></svg>
         Endpoints
+      </a>
+      <!-- LOCA-125 (doop frame 40): the notifications screen joins the flat
+           settings nav — the bell glyph is new to this nav, the settings
+           hub on the ui face links to it from its screens grid. -->
+      <a class="nav-item" data-nav="notifications" href="/ui/notifications">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9a4.3 4.3 0 0 0-4.3 4.3v2.5L2.3 10.9h11.4l-1.4-2.2V6.2A4.3 4.3 0 0 0 8 1.9z"/><path d="M6.5 12.4a1.5 1.5 0 0 0 3 0"/></svg>
+        Notifications
       </a>
     </nav>
     {{end}}

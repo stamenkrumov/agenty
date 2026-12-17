@@ -1024,7 +1024,7 @@ Nothing is retired: `agenty watch --status` stays the byte-parity oracle
 localhost-first command with its own sessions, and the parity harnesses
 never invoke the ui. The ui face groups its nav — Monitor (Dashboard,
 Sessions) · Operate (Watcher, Activity) · Configure (Settings) — while
-the panel face keeps its flat settings nav; the ten panel screens are
+the panel face keeps its flat settings nav; the panel screens are
 deep-linked under Settings with one sign-in.
 
 ### Verification

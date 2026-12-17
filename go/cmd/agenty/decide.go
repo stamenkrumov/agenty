@@ -1147,7 +1147,33 @@ func (w *watcher) passProject(proj string) {
 			if commits == "" && noChange == 1 {
 				ns, _ := strconv.Atoi(noopStreak)
 				ns++
-				backoff := w.cfg.SpawnCooldown * (1 << uint(ns-1))
+				// LOCA-118 (2026-12-17): bound the exponential BEFORE it
+				// overflows. The 64-bit product wrapped negative past ~streak
+				// 56 and the >max clamp cannot catch a negative, so
+				// backoff_until landed in the PAST and the no-op protection
+				// disabled itself exactly when it mattered most (zasmeni
+				// carried noop_streak=61; the 2026-10-28 pass logged
+				// "backoff -5764607523034234880s"). Bound the doublings at
+				// SpawnBackoffMax — above that point the clamp makes every
+				// further streak equivalent anyway. Mirror:
+				// watchers/task-rotation/watch.sh (same loop, same values, so
+				// the parity harnesses stay byte-for-byte).
+				backoff := w.cfg.SpawnCooldown
+				bexp := ns - 1
+				// The 62 cap only ever binds for the degenerate cooldown<=0
+				// shapes (where the doubling bound never triggers); for any
+				// real cooldown the loop stops after at most
+				// log2(max/cooldown)+1 doublings.
+				if bexp > 62 {
+					bexp = 62
+				}
+				for bexp > 0 && backoff <= w.cfg.SpawnBackoffMax/2 {
+					backoff *= 2
+					bexp--
+				}
+				if bexp > 0 {
+					backoff = w.cfg.SpawnBackoffMax
+				}
 				if backoff > w.cfg.SpawnBackoffMax {
 					backoff = w.cfg.SpawnBackoffMax
 				}

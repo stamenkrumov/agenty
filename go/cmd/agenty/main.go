@@ -125,6 +125,15 @@ func main() {
 		uiMain(args[1:])
 		return
 	}
+	// LOCA-124: same Go-only precedent — the notification event stream's CLI
+	// (PLAN-notifications §2.1) is the operator's terminal face of the stream
+	// (`agenty notify emit|tail|kinds`); the bash oracle and the parity
+	// harnesses keep ignoring `agenty notify`, and the usage text above stays
+	// oracle-verbatim (notify has its own help, never a new usageText line).
+	if len(args) > 0 && args[0] == "notify" {
+		notifyMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

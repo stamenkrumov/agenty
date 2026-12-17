@@ -81,6 +81,7 @@ func TestBannerEverySurface(t *testing.T) {
 			{"agents_cli.go", "agentsMain"},
 			{"endpoints_cli.go", "endpointsMain"},
 			{"watchers.go", "watchersMain"},
+			{"notify.go", "notifyMain"},
 		} {
 			data, err := os.ReadFile(f.file)
 			if err != nil {

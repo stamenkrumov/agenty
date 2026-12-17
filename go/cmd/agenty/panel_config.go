@@ -113,6 +113,11 @@ type knobView struct {
 	Doc     string `json:"doc,omitempty"`
 	Default string `json:"default,omitempty"`
 	InFile  bool   `json:"in_file"`
+	// Secret flags a credential-carrying knob (LOCA-124: the notify
+	// surface masks NOTIFY_SMTP_PASSWORD with secretMask and sets this so
+	// the UI renders a secret field). omitempty keeps every other surface's
+	// JSON byte-identical — nothing else sets it.
+	Secret bool `json:"secret,omitempty"`
 }
 
 // ---------------------------------------------------------------------------

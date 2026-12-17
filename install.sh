@@ -39,6 +39,9 @@
 #   config/tools.json                      -> ~/.config/agenty/ (seed if missing; LOCA-40)
 #   config/agents.json                      -> ~/.config/agenty/ (seed if missing; LOCA-64)
 #   config/endpoints.json                   -> ~/.config/agenty/ (seed if missing; LOCA-72)
+#   config/notify.template.conf             -> ~/.config/agenty/ (seed if missing;
+#                                   LOCA-124: at mode 0600 — the live file
+#                                   carries the SMTP password once filled in)
 #   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
 #   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
 #   systemd/agenty-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
@@ -85,7 +88,10 @@
 #     repo; on a fresh box, fill in config/mcp-keep.template.json by hand.
 #   * Replaced files are backed up next to themselves as *.bak-pre-repo-<ts>.
 
-set -euo pipefail
+# LOCA-124: -E (errtrace) so the ERR trap below fires for failures INSIDE the
+# deploy functions too — without it the trap only covers top-level commands
+# (verified: a failing function body exits the shell without firing the trap).
+set -Eeuo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
@@ -168,6 +174,28 @@ step() { printf '\n== %s\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
 rel()  { printf '%s' "${1#"$REPO"/}"; }
 
+# LOCA-124: deploy.failed — the event stream's last emission point. Under
+# `set -Eeuo pipefail` any failed command below traps here; the hook appends
+# ONE deploy.failed line through the just-deployed binary, and only when two
+# things hold: the binary is new enough to know `notify` (NOTIFY_BIN_OK — a
+# pre-LOCA-124 binary must NOT be invoked with an unknown subcommand, because
+# the wrapper forwards unknown args to claude and would spawn a session), and
+# this is not a dry run (DRY writes nothing). The emit itself is silent and
+# best-effort, and the original exit code always wins.
+NOTIFY_BIN_OK=0
+notify_deploy_failed() {
+  local rc="$1" cmd="$2"
+  trap - ERR
+  if (( NOTIFY_BIN_OK == 1 && DRY == 0 )); then
+    "$BIN_DIR/agenty" notify emit --kind deploy.failed --source cli \
+      --title "install/deploy step failed" \
+      --detail "install.sh failed (rc=$rc): $cmd" \
+      >/dev/null 2>&1 || true
+  fi
+  exit "$rc"
+}
+trap 'notify_deploy_failed "$?" "$BASH_COMMAND"' ERR
+
 # deploy_code SRC DST [MODE] — runnable code: copy (default) or --link.
 # Idempotent: the current state that MATCHES the requested mode is left alone;
 # a mismatch is replaced (with backup) — a correct symlink counts as deployed
@@ -244,9 +272,12 @@ deploy_adapters() {
   fi
 }
 
-# seed_config SRC DST — machine config: copied only when missing, never overwritten.
+# seed_config SRC DST [MODE] — machine config: copied only when missing, never
+# overwritten. MODE (default 644) is the mode of the SEEDED file; notify.conf
+# (LOCA-124) seeds at 600 because the live file carries the SMTP password once
+# the operator fills it in.
 seed_config() {
-  local src="$1" dst="$2"
+  local src="$1" dst="$2" mode="${3:-644}"
   if [[ -e "$dst" ]]; then
     note "kept existing: $dst"
     return 0
@@ -256,7 +287,7 @@ seed_config() {
     return 0
   fi
   mkdir -p "$(dirname "$dst")"
-  install -m 644 "$src" "$dst"
+  install -m "$mode" "$src" "$dst"
   note "seeded $dst"
 }
 
@@ -569,6 +600,9 @@ if (( GO_MODE )); then
   else
     deploy_agenty_copy "$BIN_DIR/agenty"
   fi
+  # LOCA-124: from here on the deployed binary knows `agenty notify` — the
+  # ERR trap's deploy.failed hook may call it (see notify_deploy_failed above).
+  NOTIFY_BIN_OK=1
   retire_watch_sh
 else
   deploy_code "$REPO/bin/agenty"                 "$BIN_DIR/agenty"
@@ -620,6 +654,11 @@ seed_config "$REPO/config/agents.json"            "$CONF_DIR/agents.json"
 # behaves byte-identically to today (§6). The file names NO credential —
 # api_key_env holds the NAME of the env var that carries the key.
 seed_config "$REPO/config/endpoints.json"         "$CONF_DIR/endpoints.json"
+# LOCA-124: the notification config (docs/PLAN-notifications.md §2.1/§3).
+# Seeded only when missing like every other machine config, at mode 0600: the
+# live file carries the SMTP password once filled in. The template itself names
+# NO credential — <REPLACE_ME:…> placeholders only (secrets hygiene, LOCA-30).
+seed_config "$REPO/config/notify.template.conf"  "$CONF_DIR/notify.conf" 600
 seed_config "$REPO/config/MUTATION-SUSPENDED.md"  "$CONF_DIR/MUTATION-SUSPENDED.md"
 # LOCA-57: the custom-watchers definition dir is created EMPTY — the framework
 # ships no definitions (task-rotation and maintenance stay code, not data);

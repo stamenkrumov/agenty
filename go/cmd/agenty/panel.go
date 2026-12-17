@@ -478,6 +478,11 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("PUT /api/config/mcp", p.requireAuth(p.jsonGuard(p.handleMcpPut)))
 	mux.HandleFunc("GET /api/config/panel", p.requireAuth(p.handlePanelGet))
 	mux.HandleFunc("PUT /api/config/panel", p.requireAuth(p.jsonGuard(p.handlePanelPut)))
+	// LOCA-124: the notification stream and its config — the events tail and
+	// the notify.conf face (panel_notify.go), same auth as everything else.
+	mux.HandleFunc("GET /api/notify/events", p.requireAuth(p.handleNotifyEventsGet))
+	mux.HandleFunc("GET /api/config/notify", p.requireAuth(p.handleNotifyConfigGet))
+	mux.HandleFunc("PUT /api/config/notify", p.requireAuth(p.jsonGuard(p.handleNotifyConfigPut)))
 	mux.HandleFunc("GET /api/status", p.requireAuth(p.handleStatus))
 	mux.HandleFunc("POST /api/watcher/pause", p.requireAuth(p.jsonGuard(p.handleWatcherPause)))
 	mux.HandleFunc("POST /api/watcher/resume", p.requireAuth(p.jsonGuard(p.handleWatcherResume)))

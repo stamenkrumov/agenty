@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.67.2 — 2026-12-18
+
+- **The session chat story is planned and designed** (LOCA-129): the story
+  that turns the Sessions screen's plain pane-tail text into a chat
+  experience lands as a plan and a doop design before any code. The plan
+  (`docs/PLAN-session-chat-ui.md`) breaks the feature into four outcomes —
+  a transcript reader over the agent's own conversation log (the adapters
+  already declare `conv-log-dir`), a streaming + message API on the
+  monitoring mux, the stylized transcript UI, and the mid-turn message
+  pipeline (marker inbox, turn-boundary delivery, prompt-level instruction)
+  — plus a final verification task. The design lives on doop canvas
+  `MgQy45lKWS`, page "Session chat (LOCA-129)": frames 43 (desktop
+  transcript view), 44 (mid-turn injection states), 45 (phone) and 46
+  (honest fallback for adapters with no conversation log). No code changed;
+  the outcome tasks sit in the Web UI sprint's Todo lane.
+
 ## 0.67.1 — 2026-12-17
 
 - **Docs: the notifications story is recorded as shipped** (LOCA-128): the

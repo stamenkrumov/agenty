@@ -30,7 +30,7 @@ bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
 SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
-         install.sh uninstall.sh tests/smoke.sh tests/watcher.sh .githooks/pre-commit)
+         install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh .githooks/pre-commit)
 
 echo "== syntax =="
 for f in "${SCRIPTS[@]}"; do
@@ -792,6 +792,19 @@ cmp -s "$ROOT/config/endpoints.json" "$TMPHOME/.config/agenty/endpoints.json" 2>
   && ok "copy mode: seeded endpoints.json matches the repo template" \
   || bad "copy mode: seeded endpoints.json differs from the repo template"
 printf '{"$schema-note":"user marker","candidates":[],"selected":"","endpoints":{}}\n' > "$TMPHOME/.config/agenty/endpoints.json"
+# LOCA-124: the notification config is seeded from the template at mode 0600
+# (the real file carries the SMTP password), only when missing, never
+# overwritten. The marker below (a user-edited notify.conf) must survive
+# every later install run in this sandbox, exactly like the markers above.
+[[ -f "$TMPHOME/.config/agenty/notify.conf" ]] \
+  && ok "copy mode: notify.conf seeded" || bad "copy mode: notify.conf not seeded"
+[[ "$(stat -c %a "$TMPHOME/.config/agenty/notify.conf" 2>/dev/null)" == "600" ]] \
+  && ok "copy mode: notify.conf mode 0600 (carries the SMTP password)" \
+  || bad "copy mode: notify.conf mode is $(stat -c %a "$TMPHOME/.config/agenty/notify.conf" 2>/dev/null || echo absent) (want 600)"
+cmp -s "$ROOT/config/notify.template.conf" "$TMPHOME/.config/agenty/notify.conf" 2>/dev/null \
+  && ok "copy mode: seeded notify.conf matches the repo template" \
+  || bad "copy mode: seeded notify.conf differs from the repo template"
+printf 'NOTIFY_BROWSER_ENABLED=1\n' > "$TMPHOME/.config/agenty/notify.conf"
 
 # LOCA-34: the copy-mode deploy stamps the framework version (VERSION file)
 # into the binary — install.sh injects `-ldflags -X main.frameworkVersion`,
@@ -854,6 +867,13 @@ grep -q '"claude-code"' "$TMPHOME/.config/agenty/agents.json" 2>/dev/null \
 grep -q 'user marker' "$TMPHOME/.config/agenty/endpoints.json" 2>/dev/null \
   && ok "second run: user endpoints.json not overwritten (seed only when missing)" \
   || bad "second run overwrote the user's endpoints.json"
+# LOCA-124: the user-edited notify.conf marker survived the second run —
+# seed_config never overwrites existing machine config (the template lists
+# NOTIFY_SMTP_HOST; the marker does not, so an overwrite shows).
+grep -q 'NOTIFY_BROWSER_ENABLED=1' "$TMPHOME/.config/agenty/notify.conf" 2>/dev/null \
+  && ! grep -q 'NOTIFY_SMTP_HOST' "$TMPHOME/.config/agenty/notify.conf" 2>/dev/null \
+  && ok "second run: user notify.conf not overwritten (seed only when missing)" \
+  || bad "second run overwrote the user's notify.conf"
 
 sandbox "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
   && ok "link-mode install exits 0" || bad "link-mode install exited non-zero"
@@ -4634,6 +4654,26 @@ else
     ok "go wrapper parity green"
   else
     bad "go wrapper parity failed (its output is above)"
+  fi
+fi
+
+echo "== notify event stream (tests/notify.sh) =="
+# LOCA-124: the event stream's hermetic proof (docs/PLAN-notifications.md
+# §2.1) — one JSON line per notable event with all eight fields, rotation
+# caps the file, the config-file gate controls automatic emission, engine
+# transitions emit on flips only, a failing emitter never fails the
+# surrounding decision path, the CLI refuses bad input, and the panel/API
+# faces refuse unauthenticated callers. Same gate block as the parity
+# harnesses — a behavior check with a toolchain build step, so the
+# pre-commit hook keeps the fast suite only; SKIPs cleanly without a
+# toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "notify event stream" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/notify.sh; then
+    ok "notify event stream green"
+  else
+    bad "notify event stream failed (its output is above)"
   fi
 fi
 

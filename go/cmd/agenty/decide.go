@@ -772,6 +772,10 @@ func (w *watcher) autoparkTryPark(proj, sf string, streak int) {
 	// prints a negative "auto-retry in". Kept byte-faithful on purpose.
 	w.log(filepath.Base(proj), fmt.Sprintf("autopark: parked task %s ('%s') to the Blocked lane after %d no-progress rotations (count=%d, auto-retry in %ds)",
 		tid, title, streak, count, next-now))
+	// LOCA-124: task.blocked — the stream's loudest kind (a task waits for a
+	// human); emitted right where the park is recorded, errors dropped.
+	w.notifyEv("task.blocked", filepath.Base(proj), tid, "task parked in Blocked (autopark)",
+		fmt.Sprintf("%d consecutive no-progress rotations (park #%d); auto-retry in %ds — task: '%s'", streak, count, next-now, title))
 }
 
 // autoparkValve mirrors autopark_valve(): when a parked task's retry window
@@ -1069,6 +1073,10 @@ func (w *watcher) passProject(proj string) {
 			} else {
 				w.tmuxKillSession(sess)
 				w.log(base, fmt.Sprintf("reclaimed stuck session %s (RUNNING but no prompt submitted for >%dm)", sess, w.cfg.StuckMin))
+				// LOCA-124: session.reclaimed — the stuck guard's kill is the
+				// stream's news (the stuck detail says why).
+				w.notifyEv("session.reclaimed", base, "", "stuck session reclaimed",
+					fmt.Sprintf("%s: RUNNING but no prompt submitted for >%dm — killed; PULL respawn follows the gate", sess, w.cfg.StuckMin))
 				w.stSet(sf, "rotated_at", strconv.FormatInt(now, 10))
 				if gateOK == 1 {
 					w.doSpawn(proj, "stuck-reclaim", sf, w.cfg.PromptPullFile, hHash)
@@ -1279,6 +1287,9 @@ func (w *watcher) passProject(proj string) {
 				nextAction = fmt.Sprintf("board empty (REST %s) — PULL skipped, recheck %ds",
 					strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown)
 				w.log(base, fmt.Sprintf("PULL SKIPPED (REST board check: %s) — no session spawned", strings.TrimPrefix(bv, "empty:")))
+				// LOCA-124: queue.exhausted — nothing workable to pull.
+				w.notifyEv("queue.exhausted", base, "", "board empty — nothing to pull",
+					fmt.Sprintf("REST board check: %s — no workable task in the active sprints; recheck in %ds", strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown))
 			} else if brc == 2 {
 				w.log(base, fmt.Sprintf("PULL: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
 				w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
@@ -1460,6 +1471,15 @@ func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64,
 	w.stSet(sf, "done_gentle_at", "0")
 	// a done marker means a task COMPLETED — the next task starts clean.
 	w.stSet(sf, "autopark_streak", "0")
+	// LOCA-124: task.done — the marker names the task that finished. Read
+	// BEFORE the sim-state removal below so the marker is intact in both
+	// modes; notifyEv drops dry/quiet runs on its own.
+	mTask, mReason := notifyMarkerFields(donePath)
+	doneDetail := fmt.Sprintf("done marker %s consumed — session rotated for the next pull", hash8(doneHash))
+	if mReason != "" {
+		doneDetail += " (marker reason: " + mReason + ")"
+	}
+	w.notifyEv("task.done", base, mTask, "task completed", doneDetail)
 	if w.simState == 1 && donePath != "" {
 		os.Remove(donePath)
 	}
@@ -1469,6 +1489,10 @@ func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64,
 			w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
 			w.stSet(sf, "backoff_kind", "board-empty") // LOCA-116: a recheck wait, not a queued spawn
 			w.log(base, fmt.Sprintf("done marker consumed; PULL deferred (REST board check: %s)", strings.TrimPrefix(bv, "empty:")))
+			// LOCA-124: queue.exhausted — the board has nothing next for this
+			// project (the completed task's mTask rides along as the task field).
+			w.notifyEv("queue.exhausted", base, mTask, "board empty after task completion",
+				fmt.Sprintf("REST board check: %s — no workable task to pull; PULL deferred %ds", strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown))
 			return fmt.Sprintf("done marker consumed — board empty (REST %s), PULL deferred %ds",
 				strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown), fdNote
 		}
@@ -1547,6 +1571,12 @@ func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int,
 		}
 		w.tmuxKillSession(sess)
 		w.log(filepath.Base(proj), fmt.Sprintf("reclaimed stalled session %s (RUNNING, no markers, no conversation activity for >%dm)", sess, w.cfg.StallMin))
+		// LOCA-124: the detection (session.stalled, warn) and the action
+		// (session.reclaimed, info) are the stream's two facts about one kill.
+		w.notifyEv("session.stalled", filepath.Base(proj), "", "stalled session detected",
+			fmt.Sprintf("%s: no markers, no conversation activity for >%dm", sess, w.cfg.StallMin))
+		w.notifyEv("session.reclaimed", filepath.Base(proj), "", "stalled session reclaimed",
+			fmt.Sprintf("%s: killed after >%dm of inactivity; PULL respawn follows the gate", sess, w.cfg.StallMin))
 		w.stSet(sf, "rotated_at", strconv.FormatInt(now, 10))
 		if gateOK == 1 {
 			w.doSpawn(proj, "stall-reclaim", sf, w.cfg.PromptPullFile, hHash)
@@ -1589,6 +1619,13 @@ func (w *watcher) onePass() {
 	// is always fresh; no refresh needed there.)
 	refreshAgent()
 	w.updateIdleRun()
+	// LOCA-124: the engine-health transition tracker — engine.down/up fire
+	// only on flips between known states (a first pass records the baseline
+	// silently). Guarded like every other emission: quiet (--status) and dry
+	// passes touch no stream file, and the emitter drops its own errors.
+	if w.quiet == 0 && w.dry != 1 {
+		notifyEngine(w.cfg, w.vllmUp == 1)
+	}
 	w.computeSessCap()
 	// LOCA-40: resolve the categorized tools config once per pass — the
 	// refusal (if any) gates every NEW spawn below. A missing tools.json

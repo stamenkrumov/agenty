@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.64.0 — 2026-12-17
+
+- **The machine keeps an event stream — the first layer of framework
+  notifications** (LOCA-124): notable events — tasks autoparked into
+  Blocked, exhausted queues, sessions reclaimed from stalls, engine
+  up/down flips, watcher spawn failures, failed deploys — are appended
+  as single JSON lines to `~/.local/state/agenty/events.log`, nine
+  kinds with fixed severities and the same eight fields on every line.
+  The stream rotates at 1 MiB into one backup, grows only on machines
+  that opted in (`~/.config/agenty/notify.conf`, seeded from a
+  placeholder-only template at mode 0600 and never overwritten), and a
+  failing emitter never fails the decision around it — every call site
+  drops its error after the decision already happened. New CLI
+  `agenty notify emit|tail|kinds`; the panel and web UI gain an events
+  tail and a knobs API for the config (the SMTP password masks on every
+  read, and sending the mask back keeps the stored value).
+  `install.sh` seeds the config and reports its own failures into the
+  stream. The delivery channels (browser, SMTP) and the settings screen
+  build on this — LOCA-125…127. Plan: `docs/PLAN-notifications.md`;
+  runtime design: `docs/DESIGN.md` §18; tests: `tests/notify.sh`.
+
 ## 0.63.9 — 2026-12-17
 
 - **Plan for framework-level notifications** (LOCA-123): the story behind

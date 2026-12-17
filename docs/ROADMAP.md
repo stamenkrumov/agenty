@@ -104,6 +104,30 @@ land, and the Watcher & daemon operational screen (doop frame 27, LOCA-94)
 awaits activation. Access guide: **`docs/WEB-UI.md`**; runtime design:
 `docs/DESIGN.md` §17.
 
+## 7. Framework-level notifications — event stream shipped (outcome 1/5; story LOCA-123, first outcome LOCA-124, v0.64.0)
+
+The machine speaks up about what needs a human instead of the operator
+watching for it. Story planned in LOCA-123: **one event stream**
+(`~/.local/state/agenty/events.log`, one JSON line per notable event),
+**two delivery channels** (in-tab browser notifications and SMTP mail),
+**one settings screen** over a shared filter list. Full plan:
+**`docs/PLAN-notifications.md`**; frames in the doop canvas "agenty —
+settings panel", page "Notifications (LOCA-123)" (frames 40–42).
+
+**Landed (LOCA-124, 0.64.0):** the stream and its config — the emitter
+with nine fixed-severity kinds, 1 MiB rotation into one backup, the
+`notify.conf` gate (seeded from the template at mode 0600, never
+overwritten — an unconfigured machine grows nothing), the engine
+transition tracker, the CLI (`agenty notify emit|tail|kinds`), the events
+and config API behind the panel/UI auth, the `deploy.failed` hook in
+`install.sh`, and the hermetic `tests/notify.sh`. Runtime design:
+**`docs/DESIGN.md` §18**.
+
+**Remaining outcomes:** LOCA-125 the notifications settings screen,
+LOCA-126 the browser channel, LOCA-127 the email (SMTP) channel, and
+LOCA-128 the final verification (parks in Blocked while any outcome is
+open, per `docs/STORY-PROCEDURE.md`).
+
 ## Done in v0 (2026-12-06)
 
 - Repo initialized: wrapper + task-rotation watcher imported verbatim from

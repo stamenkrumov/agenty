@@ -1037,3 +1037,94 @@ every route's 401s, the steer/daemon audit lines, the settings fold-in
 and the cross-command session isolation. The access guide — TLS setup,
 the firewall expectation, what cleartext on the network exposes — is
 `docs/WEB-UI.md` (LOCA-92, updated by LOCA-96).
+
+## 18. The notification event stream — one JSON line per notable event (added 2026-12-17, LOCA-124)
+
+### Context
+
+The framework already reacts to everything — parks stalled tasks,
+reclaims zombies, notices a dead engine — but it only *says* so in logs
+and boards nobody is watching. The notifications story (LOCA-123,
+`docs/PLAN-notifications.md`) adds the way for the machine to **speak
+up**: one event stream, two delivery channels (in-tab browser
+notifications and SMTP mail), one settings screen over a shared filter
+list. This section is the first outcome (LOCA-124) — the stream itself
+and its config file. The channels read from here and land as LOCA-126
+(browser) and LOCA-127 (email); the settings screen is LOCA-125.
+
+### The stream
+
+`~/.local/state/agenty/events.log` — append-only, **one JSON line per
+event**, written by the deployed binary from the watcher, the
+maintenance engine and the installer. Every line carries the same eight
+fields, always present, never omitted: `ts` (RFC3339 UTC), `kind`,
+`severity`, `project`, `task`, `title`, `detail`, `source`. v1 has nine
+kinds with fixed severities — `task.blocked`, `engine.down` and
+`deploy.failed` are critical; `queue.exhausted`, `session.stalled` and
+`watcher.error` warn; `task.done`, `session.reclaimed` and `engine.up`
+are info. `source` names the writer (`watch`, `maintenance`, `ui`,
+`cli`). The emitter validates kind and source before appending, so a
+malformed line never enters the stream.
+
+Rotation keeps the file bounded: at the cap (1 MiB by default,
+overridable with `AGENTY_NOTIFY_MAX_BYTES`) the stream moves to
+`events.log.1` — exactly **one** backup generation, rotate-before-
+append, no `.2` pile-up. A line is never split: the fresh file may
+overshoot the cap by at most one line.
+
+### The gate — an unconfigured machine grows nothing
+
+Automatic emission is gated on the existence of
+`~/.config/agenty/notify.conf`. The file is seeded from
+`config/notify.template.conf` by `install.sh` (mode 0600 — the real one
+carries the SMTP password) and by the panel's config API on first read;
+it is **never overwritten**. A machine that never opens notifications
+grows neither `events.log` nor the engine state file — which is also
+what keeps the parity harnesses' byte-identical state snapshots honest
+(their sandboxes never have the file). The explicit CLI is never gated:
+`agenty notify emit` is the operator's own intent, stated out loud.
+
+### Emission points (additive only)
+
+Nothing changed about what the watcher *decides*; emission is a call
+site that drops its error after the decision already happened: autopark
+(`task.blocked`), done-marker rotation (`task.done`, `queue.exhausted`),
+stuck and stall reclaims (`session.reclaimed`, `session.stalled`),
+maintenance-watcher spawn failures (`watcher.error`) and an
+`install.sh` failure (`deploy.failed`, from an ERR trap that fires only
+after the new binary is deployed and only when a real run happened). A
+third emission is the **engine transition tracker**: `engine.state` in
+the watch state dir records the last known up/down and a pass emits
+`engine.down` / `engine.up` on flips only — a first pass or a corrupt
+state file re-baselines silently, so a restart never re-announces a
+stable engine.
+
+### Faces
+
+- **CLI** — `agenty notify emit | tail | kinds` (`emit` takes the event
+  fields as flags and always writes; `tail` prints the newest N parsed
+  lines oldest-first and counts corrupt ones on stderr; `kinds` lists
+  the v1 catalog with severities). Its own usage text — the wrapper's
+  usage stays oracle-verbatim for the parity harnesses.
+- **Panel / UI API** — `GET /api/notify/events` (the stream tail,
+  `?lines=N` window; corrupt lines are skipped and counted, never fatal)
+  and `GET/PUT /api/config/notify` (the knob catalog;
+  `NOTIFY_SMTP_PASSWORD` masks as `********` on every read and sending
+  the sentinel back keeps the stored value — LOCA-30's rule; writes go
+  through the same line-preserving writer at mode 0600 with a
+  `.bak-pre-panel-*` backup). All three routes refuse unauthenticated
+  callers like the rest of the API.
+
+### Verification
+
+`tests/notify.sh` (wired into `tests/smoke.sh` behind
+`AGENTY_SKIP_WATCHER_SUITE`) covers the CLI catalog and refusals, the
+rotation shape, gated daemon emission against a stub engine (baseline
+silence, down/up flips only), emitter failure isolation on a real
+decision path (the stream *as a directory* — EISDIR for whoever runs the
+suite), and the panel API end to end including the sentinel and the
+masking. `go test -run Notify` pins the emitter internals (template ↔
+tracked file byte-identity, line shape and field order, gate, rotation,
+tail, marker parsing). The `tests/smoke.sh` installer section proves the
+seeded `notify.conf` is template-identical at mode 0600 and survives a
+second install run.

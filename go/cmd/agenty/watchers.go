@@ -1213,6 +1213,13 @@ func cwCheckDue(c cfg) int {
 		sess, errMsg := cwSpawn(c, d, now)
 		if errMsg != "" {
 			cwLog(c, d.Name, fmt.Sprintf("spawn FAILED (%s) — retry in %dm", errMsg, d.RetryMin), false)
+			// LOCA-124: watcher.error — a spawn the engine could not start.
+			// Gated on notify.conf (source maintenance); the error is dropped.
+			_ = notifyEmit(c, notifyEvent{
+				Kind: "watcher.error", Project: filepath.Base(d.Dir), Source: "maintenance",
+				Title:  fmt.Sprintf("custom watcher %s could not spawn", d.Name),
+				Detail: fmt.Sprintf("%s — retry in %dm", errMsg, d.RetryMin),
+			}, false)
 			st.LastAttempt = now
 			if st.Created == 0 {
 				st.Created = cwCreatedFallback(d, now)
@@ -1427,6 +1434,13 @@ func cwRun(c cfg, args []string) int {
 	sess, errMsg := cwSpawn(c, *d, now)
 	if errMsg != "" {
 		logf(fmt.Sprintf("spawn FAILED (%s) — retry in %dm", errMsg, d.RetryMin))
+		// LOCA-124: watcher.error — same rule as the check-due path (dry runs
+		// return above, so this is the live branch); error dropped.
+		_ = notifyEmit(c, notifyEvent{
+			Kind: "watcher.error", Project: filepath.Base(d.Dir), Source: "maintenance",
+			Title:  fmt.Sprintf("custom watcher %s could not spawn", name),
+			Detail: fmt.Sprintf("%s — retry in %dm", errMsg, d.RetryMin),
+		}, false)
 		st := cwReadState(cwStatePath(c, name))
 		st.LastAttempt = now
 		if st.Created == 0 {

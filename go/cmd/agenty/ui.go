@@ -583,6 +583,12 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("PUT /api/config/mcp", s.requireAuth(p.jsonGuard(p.handleMcpPut)))
 	mux.HandleFunc("GET /api/config/panel", s.requireAuth(p.handlePanelGet))
 	mux.HandleFunc("PUT /api/config/panel", s.requireAuth(p.jsonGuard(p.handlePanelPut)))
+	// LOCA-124: the notification stream and its config ride the same mount
+	// rule (panel_notify.go) — the UI's Settings screens are those routes'
+	// faces, under the UI's own sign-in.
+	mux.HandleFunc("GET /api/notify/events", s.requireAuth(p.handleNotifyEventsGet))
+	mux.HandleFunc("GET /api/config/notify", s.requireAuth(p.handleNotifyConfigGet))
+	mux.HandleFunc("PUT /api/config/notify", s.requireAuth(p.jsonGuard(p.handleNotifyConfigPut)))
 	mux.HandleFunc("POST /api/watcher/pause", s.requireAuth(p.jsonGuard(p.handleWatcherPause)))
 	mux.HandleFunc("POST /api/watcher/resume", s.requireAuth(p.jsonGuard(p.handleWatcherResume)))
 	mux.HandleFunc("POST /api/watcher/register", s.requireAuth(p.jsonGuard(p.handleWatcherRegister)))

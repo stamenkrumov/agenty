@@ -755,6 +755,9 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
         else
           printf 'Workflow (regular maintenance): full verification, then merge to the project%s integration branch (develop where the project has one); the operator triggers the deploy manually via a Paca task afterwards.\n' "'"
         fi
+        # LOCA-119 (operator task, 2026-12-17): the self-containment rule
+        # travels with EVERY filed task, so the worker never has to infer it.
+        printf 'Self-contained rule (LOCA-119): this task must leave the project deployable to production at any time — never stop mid-change with the project broken. Product work always takes priority over maintenance work.\n'
         printf 'Maintenance work also covers finding and fixing bugs that do not change the project in product perspective — fix what you meet, or file it as a task in the %s sprint.\n' "$SPRINT_NAME"
       } > "$STATE/.desc-lines.$$"
       desc_json=$(blocks_from_lines < "$STATE/.desc-lines.$$")

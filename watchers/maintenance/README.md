@@ -100,18 +100,19 @@ maintenance loop; the warning names the file and the one-line fix.
 
 ## When it runs
 
-A dedicated systemd **user timer** (`agenty-maintenance.timer`), **daily at
-04:00 by default** (LOCA-81, 2026-12-15: the operator asked for maintenance
-attempts frequent enough to keep projects up to date — the earlier weekly /
-Sunday 04:00 proposal is superseded) with `Nice=19` / low CPU weight so a
-long pass never competes with agent sessions or the GPU. **The period stays
-configurable:** `MAINT_ON_CALENDAR` in `~/.config/agenty/maintenance.conf`
-(a systemd OnCalendar expression) is rendered into the installed timer by
-install.sh — edit the live conf (seeded once, never overwritten) and re-run
-`./install.sh`; a conf without the key keeps the shipped daily default. A
-timer keeps the lifecycles decoupled; hooking the rotation daemon's idle
-branch instead would couple them and risk a long scan blocking a spawn (the
-morning design's own objection — still valid).
+A dedicated systemd **user timer** (`agenty-maintenance.timer`), **hourly by
+default** — every hour at :00 (LOCA-119, 2026-12-17: product work plugged in
+between attempts can finish shortly, and the daily cadence delayed maintenance
+findings by up to 24h; LOCA-81, 2026-12-15, had moved the default weekly →
+daily, superseding the original weekly / Sunday 04:00 proposal) with `Nice=19`
+/ low CPU weight so a long pass never competes with agent sessions or the GPU.
+**The period stays configurable:** `MAINT_ON_CALENDAR` in
+`~/.config/agenty/maintenance.conf` (a systemd OnCalendar expression) is
+rendered into the installed timer by install.sh — edit the live conf (seeded
+once, never overwritten) and re-run `./install.sh`; a conf without the key
+keeps the shipped hourly default. A timer keeps the lifecycles decoupled;
+hooking the rotation daemon's idle branch instead would couple them and risk a
+long scan blocking a spawn (the morning design's own objection — still valid).
 
 **Idle gate at run time.** The operator's "no other product work" condition
 is checked, not assumed from the clock: before scanning, the watcher reads
@@ -223,6 +224,15 @@ since LOCA-7), inherited by every project's CLAUDE.md, and embedded in the
 maintenance task template the watcher posts. Minor/patch updates proceed
 through the normal flow with no planning step.
 
+**Self-containment (LOCA-119, operator task 2026-12-17):** every maintenance
+task is self-contained — product work keeps priority, but once a maintenance
+task is picked up it must be completed so the project is
+**deployable to production at any time**, never left broken mid-change. The
+rule travels with every task the watcher files (its description template
+carries it) and lives in the shared skeleton prompt; a session that cannot
+finish cleanly restores the project to its last good state, or parks the task
+Blocked with the state documented.
+
 ## Relationship to the rotation watcher's rules
 
 The task-rotation watcher's cardinal rule is "the watcher never does board
@@ -250,8 +260,9 @@ new session logic.
 ## Open proposals (not answered by the redirect)
 
 - Timer day/time: **Sunday 04:00** proposed (weekly, per the operator's
-  example) — **resolved by LOCA-81 (2026-12-15): daily 04:00 default,
-  period configurable via `MAINT_ON_CALENDAR`**.
+  example) — **resolved by LOCA-81 (2026-12-15): daily 04:00 default;
+  LOCA-119 (2026-12-17): hourly default**, period configurable via
+  `MAINT_ON_CALENDAR`.
 - Idle retry window: **8 h / 30-min polls**, then skip the cycle.
 - Importance mapping: maintenance tasks default **40**; `breaking` tasks
   **70** + the planning rule. (Ordering within a lane only — maintenance

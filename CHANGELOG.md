@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.2 — 2026-12-17
+
+- **The maintenance watcher runs hourly by default; maintenance tasks are
+  self-contained** (LOCA-119; operator task 2026-12-17): the shipped timer
+  default moved daily 04:00 → **hourly, every hour at :00** — product work
+  plugged in between attempts can finish shortly, and a daily cadence
+  delayed maintenance findings by up to 24 h. The period stays configurable
+  via `MAINT_ON_CALENDAR` (LOCA-81), and the idle gate still decides at run
+  time whether the box is free: product work keeps priority. The same task
+  adds the rule behind the cadence to task content: every maintenance task
+  the watcher files carries a **self-containment rule** — once picked up it
+  must be completed so the project is deployable to production at any time,
+  never left broken mid-change. The rule travels with the task description,
+  lives in the shared skeleton prompt (which also drops its stale "weekly
+  Sunday 04:00" cadence claim — LOCA-81 drift, fixed here), and is
+  documented in the maintenance design doc. Proven by the smoke suite: the
+  cadence block updated to the hourly default — including the pre-key conf
+  fallback this box's live conf relies on — plus a new self-containment-rule
+  block (TDD, red first: 8 checks).
+
 ## 0.63.1 — 2026-12-16
 
 - **The maintenance idle gate no longer mistakes waiting for working**

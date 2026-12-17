@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.4 — 2026-12-17
+
+- **The maintenance seed now covers linux-phone** (LOCA-117): linux-phone
+  joined the live board map on 2026-12-15 (LNXPH), but the seed template
+  carried no `MAINT_TARGETS` entry for it — the coverage guard (LOCA-47)
+  flagged the drift on every pass and the project was silently skipped by
+  every maintenance scan. Its real stack — shell scripts, a vendored
+  postmarketOS pmaports checkout, vendored adb/fastboot binaries — has no
+  package-manager manifest anywhere, so the honest entry is the inert
+  `none` ecosystem. The entry now lives in the seed template and in this
+  box's live conf, and a new hermetic smoke check fails if the entry goes
+  missing or names an ecosystem the scanners cannot handle.
+
 ## 0.63.3 — 2026-12-17
 
 - **The maintenance watcher's engine resolver honors the instance key**

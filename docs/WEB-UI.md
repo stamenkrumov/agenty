@@ -272,14 +272,33 @@ panel's Watcher settings screen (cadence knobs and valves), not that
 screen. Nothing on the UI re-decides: the watcher's decision logic is
 untouched; the UI reads state and writes the same markers the CLI writes.
 
+The **session chat API** (LOCA-131) is API-first in the same way: `GET
+/api/ui/transcript/<project>` serves the session's conversation log as an
+incremental event batch — each poll returns only what is new since the last,
+with the cursor to send back, the session's liveness flag, and an honest
+capability gap (`no-conv-log` / `no-conv-files`) when the transcript is not
+available. `GET`/`POST /api/ui/message/<project>` read and write the
+project's operator-message inbox: one JSON file per message under
+`~/.local/state/agenty/messages/<escaped project path>/`, each stamped
+`queued` at the POST and `delivered` when the watcher's drain (LOCA-133)
+hands it to the session. The chat-style Sessions screen that consumes
+these routes is **LOCA-132**; until it lands, the pane tail is the only
+conversation view — and in the gap state it is the only view there will be.
+
 ## The audit trail
 
 Every steering action is written to `~/.local/state/agenty/watch.log`
 **before** the action runs, with the acting user and the action —
 `steer: pause by <user> (ui)`, `daemon: pass by <user> (ui)` — so an
-operator reading the log later can see who did what when. The Activity
-screen's log tail reads the same file. Request logging is method/path/
-status only: no bodies, no credentials.
+operator reading the log later can see who did what when. The session
+chat's writes follow the same discipline: queuing an operator message
+(`POST /api/ui/message/<project>`, LOCA-131) appends `message: queued by
+<user> (ui) — <the message's first line>` **before** the inbox file
+exists, so a refusal and a mid-write crash both leave the trace of who
+asked for what. Only the first line rides in the log (capped, ellipsis
+marked) — the full text stays in the inbox file, never in watch.log.
+The Activity screen's log tail reads the same file. Request logging is
+method/path/status only: no bodies, no credentials.
 
 ## Relationship to the CLI and the panel
 

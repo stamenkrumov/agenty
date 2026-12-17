@@ -108,6 +108,16 @@ type uiServer struct {
 	promptOnce     sync.Once
 	promptContinue string
 	promptPull     string
+
+	// LOCA-131: the session chat API's per-server state (ui_message.go).
+	// The transcript reader carries the per-project cursors across polls
+	// (concurrency-safe itself); gapMu guards gapSeen — the once-per-
+	// (project, session) memory of a surfaced capability gap. Both live in
+	// this process like the session store: a restart re-reads from the
+	// agent's own conversation log and re-announces a gap once.
+	transcript *transcriptReader
+	gapMu      sync.Mutex
+	gapSeen    map[string]bool
 }
 
 // uiDie is the ui's own fatal-error voice — the same lesson as panelDie
@@ -222,6 +232,9 @@ func uiMain(args []string) {
 		port:    sett.port,
 		bind:    sett.bind,
 		started: now,
+		// LOCA-131: the session chat API's reader + gap memory (ui_message.go).
+		transcript: newTranscriptReader(),
+		gapSeen:    map[string]bool{},
 	}
 
 	sudoPath, sudoErr := exec.LookPath("sudo")
@@ -554,6 +567,14 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/ui/queue", s.requireAuth(s.handleUiQueue))
 	mux.HandleFunc("GET /api/ui/log", s.requireAuth(s.handleUiLog))
 	mux.HandleFunc("GET /api/ui/pane/{project}", s.requireAuth(s.handleUiPane))
+	// LOCA-131 session chat API (docs/PLAN-session-chat-ui.md §2.2): the
+	// transcript poll and the operator-message inbox. Handlers in
+	// ui_message.go; the POST is the UI's first write face beyond steering,
+	// so it carries the same jsonGuard + audit-before-write discipline as
+	// the steer route.
+	mux.HandleFunc("GET /api/ui/transcript/{project}", s.requireAuth(s.handleUiTranscript))
+	mux.HandleFunc("GET /api/ui/message/{project}", s.requireAuth(s.handleUiMessageList))
+	mux.HandleFunc("POST /api/ui/message/{project}", s.requireAuth(s.shell.jsonGuard(s.handleUiMessagePost)))
 	// LOCA-89 steering API — the write routes (docs/PLAN-web-ui.md §4):
 	// per-project pause/resume/rotate/stop/spawn and the daemon's own
 	// pass/restart. Handlers in ui_steer.go: rotate/stop run the daemon's

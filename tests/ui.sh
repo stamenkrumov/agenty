@@ -535,7 +535,7 @@ WATCH_IDLE_SAMPLES=3
 WATCH_BOARD_REST=0
 EOF
 unauth_fail=""
-for u in "/api/ui/sessions" "/api/ui/trace/testproj" "/api/ui/queue" "/api/ui/log?lines=3" "/api/ui/pane/testproj"; do
+for u in "/api/ui/sessions" "/api/ui/trace/testproj" "/api/ui/queue" "/api/ui/log?lines=3" "/api/ui/pane/testproj" "/api/ui/transcript/testproj" "/api/ui/message/testproj"; do
   c="$(http_code GET "$MBASE$u")"
   [[ "$c" == "401" ]] || unauth_fail="$unauth_fail $u=$c"
 done
@@ -544,6 +544,11 @@ if [[ -z "$unauth_fail" ]]; then
 else
   bad "unauthenticated monitoring route not 401:$unauth_fail"
 fi
+# LOCA-131: the message POST is a write route — it answers 401 like the
+# steering POSTs do (auth sits outside the JSON guard).
+c="$(http_code POST "$MBASE/api/ui/message/testproj")"
+[[ "$c" == "401" ]] && ok "the message POST route answers 401 unauthenticated" \
+                    || bad "unauthenticated message POST returned $c (want 401)"
 
 # (2) the sessions payload carries every field the Sessions screen shows
 # (acceptance 2): state, session name, handoff hash/age/stable/fresh, done
@@ -780,6 +785,184 @@ fi
 c="$(http_code GET "$MBASE/api/ui/pane/nosuchproj" -H "$AUTH2")"
 [[ "$c" == "404" ]] && ok "pane of an unregistered project answers 404" \
                     || bad "unknown-project pane returned $c (want 404)"
+
+# ====================== LOCA-131 session chat API ===========================
+# The three routes of docs/PLAN-session-chat-ui.md §2.2 on the monitoring
+# mux: the transcript poll (the LOCA-130 reader's incremental batch plus the
+# cursor to echo back), and the operator-message inbox — GET lists it, POST
+# enqueues one message and audits it to watch.log BEFORE the inbox file
+# exists (the steer precedent). Hermetic: the fixture conversation log is
+# written into the sandbox HOME's shipped Claude template dir, and every
+# assertion runs over real HTTP against the monitoring server above.
+
+# (1) transcript: the cursor round-trip — first poll, one new event only,
+#     then a quiet poll; the session marker's name rides along.
+CONVDIR="$HOME_DIR/.claude/projects/$(printf '%s' "$PROJ" | tr '/' '-')"
+mkdir -p "$CONVDIR"
+CONVF="$CONVDIR/conv-smoke.jsonl"
+python3 - "$CONVF" <<'PY'
+import json, sys
+rows = [
+    {"type": "user", "uuid": "s-u1", "timestamp": "2026-12-18T10:00:00Z",
+     "isSidechain": False, "message": {"role": "user", "content": "hello from the smoke suite"}},
+    {"type": "assistant", "uuid": "s-a1", "timestamp": "2026-12-18T10:00:01Z",
+     "isSidechain": False, "message": {"role": "assistant", "content": "hi there"}},
+]
+with open(sys.argv[1], "w") as f:
+    for row in rows:
+        f.write(json.dumps(row) + "\n")
+PY
+t_body="$(curl -s --max-time 10 "$MBASE/api/ui/transcript/testproj" -H "$AUTH2")"
+if printf '%s' "$t_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("base") == "testproj", d
+assert d.get("session") == "ag-testproj-dead0000", d
+assert d.get("count") == 2, d
+assert [e["id"] for e in d["events"]] == ["s-u1", "s-a1"], d
+assert isinstance(d.get("cursor"), (int, float)) and d["cursor"] > 0, d
+assert d.get("file", "").endswith(".jsonl"), d
+assert "gap" not in d, d
+' 2>"$SUITE/chat-check.log"; then
+  ok "GET /api/ui/transcript/<project> returns the reader's batch with a cursor"
+else
+  bad "transcript first poll wrong:$(sed -n '1,6p' "$SUITE/chat-check.log" | tr '\n' ';')"
+fi
+CURSOR1="$(printf '%s' "$t_body" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("cursor", 0))')"
+
+# One line lands between polls: the next poll carries ONLY the new event —
+# no duplicates, no gaps — and the cursor advances.
+printf '{"type":"assistant","uuid":"s-a2","timestamp":"2026-12-18T10:00:02Z","isSidechain":false,"message":{"role":"assistant","content":"and back"}}\n' >> "$CONVF"
+t_body="$(curl -s --max-time 10 "$MBASE/api/ui/transcript/testproj?since=$CURSOR1" -H "$AUTH2")"
+if printf '%s' "$t_body" | CURSOR1="$CURSOR1" python3 -c '
+import json, os, sys
+d = json.load(sys.stdin)
+assert d.get("count") == 1, d
+assert [e["id"] for e in d["events"]] == ["s-a2"], d
+assert d["cursor"] > float(os.environ["CURSOR1"]), d
+' 2>"$SUITE/chat-check.log"; then
+  ok "the transcript poll is incremental — a second poll carries only what is new"
+else
+  bad "transcript second poll wrong:$(sed -n '1,6p' "$SUITE/chat-check.log" | tr '\n' ';')"
+fi
+
+# Nothing new: an empty batch (never null), the cursor held.
+t_body="$(curl -s --max-time 10 "$MBASE/api/ui/transcript/testproj" -H "$AUTH2")"
+if printf '%s' "$t_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("count") == 0, d
+assert d.get("events") == [], d
+' 2>"$SUITE/chat-check.log"; then
+  ok "a quiet transcript poll is an empty batch"
+else
+  bad "transcript quiet poll wrong:$(sed -n '1,6p' "$SUITE/chat-check.log" | tr '\n' ';')"
+fi
+
+# An unregistered base is a clean 404, like every other project route.
+c="$(http_code GET "$MBASE/api/ui/transcript/nosuchproj" -H "$AUTH2")"
+[[ "$c" == "404" ]] && ok "transcript of an unregistered project answers 404" \
+                    || bad "unknown-project transcript returned $c (want 404)"
+
+# The capability gap: with the conversation dir gone, every poll reports
+# no-conv-files — and watch.log carries the announcement ONCE.
+gap_before="$(grep -c 'transcript: gap=no-conv-files' "$LOGF" 2>/dev/null || true)"
+mv "$CONVDIR" "$CONVDIR.off"
+t_body="$(curl -s --max-time 10 "$MBASE/api/ui/transcript/testproj" -H "$AUTH2")"
+if printf '%s' "$t_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("gap") == "no-conv-files", d
+assert d.get("count") == 0, d
+assert "cursor" not in d, d
+' 2>"$SUITE/chat-check.log"; then
+  ok "a missing conversation dir surfaces as the no-conv-files gap"
+else
+  bad "transcript gap wrong:$(sed -n '1,6p' "$SUITE/chat-check.log" | tr '\n' ';')"
+fi
+curl -s --max-time 10 "$MBASE/api/ui/transcript/testproj" -H "$AUTH2" > /dev/null
+gap_after="$(grep -c 'transcript: gap=no-conv-files' "$LOGF" 2>/dev/null || true)"
+if [[ "$gap_before" == "0" && "$gap_after" == "1" ]]; then
+  ok "the capability gap is audited to watch.log exactly once per session"
+else
+  bad "gap audit count wrong: before=$gap_before after=$gap_after (want 0 then 1)"
+fi
+mv "$CONVDIR.off" "$CONVDIR"
+
+# (2) the message POST: a real message enqueues, answers with its stamps,
+#     and the audit line is in watch.log BEFORE the inbox file exists.
+chat_msg_post() { # path body [content-type] — POSTs, saves the body, prints the code
+  local p="$1" b="$2" ct="${3:-application/json}"
+  curl -s --max-time 10 -o "$SUITE/chat-body.json" -w '%{http_code}' \
+    -X POST "$MBASE$p" -H "$AUTH2" -H "Content-Type: $ct" --data "$b"
+}
+msg_code="$(chat_msg_post /api/ui/message/testproj '{"text":"look at LOCA-131 (ui.sh)\nsecond line"}')"
+msg_body="$(cat "$SUITE/chat-body.json")"
+if printf '%s' "$msg_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True, d
+assert d.get("state") == "queued", d
+assert d.get("id"), d
+assert d.get("created"), d
+assert d.get("base") == "testproj", d
+' 2>"$SUITE/chat-check.log"; then
+  ok "POST /api/ui/message/<project> enqueues a message and answers with its stamps"
+else
+  bad "message post wrong:$(sed -n '1,6p' "$SUITE/chat-check.log" | tr '\n' ';')"
+fi
+MSG_ID="$(printf '%s' "$msg_body" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')"
+INBOX="$HOME_DIR/.local/state/agenty/messages/$(printf '%s' "$PROJ" | tr '/' '-')"
+if grep -q 'message: queued by' "$LOGF" \
+   && grep 'message: queued by' "$LOGF" | grep -q 'look at LOCA-131 (ui.sh)' \
+   && ! grep 'message: queued by' "$LOGF" | grep -q 'second line'; then
+  ok "the message POST audits to watch.log — who, first line, never the full text"
+else
+  bad "message audit line wrong:$(grep 'message: queued by' "$LOGF" | head -2)"
+fi
+if [[ -f "$INBOX/$MSG_ID.json" ]] \
+   && [[ "$(ls "$INBOX" | grep -c '\.json$')" == "1" ]]; then
+  ok "the enqueued message is one JSON file in the project's inbox, named by its id"
+else
+  bad "inbox layout wrong: $(ls -A "$INBOX" 2>&1) (want exactly $MSG_ID.json)"
+fi
+
+# (3) the message GET: the queue shows the message with its full text.
+m_body="$(curl -s --max-time 10 "$MBASE/api/ui/message/testproj" -H "$AUTH2")"
+if printf '%s' "$m_body" | MSG_ID="$MSG_ID" python3 -c '
+import json, os, sys
+d = json.load(sys.stdin)
+assert d.get("ok") is True and d.get("count") == 1, d
+row = d["messages"][0]
+assert row["id"] == os.environ["MSG_ID"], d
+assert row["state"] == "queued", d
+assert row["text"] == "look at LOCA-131 (ui.sh)\nsecond line", d
+assert row.get("created"), d
+' 2>"$SUITE/chat-check.log"; then
+  ok "GET /api/ui/message/<project> lists the inbox in queue order"
+else
+  bad "message list wrong:$(sed -n '1,6p' "$SUITE/chat-check.log" | tr '\n' ';')"
+fi
+
+# The refusals: empty text, oversized text, malformed JSON and a non-JSON
+# content type are all refused — and none of them queues anything or audits.
+big="$(printf 'x%.0s' {1..9000})"
+ref_fail=""
+for probe in '{"text":"   "}|application/json|400' '{"text":"PLACEHOLDER"}|application/json|400' 'not json|application/json|400' '{"text":"x"}|text/plain|415'; do
+  b="${probe%%|*}"; b="${b/PLACEHOLDER/$big}"; ct="${probe#*|}"; ct="${ct%|*}"; want="${probe##*|}"
+  c="$(chat_msg_post /api/ui/message/testproj "$b" "$ct")"
+  [[ "$c" == "$want" ]] || ref_fail="$ref_fail [$c!=$want]"
+done
+c="$(chat_msg_post /api/ui/message/nosuchproj '{"text":"x"}')"
+[[ "$c" == "404" ]] || ref_fail="$ref_fail [nosuchproj=$c]"
+if [[ -z "$ref_fail" ]] \
+   && [[ "$(ls "$INBOX" | grep -c '\.json$')" == "1" ]] \
+   && [[ "$(grep -c 'message: queued by' "$LOGF")" == "1" ]]; then
+  ok "message refusals: empty/oversized/malformed 400, non-JSON 415, unknown project 404 — nothing queued, nothing audited"
+else
+  bad "message refusals wrong:$ref_fail; inbox=$(ls -A "$INBOX" 2>&1); audits=$(grep -c 'message: queued by' "$LOGF")"
+fi
 
 # ============================ LOCA-89 steering API ============================
 # The write routes (docs/PLAN-web-ui.md §4): pause/resume touch the same

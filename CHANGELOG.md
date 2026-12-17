@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.5 — 2026-12-17
+
+- **The no-op backoff can no longer overflow int64** (LOCA-118): the no-op
+  retry backoff computed `SpawnCooldown * 2^(streak-1)` with no bound on the
+  streak. At high streaks the 64-bit product overflows and wraps negative;
+  the `> SpawnBackoffMax` clamp does not catch a negative, so `backoff_until`
+  landed in the past — the backoff silently did not apply, and the
+  no-op protection disabled itself exactly when it was most needed. Real
+  evidence on this box: zasmeni has carried `noop_streak=61` since Oct 28,
+  and that day's pass logged "backoff -5764607523034234880s". Both engines
+  now bound the doublings at `SpawnBackoffMax` — above that point the clamp
+  makes every further streak equivalent anyway — with an identical loop, so
+  the parity harnesses stay byte-for-byte green. New hermetic check S44
+  drives the bash oracle and the Go daemon with streak 61 and requires
+  exactly the capped value into the future, never a negative.
+
 ## 0.63.4 — 2026-12-17
 
 - **The maintenance seed now covers linux-phone** (LOCA-117): linux-phone

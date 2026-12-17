@@ -8,9 +8,11 @@ the operator re-scoped it instead of answering its questions. Implementation
 shipped in LOCA-4 (2026-12-07); revised again on 2026-12-10 by **LOCA-37**
 (operator directive — see "LOCA-37 revision" below, which is the current
 truth where the design text below it disagrees). Revised once more on
-2026-12-15 by **LOCA-81** (operator directive: the timer cadence is **daily
-by default** — see §When it runs — where the design text below still says
-weekly). The task-rotation watcher is unaffected by this document.
+2026-12-15 by **LOCA-81** (operator directive: the timer cadence moved
+weekly → daily), then on 2026-12-17 by **LOCA-119** (cadence daily → **hourly**
+by default — see §When it runs) and by **LOCA-121** (operator ruling: the
+watcher files **stable upgrade targets only** — see "LOCA-121 revision"
+below). The task-rotation watcher is unaffected by this document.
 
 ## Goal (the operator redirect)
 
@@ -77,6 +79,39 @@ section is the current truth):
    project has one), then the operator triggers the deploy manually via a
    Paca task. Maintenance scope also explicitly includes **finding and
    fixing bugs that do not change the project in product perspective**.
+
+## LOCA-121 revision (2026-12-17, operator ruling): stable-only upgrade targets
+
+Operator ruling on vodoravno **VODO-584** (2026-12-17): *"Please always use
+stable lts releases. … this should be part of the framework, not just for this
+project."* The watcher's version resolution now files **stable releases only**:
+
+1. **Pre-release targets are never filed.** A currency finding whose target is
+   a pre-release — Maven/semver/npm suffixes (`rc`, `alpha`, `beta`, `-M`,
+   `-SNAPSHOT`, `dev`, `preview`, `canary`, `next`, `nightly`, `ea`, …) or PEP
+   440 glued forms (`1.0rc1`, `2.0b2`, `1.0dev12`) — is dropped in every
+   ecosystem the watcher scans (gradle / npm / pip), in `add_finding`, the
+   single funnel every scanner writes through. Stable platform/classifier
+   suffixes pass through (`-jre`, `-android`, `-redhat-1`, `.Final`,
+   `.post1` — a post-release is a stable release).
+2. **No stable newer version → no finding.** The real trigger: Maven Central
+   reports `com.fasterxml.jackson.core:jackson-annotations` `3.0-rc5` as both
+   `<latest>` and `<release>` (the 3.0 line exists only as release candidates
+   and was never finalized), so a raw "latest version" check proposed an rc as
+   the upgrade target for a coordinate shared by Spring's Jackson 2 stack and
+   webauthn4j's security-critical Jackson 3 stack. With the filter such a
+   coordinate produces nothing; the MAINT-FP dedupe handles repeats when a
+   stable later appears.
+3. **The policy travels with every filed currency task** (same pattern as the
+   LOCA-119 self-containment rule): a worker who meets an update that appears
+   to need a pre-release parks the task in Blocked and asks the operator —
+   never acts on it. Dropped findings are logged (`dropped pre-release
+   target: …`) so an operator can see why a coordinate produced nothing.
+4. **The rule is framework-wide**, not per-project: it lives in the watcher
+   (all ecosystems), in the shared skeleton prompt every project inherits, and
+   here. Behavior is covered by `tests/watcher.sh` **M19** (npm `latest` rc,
+   the jackson-annotations gradle case, pip `2.0.0rc1`, plus a stable control
+   per ecosystem and a pre-release CURRENT that still files its stable target).
 
 ## What it watches
 

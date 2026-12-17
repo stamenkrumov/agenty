@@ -2647,6 +2647,12 @@ s44_noop_backoff_capped() {
 #       engine: the catalog is never probed, the gate never fail-safes BUSY
 #       over it, the honest skip is logged and the cycle runs; an explicit
 #       "instance": "endpoint" registry keeps today's probe/fail-safe shape
+#   M19 stable-only targets (LOCA-121 — operator ruling on VODO-584) → an rc/
+#       beta/SNAPSHOT upgrade target is never filed in ANY ecosystem (npm
+#       latest, the gradle versions-plugin release channel — the jackson-
+#       annotations 3.0-rc5 case — and pip's PEP 440 glued form); a stable
+#       newer version still files, and a pre-release CURRENT still files its
+#       stable target (the filter is on the target only).
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -3294,6 +3300,85 @@ EOF
   fi
 }
 
+# M19 — stable-only upgrade targets (LOCA-121, operator ruling on vodoravno
+# VODO-584, 2026-12-17): the watcher must NEVER file a currency finding whose
+# target is a pre-release. The real case: Maven Central reports
+# jackson-annotations 3.0-rc5 as both <latest> and <release> (the 3.0 line was
+# never finalized), so a raw "latest" check proposed an rc as the upgrade
+# target for a security-critical coordinate. One scenario, three ecosystems —
+# each with an rc fixture (must file NOTHING) and a stable control (must still
+# file): npm "latest" carrying -rc1, the gradle versions-plugin report with
+# jackson-annotations 2.22 → 3.0-rc5, and pip latest_version in PEP 440 glued
+# form (2.0.0rc1). Plus one guard the other direction: a package whose CURRENT
+# version is a pre-release still files its STABLE target (the filter is on the
+# target only — upgrading off a pre-release is legitimate).
+m19_prerelease_targets_never_filed() {
+  echo "== M19 stable-only targets → rc/alpha/SNAPSHOT never filed; stable controls still filed (LOCA-121) =="
+  new_sandbox m19
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|." "$proj|gradle|." "$proj|pip|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # Stub pip (the suite stubs npm globally; pip is scenario-local — m19 is the
+  # last M scenario, so the stub can never leak into an earlier pass).
+  cat > "$SUITE/stubbin/pip" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == "list" ]] || exit 0
+printf 'pip list\\n' >> "$SUITE/live/pip-calls.log"
+[[ -f "$SUITE/live/pip-outdated.json" ]] && cat "$SUITE/live/pip-outdated.json"
+exit 0
+EOF
+  chmod +x "$SUITE/stubbin/pip"
+  # npm: rc-pkg's latest is an rc (drop); ok-pkg stable (file); primed-pkg's
+  # CURRENT is a beta but its latest is stable (file — target-only filter).
+  write_maint_npm \
+    '{"rc-pkg":{"current":"1.0.0","latest":"2.0.0-rc1"},"ok-pkg":{"current":"1.0.0","latest":"1.1.0"},"primed-pkg":{"current":"1.0.0-beta1","latest":"1.1.0"}}' \
+    ''
+  # gradle: the exact VODO-584 coordinate — 3.0-rc5 is the plugin's release
+  # candidate channel output — plus a stable control.
+  write_maint_gradle "$proj" '{"outdated":{"count":2,"dependencies":[
+    {"group":"com.fasterxml.jackson.core","name":"jackson-annotations","version":"2.22","available":{"release":"3.0-rc5"}},
+    {"group":"org.example","name":"stable-lib","version":"1.0.0","available":{"release":"1.1.0"}}]}}'
+  # pip: PEP 440 glued pre-release (2.0.0rc1) + stable control.
+  printf '%s\n' '[{"name":"rc-py-pkg","version":"1.0.0","latest_version":"2.0.0rc1"},
+                   {"name":"ok-py-pkg","version":"1.0.0","latest_version":"1.1.0"}]' \
+    > "$SUITE/live/pip-outdated.json"
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 4 ]] && ok "M19: exactly the 4 stable-target findings filed" \
+    || bad "M19: expected 4 created tasks (ok-pkg, stable-lib, ok-py-pkg, primed-pkg), got $n"
+  local titles; titles=$(jq -rs 'map(.title)|join(" ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  local descs;  descs=$(jq -rs 'map(.description|tostring)|join(" ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  for t in ok-pkg stable-lib ok-py-pkg primed-pkg; do
+    [[ "$titles" == *"$t"* ]] && ok "M19: stable control '$t' filed" \
+      || bad "M19: stable control '$t' missing from the created tasks"
+  done
+  for bad_t in rc-pkg jackson-annotations rc-py-pkg; do
+    if [[ "$titles$descs" == *"$bad_t"* ]]; then
+      bad "M19: pre-release target '$bad_t' was filed — stable-only rule violated"
+    else
+      ok "M19: pre-release target '$bad_t' never filed"
+    fi
+  done
+  for bad_v in '2.0.0-rc1' '3.0-rc5' '2.0.0rc1'; do
+    if [[ "$titles$descs" == *"$bad_v"* ]]; then
+      bad "M19: pre-release version '$bad_v' appears in a filed task"
+    else
+      ok "M19: pre-release version '$bad_v' absent from every filed task"
+    fi
+  done
+  # The report mirror is built from the same findings — it must not leak them
+  # either (a human reading last-report.md sees only stable targets).
+  local rep="$SB/home/.local/state/agenty/maintenance/last-report.md"
+  if grep -qE 'rc-pkg|jackson-annotations|rc-py-pkg|3\.0-rc5|2\.0\.0rc1' "$rep" 2>/dev/null; then
+    bad "M19: report mirror leaks a pre-release finding"
+  else
+    ok "M19: report mirror carries only stable findings"
+  fi
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -3355,7 +3440,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m15_noop_backoff_opens_gate
   m16_untagged_backoff_fails_safe
   m17_probe_failure_keeps_idle_counter
-  m18_harness_no_engine_honest_skip)
+  m18_harness_no_engine_honest_skip
+  m19_prerelease_targets_never_filed)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

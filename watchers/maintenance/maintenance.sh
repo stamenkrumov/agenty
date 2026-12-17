@@ -351,9 +351,65 @@ major_of() { # leading integer of a version ("3.0-rc5" → 3; garbage → 0)
   if [[ "$1" =~ ^([0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '0'; fi
 }
 
+# LOCA-121 (operator ruling on vodoravno VODO-584, 2026-12-17): STABLE-ONLY
+# upgrade targets. Pre-release detection covers the shapes the scanned
+# registries actually publish:
+#   * hyphen-suffixed forms (Maven/semver/npm): X.Y.Z-rc5, -beta.2, -alpha1,
+#     -M1, -SNAPSHOT, -dev, -development, -preview, -canary.1, -next,
+#     -nightly, -ea+5, -cr1, -milestone1 ...
+#   * PEP 440 glued forms (pip): 1.0rc1, 2.0b2, 1.0a3, 1.0dev12, 2.0alpha1 —
+#     a known marker glued straight onto digits.
+# Stable platform/classifier suffixes never match and pass through: -jre,
+# -android, -redhat-1, .Final, .post1 (a post-release is a stable release).
+is_prerelease() { # $1=version; rc 0 when it is a pre-release, 1 when stable
+  local v="${1,,}" suf
+  # PEP 440 glued marker: a digit, a known marker word, digits, end of string
+  # (1.0rc1, 2.0b2, 1.0dev12, 2.0alpha1).
+  if [[ "$v" =~ [0-9](rc|alpha|beta|dev|preview|pre|a|b|c)[0-9]*$ ]]; then
+    return 0
+  fi
+  # PEP 440 dot-separated marker: 2024.1.dev1, 1.0.rc2, 1.0.beta1 — and
+  # marker segments between dots (1.0.preview.1); no stable version carries
+  # these words as segments.
+  if [[ "$v" =~ \.(rc|alpha|beta|dev|preview|pre|canary|next|nightly|milestone|snapshot)([0-9]*(\.[0-9]+)*)?$ ]]; then
+    return 0
+  fi
+  # No hyphen → no suffix form that could mark a pre-release.
+  suf="${v#*-}"
+  [[ "$suf" != "$v" ]] || return 1
+  # Hyphen-suffixed form: the text from the FIRST '-' on must start with a
+  # known pre-release marker (optionally followed by digits and a ._-+ tail).
+  # The first hyphen, not the last: "1.0.0-rc-1" carries its marker before any
+  # internal dash. Stable platform/classifier chains never match ("-redhat-1",
+  # "-linux-x86_64", "-jre").
+  if [[ "$suf" =~ ^(rc|cr|alpha|beta|development|milestone|snapshot|dev|preview|pre|canary|next|nightly|ea|eap|m|a|b|c)[0-9]*([._+-].*)?$ ]]; then
+    return 0
+  fi
+  # Bare numeric suffix (1.2.3-0, 1.0.0-20240101): semver treats everything
+  # after the '-' as pre-release. Classifier chains keep their letters
+  # ("-redhat-1" → suffix "redhat-1"), so this never hits a stable build.
+  if [[ "$suf" =~ ^[0-9]+([._-][0-9]+)*$ ]]; then
+    return 0
+  fi
+  return 1
+}
+
 add_finding() { # base eco component current target kind severity fixinfo url
   local base="$1" eco="$2" comp="$3" cur="$4" tgt="$5" kind="$6" sev="$7" fix="$8" url="$9"
   local fp breaking
+  # LOCA-121 (operator ruling on VODO-584, 2026-12-17): STABLE-ONLY targets.
+  # A currency finding whose target is a pre-release (rc/beta/alpha/M/
+  # SNAPSHOT/dev/…) is NEVER filed — Maven Central reports jackson-annotations
+  # 3.0-rc5 as both <latest> and <release>, so a raw "latest" check proposed
+  # an rc as the upgrade target. If no stable version newer than the installed
+  # one exists, the honest result is NO finding (the MAINT-FP dedupe handles
+  # repeats when a stable later appears). LTS/security findings are untouched
+  # (their targets are not registry versions). The drop is logged so an
+  # operator can see why a coordinate produced nothing.
+  if [[ "$kind" == "currency" ]] && is_prerelease "$tgt"; then
+    log "  dropped pre-release target: $eco/$comp $cur → $tgt (stable-only, LOCA-121)"
+    return 0
+  fi
   # semver-major jump (target's leading integer above current's) = breaking.
   # Unparseable versions never flag breaking (conservative: a missed flag is
   # caught by review; a false flag burdens every minor bump with planning).
@@ -774,6 +830,10 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
           printf '%s: %s → %s (outdated release).' "$comp" "$cur" "$tgt"
           [[ -n "$url" ]] && printf ' Upstream: %s' "$url"
           printf '\n'
+          # LOCA-121 (operator ruling on VODO-584, 2026-12-17): the policy
+          # travels with every filed currency task, so the worker never has to
+          # infer it (same pattern as the LOCA-119 self-containment rule).
+          printf 'Stable-only policy (LOCA-121): the watcher files STABLE upgrade targets only — never rc/beta/alpha/SNAPSHOT. If this update appears to need a pre-release, do not act on it: park the task in Blocked and ask the operator.\n'
         fi
         if (( breaking == 1 )); then
           printf 'BREAKING CHANGE: major version jump (%s → %s). Planning step required BEFORE implementation: record impact analysis + migration plan in this task before touching code; framework-level majors additionally await operator review.\n' "$cur" "$tgt"

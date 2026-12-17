@@ -294,6 +294,14 @@ duplicate. Critical security findings also get an email. The watcher
 dependencies, restarts services or spawns sessions. Everything below is how
 a worker session handles what it files.
 
+**Stable-only upgrade targets (framework rule, LOCA-121).** The watcher files
+**stable releases only** — it never proposes rc/beta/alpha/SNAPSHOT versions as
+upgrade targets (operator ruling on vodoravno VODO-584, 2026-12-17: "always use
+stable lts releases … this should be part of the framework, not just for this
+project"). A coordinate whose newest version is only a pre-release produces no
+finding; a filed task that appears to need a pre-release is parked in
+**Blocked** for the operator — never acted on.
+
 **Where findings land — critical vs nice-to-have.** Routing rule (operator
 directive 2026-12-10): **critical** maintenance tasks — security-vulnerability
 fixes, dependency updates, tech-stack LTS upgrades — are created **directly in

@@ -1532,6 +1532,28 @@ else
   ok "maint rule: skeleton no longer claims the stale weekly cadence"
 fi
 
+echo "== maintenance stable-only policy (LOCA-121) =="
+# LOCA-121 (operator ruling on vodoravno VODO-584, 2026-12-17): the watcher
+# files STABLE upgrade targets only — never rc/beta/alpha/SNAPSHOT. The
+# behavior is covered by tests/watcher.sh M19 (npm/gradle/pip rc fixtures +
+# stable controls + the jackson-annotations case); these static checks guard
+# the surfaces the rule must live on: the watcher's version funnel (the drop
+# + its audit log + the policy line that travels with filed currency tasks),
+# the shared skeleton prompt every project inherits, and the design doc.
+grep -q 'is_prerelease' "$ROOT/watchers/maintenance/maintenance.sh" \
+  && grep -q 'dropped pre-release target' "$ROOT/watchers/maintenance/maintenance.sh" \
+  && ok "maint stable-only: watcher funnel drops pre-release currency targets" \
+  || bad "maint stable-only: watcher funnel lacks the pre-release drop"
+grep -q 'Stable-only policy (LOCA-121)' "$ROOT/watchers/maintenance/maintenance.sh" \
+  && ok "maint stable-only: filed currency tasks carry the policy" \
+  || bad "maint stable-only: filed currency tasks lack the policy line"
+grep -q 'Stable-only upgrade targets' "$ROOT/templates/CLAUDE.skeleton.md" \
+  && ok "maint stable-only: skeleton prompt carries the framework rule" \
+  || bad "maint stable-only: skeleton prompt lacks the rule"
+grep -q 'LOCA-121 revision' "$ROOT/watchers/maintenance/README.md" \
+  && ok "maint stable-only: design doc carries the revision section" \
+  || bad "maint stable-only: design doc lacks the revision section"
+
 echo "== live probes (optional) =="
 if curl -fsS --max-time 3 "${AGENTY_VLLM_URL:-http://localhost:8000}/v1/models" >/dev/null 2>&1; then
   if bash bin/agenty --list-models >/dev/null 2>&1; then

@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.69.0 — 2026-12-18
+
+- **Session chat, part 2: the transcript + message API** (LOCA-131): the
+  monitoring UI gained the three routes that carry a session's
+  conversation. `GET /api/ui/transcript/<project>` answers with the
+  transcript reader's incremental event batch (only what is new since the
+  last poll, plus the cursor to send back), the session's liveness flag,
+  and an honest capability gap when no conversation log is available —
+  the gap is announced in watch.log exactly once per project+session.
+  `GET`/`POST /api/ui/message/<project>` expose the operator-message
+  inbox: one JSON file per message under
+  `~/.local/state/agenty/messages/<escaped project path>/`, written
+  atomically and audited **before** the file exists (`message: queued by
+  <user> (ui) — <first line>`); the watcher's drain (LOCA-133) stamps
+  each message `delivered` when it reaches the session. Empty, oversized
+  and malformed messages are refused with 400, non-JSON writes with 415.
+  The chat screen that renders these routes is LOCA-132.
+
 ## 0.68.0 — 2026-12-18
 
 - **Session chat, part 1: the transcript reader** (LOCA-130): the watcher

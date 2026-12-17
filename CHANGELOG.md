@@ -8,6 +8,33 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.66.0 — 2026-12-17
+
+- **The browser notification channel is live** (LOCA-126): the notifications
+  story's second layer ships — while a web UI tab is open, filtered events
+  arrive as real notifications. A service worker is served at `/sw.js` (root
+  scope, so a notification click can reach every screen, `/` included); the
+  signed-in page polls the event stream through `/api/notify/events`, applies
+  the shared filter list, and messages the worker to show each new event as
+  "agenty · <kind label>" — the body names the project and the task and says
+  where to look, and a click opens the screen the event came from (a Blocked
+  task on Activity, an engine event on the Dashboard, a reclaimed session on
+  Sessions). The card restates the four permission states (doop frame 41):
+  permission is asked for on the "Enable notifications" press alone — never
+  on page load — querying first and raising the browser's dialog only from
+  `prompt`; a refusal is explained, not nagged, and an unsupported browser
+  or a cleartext origin disables the button with the reason. The new
+  `GET /api/notify/browser` face reports the origin truth (a secure context:
+  loopback or TLS, with a stated reason otherwise), the enabled knob and the
+  effective kinds the tab delivers (empty filter = every kind); the test
+  button now fires a real sample notification. Delivery baselines on the
+  stream's newest event when armed, so a reload never replays history, and
+  the screen keeps stating its honest scope: in-tab delivery, not Web Push —
+  a closed tab means the event waits in `events.log`. Checks: `tests/ui.sh`
+  pins the worker route on both faces, the permission face (auth'd,
+  loopback-supported, cleartext-unsupported, filter-governed) and the served
+  app's single-ask invariant; `go test -run Notify` pins the filter parse.
+
 ## 0.65.0 — 2026-12-17
 
 - **A Notifications settings screen — the second layer of framework

@@ -178,7 +178,7 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
 
-## Notifications settings (LOCA-125, browser channel LOCA-126)
+## Notifications settings (LOCA-125, browser channel LOCA-126, email channel LOCA-127)
 
 The **Notifications** screen (doop frame 40) is where the two delivery
 channels and their shared filter live: the browser card (permission state,
@@ -228,8 +228,38 @@ sample notification through the channel.
 
 Honest scope, stated on the screen itself: browser delivery needs an open
 tab (in-tab delivery, not Web Push — a closed tab means the event waits in
-`events.log`); the email channel's test mail still says "not configured
-yet" until LOCA-127 lands.
+`events.log`), which is exactly what the email channel below is for.
+
+### The email channel (LOCA-127)
+
+The channel is live. Every event that lands on the stream gets a delivery
+attempt when the email card is enabled and the kind passes the shared
+filter — the same stream and the same filter list the browser channel
+reads, so the two channels differ only in transport. A mail's subject is
+`[agenty] <kind> — <title>`; the body leads with the event's prose, then
+its fields (project, task, severity, source, time) and a pointer to the
+stream.
+
+The card's knobs write through the same conf face: host, port, security
+(`starttls`, `tls` or `none`), from address, comma-separated recipients and
+the password (write-only like every secret — masked on every read, the
+`********` sentinel keeps the stored value). TLS is required unless the
+operator explicitly picks `none`: a server that does not offer STARTTLS
+fails the send rather than silently downgrading to cleartext, and bounded
+deadlines (10 s dial, 30 s conversation) keep a dead mail host from ever
+stalling a watcher decision. Every send — the test mail included — is
+audited to `watch.log` in the steering lines' format (`[<ts>]
+[<project|*>] notify: email <kind> → N recipients`, or `FAILED: <reason>`);
+a broken mail path can never turn a successful stream append into a failed
+decision.
+
+**Send test mail** fires one sample to the configured recipients and
+answers honestly: 200 with the recipient count, 400 naming the knob that is
+still a template placeholder, 502 carrying the SMTP reason — never a
+silent drop. The button deliberately ignores the enabled knob and the
+filter list: verifying the channel before switching it on is the point.
+The password never leaves `notify.conf` — no response, log or message body
+ever carries it.
 
 Two steering capabilities live on the API but not on a screen yet:
 **spawn** (one spawn now through the daemon's guard chain) and the

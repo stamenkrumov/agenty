@@ -8,6 +8,34 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.67.0 — 2026-12-17
+
+- **The email notification channel is live** (LOCA-127): the notifications
+  story's second delivery channel ships — every event on the stream gets an
+  SMTP delivery attempt when the channel is enabled and the kind passes the
+  shared filter, so browser and mail differ only in transport. The sender is
+  `net/smtp` with STARTTLS or implicit TLS and bounded deadlines (10 s dial,
+  30 s conversation — a dead mail host can never stall a watcher decision);
+  TLS is required unless `security=none` is explicit, and a server that does
+  not offer STARTTLS fails the send rather than silently downgrading to
+  cleartext. The password lives only in the 0600 `notify.conf` (the
+  template's placeholders read as unset), is never echoed, logged or carried
+  in a message body, and the sink-side checks pin that. Every send —
+  automatic or the screen's test mail — leaves one audit line in
+  `watch.log`'s steering format (`notify: email <kind> → N recipients`, or
+  `FAILED: <reason>`), and the hook is failure-isolated: a broken mail path
+  never turns a successful stream append into a failed decision. The new
+  `POST /api/notify/test` face powers the Notifications screen's test mail:
+  200 with the recipient count, 400 naming the knob that is still a
+  placeholder, 502 with the SMTP reason — never a silent drop — and
+  deliberately not gated by the enabled knob or the filter (verify before
+  switching on). Checks: `tests/notify.sh` drives a python SMTP sink on
+  loopback (no-downgrade refusal, plaintext / STARTTLS / implicit-TLS
+  deliveries, refused connection, automatic delivery with filter and enabled
+  gating, credential-hygiene scan); `go test -run Notify` pins the parser,
+  message building (including header-injection refusals) and the transport
+  against an in-process fake SMTP server.
+
 ## 0.66.0 — 2026-12-17
 
 - **The browser notification channel is live** (LOCA-126): the notifications

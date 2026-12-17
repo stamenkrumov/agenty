@@ -222,6 +222,13 @@ func notifyEmit(c cfg, ev notifyEvent, force bool) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	// LOCA-127: the email channel consumes the stream at its source — every
+	// appended event (a daemon decision, an engine transition, the deploy
+	// step's CLI emit) gets its delivery attempt here. Failure-isolated like
+	// the stream write itself: notifyEmailDeliver audits its own outcome to
+	// watch.log and never returns an error, so a broken mail path cannot
+	// turn a successful append into a failed decision.
+	notifyEmailDeliver(c, ev)
 	return nil
 }
 

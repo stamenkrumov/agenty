@@ -19,6 +19,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -163,6 +164,45 @@ func (p *panel) handleNotifyConfigPut(w http.ResponseWriter, r *http.Request) {
 		resp["backup"] = nil
 	}
 	jsonOut(w, http.StatusOK, resp)
+}
+
+// handleNotifyBrowserGet reports the browser channel's server-side truth
+// (LOCA-126, doop frame 41): whether THIS request's origin is a secure
+// context at all. The Notification API and service workers are refused on a
+// cleartext non-loopback origin — saying so beats a button that silently
+// does nothing. Also the channel's config state: the enabled knob and the
+// effective filter kinds the open tab delivers (empty filter = every kind).
+// Read-only and non-seeding: an absent notify.conf is the never-opted-in
+// state, and the catalog defaults answer for it.
+func (p *panel) handleNotifyBrowserGet(w http.ResponseWriter, r *http.Request) {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	secure := r.TLS != nil || isLoopbackBind(host)
+	reason := ""
+	if !secure {
+		reason = "cleartext origin — the Notification API and service workers need a secure context (https, or loopback)"
+	}
+	// A read error here means an unreadable file; the defaults are still the
+	// honest answer for a status face (the config face owns seeding).
+	lines, _ := readConfLines(p.notifyPath())
+	keys := confKeysFromLines(lines, notifyKnobs)
+	enabled := keys["NOTIFY_BROWSER_ENABLED"].Value
+	if enabled != "1" {
+		enabled = "0"
+	}
+	kinds := notifyFilterKinds(keys["NOTIFY_FILTER_KINDS"].Value)
+	if len(kinds) == 0 {
+		kinds = notifyKindList() // empty filter = every kind
+	}
+	jsonOut(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"supported": secure,
+		"reason":    reason,
+		"enabled":   enabled,
+		"kinds":     kinds,
+	})
 }
 
 // handleNotifyEventsGet serves the stream tail. ?lines=N (default 50,

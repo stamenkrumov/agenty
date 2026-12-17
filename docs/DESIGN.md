@@ -1112,7 +1112,13 @@ stable engine.
   `NOTIFY_SMTP_PASSWORD` masks as `********` on every read and sending
   the sentinel back keeps the stored value — LOCA-30's rule; writes go
   through the same line-preserving writer at mode 0600 with a
-  `.bak-pre-panel-*` backup). All three routes refuse unauthenticated
+  `.bak-pre-panel-*` backup). LOCA-126 adds the browser channel's face:
+  `GET /api/notify/browser` reports whether this request's origin is a
+  secure context (loopback or TLS — a cleartext non-loopback origin is
+  refused the Notification API and says why), the enabled knob and the
+  effective filter kinds (empty = every kind) — plus the service worker
+  itself at `/sw.js`, root scope, a display the signed-in page messages
+  rather than an API reader. All routes refuse unauthenticated
   callers like the rest of the API.
 
 ### Verification

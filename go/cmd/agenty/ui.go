@@ -587,6 +587,9 @@ func (s *uiServer) routes() http.Handler {
 	// rule (panel_notify.go) — the UI's Settings screens are those routes'
 	// faces, under the UI's own sign-in.
 	mux.HandleFunc("GET /api/notify/events", s.requireAuth(p.handleNotifyEventsGet))
+	// LOCA-126: the browser channel's permission face — supported on this
+	// origin? enabled? which kinds does the open tab deliver?
+	mux.HandleFunc("GET /api/notify/browser", s.requireAuth(p.handleNotifyBrowserGet))
 	mux.HandleFunc("GET /api/config/notify", s.requireAuth(p.handleNotifyConfigGet))
 	mux.HandleFunc("PUT /api/config/notify", s.requireAuth(p.jsonGuard(p.handleNotifyConfigPut)))
 	mux.HandleFunc("POST /api/watcher/pause", s.requireAuth(p.jsonGuard(p.handleWatcherPause)))
@@ -614,7 +617,9 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/watchers/{name}/run", s.requireAuth(p.jsonGuard(p.handleCwRun)))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
-	// LOCA-88..90.
+	// LOCA-88..90. LOCA-126: the service worker at root scope, before the
+	// `/` catch-all that would otherwise answer /sw.js with the shell.
+	mux.HandleFunc("GET /sw.js", s.shell.handleSW)
 	mux.HandleFunc("/ui/", s.shell.handleUI)
 	mux.HandleFunc("/", s.shell.handleRoot)
 	return logging(mux)

@@ -2343,7 +2343,7 @@ const notifyRowBadge = (row, on) => {
 };
 
 async function renderNotifications(v) {
-  const res = await api('/api/config/notify');
+  const [res, brRes] = await Promise.all([api('/api/config/notify'), api('/api/notify/browser')]);
   if (!res.ok) throw new Error((res.body && res.body.error) || 'notify config failed');
   const keys = res.body.keys || {};
   const val = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
@@ -2356,22 +2356,40 @@ async function renderNotifications(v) {
   const note = h('<p class="save-note" id="n-note"></p>');
   v.appendChild(note);
 
-  // --- browser card: the permission state the browser reports, the one press
-  //     that asks, and an honest test button until the channel lands.
-  const supported = typeof Notification !== 'undefined';
-  const perm = supported ? Notification.permission : 'unsupported';
+  // --- browser card (frame 41): the card restates the four permission
+  //     states — not asked yet, allowed, blocked, unsupported — and follows
+  //     the browser, never the other way round. Unsupported is never a silent
+  //     no-op: the button is disabled and the reason named (no Notification
+  //     API, or a cleartext origin the browser refuses service workers on).
+  const br = (brRes && brRes.ok && brRes.body) || {};
+  const apiSupported = typeof Notification !== 'undefined';
+  const originSupported = br.supported !== false;
+  const supported = apiSupported && originSupported;
+  const unsupportedWhy = !apiSupported
+    ? 'this browser has no Notification API'
+    : !originSupported
+      ? (br.reason || 'this origin is not a secure context — the UI must be served over https or loopback')
+      : '';
+  const perm = apiSupported ? Notification.permission : 'unsupported';
   const permBadgeHtml = (p) =>
     p === 'granted' ? badge('ok', 'allowed') :
     p === 'denied' ? badge('danger', 'blocked') :
     p === 'unsupported' ? badge('neutral', 'unsupported') :
     badge('info', 'not asked yet');
+  const permHint = (p) =>
+    p === 'granted' ? 'events matching the filter list arrive as notifications while this tab is open' :
+    p === 'denied' ? 'the browser refused — re-allow from the site settings (padlock → Permissions); mail keeps working meanwhile' :
+    p === 'unsupported' ? (unsupportedWhy || 'this browser or origin cannot notify') :
+    'nothing is delivered until you allow';
   const browserCard = card('Browser', 'notifications in this browser, while a UI tab is open',
     settingRow('Permission', 'what this browser allows for this origin',
-               `<span id="n-perm">${permBadgeHtml(perm)}</span>`) +
+               `<span id="n-perm">${permBadgeHtml(perm)}</span> ` +
+               `<span class="dim" id="n-perm-hint">${esc(permHint(perm))}</span>`) +
     settingRow('Opt in', 'asks the browser once — nothing is delivered until you allow',
       supported
         ? '<button class="btn btn-primary btn-sm" id="n-optin" type="button">Enable notifications</button>'
-        : '<span class="dim">this browser has no Notification API</span>') +
+        : '<button class="btn btn-primary btn-sm" id="n-optin" type="button" disabled>Enable notifications</button>' +
+          `<div class="field-hint">${esc(unsupportedWhy)}</div>`) +
     settingRow('Test', 'fires one sample event through this channel',
       '<button class="btn btn-ghost btn-sm" id="n-test-browser" type="button">Send test notification</button>'),
     { foot: 'Delivery needs an open tab. The UI notifies the page you are already in — it does not run a push relay, so a closed tab means the event waits in the stream. Mail is the channel that reaches you away from the keyboard.' });
@@ -2456,28 +2474,66 @@ async function renderNotifications(v) {
     if (e.key === 'Enter') { e.preventDefault(); addRecip(); }
   });
 
-  // --- the honest degradation of the two test buttons until their channels
-  //     land: a plain statement, never a silent no-op.
+  // --- the test buttons. The browser one FIRES (frame 41: granted arms the
+  //     channel — the test button fires and the stream starts delivering);
+  //     the mail one still degrades honestly until the email channel lands,
+  //     a plain statement, never a silent no-op.
   const noteIn = (cardEl, msg) => {
     let el = cardEl.querySelector('.save-note');
     if (!el) { el = h('<p class="save-note"></p>'); $('.card-body', cardEl).appendChild(el); }
     el.className = 'save-note warn-text';
     el.textContent = msg;
   };
-  $('#n-test-browser').addEventListener('click', () =>
-    noteIn(browserCard, 'not configured yet — in-tab delivery lands with the browser channel; the opt-in and the filter save now.'));
+  $('#n-test-browser').addEventListener('click', async () => {
+    if (!supported) { noteIn(browserCard, `${unsupportedWhy} — the test cannot fire here.`); return; }
+    if (Notification.permission !== 'granted') {
+      noteIn(browserCard, 'not armed yet — press "Enable notifications" first; that press is the only place the browser is asked.');
+      return;
+    }
+    const w = await notifyWorker();
+    if (!w) { noteIn(browserCard, 'the service worker is not active — reload the UI once and try again.'); return; }
+    w.postMessage({
+      type: 'agenty-notify',
+      title: 'agenty · Test',
+      body: 'this is a test notification from the agenty web UI — the browser channel works. A real event names its project and task and says where to look.',
+      tag: 'agenty-test',
+      url: '/ui/notifications',
+    });
+    note.className = 'save-note ok-text';
+    note.textContent = 'test notification fired — look for it in your system’s notification corner.';
+  });
   $('#n-test-mail').addEventListener('click', () =>
     noteIn(emailCard, 'not configured yet — test mail lands with the email channel; the settings above save now.'));
 
-  // --- the opt-in press: the only place permission is ever asked for, and
-  //     only granted once does the framework's own browser knob turn on.
+  // --- the opt-in press (frame 41): the ONLY place permission is ever asked
+  //     for. Query first — navigator.permissions.query reports the state with
+  //     no dialog; the browser's own dialog is raised only from 'prompt', and
+  //     a refusal stays until the user changes it (explain, don't nag).
+  //     Granted arms the channel: the framework knob turns on, the worker is
+  //     registered and the stream starts delivering from now on.
   const optin = $('#n-optin');
   if (optin) optin.addEventListener('click', async () => {
-    let p;
-    try { p = await Notification.requestPermission(); } catch (e) { p = 'denied'; }
+    let p = 'prompt';
+    try {
+      const q = await navigator.permissions.query({ name: 'notifications' });
+      p = q.state;
+    } catch (e) { /* no Permissions API: fall through to the ask */ }
+    if (p === 'prompt') {
+      try { p = await Notification.requestPermission(); } catch (e) { p = 'denied'; }
+    }
     const el = $('#n-perm');
     if (el) el.innerHTML = permBadgeHtml(p);
-    if (p === 'granted') await api('/api/config/notify', { method: 'PUT', body: { NOTIFY_BROWSER_ENABLED: '1' } });
+    const hintEl = $('#n-perm-hint');
+    if (hintEl) hintEl.textContent = permHint(p);
+    if (p === 'granted') {
+      await api('/api/config/notify', { method: 'PUT', body: { NOTIFY_BROWSER_ENABLED: '1' } });
+      await notifyWorker();
+      notifyBrowserTick();
+      note.className = 'save-note ok-text';
+      note.textContent = 'armed — the browser channel delivers the filtered events while a tab is open.';
+    } else if (p === 'denied') {
+      noteIn(browserCard, 'blocked — the browser refused. Re-allow from the site settings (padlock → Permissions → Notifications); email keeps working meanwhile.');
+    }
   });
 
   // --- one save for the whole screen: every editable knob, the filter list,
@@ -2513,6 +2569,154 @@ async function renderNotifications(v) {
     note.textContent = r.body.changed && r.body.changed.length
       ? `saved: ${r.body.changed.join(', ')}`
       : 'no changes — the file is untouched';
+  });
+}
+
+// ------------------------------------------------ LOCA-126 browser channel (frames 41/42)
+// In-tab delivery: while a tab is open, a loop polls the event stream and
+// shows the filtered events as notifications through the service worker.
+// This is NOT Web Push — there is no relay; a closed tab means the event
+// waits in events.log (the Notifications screen says so in as many words).
+// The loop NEVER asks for permission: the ask lives on the settings screen's
+// press alone, and a tab that was never armed simply does not deliver.
+const NOTIFY_LABEL = {
+  'task.blocked': 'Blocked', 'task.done': 'Task done', 'queue.exhausted': 'Queue exhausted',
+  'session.stalled': 'Session stalled', 'session.reclaimed': 'Session reclaimed',
+  'engine.down': 'Engine down', 'engine.up': 'Engine up',
+  'watcher.error': 'Watcher error', 'deploy.failed': 'Deploy failed',
+};
+// frame 42's "where it sends you", one line per kind — the notification names
+// the project and the task and says where to look.
+const NOTIFY_LOOK = {
+  'task.blocked': 'The question is in the task comment.',
+  'queue.exhausted': 'Nothing to pick up until new work lands.',
+  'session.stalled': 'The session pane shows the last markers.',
+  'session.reclaimed': 'The Sessions screen shows what the watcher did.',
+  'engine.down': "The Dashboard's engine card and the endpoint's probe.",
+  'engine.up': "The Dashboard's engine card.",
+  'watcher.error': 'The health checks in the watch log.',
+  'deploy.failed': 'The health checks in the watch log, in order.',
+  'task.done': 'The board shows the task.',
+};
+// frame 42: clicking a notification opens the screen it came from.
+const NOTIFY_SCREEN = {
+  'task.blocked': '/ui/activity', 'task.done': '/ui/activity',
+  'queue.exhausted': '/ui/daemon',
+  'session.stalled': '/ui/sessions', 'session.reclaimed': '/ui/sessions',
+  'engine.down': '/ui/dashboard', 'engine.up': '/ui/dashboard',
+  'watcher.error': '/ui/watcher', 'deploy.failed': '/ui/dashboard',
+};
+const NOTIFY_TICK_MS = 15000;
+const NOTIFY_SEEN_CAP = 60;
+let notifyReg = null;      // the service-worker registration
+let notifyReady = null;    // navigator.serviceWorker.ready, awaited once
+let notifyTimer = 0;       // the poll interval (0 = not started)
+let notifyLastSeen = '';   // RFC3339 ts floor — delivery starts from here
+let notifySeen = new Set(); // ts|kind|task|title keys already processed
+
+function notifyLoadSeen() {
+  try {
+    notifyLastSeen = localStorage.getItem('agenty.notify.lastSeen') || '';
+    const raw = localStorage.getItem('agenty.notify.seen');
+    const arr = raw ? JSON.parse(raw) : [];
+    notifySeen = new Set(Array.isArray(arr) ? arr : []);
+  } catch (e) {
+    notifyLastSeen = '';
+    notifySeen = new Set();
+  }
+}
+
+function notifyPersistSeen() {
+  try {
+    localStorage.setItem('agenty.notify.lastSeen', notifyLastSeen);
+    const keys = [...notifySeen];
+    localStorage.setItem('agenty.notify.seen', JSON.stringify(keys.slice(-NOTIFY_SEEN_CAP)));
+  } catch (e) { /* private mode: dedup degrades to this tab only */ }
+}
+
+// The active worker, or null when there is none (unsupported browser, a
+// cleartext origin refusing the registration, still installing): delivery
+// then stays honestly off — the permission face on the settings screen
+// names why.
+async function notifyWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    if (!notifyReg) notifyReg = await navigator.serviceWorker.register('/sw.js');
+    if (!notifyReady) notifyReady = navigator.serviceWorker.ready;
+    const reg = await notifyReady;
+    return (reg && reg.active) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// One frame-42 notification for one event: title "agenty · <kind label>",
+// body naming project and task and where to look, click opening the screen
+// it came from.
+async function notifyShowEvent(ev) {
+  const w = await notifyWorker();
+  if (!w) return;
+  const label = NOTIFY_LABEL[ev.kind] || ev.kind;
+  const who = [ev.project, ev.task].filter(Boolean).join(' — ');
+  const lead = who ? `${who} — ` : '';
+  const what = ev.detail ? `${ev.title}: ${ev.detail}` : ev.title;
+  w.postMessage({
+    type: 'agenty-notify',
+    title: `agenty · ${label}`,
+    body: `${lead}${what} ${NOTIFY_LOOK[ev.kind] || ''}`.trim(),
+    tag: `${ev.kind}|${ev.task}|${ev.ts}`,
+    url: NOTIFY_SCREEN[ev.kind] || '/ui/activity',
+  });
+}
+
+// One poll: the channel state (supported? enabled? which kinds?), then the
+// stream tail, then show what is new AND in the filter.
+async function notifyBrowserTick() {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  const st = await api('/api/notify/browser');
+  if (!st.ok || !st.body || !st.body.supported || st.body.enabled !== '1') return;
+  const kinds = st.body.kinds || [];
+  const res = await api('/api/notify/events?lines=25');
+  if (!res.ok || !res.body) return;
+  const events = res.body.events || [];
+  if (!events.length) return;
+  notifyLoadSeen(); // fresh every tick: another tab may have moved the floor
+  if (!notifyLastSeen) {
+    // Baseline: delivery starts from now — the stream's history is not news.
+    notifyLastSeen = events[events.length - 1].ts || '';
+    for (const ev of events) notifySeen.add(`${ev.ts}|${ev.kind}|${ev.task}|${ev.title}`);
+    notifyPersistSeen();
+    return;
+  }
+  const floor = Date.parse(notifyLastSeen) || 0;
+  for (const ev of events) {
+    const key = `${ev.ts}|${ev.kind}|${ev.task}|${ev.title}`;
+    if (notifySeen.has(key)) continue;
+    notifySeen.add(key);
+    if (notifySeen.size > NOTIFY_SEEN_CAP * 4) {
+      // bounded memory: drop the oldest keys — the floor covers them
+      const drop = [...notifySeen].slice(0, notifySeen.size - NOTIFY_SEEN_CAP * 2);
+      drop.forEach((k) => notifySeen.delete(k));
+    }
+    if ((Date.parse(ev.ts) || 0) < floor) continue; // delivered in an earlier life
+    if (!kinds.includes(ev.kind)) continue;         // the filter governs what is shown
+    await notifyShowEvent(ev);
+  }
+  const last = events[events.length - 1].ts || '';
+  const lastMs = Date.parse(last) || 0;
+  if (lastMs > floor) notifyLastSeen = last;
+  notifyPersistSeen();
+}
+
+// Start the loop for this tab (boot calls it once signed in): register the
+// worker, poll, and catch up whenever the tab becomes visible again.
+function notifyStartDelivery() {
+  notifyLoadSeen();
+  notifyWorker();
+  if (notifyTimer) return;
+  notifyTimer = setInterval(notifyBrowserTick, NOTIFY_TICK_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) notifyBrowserTick();
   });
 }
 
@@ -2554,6 +2758,7 @@ async function boot() {
     return;
   }
   showApp();
+  notifyStartDelivery(); // LOCA-126: in-tab delivery while this tab is open
   await go(renderers[screen] ? screen : 'overview');
 }
 

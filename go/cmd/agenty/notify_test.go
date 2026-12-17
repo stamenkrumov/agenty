@@ -419,6 +419,28 @@ func TestNotifyEvGuards(t *testing.T) {
 	}
 }
 
+// TestNotifyFilterKinds pins the LOCA-126 filter parse: empty parts drop, an
+// empty filter yields nil (the channels read that as "every kind"), and a
+// stale unknown kind stays in the list instead of breaking the read.
+func TestNotifyFilterKinds(t *testing.T) {
+	if got := notifyFilterKinds(""); got != nil {
+		t.Fatalf("empty filter should yield nil, got %v", got)
+	}
+	if got := notifyFilterKinds("  ,, , "); got != nil {
+		t.Fatalf("whitespace-only filter should yield nil, got %v", got)
+	}
+	got := notifyFilterKinds(" task.blocked, engine.down ,bogus.kind,")
+	want := []string{"task.blocked", "engine.down", "bogus.kind"}
+	if len(got) != len(want) {
+		t.Fatalf("filter parse wrong: %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("filter parse wrong: %v want %v", got, want)
+		}
+	}
+}
+
 // notifyReadLines parses every line of the stream (test helper).
 func notifyReadLines(t *testing.T, path string) []map[string]any {
 	t.Helper()

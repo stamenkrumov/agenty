@@ -2602,6 +2602,11 @@ EOF
 #           fail-safe, with a skip reason that names the unknown origin
 #       M17 a FAILED engine probe neither increments nor resets idle_run
 #           (oracle + Go); confirmed-busy still resets, confirmed-idle ticks
+#   M18 harness instance (LOCA-115 — LOCA-108's contract mirrored into the
+#       bash resolver) → a seeded "instance": "harness" registry resolves NO
+#       engine: the catalog is never probed, the gate never fail-safes BUSY
+#       over it, the honest skip is logged and the cycle runs; an explicit
+#       "instance": "endpoint" registry keeps today's probe/fail-safe shape
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -3177,6 +3182,78 @@ m17_probe_failure_keeps_idle_counter() {
     || bad "M17: go — idle_run=$v after an idle sample (want 6)"
 }
 
+# M18 — the maintenance resolver under instance: harness (LOCA-115, mirrors
+# LOCA-108's Go contract into the bash mirror). engine_resolve predated the
+# "instance" key (LOCA-106): under "instance": "harness" it resolved the
+# selected catalog endpoint anyway. On a subscription machine that endpoint
+# is plausibly dead (the operator switched away from it), the gate probed it,
+# the unreachable probe read as fail-safe BUSY, and maintenance starved
+# forever — or a live-but-unrelated engine's load gated the subscription's
+# sessions. Under harness there is NO engine to resolve: no probe, no
+# fail-safe, one logged honest decision (LOCA-74/LOCA-85 precedent).
+#
+# Discriminators: Part A seeds a harness registry pointing at a vllm-flavored
+# catalog endpoint whose /metrics is DEAD (no control file → stub 500) with
+# idle_run AT the threshold — pre-fix, condition 1 passes, the probe fires and
+# the gate closes on "engine probe unreachable (fail-safe: treated as busy)":
+# red on every witness (no honest-skip line, "box NOT idle", /metrics in the
+# request log, --status rendering a fabricated probe verdict). Part B pins the
+# flip side: an explicit "instance": "endpoint" registry keeps that exact
+# behavior, byte for byte — the fix must not over-reach into endpoint mode.
+m18_harness_no_engine_honest_skip() {
+  echo "== M18 harness instance → no engine resolved, catalog never probed, honest skip (LOCA-115) =="
+  # -- Part A: the seeded harness config --
+  new_sandbox m18
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 2                 # AT the threshold: condition 1 passes pre-fix
+  board_fixtures work
+  write_boardmap "$proj"
+  # NO metrics.txt → the stub 500s /metrics: a dead catalog endpoint, exactly
+  # the subscription machine's world (the operator left the local engine behind).
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"instance":"harness","candidates":["gw"],"selected":"gw","endpoints":{"gw":{"name":"Local vLLM","flavor":"vllm","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_maint_registry "$SB/out1.txt" --once
+  # The honest decision is logged once — the gate abstains, never fail-safes
+  assert_out "$SB/out1.txt" "instance harness: no engine to probe" \
+    "M18: the harness honest skip is logged"
+  # The gate opened on its honest path: the cycle ran (M01's skip shape is the
+  # starvation defect this scenario exists to kill)
+  assert_out "$SB/out1.txt" "box idle — scanning" "M18: the gate opened and the scan ran"
+  assert_no_out "$SB/out1.txt" "box NOT idle" "M18: the cycle was not skipped"
+  assert_no_out "$SB/out1.txt" "fail-safe" "M18: no fail-safe BUSY wording anywhere"
+  # --status renders the same honest verdict, never a fabricated probe result
+  run_maint_registry "$SB/out-status.txt" --status
+  assert_out "$SB/out-status.txt" "engine probe: honest skip — instance harness" \
+    "M18: --status names the harness skip honestly"
+  # The catalog endpoint was never probed: the request log is the only witness
+  if grep -qxF '/metrics' "$SUITE/live/requests.log" 2>/dev/null; then
+    bad "M18: the gate read /metrics under harness — the catalog was probed"
+  else
+    ok "M18: no /metrics read anywhere under harness"
+  fi
+  # -- Part B: explicit instance "endpoint" keeps today's behavior byte-for-byte
+  new_sandbox m18b
+  local proj2; proj2=$(new_project proj2)
+  write_maint_conf "$proj2|npm|."
+  write_global_idle 2
+  board_fixtures work
+  write_boardmap "$proj2"
+  cat > "$SB/home/.config/agenty/endpoints.json" <<EOF
+{"instance":"endpoint","candidates":["gw"],"selected":"gw","endpoints":{"gw":{"name":"Local vLLM","flavor":"vllm","base_url":"$BASE_URL","api_key_env":"","model":""}}}
+EOF
+  run_maint_registry "$SB/out2.txt" --once
+  assert_out "$SB/out2.txt" "engine probe unreachable (fail-safe: treated as busy)" \
+    "M18: endpoint mode still fail-safes on an unreachable probe (unchanged)"
+  assert_out "$SB/out2.txt" "box NOT idle" "M18: endpoint mode still gates on the probe (unchanged)"
+  if grep -qxF '/metrics' "$SUITE/live/requests.log" 2>/dev/null; then
+    ok "M18: endpoint mode still probes the catalog (unchanged)"
+  else
+    bad "M18: endpoint mode stopped probing the catalog — the fix over-reached"
+  fi
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -3236,7 +3313,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m14_board_empty_cooldown_opens_gate
   m15_noop_backoff_opens_gate
   m16_untagged_backoff_fails_safe
-  m17_probe_failure_keeps_idle_counter)
+  m17_probe_failure_keeps_idle_counter
+  m18_harness_no_engine_honest_skip)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

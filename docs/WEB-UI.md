@@ -1,4 +1,4 @@
-# Web UI — access guide (LOCA-92, updated by LOCA-96)
+# Web UI — access guide (LOCA-92, updated by LOCA-96 and LOCA-125)
 
 How to turn on, reach and safely operate the web UI (`agenty ui`) — the
 browser face over the whole framework: what is running, what the daemon
@@ -176,7 +176,29 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | **Dashboard** | engine / sessions / watcher / queue stat cards; the projects table (the `--status` decision table rendered); log tail; machine facts | — |
 | **Sessions** | the per-project list; the selected session's pane tail, markers and decision trace | pause / resume / rotate / stop |
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
-| **Settings** | the access & security card, signed-in sessions, and the ten panel screens folded in under one sign-in | whatever the panel screens edit (config writes) |
+| **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
+
+## Notifications settings (LOCA-125)
+
+The **Notifications** screen (doop frame 40) is where the two delivery
+channels and their shared filter live: the browser card (permission state,
+the one-press opt-in, a test notification), the email card (host, port,
+security, from, recipients, password, test mail) and the filter list of
+event kinds that both channels read. It reads and writes
+`~/.config/agenty/notify.conf` through `/api/config/notify` — the same
+line-preserving writer as every other conf face: comments and untouched
+keys survive, re-saving the same values is a no-op, and the password is
+write-only (masked on every read, the `********` sentinel keeps the stored
+value, never echoed and never logged).
+
+On the panel face it is a nav entry of its own; on the ui face it hangs off
+the Settings hub. The General screen's old read-only Notifications card —
+the one pointing at a user-level mail utility outside the framework — is
+replaced by a link to this screen.
+
+Honest scope, stated on the screen itself: browser delivery needs an open
+tab (in-tab delivery, not Web Push), and the test buttons say "not
+configured yet" until their channel lands.
 
 Two steering capabilities live on the API but not on a screen yet:
 **spawn** (one spawn now through the daemon's guard chain) and the
@@ -203,7 +225,7 @@ status only: no bodies, no credentials.
 - `agenty watch --status` stays the byte-parity oracle for watcher
   decisions; the parity harnesses never invoke the UI.
 - `agenty panel` is unchanged: its own localhost face on port 8420, its
-  own ten screens, its own sessions. The UI's Settings section is those
+  own screens, its own sessions. The UI's Settings section is those
   screens' faces on the same routes — one sign-in covers both, but the
   two commands never share a session.
 - Everything the UI steers, the CLI can also do by writing the same

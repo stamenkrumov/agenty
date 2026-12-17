@@ -90,7 +90,7 @@ Implementation awaits operator activation.
 A browser face over the **whole experience**: monitor the agents' state and
 steer them when needed, reachable on the network (`agenty ui`, default
 `0.0.0.0:8421` behind a TLS-or-opt-in guard) with the settings panel's
-OS-credential sign-in, and the panel's ten screens folded into it under
+OS-credential sign-in, and the panel's screens folded into it under
 Settings — `agenty panel` itself stays a separate, localhost-first command.
 
 Full design: **`docs/PLAN-web-ui.md`**; frames in the doop canvas "agenty —

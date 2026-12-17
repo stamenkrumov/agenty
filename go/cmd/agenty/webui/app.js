@@ -361,13 +361,13 @@ async function renderGeneral(v) {
                 st.engine.up ? badge('ok', 'reachable') : badge('danger', 'down')),
     { foot: 'To change the engine, set AGENTY_VLLM_URL / AGENTY_MODEL in the watcher\'s environment and restart the watcher — there is no engine config file for the panel to write.' }));
 
-  // --- notifications (honest read-only: one fixed recipient, no file to own)
-  v.appendChild(card('Notifications', 'the framework\'s mail path',
-    settingRow('Recipient', 'one fixed recipient, set by the operator',
-                badge('info', 'fixed')) +
-    settingRow('Delivery', 'spark-mail notify.sh (TLS SMTP)',
-                '<span class="mono dim">~/.config/spark-mail</span>'),
-    { foot: 'Notifications go through notify.sh to a single recipient configured outside the panel — there is no notification config file here to toggle, so this card shows none.' }));
+  // --- notifications (LOCA-125, doop frame 40): the honest read-only card is
+  //     gone — the browser and email channels and their shared filter have a
+  //     screen of their own now, and this card is the link to it.
+  v.appendChild(card('Notifications', 'the browser and email channels, and the filter list they share',
+    settingRow('Where', 'the channel settings and the event filter have a screen of their own',
+                badge('info', 'settings screen')),
+    { foot: '<a class="btn btn-primary" href="/ui/notifications">Open notifications settings</a>' }));
 
   // --- about
   v.appendChild(card('About', 'what is running',
@@ -2174,6 +2174,7 @@ const SETTINGS_SCREENS = [
   ['tools', 'Tools', 'categories + catalog'],
   ['agents', 'Agents', 'registry + selection'],
   ['endpoints', 'Endpoints', 'engine registry + fallback'],
+  ['notifications', 'Notifications', 'browser + email channels, the filter'],
   ['setup', 'Setup wizard', 'the eight-step answer flow'],
   ['overview', 'Overview', "panel's own status card"],
 ];
@@ -2296,9 +2297,223 @@ async function renderSettings(v) {
 
   const links = SETTINGS_SCREENS.map(([key, label, desc]) =>
     `<a href="/ui/${key}"><span>${esc(label)}</span><span class="sg-desc">${esc(desc)}</span></a>`).join('');
-  v.appendChild(card('Settings screens', 'The ten panel screens, available here under one sign-in.',
+  v.appendChild(card('Settings screens', 'The panel screens, available here under one sign-in.',
     `<div class="settings-grid">${links}</div>`,
     { foot: '<span class="settings-note">Deep links keep working: an unauthenticated visit to /ui/&lt;screen&gt; stashes the target and returns there after sign-in.</span>' }));
+}
+
+// ------------------------------------------------ LOCA-125 notifications (frame 40)
+// The browser and email channels plus the filter list they share. Reads and
+// writes notify.conf through /api/config/notify — the panel's line-preserving
+// writer, secrets masked on every read, the ******** sentinel keeping a
+// stored password. The test buttons degrade honestly until their channel
+// lands; the opt-in press asks the browser for Notification permission once,
+// and only on the press — never on page load.
+const NOTIFY_KIND_SEV = {
+  'task.blocked': 'critical', 'task.done': 'info', 'queue.exhausted': 'warn',
+  'session.stalled': 'warn', 'session.reclaimed': 'info',
+  'engine.down': 'critical', 'engine.up': 'info',
+  'watcher.error': 'warn', 'deploy.failed': 'critical',
+};
+const NOTIFY_SEV_RANK = { info: 0, warn: 1, critical: 2 };
+const NOTIFY_ROWS = [
+  { kinds: ['task.blocked'], title: 'A task parks in Blocked',
+    desc: 'it is waiting on you — the question is in the task comment' },
+  { kinds: ['queue.exhausted'], title: 'The queue runs out',
+    desc: 'the done marker is written, the board is empty' },
+  { kinds: ['session.stalled', 'session.reclaimed'], title: 'A session stalls or is reclaimed',
+    desc: 'zombie, stuck or stalled — the watcher took action' },
+  { kinds: ['engine.down', 'engine.up'], title: 'The engine goes down or comes back',
+    desc: 'the model endpoint the sessions run on' },
+  { kinds: ['watcher.error', 'deploy.failed'], title: 'A watcher or deploy step fails',
+    desc: 'health check red, gate suite failed' },
+  { kinds: ['task.done'], title: 'A task reaches Done',
+    desc: 'off by default — the board already shows it' },
+];
+// a row's badge is the most serious severity among its kinds; the Done row is
+// the exception while it sits unchecked — its interesting fact at rest is that
+// it is off (the design says so), and its severity once opted in.
+const notifyRowBadge = (row, on) => {
+  if (row.kinds[0] === 'task.done' && !on) return badge('neutral', 'off');
+  let best = 'info';
+  for (const k of row.kinds) {
+    if (NOTIFY_SEV_RANK[NOTIFY_KIND_SEV[k]] > NOTIFY_SEV_RANK[best]) best = NOTIFY_KIND_SEV[k];
+  }
+  return badge(best, best);
+};
+
+async function renderNotifications(v) {
+  const res = await api('/api/config/notify');
+  if (!res.ok) throw new Error((res.body && res.body.error) || 'notify config failed');
+  const keys = res.body.keys || {};
+  const val = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
+  const filter = String(val('NOTIFY_FILTER_KINDS', '')).split(',').map((s) => s.trim()).filter(Boolean);
+
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Notifications',
+    'Two ways to hear what the agents found while you were away: a notification in this browser, or mail to an address you name. Both channels read the same event stream, so one filter list covers both — and neither changes what the watcher decides.',
+    '<button class="btn btn-primary btn-sm" id="n-save" type="button">Save changes</button>'));
+  const note = h('<p class="save-note" id="n-note"></p>');
+  v.appendChild(note);
+
+  // --- browser card: the permission state the browser reports, the one press
+  //     that asks, and an honest test button until the channel lands.
+  const supported = typeof Notification !== 'undefined';
+  const perm = supported ? Notification.permission : 'unsupported';
+  const permBadgeHtml = (p) =>
+    p === 'granted' ? badge('ok', 'allowed') :
+    p === 'denied' ? badge('danger', 'blocked') :
+    p === 'unsupported' ? badge('neutral', 'unsupported') :
+    badge('info', 'not asked yet');
+  const browserCard = card('Browser', 'notifications in this browser, while a UI tab is open',
+    settingRow('Permission', 'what this browser allows for this origin',
+               `<span id="n-perm">${permBadgeHtml(perm)}</span>`) +
+    settingRow('Opt in', 'asks the browser once — nothing is delivered until you allow',
+      supported
+        ? '<button class="btn btn-primary btn-sm" id="n-optin" type="button">Enable notifications</button>'
+        : '<span class="dim">this browser has no Notification API</span>') +
+    settingRow('Test', 'fires one sample event through this channel',
+      '<button class="btn btn-ghost btn-sm" id="n-test-browser" type="button">Send test notification</button>'),
+    { foot: 'Delivery needs an open tab. The UI notifies the page you are already in — it does not run a push relay, so a closed tab means the event waits in the stream. Mail is the channel that reaches you away from the keyboard.' });
+  v.appendChild(browserCard);
+
+  // --- email card + the shared filter list, side by side
+  const sec = String(val('NOTIFY_SMTP_SECURITY', 'starttls'));
+  const segOpt = (value, label) =>
+    `<label><input type="radio" name="n-sec" value="${value}"${sec === value ? ' checked' : ''}><span>${label}</span></label>`;
+  const emailCard = card('Email', 'SMTP mail to the addresses you name',
+    toggleRow('n-email-on', 'Send email', 'off until you turn it on and name a recipient',
+              val('NOTIFY_EMAIL_ENABLED', '0') === '1') +
+    settingRow('SMTP host', 'the server that accepts the mail',
+      `<input class="input" id="n-host" value="${esc(val('NOTIFY_SMTP_HOST', ''))}" spellcheck="false" autocomplete="off">`) +
+    settingRow('Port', '587 for STARTTLS, 465 for implicit TLS',
+      `<input class="input" id="n-port" type="number" value="${esc(val('NOTIFY_SMTP_PORT', '587'))}" spellcheck="false">`) +
+    settingRow('Security', 'never a silent downgrade to cleartext',
+      `<div class="seg" role="radiogroup" aria-label="security">${segOpt('starttls', 'STARTTLS')}${segOpt('tls', 'Implicit TLS')}${segOpt('none', 'None')}</div>`) +
+    settingRow('From', 'the address the mail is sent as',
+      `<input class="input" id="n-from" value="${esc(val('NOTIFY_SMTP_FROM', ''))}" spellcheck="false">`) +
+    settingRow('Recipients', 'one or more; each gets the same filtered events',
+      '<div class="chip-row" id="n-chips"></div>' +
+      '<div class="chip-add"><input class="input" id="n-to-new" placeholder="add an address" spellcheck="false">' +
+      '<button class="btn btn-ghost btn-sm" id="n-to-add" type="button">Add</button></div>') +
+    settingRow('Password', 'written mode 0600, never echoed back, never logged',
+      '<input class="input" id="n-pass" type="password" autocomplete="new-password">' +
+      '<span class="field-hint">leave blank to keep the stored one</span>') +
+    settingRow('Test', 'sends one sample mail to the recipients above',
+      '<button class="btn btn-ghost btn-sm" id="n-test-mail" type="button">Send test mail</button>'),
+    { foot: 'Credentials live in <span class="mono dim">~/.config/agenty/notify.conf</span> (mode 0600) and never enter the repo — the tracked template carries &lt;REPLACE_ME:…&gt; placeholders.' });
+
+  const filterRows = NOTIFY_ROWS.map((row, i) => {
+    const on = row.kinds.some((k) => filter.includes(k));
+    return `<label class="filter-row">
+      <input type="checkbox" data-row="${i}"${on ? ' checked' : ''}>
+      <span class="fr-main"><span class="fr-title">${esc(row.title)}</span>
+        <span class="fr-desc">${esc(row.desc)}</span></span>
+      <span class="fr-badge">${notifyRowBadge(row, on)}</span>
+    </label>`;
+  }).join('');
+  const filterCard = card('What to notify about', 'one filter list, applied to both channels',
+    filterRows,
+    { foot: 'Every event is appended to <span class="mono dim">~/.local/state/agenty/events.log</span> — one JSON line, the shape the CLI tails and the Activity screen reads.' });
+
+  const grid = h('<div class="grid-notify"></div>');
+  grid.appendChild(emailCard);
+  grid.appendChild(filterCard);
+  v.appendChild(grid);
+
+  // --- recipients: chips from the stored comma list, Add appends, × removes.
+  //     The template's <REPLACE_ME:…> placeholder is not an address — and its
+  //     own commas are part of the placeholder, so the WHOLE value reads as
+  //     "none yet" rather than splitting into chips nobody can type.
+  const rawTo = String(val('NOTIFY_SMTP_TO', '')).trim();
+  const toList = /^<REPLACE_ME/i.test(rawTo)
+    ? []
+    : rawTo.split(',').map((s) => s.trim()).filter(Boolean);
+  const chipsEl = $('#n-chips');
+  function renderChips() {
+    chipsEl.innerHTML = '';
+    if (!toList.length) { chipsEl.appendChild(h('<span class="dim">none yet</span>')); return; }
+    toList.forEach((addr) => {
+      const chip = h(`<span class="chip">${esc(addr)}<button class="chip-x" type="button" aria-label="remove ${esc(addr)}">×</button></span>`);
+      chip.querySelector('.chip-x').addEventListener('click', () => {
+        toList.splice(toList.indexOf(addr), 1);
+        renderChips();
+      });
+      chipsEl.appendChild(chip);
+    });
+  }
+  renderChips();
+  const addRecip = () => {
+    const inp = $('#n-to-new');
+    const addr = inp.value.trim();
+    if (!addr) return;
+    if (!toList.some((a) => a.toLowerCase() === addr.toLowerCase())) toList.push(addr);
+    inp.value = '';
+    renderChips();
+  };
+  $('#n-to-add').addEventListener('click', addRecip);
+  $('#n-to-new').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); addRecip(); }
+  });
+
+  // --- the honest degradation of the two test buttons until their channels
+  //     land: a plain statement, never a silent no-op.
+  const noteIn = (cardEl, msg) => {
+    let el = cardEl.querySelector('.save-note');
+    if (!el) { el = h('<p class="save-note"></p>'); $('.card-body', cardEl).appendChild(el); }
+    el.className = 'save-note warn-text';
+    el.textContent = msg;
+  };
+  $('#n-test-browser').addEventListener('click', () =>
+    noteIn(browserCard, 'not configured yet — in-tab delivery lands with the browser channel; the opt-in and the filter save now.'));
+  $('#n-test-mail').addEventListener('click', () =>
+    noteIn(emailCard, 'not configured yet — test mail lands with the email channel; the settings above save now.'));
+
+  // --- the opt-in press: the only place permission is ever asked for, and
+  //     only granted once does the framework's own browser knob turn on.
+  const optin = $('#n-optin');
+  if (optin) optin.addEventListener('click', async () => {
+    let p;
+    try { p = await Notification.requestPermission(); } catch (e) { p = 'denied'; }
+    const el = $('#n-perm');
+    if (el) el.innerHTML = permBadgeHtml(p);
+    if (p === 'granted') await api('/api/config/notify', { method: 'PUT', body: { NOTIFY_BROWSER_ENABLED: '1' } });
+  });
+
+  // --- one save for the whole screen: every editable knob, the filter list,
+  //     and the password only when one was actually typed (blank means "keep
+  //     the stored one", so the key is omitted rather than sent empty).
+  $('#n-save').addEventListener('click', async () => {
+    const btn = $('#n-save');
+    btn.disabled = true;
+    /** @type {Record<string, string>} */
+    const body = {
+      NOTIFY_EMAIL_ENABLED: $('#n-email-on').checked ? '1' : '0',
+      NOTIFY_SMTP_HOST: $('#n-host').value.trim(),
+      NOTIFY_SMTP_PORT: $('#n-port').value.trim(),
+      NOTIFY_SMTP_SECURITY: (document.querySelector('input[name="n-sec"]:checked') || { value: 'starttls' }).value,
+      NOTIFY_SMTP_FROM: $('#n-from').value.trim(),
+      NOTIFY_SMTP_TO: toList.join(','),
+      NOTIFY_FILTER_KINDS: NOTIFY_ROWS
+        .filter((_row, i) => $(`.filter-row input[data-row="${i}"]`).checked)
+        .flatMap((row) => row.kinds)
+        .join(','),
+    };
+    const pw = $('#n-pass').value;
+    if (pw) body.NOTIFY_SMTP_PASSWORD = pw;
+    const r = await api('/api/config/notify', { method: 'PUT', body });
+    btn.disabled = false;
+    $('#n-pass').value = '';
+    if (!r.ok) {
+      note.className = 'save-note err-text';
+      note.textContent = (r.body && r.body.error) || `save failed (${r.status})`;
+      return;
+    }
+    note.className = 'save-note ok-text';
+    note.textContent = r.body.changed && r.body.changed.length
+      ? `saved: ${r.body.changed.join(', ')}`
+      : 'no changes — the file is untouched';
+  });
 }
 
 // --------------------------------------------------------------- renderers
@@ -2318,6 +2533,7 @@ const renderers = {
   tools: renderTools,
   agents: renderAgents,
   endpoints: renderEndpoints,
+  notifications: renderNotifications,
 };
 
 // ------------------------------------------------------------------- boot

@@ -1489,6 +1489,24 @@ grep -qE '^OnCalendar=\*-\*-\* \*:00:00$' "$MAINT_TIMER" \
   && ok "maint cadence: conf without the key falls back to hourly default" \
   || bad "maint cadence: missing key did not fall back to the default"
 
+echo "== maintenance seed coverage (LOCA-117) =="
+# LOCA-117 (2026-12-17): linux-phone was onboarded to the live board map on
+# 2026-12-15 (operator request, LNXPH board), but the seed template carried
+# no MAINT_TARGETS entry for it — the coverage guard (LOCA-47) then flagged
+# the drift on every pass and in --status, naming this one-line fix. The
+# project's real stack is shell scripts plus a vendored postmarketOS pmaports
+# checkout and vendored adb/fastboot binaries: no package.json, no gradlew,
+# no pip manifest anywhere in the project, so the honest entry is the inert
+# "none" ecosystem (nothing to check). This check fails if the entry is
+# missing or names an ecosystem the scanners cannot handle.
+MAINT_CONF_TEMPLATE="$ROOT/watchers/maintenance/maintenance.conf"
+if sed -n '/^MAINT_TARGETS=(/,/^)/p' "$MAINT_CONF_TEMPLATE" \
+     | grep -qE '"\$HOME/work/linux-phone\|(gradle|npm|pip|none)\|'; then
+  ok "maint coverage: seed template carries a linux-phone MAINT_TARGETS entry"
+else
+  bad "maint coverage: seed template lacks a linux-phone MAINT_TARGETS entry (LOCA-117 drift — the coverage guard flags it on every pass)"
+fi
+
 echo "== maintenance self-containment rule (LOCA-119) =="
 # LOCA-119 (operator task, 2026-12-17): product work stays higher priority,
 # but every maintenance task must be SELF-CONTAINED — after it, the project is

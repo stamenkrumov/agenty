@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.67.1 — 2026-12-17
+
+- **Docs: the notifications story is recorded as shipped** (LOCA-128): the
+  story's end-to-end verification found the docs had drifted from the
+  running system — `docs/ROADMAP.md` §7 still listed the four outcomes as
+  remaining after all of them had landed, the plan's status line still
+  read "planned", and the README never mentioned the feature. The roadmap
+  entry now tells the story end to end (stream, settings screen, browser
+  channel, email channel, verification), the plan records the ship, and
+  the README gains a Notifications section (one event stream, two
+  delivery channels, one filter). `docs/WEB-UI.md` and `docs/DESIGN.md`
+  §18 were checked against the deployed behavior and needed only a header
+  credit. No code changed.
+
 ## 0.67.0 — 2026-12-17
 
 - **The email notification channel is live** (LOCA-127): the notifications

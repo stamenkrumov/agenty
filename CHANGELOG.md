@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.63.3 — 2026-12-17
+
+- **The maintenance watcher's engine resolver honors the instance key**
+  (LOCA-115): the bash resolver mirror predated the `instance` key
+  (LOCA-106) — under `"instance": "harness"` it resolved the selected
+  catalog endpoint anyway. On a subscription machine that endpoint is
+  plausibly dead, so the idle gate probed it, the unreachable probe read as
+  fail-safe BUSY, and maintenance starved forever (or an unrelated live
+  engine's load gated the subscription's sessions). The resolver now
+  short-circuits under harness to a no-engine result — mirroring the
+  LOCA-108 Go contract: no catalog probe, no refusal path, one logged honest
+  decision per run, the gate resting on the backoff state. Endpoint mode and
+  unseeded machines resolve exactly as before; new hermetic scenario M18
+  pins both sides (red before / green after).
+
 ## 0.63.2 — 2026-12-17
 
 - **The maintenance watcher runs hourly by default; maintenance tasks are

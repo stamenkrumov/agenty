@@ -34,6 +34,9 @@ package main
 // mangle, and the base is what the decision table, watch.log and the screens
 // all key on. The handler resolves base → registered project through the
 // watcher's own discovery, so an unregistered base is a clean 404.
+//
+// LOCA-131 adds the session chat routes (transcript GET, message GET/POST)
+// in the sibling ui_message.go — same mux, same auth, same base-name rule.
 
 import (
 	"bytes"

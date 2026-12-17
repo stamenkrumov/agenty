@@ -703,6 +703,34 @@ fi
   && ok "copy mode: mcp-doctor installed" || bad "copy mode: mcp-doctor missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "copy mode: watch.conf seeded"  || bad "copy mode: watch.conf not seeded"
+# LOCA-120 (2026-12-17): linux-phone was onboarded to the LIVE config on
+# 2026-12-15 (operator request; OnePlus 6T → Nura project, Paca board LNXPH:
+# scan-dir registered, priority 9, board-map row), but the repo seeds never
+# got the entry — and the seeds are what a fresh machine (or a config
+# restore) reproduces. These checks read the config seeded ABOVE (seed_config
+# copies the templates verbatim), proving the seeded watch.conf and
+# paca-projects.json carry linux-phone exactly like the live system.
+SCAN_DIRS_SEEDED="$(sed -nE 's/^[[:space:]]*WATCH_SCAN_DIRS=[[:space:]]*"([^"]*)".*/\1/p' "$TMPHOME/.config/agenty/watch.conf" | head -n1)"
+case " $SCAN_DIRS_SEEDED " in
+  *linux-phone*) ok "LOCA-120: seeded watch.conf registers linux-phone in WATCH_SCAN_DIRS" ;;
+  *) bad "LOCA-120: seeded watch.conf lacks linux-phone in WATCH_SCAN_DIRS (a fresh machine would not reproduce the 2026-12-15 onboarding)" ;;
+esac
+if sed -nE 's/^[[:space:]]*WATCH_PRIORITY=[[:space:]]*"([^"]*)".*/\1/p' "$TMPHOME/.config/agenty/watch.conf" | head -n1 \
+   | grep -qE '(^|[[:space:]])linux-phone=9([[:space:]]|$)'; then
+  ok "LOCA-120: seeded watch.conf gives linux-phone priority 9"
+else
+  bad "LOCA-120: seeded watch.conf lacks linux-phone=9 in WATCH_PRIORITY"
+fi
+if grep -qF '"/home/i/work/linux-phone": "462ed7ba-87a3-40a0-98b0-dd333e632a85"' "$TMPHOME/.config/agenty/paca-projects.json" 2>/dev/null; then
+  ok "LOCA-120: seeded paca-projects.json maps linux-phone to its board"
+else
+  bad "LOCA-120: seeded paca-projects.json lacks the linux-phone board-map entry"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$TMPHOME/.config/agenty/paca-projects.json" 2>/dev/null \
+    && ok "LOCA-120: seeded paca-projects.json is valid JSON" \
+    || bad "LOCA-120: seeded paca-projects.json is not valid JSON"
+fi
 [[ -x "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
   && ok "copy mode: maintenance watcher installed" || bad "copy mode: maintenance.sh missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \

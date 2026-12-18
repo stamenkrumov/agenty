@@ -15,7 +15,11 @@
 # comment on the open task), flags semver-major jumps as BREAKING (elevated
 # importance + a mandatory planning step), mails only critical security
 # findings, and mirrors a human-readable report at
-# $AGENTY_MAINT_STATE/last-report.md.
+# $AGENTY_MAINT_STATE/last-report.md. Currency targets resolve to the
+# highest STABLE version within the current major line (LOCA-145 — the
+# operator's compatible-stack rule); a coordinate whose newer stables are all
+# cross-major files no per-coordinate task but is held as a stack signal for
+# LOCA-146's stack-migration choreography.
 #
 # Lane routing (LOCA-37, operator directive 2026-12-10): CRITICAL maintenance —
 # security vulnerability fixes, dependency updates, tech-stack LTS upgrades —
@@ -91,6 +95,13 @@ SPRINT_NAME_LEGACY="Maintenance"
 # these built-ins must stay sensible on their own).
 MAINT_NODE_LTS_MAJOR="${MAINT_NODE_LTS_MAJOR:-22}"
 MAINT_JAVA_LTS_MAJOR="${MAINT_JAVA_LTS_MAJOR:-21}"
+# LOCA-145: the registries the compatible-line resolution reads full version
+# lists from — Maven Central's maven-metadata.xml per coordinate and the PyPI
+# JSON API. Overridable for mirrors/tests (a file:// base with fixture trees
+# is how tests/watcher.sh stubs them hermetically); the fetch failure of
+# either is the conservative fallback, never a pass failure.
+MAINT_MAVEN_BASE="${MAINT_MAVEN_BASE:-https://repo1.maven.org/maven2}"
+MAINT_PYPI_BASE="${MAINT_PYPI_BASE:-https://pypi.org/pypi}"
 MAINT_TARGETS=()
 
 # Config file sourced LAST — it wins over env and built-ins, the same rule
@@ -355,6 +366,12 @@ box_idle() { # rc 0 = idle; else rc 1 with a reason on stdout
 FINDINGS=()
 declare -A SEEN_FP=()
 declare -A BASE_DIR=()
+# LOCA-145: stack signals — coordinates whose newer stables are ALL
+# cross-major. They file no per-coordinate task; each is one internal entry
+# (base|eco|coord|cur|latest-stable) that LOCA-146's stack choreography
+# groups into one stack-migration main task with linked dependents.
+STACK_SIGNALS=()
+declare -A SIGNAL_SEEN=()
 
 major_of() { # leading integer of a version ("3.0-rc5" → 3; garbage → 0)
   if [[ "$1" =~ ^([0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '0'; fi
@@ -432,9 +449,146 @@ ver_ge() { # $1 >= $2 ? rc 0 when true (equal cores count as "meets")
   return 0
 }
 
+# ------------------------------------------------- compatible-line resolution
+# LOCA-145 (LOCA-138 story, component 3; operator rule: "automatically
+# upgrade … which can be verified" up to "the last stable version compatible
+# with the current main stack", plan docs/PLAN-maint-autonomy-boundary.md):
+# a currency finding's target is the HIGHEST STABLE VERSION WITHIN THE
+# CURRENT MAJOR LINE — not the registry's newest stable. The full version
+# list comes from the ecosystem's own registry surface: Maven Central's
+# maven-metadata.xml per coordinate, `npm view <pkg> versions --json`, the
+# PyPI JSON API. A coordinate whose newer stables are ALL cross-major files
+# no per-coordinate task — it becomes a STACK_SIGNAL (LOCA-146 groups those
+# into one stack-migration main task with linked dependents).
+#
+# CONSERVATIVE FALLBACK (rule 5, read with the acceptance criteria that keep
+# M04/M19 green): when the version list is unavailable (fetch failure, no
+# usable versions) or the current version is unusable (no derivable major
+# line), the coordinate keeps the registry target exactly as reported — the
+# pre-LOCA-145 shape. "Unknown never drops" is the established discipline
+# (LOCA-143's phantom cross-check falls back the same way); a transient
+# registry outage must not silently empty an hour's findings. What the
+# fallback path NEVER does: emit a stack signal (the list said nothing).
+
+fetch_versions_npm() { # $1=package → newline-separated versions; rc≠0 = unavailable
+  local out
+  out=$(npm view "$1" versions --json 2>/dev/null) || return 1
+  [[ -n "$out" ]] || return 1
+  # A single-version package can answer a bare string, not an array — jq's
+  # ?-suppressed iteration then yields nothing and the caller falls back.
+  jq -r '.[]?' <<<"$out" 2>/dev/null || return 1
+}
+
+fetch_versions_maven() { # $1=group:name → newline-separated versions; rc≠0 = unavailable
+  local coord="$1" g n body
+  [[ "$coord" == *:* ]] || return 1
+  g="${coord%%:*}"; n="${coord#*:}"
+  # A usable coordinate: non-empty group, single artifact name, no path tricks.
+  [[ -n "$g" && -n "$n" && "$n" != *:* && "$g" != */* && "$g" != *..* ]] || return 1
+  body=$(curl -fsS --max-time 10 "$MAINT_MAVEN_BASE/${g//./\/}/$n/maven-metadata.xml" 2>/dev/null) || return 1
+  # <version> tags only — <versioning>/<latest> never match the literal tag.
+  grep -oE '<version>[^<]+' <<<"$body" | sed 's#^<version>##'
+}
+
+fetch_versions_pypi() { # $1=package → newline-separated versions; rc≠0 = unavailable
+  local name="$1" body
+  # PyPI project names are alphanumeric + . _ - — anything else is not a
+  # coordinate this scanner should ever paste into a URL.
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  body=$(curl -fsS --max-time 10 "$MAINT_PYPI_BASE/$name/json" 2>/dev/null) || return 1
+  jq -r '.releases | keys[]' <<<"$body" 2>/dev/null || return 1
+}
+
+# pick_line_target — the decision core, pure: $1=current version, stdin = one
+# published version per line. Echoes exactly one verdict:
+#   "file <v>"     a stable newer than cur exists within cur's major line;
+#                  <v> is the HIGHEST such stable (pre-releases never win —
+#                  LOCA-121's stable-only rule applies to the selection too)
+#   "signal <v>"   nothing newer within the line; <v> is the highest stable
+#                  observed overall (cross-major) — a stack signal
+#   "uptodate"     nothing newer than cur anywhere — the coordinate is current
+#   "fallback"     no stable version in the list — nothing to decide with
+pick_line_target() {
+  local cur="$1" v cmaj best="" bestx=""
+  local -a stable=()
+  cmaj=$(major_of "$cur")
+  while IFS= read -r v; do
+    v="${v//[$' \t\r']/}"
+    [[ -n "$v" ]] || continue
+    is_prerelease "$v" && continue          # stable-only selection (LOCA-121)
+    stable+=("$v")
+  done
+  (( ${#stable[@]} > 0 )) || { printf 'fallback\n'; return 0; }
+  for v in "${stable[@]}"; do
+    # Strictly newer than cur, segment-wise (ver_ge is ">="; equal cores are
+    # not updates — "1.1.0" vs "1.1" are the same version numerically).
+    ver_ge "$v" "$cur" || continue
+    ver_ge "$cur" "$v" && continue
+    if (( $(major_of "$v") == cmaj )); then
+      if [[ -z "$best" ]] || ver_ge "$v" "$best"; then best="$v"; fi
+    else
+      # A stable strictly newer than cur with a different major can only be
+      # ABOVE it (segment 0 is the major) — that is the cross-major case.
+      if [[ -z "$bestx" ]] || ver_ge "$v" "$bestx"; then bestx="$v"; fi
+    fi
+  done
+  if [[ -n "$best" ]]; then printf 'file %s\n' "$best"
+  elif [[ -n "$bestx" ]]; then printf 'signal %s\n' "$bestx"
+  else printf 'uptodate\n'; fi
+}
+
+resolve_currency_target() { # $1=eco $2=coord $3=cur $4=reg_tgt → verdict on stdout
+  local eco="$1" comp="$2" cur="$3" vers=""
+  # No usable current → no derivable major line → the registry target stands.
+  [[ "$cur" =~ ^[0-9] ]] || { printf 'fallback:cur-unparseable\n'; return 0; }
+  case "$eco" in
+    npm)     vers=$(fetch_versions_npm "$comp" 2>/dev/null) || vers="" ;;
+    gradle)  vers=$(fetch_versions_maven "$comp" 2>/dev/null) || vers="" ;;
+    pip)     vers=$(fetch_versions_pypi "$comp" 2>/dev/null) || vers="" ;;
+    *)       printf 'fallback:unknown-eco\n'; return 0 ;;
+  esac
+  # Whitespace-only output (empty list, junk) counts as unavailable.
+  [[ -n "${vers//[$' \t\n']/}" ]] || { printf 'fallback:list-unavailable\n'; return 0; }
+  pick_line_target "$cur" <<<"$vers"
+}
+
 add_finding() { # base eco component current target kind severity fixinfo url
   local base="$1" eco="$2" comp="$3" cur="$4" tgt="$5" kind="$6" sev="$7" fix="$8" url="$9"
-  local fp breaking
+  local fp breaking verdict skey latest
+  # LOCA-145: compatible-line target resolution — currency findings only
+  # (LTS/security targets are not registry versions and stay untouched).
+  if [[ "$kind" == "currency" ]]; then
+    verdict=$(resolve_currency_target "$eco" "$comp" "$cur" "$tgt") || verdict="fallback"
+    case "$verdict" in
+      file\ *)
+        # The highest stable within the line replaces the registry's newest
+        # stable; the stable-only filter below still runs over the result
+        # (belt and braces — the selection never yields a pre-release).
+        tgt="${verdict#file }"
+        log "  compatible-line target: $eco/$comp $cur → $tgt (within-line highest stable, LOCA-145)"
+        ;;
+      signal\ *)
+        latest="${verdict#signal }"
+        skey="$base|$eco|$comp"
+        if [[ -z "${SIGNAL_SEEN[$skey]:-}" ]]; then
+          SIGNAL_SEEN[$skey]=1
+          STACK_SIGNALS+=("$base|$eco|$comp|$cur|$latest")
+          log "  stack signal: $eco/$comp $cur — newer stables all cross-major (latest $latest); no per-coordinate task (LOCA-145; LOCA-146 groups stack migrations)"
+        fi
+        return 0
+        ;;
+      uptodate)
+        log "  up to date: $eco/$comp $cur — no newer stable anywhere (LOCA-145)"
+        return 0
+        ;;
+      *)
+        # Fallback (list unavailable / cur unusable / unknown eco): the
+        # registry target stands exactly as reported — the LOCA-143
+        # "unknown never drops" discipline. Logged for the audit trail.
+        log "  version list unavailable for $eco/$comp — keeping registry target $tgt as reported (conservative fallback, LOCA-145)"
+        ;;
+    esac
+  fi
   # LOCA-121 (operator ruling on VODO-584, 2026-12-17): STABLE-ONLY targets.
   # A currency finding whose target is a pre-release (rc/beta/alpha/M/
   # SNAPSHOT/dev/…) is NEVER filed — Maven Central reports jackson-annotations
@@ -1217,6 +1371,22 @@ for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
   printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$base" -v e="$eco" '$1==b && $2==e {printf "  - [%s] %s: %s → %s%s\n", $6, $3, $4, $5, ($7!="" ? " ("$7")" : "")}' >> "$report_body"
   printf '\n' >> "$report_body"
 done >> "$report_body"
+
+# LOCA-145: stack signals (cross-major-only coordinates). LOCA-146 turns
+# them into stack-migration tasks; until then they write nothing to the board
+# but must never be silent — the report mirror names every coordinate the
+# watcher held back and why.
+if (( ${#STACK_SIGNALS[@]} > 0 )); then
+  printf '## Stack signals (LOCA-145 — cross-major coordinates; no per-coordinate task)\n' >> "$report_body"
+  # Top level (main flow) — no `local`; s and the read targets are assigned
+  # by the loop itself before any use.
+  for s in ${STACK_SIGNALS[@]+"${STACK_SIGNALS[@]}"}; do
+    IFS='|' read -r sb seco scomp scur slatest <<<"$s"
+    printf -- '- [%s] %s %s — newer stables all cross-major (latest %s); held for the stack-migration choreography (LOCA-146)\n' \
+      "$seco" "$scomp" "$scur" "$slatest" >> "$report_body"
+  done
+  printf '\n' >> "$report_body"
+fi
 
 if [[ "$MODE" == "dry-run" ]]; then
   MAINT_MAIL=0

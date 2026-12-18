@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.76.0 — 2026-12-19
+
+- **Skills & workflows catalog — story plan (LOCA-148).** The framework's two
+  monolithic session prompts (pull / continue) become a catalog of markdown
+  files: **workflow types** (`single`, `worker`, `worker-resume`,
+  `maintenance`) each defined as a plain-text base body plus attached
+  **skills**, extendable and overridable by reference so users compose new
+  session kinds without duplicating content; shipped seeds deploy to the share
+  tree, user entries live in the config dir and never get clobbered by
+  upgrades; management lands on both the CLI (`agenty skills` /
+  `agenty workflows`) and the web UI (Workflows + Skills screens). The core
+  contract: the composed prompt stays byte-identical to today's builtins, so
+  existing behavior is preserved 100% while the rules move into the new
+  mechanism. Plan: `docs/PLAN-skills-catalog.md`; doop design: canvas
+  MgQy45lKWS, page "Skills catalog (LOCA-148)" (frames 47–49); outcome tasks
+  LOCA-149–LOCA-154 plus the final verification task LOCA-155, all in the
+  Skills Catalog sprint.
+
 ## 0.75.0 — 2026-12-18
 
 - **The maintenance watcher choreographs stack migrations as ONE piece of

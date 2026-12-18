@@ -247,6 +247,45 @@ done
 rm -f "$doc_bc" "$doc_bp"
 [[ $doc_fail -eq 0 ]] && ok "all documentation-state sources carry the rule (LOCA-95)"
 
+echo "== operator-message inbox sentence (LOCA-133) =="
+# The prompt-level backstop of the mid-turn injection pipeline (plan
+# docs/PLAN-session-chat-ui.md §2.4): both worker prompt templates and both
+# builtin-prompt fallback copies (the bash oracle in watch.sh, the Go
+# verbatim copies in prompts.go — the byte-parity check above ties them
+# together) tell the session to check the operator-message inbox before
+# adopting work and to treat text injected inside the marker protocol
+# `[operator message — read and keep in mind] … [/operator message]` as
+# standing guidance for the task, not a one-off question. Guarded per source
+# and, for the builtins, per builtin: a sentence landing in only some
+# sources must still fail. The marker wording is the drain's contract — the
+# same string the watcher injects (watcher-suite S45–S48). Red until the
+# sentence lands (TDD, written first).
+inbox_fail=0
+inbox_marker="read and keep in mind"
+for f in templates/prompt-pull.md templates/prompt-continue.md \
+         go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
+  if grep -qF "$inbox_marker" "$f"; then
+    ok "operator-message inbox sentence present: $f"
+  else
+    bad "operator-message inbox sentence missing in $f (expect: check the inbox before adopting + the marker protocol wording)"
+    inbox_fail=1
+  fi
+done
+inbox_bc="$(mktemp)"; inbox_bp="$(mktemp)"
+bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
+printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
+printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$inbox_bc" "$inbox_bp"
+for v in "$inbox_bc" "$inbox_bp"; do
+  if [[ -s "$v" ]] && grep -qF "$inbox_marker" "$v"; then
+    ok "operator-message inbox sentence present in a watch.sh builtin ($(basename "$v"))"
+  else
+    bad "operator-message inbox sentence missing in a watch.sh builtin (or failed to extract)"
+    inbox_fail=1
+  fi
+done
+rm -f "$inbox_bc" "$inbox_bp"
+[[ $inbox_fail -eq 0 ]] && ok "all prompt sources carry the operator-message inbox sentence (LOCA-133)"
+
 echo "== watch help text is agent-neutral (LOCA-79) =="
 # The `agenty watch --help` text is extracted verbatim from watch.sh's header
 # comment block (lines 2-26) into go/cmd/agenty/usage.go — that file's header

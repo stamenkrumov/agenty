@@ -671,6 +671,60 @@ EOF
   chmod +x "$SUITE/bin-claude-repl"
 }
 
+# ------------------------------------------------ drain fixtures (LOCA-133)
+# A RUNNING session that also sits at the REPL's idle footer — the shape the
+# operator-message drain needs, which neither existing fixture gives alone:
+# make_running_session's pane (a sleep named claude) has no footer for
+# repl_ready() to grep, and make_repl_stub's wrapper creates its own session
+# through the spawn path. Here the pane keeps a `claude`-named process in its
+# tree (session_state's pstree detection → RUNNING) while fake-repl.py runs
+# in the pane itself: the idle footer is on screen, injected text is
+# recorded, and (mode=wrap) the conversation entry the verify checks for
+# appears. make_repl_stub writes fake-repl.py (and a wrapper this fixture
+# never uses — no spawn happens here).
+make_drain_session() { # $1=proj $2=started_epoch $3=mode(wrap|silent) $4=busy $5=rec → echoes session name
+  local proj="$1" started="$2" mode="$3" busy="$4" rec="$5" sess i
+  make_repl_stub "$mode" "$busy" "$rec"
+  : > "$rec"   # the fake appends; the file exists even when nothing is injected
+  sess=$(write_marker "$proj" "$started")
+  # The pane gets the SANDBOX HOME explicitly: this fixture runs in the test
+  # script's environment, so the tmux server it starts would otherwise carry
+  # the real HOME into the pane — and fake-repl.py's conv entries (the
+  # verify's evidence) would land under the REAL ~/.claude/projects instead
+  # of the sandbox's (the hermeticity leak this line prevents; found the
+  # hard way, 2026-12-18). S18/S19 never hit it: their session is created
+  # by the wrapper INSIDE the env -i watcher.
+  tmux_iso new-session -d -s "$sess" -c "$proj" \
+    "trap '' INT; stty -echo 2>/dev/null; $FAKE_CLAUDE 600 & exec env HOME=\"$SB/home\" python3 $SUITE/fake-repl.py $mode $busy $rec"
+  for i in $(seq 1 30); do
+    tmux_iso list-panes -t "$sess" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+    sleep 0.2
+  done
+  # Wait for the idle footer: the drain gates on repl_ready, so a scenario
+  # that races the pane's first paint would test the gate's absence.
+  for i in $(seq 1 30); do
+    tmux_iso capture-pane -p -t "$sess" 2>/dev/null | grep -q "bypass permissions on" && break
+    sleep 0.2
+  done
+  printf '%s' "$sess"
+}
+
+# One queued operator message in the project's inbox — the LOCA-131 layout
+# the drain and the routes share (ui_message.go): $LCState/messages/
+# <escaped project path>/<epoch>-<hex>.json, state=queued. The epoch is the
+# queue-order prefix; the hex suffix is fixed so the scenario can name the
+# file it asserts. Echoes the message id.
+seed_message() { # $1=proj $2=text [$3=epoch] → echoes id
+  local proj="$1" text="$2" epoch="${3:-$(date +%s)}"
+  local esc="${proj//\//-}" dir id
+  dir="$SB/home/.local/state/agenty/messages/$esc"
+  mkdir -p "$dir"
+  id="$(printf '%010d' "$epoch")-feed01"
+  printf '{"state":"queued","created":"%s","text":"%s"}\n' \
+    "$(date -d "@$epoch" '+%FT%TZ')" "$text" > "$dir/$id.json"
+  printf '%s' "$id"
+}
+
 # ------------------------------------------------ stub-adapter fixtures
 # S33–S35 (LOCA-67): the watcher driven by a NON-claude agent adapter — a
 # plugin-tree-only registry whose stub agent declares its own ready/proc/idle/
@@ -2596,6 +2650,181 @@ s44_noop_backoff_capped() {
   done
 }
 
+# ------------------------------------------------- inbox drain (S45–S48)
+# The watcher-tick drain of the operator-message inbox (LOCA-133, plan
+# docs/PLAN-session-chat-ui.md §2.4): when the project's session sits at its
+# idle footer (repl_ready), the drain injects the OLDEST queued message
+# through send_text_chunked wrapped in the marker protocol
+# `[operator message — read and keep in mind] … [/operator message]`,
+# verifies it with conv_prompt_fresh (the spawn verify's machinery, with the
+# LOCA-11 busy-REPL guard), and stamps the message delivered. Mid-turn the
+# message simply stays queued until the next idle boundary. Go-only feature
+# (the bash oracle gets no drain — the parity harnesses stay green because
+# their fixtures hold no inbox), so every scenario here runs via
+# run_watch_go. These are red until the drain exists (TDD, written first).
+
+s45_drain_idle_delivery() {
+  echo "== S45 drain: idle REPL gets the queued message — injected, verified, stamped (LOCA-133) =="
+  if ! ensure_go_bin; then skipnote "s45_drain_idle_delivery" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s45
+  local proj now sess rec mid esc n
+  proj=$(new_project alpha); now=$(date +%s)
+  rec="$SB/received.log"
+  # wrap + busy=3: the fake writes the wrapped conv entry the moment Enter
+  # lands, so the verify succeeds on the first poll.
+  sess=$(make_drain_session "$proj" $((now - 60)) wrap 3 "$rec")
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  state_init "$proj"
+  # Watcher-owned (external=0): the spawn record matches the marker start —
+  # the drain acts on the watcher's own sessions only.
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 60))" +%s)"
+  mid=$(seed_message "$proj" "keep the tests green")
+  esc="${proj//\//-}"
+  run_watch_go "$SB/out.txt"
+  # The message reached the REPL exactly once, marker-wrapped, one line.
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  if [[ "$n" == 1 ]] && grep -qF "[operator message — read and keep in mind] keep the tests green [/operator message]" "$rec"; then
+    ok "the queued message was injected once, marker-wrapped, at the idle boundary"
+  else
+    bad "expected the marker-wrapped message exactly once in $rec (got $n line(s))"
+    sed 's/^/    | /' "$rec" 2>/dev/null | head -n 4
+  fi
+  # The stamp transition: queued → delivered + an RFC3339 stamp.
+  if grep -q '"state":"delivered"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" \
+     && grep -qE '"delivered":"[0-9]{4}-' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "message stamped delivered with an RFC3339 stamp"
+  else
+    bad "message not stamped delivered:"
+    sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+  # Audit trail: the delivery is logged BEFORE the send and again on success
+  # (the ui_steer audit-before-action discipline, drain side).
+  assert_log "message: delivering $mid" "delivery audit line precedes the injection"
+  assert_log "conv-log freshness confirmed" "delivery success audit line"
+  assert_nolog "not confirmed" "no false unconfirmed line after a verified delivery"
+  # The decision table carries the delivery.
+  assert_out "$SB/out.txt" "delivered operator message" "decision table reports the delivery"
+}
+
+s46_drain_busy_queues() {
+  echo "== S46 drain: mid-turn message stays queued — nothing injected, no stamp (LOCA-133) =="
+  if ! ensure_go_bin; then skipnote "s46_drain_busy_queues" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s46
+  local proj now sess rec mid esc
+  proj=$(new_project alpha); now=$(date +%s)
+  rec="$SB/received.log"
+  # silent + busy=30: once a line lands the fake shows the BUSY screen (no
+  # idle footer) for 30 s — the mid-turn shape the drain must wait out.
+  sess=$(make_drain_session "$proj" $((now - 60)) silent 30 "$rec")
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 60))" +%s)"
+  # Start a turn by hand — the operator's own keystroke; the watcher must
+  # not inject into a running turn.
+  tmux_iso send-keys -t "$sess" "operator probe" Enter
+  sleep 1
+  mid=$(seed_message "$proj" "queue me for the boundary")
+  esc="${proj//\//-}"
+  run_watch_go "$SB/out1.txt"
+  run_watch_go "$SB/out2.txt"
+  if grep -qF "queue me for the boundary" "$rec" 2>/dev/null; then
+    bad "the drain injected into a BUSY REPL — the message must wait for the idle boundary"
+  else
+    ok "busy REPL: no injection across two passes"
+  fi
+  if grep -q '"state":"queued"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "message still queued (no false delivered stamp)"
+  else
+    bad "message was changed while the REPL was busy:"
+    sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+  assert_nolog "message: delivering" "no delivery audit while the turn runs"
+  assert_nolog "stamped delivered" "no stamp while the turn runs"
+  # The decision table keeps its honest RUNNING note — the drain is silent.
+  assert_out "$SB/out1.txt" "running — no fresh/unconsumed handoff/done/mcp marker" "pass 1: plain RUNNING note"
+  assert_out "$SB/out2.txt" "running — no fresh/unconsumed handoff/done/mcp marker" "pass 2: still the plain RUNNING note"
+}
+
+s47_drain_verify_busy_guard() {
+  echo "== S47 drain: inconclusive verify + busy REPL → treated as received, stamped (LOCA-133) =="
+  if ! ensure_go_bin; then skipnote "s47_drain_verify_busy_guard" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s47
+  local proj now sess rec mid esc n
+  proj=$(new_project alpha); now=$(date +%s)
+  rec="$SB/received.log"
+  # silent + busy=25: no conv entry is EVER written (the verify can never
+  # succeed) and the busy phase outlasts the 15 s verify window — when the
+  # guard checks, the REPL is mid-turn: Enter was received (LOCA-11's shape,
+  # now on the drain side).
+  sess=$(make_drain_session "$proj" $((now - 60)) silent 25 "$rec")
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 60))" +%s)"
+  mid=$(seed_message "$proj" "mid-turn guidance")
+  esc="${proj//\//-}"
+  run_watch_go "$SB/out.txt"
+  if grep -qF "[operator message — read and keep in mind] mid-turn guidance [/operator message]" "$rec" 2>/dev/null; then
+    ok "the message reached the busy REPL"
+  else
+    bad "nothing reached the REPL: $rec"
+  fi
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "injected exactly once (no duplicate re-type)" \
+    || bad "injected $n times — expected exactly 1"
+  assert_log "REPL is BUSY" "busy-REPL guard fired on the inconclusive verify"
+  assert_log "stamped delivered" "the guard stamps delivered (received, not lost)"
+  if grep -q '"state":"delivered"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "message file stamped delivered"
+  else
+    bad "message not stamped after the busy-guard verdict:"
+    sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+}
+
+s48_drain_unconfirmed_stays_queued() {
+  echo "== S48 drain: no evidence + idle REPL → NOT confirmed, message stays queued (LOCA-133) =="
+  if ! ensure_go_bin; then skipnote "s48_drain_unconfirmed_stays_queued" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s48
+  local proj now sess rec mid esc n
+  proj=$(new_project alpha); now=$(date +%s)
+  rec="$SB/received.log"
+  # silent + busy=0: the fake never writes a conv entry AND returns to its
+  # idle footer right after the turn — when the 15 s verify window expires
+  # the REPL is IDLE, so the busy guard cannot fire: the honest verdict is
+  # "not confirmed" and the message stays queued for the next pass.
+  sess=$(make_drain_session "$proj" $((now - 60)) silent 0 "$rec")
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 60))" +%s)"
+  mid=$(seed_message "$proj" "verify me honestly")
+  esc="${proj//\//-}"
+  run_watch_go "$SB/out.txt"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "the message was attempted exactly once" \
+    || bad "the message reached the REPL $n times — expected exactly 1"
+  assert_log "not confirmed received" "the honest unconfirmed verdict"
+  assert_nolog "stamped delivered" "no false stamp without evidence"
+  assert_nolog "REPL is BUSY" "the busy guard did NOT fire on an idle REPL"
+  if grep -q '"state":"queued"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "message still queued for the next pass"
+  else
+    bad "message was stamped without evidence:"
+    sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -3423,6 +3652,10 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s42_harness_honest_observation
   s43_harness_cw_gate_bypass
   s44_noop_backoff_capped
+  s45_drain_idle_delivery
+  s46_drain_busy_queues
+  s47_drain_verify_busy_guard
+  s48_drain_unconfirmed_stays_queued
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

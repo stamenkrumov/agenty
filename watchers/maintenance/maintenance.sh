@@ -359,19 +359,23 @@ major_of() { # leading integer of a version ("3.0-rc5" → 3; garbage → 0)
 #     -nightly, -ea+5, -cr1, -milestone1 ...
 #   * PEP 440 glued forms (pip): 1.0rc1, 2.0b2, 1.0a3, 1.0dev12, 2.0alpha1 —
 #     a known marker glued straight onto digits.
+#   * dot-separated marker segments: 1.0.rc2, 2024.1.dev1, 8.0.0.CR3 — Maven's
+#     CR channel was the LOCA-140 miss (2026-12-18): the marker lists lacked
+#     "cr", so the vodoravno hibernate-jcache target 8.0.0.CR3 passed as
+#     stable and reached worker sessions hourly.
 # Stable platform/classifier suffixes never match and pass through: -jre,
 # -android, -redhat-1, .Final, .post1 (a post-release is a stable release).
 is_prerelease() { # $1=version; rc 0 when it is a pre-release, 1 when stable
   local v="${1,,}" suf
   # PEP 440 glued marker: a digit, a known marker word, digits, end of string
-  # (1.0rc1, 2.0b2, 1.0dev12, 2.0alpha1).
-  if [[ "$v" =~ [0-9](rc|alpha|beta|dev|preview|pre|a|b|c)[0-9]*$ ]]; then
+  # (1.0rc1, 2.0b2, 1.0dev12, 2.0alpha1; LOCA-140 adds cr for 8.0.0cr3).
+  if [[ "$v" =~ [0-9](rc|cr|alpha|beta|dev|preview|pre|a|b|c)[0-9]*$ ]]; then
     return 0
   fi
-  # PEP 440 dot-separated marker: 2024.1.dev1, 1.0.rc2, 1.0.beta1 — and
-  # marker segments between dots (1.0.preview.1); no stable version carries
-  # these words as segments.
-  if [[ "$v" =~ \.(rc|alpha|beta|dev|preview|pre|canary|next|nightly|milestone|snapshot)([0-9]*(\.[0-9]+)*)?$ ]]; then
+  # PEP 440 dot-separated marker: 2024.1.dev1, 1.0.rc2, 1.0.beta1, 8.0.0.CR3
+  # (LOCA-140) — and marker segments between dots (1.0.preview.1); no stable
+  # version carries these words as segments.
+  if [[ "$v" =~ \.(rc|cr|alpha|beta|dev|preview|pre|canary|next|nightly|milestone|snapshot)([0-9]*(\.[0-9]+)*)?$ ]]; then
     return 0
   fi
   # No hyphen → no suffix form that could mark a pre-release.

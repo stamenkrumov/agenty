@@ -999,6 +999,17 @@ the ui and vice versa. The unit `agenty-ui.service` is OFF by default
 like the panel's — `AGENTY_ENABLE_UI=1 ./install.sh` seeds and enables
 it.
 
+`agenty ui -d` (LOCA-139) adds a **background session** for the ssh-
+from-phone case: the server runs as a detached child of the binary with
+its own session, so a dropped connection takes nothing down; it journals
+to `~/.local/state/agenty/ui/ui.log` with a pid record beside it. Starting
+again while one runs is a no-op that confirms the running session;
+`agenty ui stop` stops it or reports that none is running — signalling
+only a process whose command line carries the background marker (a pid the
+kernel reused is never killed) and cleaning a stale record on sight. The
+bind policy, the warning and the sign-in model are unchanged; the
+foreground path registers no record and stops with Ctrl-C as before.
+
 ### What it steers (and how)
 
 Steering writes the same markers and runs the same commands the CLI

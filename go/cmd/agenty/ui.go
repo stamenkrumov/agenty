@@ -56,13 +56,23 @@ machine account — the user you log in with on this machine.
 
 USAGE
 
-  agenty ui [-h] [--local] [--network <addr>]
+  agenty ui [-h] [--local] [--network <addr>] [-d]
+  agenty ui stop
 
 FLAGS
 
   --local             keep the UI on this machine (loopback only)
   --network <addr>    expose the UI on one address,
                       e.g. --network 192.168.1.50
+  -d, --detach        run the server in the background, detached from
+                      this terminal — it survives a dropped ssh
+                      connection. Starting again while one runs is a
+                      no-op that confirms the running session.
+
+COMMANDS
+
+  stop                stop the background session, or report that
+                      none is running
 
 SETTINGS — in ~/.config/agenty/ui.conf, or the environment
 
@@ -74,7 +84,8 @@ SETTINGS — in ~/.config/agenty/ui.conf, or the environment
 
 By default the UI listens on every network interface. On a reachable
 network it warns and starts — use --local or --network to narrow it, and a
-TLS pair to encrypt traffic.`
+TLS pair to encrypt traffic. A background session logs to
+~/.local/state/agenty/ui/ui.log.`
 
 // uiSettings is the resolved startup configuration.
 type uiSettings struct {
@@ -141,11 +152,21 @@ func uiMain(args []string) {
 		}
 	}
 
-	// LOCA-96 bind-scope flags: --local / --network <addr> override the
-	// resolved UI_BIND for this run — the most explicit input wins over
-	// ui.conf and the environment. An unknown option is refused here with
-	// the ui's own wording (the old parse loop's contract, kept).
-	bindFlag, err := parseUiBindFlags(args)
+	// LOCA-139: `agenty ui stop` — stop the background session, or report
+	// that none is running. Checked before the flag parse: `stop` is a
+	// command, not an option.
+	if len(args) > 0 && args[0] == "stop" {
+		uiStopMain()
+		return
+	}
+
+	// LOCA-96 bind-scope flags + LOCA-139's detached markers, in one parse:
+	// --local / --network <addr> override the resolved UI_BIND for this run
+	// (the CLI beats ui.conf and the environment); -d/--detach mark this
+	// invocation as a background launch; --__serve-bg marks the child of one.
+	// An unknown option is refused here with the ui's own wording (the old
+	// parse loop's contract, kept).
+	flags, err := parseUiFlags(args)
 	if err != nil {
 		uiDie(err.Error())
 	}
@@ -155,8 +176,8 @@ func uiMain(args []string) {
 	if err != nil {
 		uiDie(err.Error())
 	}
-	if bindFlag != "" {
-		sett.bind = bindFlag
+	if flags.bind != "" {
+		sett.bind = flags.bind
 		sett.source = "cli"
 	}
 
@@ -166,6 +187,15 @@ func uiMain(args []string) {
 	tlsCert, tlsKey, err := resolveUITLS(sett)
 	if err != nil {
 		uiDie(err.Error())
+	}
+
+	// LOCA-139 parent side: `-d` spawns the session as a detached child,
+	// waits until it listens and confirms. The child re-resolves the same
+	// settings (same env, same ui.conf) and journals its own start-up — the
+	// bind warning included — to ui.log.
+	if flags.detached && !flags.serveBg {
+		uiStartDetached(args, sett, tlsCert != "")
+		return
 	}
 
 	// LOCA-96 bind policy (warn and allow — the operator's ask, replacing
@@ -194,12 +224,31 @@ func uiMain(args []string) {
 		uiDie("cannot resolve the machine user: " + err.Error())
 	}
 
+	// LOCA-139 child side: this process IS the background session. The pid
+	// record goes down before the bind so `agenty ui stop` (and the next
+	// -d) can find the session; the defer removes it on every normal exit,
+	// and the refusals below remove it explicitly — uiDie exits past defers.
+	bgFiles := uiBgFiles{}
+	if flags.serveBg {
+		bgFiles = uiBgState()
+		if err := os.MkdirAll(bgFiles.dir, 0o755); err != nil {
+			uiDie("cannot create " + bgFiles.dir + ": " + err.Error())
+		}
+		if err := os.WriteFile(bgFiles.pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644); err != nil {
+			uiDie("cannot write " + bgFiles.pidFile + ": " + err.Error())
+		}
+		defer os.Remove(bgFiles.pidFile)
+	}
+
 	// Bind BEFORE announcing anything: a second ui on a taken port must
 	// refuse cleanly, and the listener error is the only place that is
 	// decided (the panel's precedent).
 	addr := net.JoinHostPort(sett.bind, strconv.Itoa(sett.port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		if flags.serveBg {
+			os.Remove(bgFiles.pidFile)
+		}
 		uiDie("bind " + addr + " failed: " + err.Error())
 	}
 
@@ -287,6 +336,9 @@ func uiMain(args []string) {
 		serveErr = srv.Serve(ln)
 	}
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		if flags.serveBg {
+			os.Remove(bgFiles.pidFile)
+		}
 		uiDie("serve failed: " + serveErr.Error())
 	}
 	logf("agenty ui stopped")
@@ -506,46 +558,57 @@ func uiStartupCard(bind string, port int, tlsOK bool, detail []string) string {
 	return strings.Join(blocks, "\n\n")
 }
 
-// parseUiBindFlags reads the optional bind-scope flags (LOCA-96): --local
-// binds loopback, --network <addr> binds one address; the two are mutually
-// exclusive, and the flag's bind overrides UI_BIND (conf and env alike) for
-// this run. --verbose (LOCA-99) records the start-up detail's escape hatch
-// in cliui and binds nothing. An unknown option is refused here with the
-// ui's own wording so `agenty ui --bogus` keeps failing cleanly (the old
-// parse loop's contract).
-func parseUiBindFlags(args []string) (string, error) {
-	var bind string
+// uiCliFlags is one `agenty ui` invocation's parsed surface: the bind scope
+// (LOCA-96), the detached-launch mark (LOCA-139's -d/--detach) and the
+// hidden child mark — the process a detached launch spawned.
+type uiCliFlags struct {
+	bind     string
+	detached bool
+	serveBg  bool
+}
+
+// parseUiFlags reads the optional flags: --local binds loopback, --network
+// <addr> binds one address (LOCA-96); the two are mutually exclusive, and
+// the flag's bind overrides UI_BIND (conf and env alike) for this run.
+// -d/--detach mark a background launch (LOCA-139); --__serve-bg marks the
+// child of one — the hidden marker the pid record is judged by. --verbose
+// (LOCA-99) records the start-up detail's escape hatch in cliui and binds
+// nothing. An unknown option is refused here with the ui's own wording so
+// `agenty ui --bogus` keeps failing cleanly (the old parse loop's contract).
+func parseUiFlags(args []string) (uiCliFlags, error) {
+	var f uiCliFlags
 	var setLocal, setNetwork bool
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--verbose":
 			SetVerbose(true)
+		case "-d", "--detach":
+			f.detached = true
+		case uiServeBgMarker:
+			f.serveBg = true
 		case "--local":
 			if setNetwork {
-				return "", errors.New("--local and --network cannot be combined — pick one bind scope")
+				return uiCliFlags{}, errors.New("--local and --network cannot be combined — pick one bind scope")
 			}
-			bind, setLocal = "127.0.0.1", true
+			f.bind, setLocal = "127.0.0.1", true
 		case "--network":
 			if setLocal {
-				return "", errors.New("--local and --network cannot be combined — pick one bind scope")
+				return uiCliFlags{}, errors.New("--local and --network cannot be combined — pick one bind scope")
 			}
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
-				return "", errors.New("--network wants an address — e.g. --network 192.168.1.50 (see --help)")
+				return uiCliFlags{}, errors.New("--network wants an address — e.g. --network 192.168.1.50 (see --help)")
 			}
 			i++
 			addr := args[i]
 			if net.ParseIP(addr) == nil && !strings.EqualFold(addr, "localhost") {
-				return "", errors.New("--network wants an IP address (e.g. 192.168.1.50) or localhost")
+				return uiCliFlags{}, errors.New("--network wants an IP address (e.g. 192.168.1.50) or localhost")
 			}
-			bind, setNetwork = addr, true
+			f.bind, setNetwork = addr, true
 		default:
-			return "", fmt.Errorf("unknown option '%s' (see --help)", args[i])
+			return uiCliFlags{}, fmt.Errorf("unknown option '%s' (see --help)", args[i])
 		}
 	}
-	if !setLocal && !setNetwork {
-		return "", nil
-	}
-	return bind, nil
+	return f, nil
 }
 
 // ---------------------------------------------------------------------------

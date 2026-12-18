@@ -117,7 +117,9 @@ the machine's OS account through PAM; every steering action is audit-logged.
 The default bind is a network bind, so enabling the service is a deliberate
 opt-in; the bind policy is warn and allow (LOCA-96) — a non-loopback bind
 starts with a loud warning, and `agenty ui --local` / `--network <addr>`
-narrow the scope for a run.
+narrow the scope for a run. `agenty ui -d` (`--detach`) runs it as a
+background session that survives a dropped ssh connection; `agenty ui
+stop` stops it, or reports that none is running.
 
 ```bash
 AGENTY_ENABLE_UI=1 ./install.sh   # seeds + enables agenty-ui.service

@@ -60,6 +60,12 @@ cleanup() {
   for pid in "${UI_PIDS[@]:-}"; do
     wait "$pid" 2>/dev/null
   done
+  # LOCA-139: a background session left running by a failed run dies here
+  # too — the record's pid is killed only when the file is ours (the suite's
+  # own sandbox HOME), so no orphan server outlives the suite.
+  if [[ -n "${BG_IN:-}" && -f "$BG_IN/ui.pid" ]]; then
+    kill "$(cat "$BG_IN/ui.pid" 2>/dev/null)" 2>/dev/null
+  fi
   rm -rf "$SUITE"
 }
 trap cleanup EXIT
@@ -2094,10 +2100,191 @@ else
   fi
 fi
 
+# ===================== LOCA-139 background mode (-d / stop) =====================
+# `agenty ui -d` starts the server as a detached child of the binary — the
+# ssh-safe shape the task names: the session survives the terminal, leaves a
+# pid record and a journal under ~/.local/state/agenty/ui/ (here: the sandbox
+# HOME), and the launcher confirms only once the port really answers.
+# Starting again while one runs is a NO-OP that confirms the running session;
+# `agenty ui stop` stops it or reports that none is running — and only ever
+# signals a process carrying the background marker, so a pid the kernel
+# reused is never killed. The foreground path registers no record.
+
+BG_IN="$HOME_DIR/.local/state/agenty/ui"
+bg_ui() { # $1 = port, rest = ui args — sandbox env, UI_BIND loopback
+  local port="$1"; shift
+  env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
+    UI_BIND=127.0.0.1 UI_PORT="$port" "$SUITE/agenty" ui "$@"
+}
+bg_health() { # $1 = port → the health code ("" / 000 when nothing answers)
+  curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$1/api/health" 2>/dev/null
+}
+
+# A pid that is provably dead: above the kernel's pid_max (never assigned),
+# re-checked through /proc so an exotic kernel still yields a dead candidate.
+DEADPID=$(( $(cat /proc/sys/kernel/pid_max 2>/dev/null || echo 4194304) + 1000 ))
+while [[ -d "/proc/$DEADPID" ]]; do DEADPID=$((DEADPID + 1)); done
+
+# (1) -d starts the session in the background and confirms it: the pid
+#     record carries the background marker, the port answers, and the
+#     launcher's confirmation names the session and its log.
+BGPORT="$(free_port)"
+bg_out="$(bg_ui "$BGPORT" -d 2>&1)"; bg_rc=$?
+bgpid=""; [[ -f "$BG_IN/ui.pid" ]] && bgpid="$(cat "$BG_IN/ui.pid")"
+if [[ $bg_rc -eq 0 && -n "$bgpid" ]] \
+   && kill -0 "$bgpid" 2>/dev/null \
+   && tr '\0' ' ' < "/proc/$bgpid/cmdline" 2>/dev/null | grep -q -- "--__serve-bg" \
+   && [[ "$(bg_health "$BGPORT")" == "200" ]] \
+   && grep -q "started in background" <<<"$bg_out" \
+   && grep -q "ui.log" <<<"$bg_out"; then
+  ok "agenty ui -d starts a detached session — marked pid record, health answers, launcher confirms"
+else
+  bad "-d start wrong (rc=$bg_rc pid='$bgpid' out=$(head -c 200 <<<"$bg_out"))"
+fi
+if grep -q "listening on 127.0.0.1:$BGPORT" "$BG_IN/ui.log" 2>/dev/null; then
+  ok "the background session journals its start-up to ui.log"
+else
+  bad "no start-up line in ui.log: $(sed -n '1,3p' "$BG_IN/ui.log" 2>/dev/null | tr '\n' ';')"
+fi
+
+# (2) starting again while one runs is the no-op: it confirms the running
+#     session (same pid) and starts nothing.
+bg_out2="$(bg_ui "$BGPORT" -d 2>&1)"; bg_rc2=$?
+bgpid2="$(cat "$BG_IN/ui.pid" 2>/dev/null)"
+if [[ $bg_rc2 -eq 0 ]] && grep -q "already running" <<<"$bg_out2" \
+   && grep -q "localhost:$BGPORT" <<<"$bg_out2" \
+   && grep -q "agenty ui stop" <<<"$bg_out2" \
+   && [[ "$bgpid2" == "$bgpid" ]] \
+   && [[ "$(bg_health "$BGPORT")" == "200" ]]; then
+  ok "starting again while one runs is a no-op that confirms the running session"
+else
+  bad "second -d not a clean no-op (rc=$bg_rc2, pid $bgpid -> $bgpid2): $(head -c 200 <<<"$bg_out2")"
+fi
+
+# (3) stop: the session dies, the record goes, the port frees and the stop
+#     is journaled.
+bg_out3="$(bg_ui "$BGPORT" stop 2>&1)"; bg_rc3=$?
+if [[ $bg_rc3 -eq 0 ]] && grep -q "stopped" <<<"$bg_out3" \
+   && ! kill -0 "$bgpid" 2>/dev/null \
+   && [[ ! -e "$BG_IN/ui.pid" ]] \
+   && [[ "$(bg_health "$BGPORT")" != "200" ]] \
+   && grep -q "agenty ui stopped" "$BG_IN/ui.log" 2>/dev/null; then
+  ok "agenty ui stop stops the session — process gone, record gone, port free, stop journaled"
+else
+  bad "stop wrong (rc=$bg_rc3, pid alive=$(kill -0 "$bgpid" 2>/dev/null && echo yes || echo no)): $(head -c 200 <<<"$bg_out3")"
+fi
+
+# (4) stop with no session reports it cleanly (exit 0 — a report, not a failure).
+bg_out4="$(bg_ui "$BGPORT" stop 2>&1)"; bg_rc4=$?
+if [[ $bg_rc4 -eq 0 ]] && grep -q "no running session" <<<"$bg_out4"; then
+  ok "stop with no session reports it cleanly"
+else
+  bad "stop with no session wrong (rc=$bg_rc4): $(head -c 160 <<<"$bg_out4")"
+fi
+
+# (5) a stale record (dead pid) never reads as a session — and is cleaned up.
+echo "$DEADPID" > "$BG_IN/ui.pid"
+bg_out5="$(bg_ui "$BGPORT" stop 2>&1)"; bg_rc5=$?
+if [[ $bg_rc5 -eq 0 ]] && grep -q "no running session" <<<"$bg_out5" \
+   && [[ ! -e "$BG_IN/ui.pid" ]]; then
+  ok "a stale pid record never reads as a session and is cleaned up"
+else
+  bad "stale record handling wrong (rc=$bg_rc5, files: $(ls "$BG_IN" 2>/dev/null | tr '\n' ' ')): $(head -c 160 <<<"$bg_out5")"
+fi
+
+# (6) the identity gate: a LIVE pid that is not a ui session (here: a sleep
+#     standing in for a kernel-reused pid) is never signalled — stop reports
+#     no session and leaves the foreign process alone.
+sleep 30 & foreignpid=$!
+echo "$foreignpid" > "$BG_IN/ui.pid"
+bg_out6="$(bg_ui "$BGPORT" stop 2>&1)"; bg_rc6=$?
+if [[ $bg_rc6 -eq 0 ]] && grep -q "no running session" <<<"$bg_out6" \
+   && kill -0 "$foreignpid" 2>/dev/null && [[ ! -e "$BG_IN/ui.pid" ]]; then
+  ok "a reused pid is never signalled — stop reports no session and leaves the foreign process alive"
+else
+  bad "identity gate wrong (rc=$bg_rc6, foreign alive=$(kill -0 "$foreignpid" 2>/dev/null && echo yes || echo no))"
+fi
+kill "$foreignpid" 2>/dev/null; wait "$foreignpid" 2>/dev/null
+
+# (7) -d over a stale record starts fresh — the record self-heals.
+echo "$DEADPID" > "$BG_IN/ui.pid"
+bg_out7="$(bg_ui "$BGPORT" -d 2>&1)"; bg_rc7=$?
+bgpid7="$(cat "$BG_IN/ui.pid" 2>/dev/null)"
+if [[ $bg_rc7 -eq 0 && -n "$bgpid7" && "$bgpid7" != "$DEADPID" ]] \
+   && kill -0 "$bgpid7" 2>/dev/null && [[ "$(bg_health "$BGPORT")" == "200" ]]; then
+  ok "-d starts fresh over a stale record (the record self-heals)"
+else
+  bad "-d over a stale record wrong (rc=$bg_rc7): $(head -c 160 <<<"$bg_out7")"
+fi
+bg_ui "$BGPORT" stop >/dev/null 2>&1
+
+# (8) a port already held is refused up front, naming the port — never a
+#     spawn that would die on the bind and never a false success.
+HOLDPORT="$(free_port)"
+python3 -c 'import socket,sys,time
+s=socket.socket()
+s.bind(("127.0.0.1",int(sys.argv[1])))
+s.listen(1)
+time.sleep(20)' "$HOLDPORT" &
+holderpid=$!
+sleep 0.3
+bg_out8="$(bg_ui "$HOLDPORT" -d 2>&1)"; bg_rc8=$?
+if [[ $bg_rc8 -ne 0 ]] && grep -q "already in use" <<<"$bg_out8" \
+   && [[ ! -e "$BG_IN/ui.pid" ]]; then
+  ok "a held port is refused up front, naming the port — nothing spawns"
+else
+  bad "held-port refusal wrong (rc=$bg_rc8): $(head -c 200 <<<"$bg_out8")"
+fi
+kill "$holderpid" 2>/dev/null; wait "$holderpid" 2>/dev/null
+
+# (9) the foreground path registers no record — Ctrl-C stays its shape.
+FGPORT="$(free_port)"
+rm -f "$BG_IN/ui.pid"
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" SMOKE_SUDO_PW="$SMOKE_PW" \
+  UI_BIND=127.0.0.1 UI_PORT="$FGPORT" "$SUITE/agenty" ui > "$SUITE/fg139.log" 2>&1 &
+fgpid=$!; UI_PIDS+=("$fgpid")
+if wait_ready "$fgpid" "http://127.0.0.1:$FGPORT" && [[ ! -e "$BG_IN/ui.pid" ]]; then
+  ok "a foreground run registers no background record"
+else
+  bad "foreground run left a record or failed to start: $(ls "$BG_IN" 2>/dev/null | tr '\n' ' ')"
+fi
+
+# (10) the terminal side: the confirmation is the start-up card in the
+#      background's shape — banner, the running line with the pid, the URL,
+#      the stop command and the log path. The launcher runs under a pty via
+#      script; the child is detached from the pty's session and survives its
+#      exit (the card's session is the one `stop` then finds).
+if command -v script >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
+  PORTD="$(free_port)"
+  logD="$SUITE/bg-pty.log"
+  setsid timeout 25 script -qec \
+    "env -i HOME='$HOME_DIR' PATH='$SUITE/bin:/usr/bin:/bin' SMOKE_SUDO_PW='$SMOKE_PW' UI_BIND=127.0.0.1 UI_PORT=$PORTD '$SUITE/agenty' ui -d --local" \
+    /dev/null >"$logD" 2>&1
+  strip_ansi "$logD" > "$logD.clean"
+  if grep -q "local agent framework" "$logD.clean" \
+     && grep -q "running in the background (pid" "$logD.clean" \
+     && grep -q "http://localhost:$PORTD" "$logD.clean" \
+     && grep -q "Sign in with your machine account" "$logD.clean" \
+     && grep -q "agenty ui stop" "$logD.clean" \
+     && grep -q "ui.log" "$logD.clean" \
+     && ! grep -q "LOCA" "$logD.clean"; then
+    ok "terminal -d: the confirmation is the background start-up card (pid, url, stop, log)"
+  else
+    bad "terminal -d card wrong: $(sed -n '1,12p' "$logD.clean" | tr '\n' ';')"
+  fi
+  if bg_ui "$PORTD" stop >/dev/null 2>&1 && [[ ! -e "$BG_IN/ui.pid" ]]; then
+    ok "the background session announced by the card stops cleanly"
+  else
+    bad "the pty-launched session did not stop"
+  fi
+else
+  skip "script/setsid missing — background terminal-card checks not run"
+fi
+
 # ------------------------------------------------------------- hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW"; do
-  if grep -rqF "$secret" "$SUITE"/*.log 2>/dev/null; then
+  if grep -rqF "$secret" "$SUITE"/*.log "$BG_IN/ui.log" 2>/dev/null; then
     leak="$leak $secret"
   fi
 done

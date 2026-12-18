@@ -8,6 +8,43 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.74.0 — 2026-12-18
+
+- **The maintenance watcher files compatible-line upgrade targets — LOCA-145,
+  component 3 of the LOCA-138 autonomy boundary** (operator rule: upgrades
+  land on "the last stable version compatible with the current main stack").
+  Every currency finding's target now resolves to the **highest stable
+  version within the current major line** instead of the registry's newest
+  stable: gradle reads Maven Central `maven-metadata.xml` per coordinate,
+  npm reads `npm view <pkg> versions --json`, pip reads the PyPI JSON API.
+  Pre-releases never win the selection (the LOCA-121 stable-only rule
+  applies to the full list too), and LTS/security findings are untouched —
+  their targets are not registry versions. On the first real run's 58
+  findings this is structural: jackson stays on 2.x, junit-platform on 1.x,
+  Spring Boot starters on the current line — routine minors a worker lands
+  autonomously instead of cross-major noise that floods the Todo lane.
+- **Cross-major-only coordinates become stack signals.** When no stable newer
+  than the installed version exists within the line and every newer stable is
+  cross-major, the coordinate files **no per-coordinate task** — it is logged
+  and held as an internal stack signal (`STACK_SIGNALS`, listed in the report
+  mirror) that LOCA-146's choreography groups into ONE stack-migration main
+  task with linked dependents. A simply-current coordinate produces nothing.
+- **Unknown never drops — the conservative fallback.** A version-list fetch
+  failure (or an unusable current version) keeps the registry target exactly
+  as reported — the pre-LOCA-145 shape, the LOCA-143 discipline. The
+  fallback is logged, never emits a stack signal, and never aborts the pass;
+  a transient registry outage cannot silently empty an hour's findings.
+- **The registries are tunables**: `MAINT_MAVEN_BASE` / `MAINT_PYPI_BASE` in
+  `maintenance.conf` (mirrors, or a `file://` fixture tree — how the suite
+  stubs them hermetically; no test touches the live network).
+- **Verification**: `tests/watcher.sh` **M24** (within-line selection in all
+  three ecosystems, pre-releases never selected, controls keep filing),
+  **M25** (cross-major-only → no task + logged signal; dry-run stays
+  write-free) and **M26** (fetch failure → registry target kept, no signals,
+  pass completes); the suite stub's npm gained the `view` branch. Existing
+  checks M02/M04/M06/M19 stay green on the fallback path by design. Docs:
+  `watchers/maintenance/README.md` §LOCA-145 revision.
+
 ## 0.73.2 — 2026-12-18
 
 - **The maintenance gradle dump is Gradle 9-compatible — LOCA-143's phantom

@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.0 — 2026-12-19
+
+- **Skills & workflows catalog — engine (LOCA-149).** The catalog engine the
+  whole feature sits on lands in `go/cmd/agenty/catalog_skills.go`: markdown
+  entries with optional frontmatter (`name` / `extends` / `description` /
+  `skills` plus a plain-text prompt body), user-catalog-first / shipped-seed-
+  second lookup (a same-named user entry overrides the shipped one;
+  `AGENTY_WORKFLOWS_DIR` / `AGENTY_SKILLS_DIR` override the user dirs),
+  `extends:` chains with cycle detection, ordered skill attachment with
+  parent-list inheritance, `Compose()` resolving a workflow to the single
+  plain-text prompt the agent receives, and `Validate()` for missing
+  references and cycles. The engine is pure — no tmux, no network — so it is
+  unit-tested in isolation and pinned by the "skills catalog engine" section
+  of `tests/smoke.sh`. Shipped seeds, install seeding, watcher integration,
+  the CLI and the web UI land in LOCA-150 → 154 (plan
+  `docs/PLAN-skills-catalog.md`).
+
 ## 0.76.0 — 2026-12-19
 
 - **Skills & workflows catalog — story plan (LOCA-148).** The framework's two

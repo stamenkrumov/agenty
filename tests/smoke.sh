@@ -4920,6 +4920,14 @@ if grep -q '{{\.User}}\|{{\.UserInit}}' "$UIWEB/index.html"; then
 else
   ok "the shell never server-renders the username (LOCA-137)"
 fi
+# LOCA-45's `<user> @ <host>` sidebar shape is kept client-side (LOCA-137
+# moved it out of the served document): pin that app.js fills the footer
+# and keeps the separator, so the shape cannot be dropped silently.
+if grep -q "sb-uname" "$UIWEB/app.js" && grep -q "' @ '" "$UIWEB/app.js"; then
+  ok "the sidebar user @ host line is assembled client-side (LOCA-45 shape kept)"
+else
+  bad "the client-side sidebar fill lost the user @ host shape (LOCA-45/137)"
+fi
 
 echo "== web UI mobile layout (LOCA-122) =="
 # The phone screenshot that opened LOCA-122 showed the fixed 240px sidebar

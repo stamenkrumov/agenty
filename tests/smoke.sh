@@ -4102,6 +4102,55 @@ else
 fi
 rm -rf "$CAT6"
 
+echo "== skills catalog engine (LOCA-149) =="
+# LOCA-149 (story LOCA-148, docs/PLAN-skills-catalog.md §2–3.1): the catalog
+# engine the whole skills/workflows feature sits on — md format (optional
+# frontmatter + plain-text body), user-catalog-first / shipped-seed-second
+# lookup, extends chains with cycle detection, ordered skill attachment,
+# Compose() and Validate(). The engine is pure (no tmux, no network) and
+# lives in go/cmd/agenty/catalog_skills.go; the CLI (`agenty skills` /
+# `agenty workflows`) lands in LOCA-153, so until then the suite pins the
+# engine by running its named unit tests through the suite-shared GOCACHE.
+# Red until the engine lands (TDD): with no engine the named tests do not
+# exist — and "no tests to run" must NOT count as green, so the check
+# requires a PASS line for every pinned test name. Not behind the
+# watcher-suite skip flag (same convention as the LOCA-40 go-test section):
+# one package, -run-filtered, warm GOCACHE — fast on the commit path.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "skills catalog engine" "no Go toolchain reachable"
+else
+  SKG_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestSkillsCatalog' -count=1 -v ) >"$SKG_LOG" 2>&1; then
+    skg_rc=0
+  else
+    skg_rc=1
+  fi
+  skg_fail=0
+  if (( skg_rc != 0 )); then
+    bad "skills catalog engine: go test failed — $(tail -5 "$SKG_LOG" | tr '\n' ';')"
+    skg_fail=1
+  fi
+  for skg_tn in TestSkillsCatalogParseFrontmatter \
+                TestSkillsCatalogComposeOrder \
+                TestSkillsCatalogSkillInheritance \
+                TestSkillsCatalogExtendsCycle \
+                TestSkillsCatalogMissingReference \
+                TestSkillsCatalogUserOverrideSeed \
+                TestSkillsCatalogDeterminism \
+                TestSkillsCatalogValidate \
+                TestSkillsCatalogEnvDirs; do
+    if grep -q -- "--- PASS: $skg_tn" "$SKG_LOG"; then
+      ok "skills catalog engine: $skg_tn"
+    else
+      bad "skills catalog engine: $skg_tn missing or not passing (red until the engine lands)"
+      skg_fail=1
+    fi
+  done
+  rm -f "$SKG_LOG"
+  (( skg_fail == 0 )) && ok "skills catalog engine contract pinned (LOCA-149)"
+fi
+
 echo "== setup wizard engine (LOCA-49) =="
 # LOCA-49: the `agenty setup` wizard core — step engine, resumable state
 # (~/.local/state/agenty/setup.json), flock guard, non-TTY never-prompts

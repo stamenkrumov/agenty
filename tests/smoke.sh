@@ -4942,6 +4942,53 @@ else
   bad "stat grid does not drop to one column on a phone"
 fi
 
+echo "== sessions screen phone overflow (LOCA-136) =="
+# LOCA-134's live phone verification found the Sessions screen panning
+# sideways at 390px: the 1100px query collapses .sess-layout to a bare 1fr,
+# and a 1fr track's automatic minimum is min-content — the detail column's
+# widest unbreakable token (tmux tail lines, marker paths, tool-chip
+# summaries) set the column width, and nothing inside clipped or scrolled.
+# The fix has three parts, and the static greps below pin each one: the
+# collapse uses a track that may shrink (minmax(0, 1fr)), the track children
+# carry min-width: 0, and the long-line containers handle their own wide
+# content — the terminal tail scrolls (overflow-x), trace rows and marker
+# values wrap (overflow-wrap: anywhere), tool chips shrink into their
+# ellipsis (min-width: 0). Same static pattern as the LOCA-122 checks: the
+# stylesheet lives in the repo, so these guard the mechanism without
+# serving anything; the phone-width behaviour itself was verified live
+# (document.scrollWidth === innerWidth at 360/390/412px) for the task.
+if grep -q "@media (max-width: 1100px) { .sess-layout { grid-template-columns: minmax(0, 1fr); } }" "$UIWEB/app.css"; then
+  ok "sessions layout collapses to a track that may shrink below its content"
+else
+  bad "sessions layout still collapses to a bare 1fr — the min-content blowout is back (LOCA-136)"
+fi
+if grep -q "^\.sess-list, \.sess-detail { min-width: 0; }" "$UIWEB/app.css"; then
+  ok "sessions grid children may shrink below min-content (min-width: 0)"
+else
+  bad "sessions grid children lack min-width: 0 — the detail column still sets the track"
+fi
+if awk '/^\.logtail \{/,/\}/' "$UIWEB/app.css" | grep -q "overflow-x: auto"; then
+  ok "the terminal tail scrolls inside its own box instead of widening the grid"
+else
+  bad "logtail has no overflow-x — long terminal lines still stretch the page"
+fi
+if grep "^\.tr-msg {" "$UIWEB/app.css" | grep -q "min-width: 0; overflow-wrap: anywhere"; then
+  ok "decision-trace messages wrap inside their row"
+else
+  bad "a long trace message can still widen the detail column"
+fi
+if awk '/^\.mb-value \{/,/\}/' "$UIWEB/app.css" | grep -q "overflow-wrap: anywhere"; then
+  ok "marker values (paths, hashes) wrap instead of forcing the marker grid wide"
+else
+  bad "marker values lack overflow-wrap: anywhere — long paths widen the grid"
+fi
+if awk '/^\.tx-chip \{/,/\}/' "$UIWEB/app.css" | grep -q "min-width: 0" \
+   && awk '/^\.tx-chip-sum \{/,/\}/' "$UIWEB/app.css" | grep -q "min-width: 0"; then
+  ok "tool chips shrink into their ellipsis instead of sizing the transcript column"
+else
+  bad "tool chips cannot shrink — a nowrap summary still forces the track wide"
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

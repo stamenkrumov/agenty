@@ -425,13 +425,16 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
   .setting-control { justify-self: stretch; width: 100%; }
 }
 
-/* log tail */
+/* log tail — LOCA-136: overflow-x keeps a line that cannot wrap (a long
+   path, a session id) inside the box instead of stretching the grid the
+   tail sits in; the pre-wrap below still breaks at spaces first. */
 .logtail {
   margin: 0; padding: var(--space-3);
   background: var(--color-ground); border: 1px solid var(--color-line);
   border-radius: var(--radius-sm);
   color: var(--color-muted); font: var(--text-xs)/1.7 var(--font-mono);
   white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto;
+  overflow-x: auto;
 }
 
 /* mcp editor */
@@ -690,7 +693,15 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
   display: grid; grid-template-columns: 320px 1fr;
   gap: var(--space-4); align-items: start;
 }
-@media (max-width: 1100px) { .sess-layout { grid-template-columns: 1fr; } }
+/* LOCA-136: the collapse must not be a bare 1fr — a 1fr track's automatic
+   minimum is min-content, so the detail column's widest unbreakable token
+   (tmux tail lines, marker paths, chip summaries) set the column width and
+   the whole screen panned sideways at phone width (measured 606px of
+   document on a 390px viewport). minmax(0, 1fr) lets the track shrink to
+   the viewport, and the children's min-width: 0 lets the long-line
+   containers below handle their own wide content instead. */
+@media (max-width: 1100px) { .sess-layout { grid-template-columns: minmax(0, 1fr); } }
+.sess-list, .sess-detail { min-width: 0; }
 .sess-item {
   display: block; width: 100%; text-align: left; cursor: pointer;
   background: var(--color-surface); border: 1px solid var(--color-line);
@@ -719,7 +730,7 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
 }
 .mb-value {
   font: var(--text-xs)/1.7 var(--font-mono); color: var(--color-muted);
-  margin-top: 2px; word-break: break-word;
+  margin-top: 2px; word-break: break-word; overflow-wrap: anywhere;
 }
 
 /* decision trace: time + message, newest first */
@@ -730,7 +741,10 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
 }
 .trace-row:last-child { border-bottom: none; }
 .tr-time { color: var(--color-faint); white-space: nowrap; }
-.tr-msg { color: var(--color-muted); }
+/* LOCA-136: the message is a flex item — without min-width: 0 its
+   min-content keeps the row (and the grid track) as wide as the longest
+   unbreakable token in it; anywhere makes the token wrappable. */
+.tr-msg { color: var(--color-muted); min-width: 0; overflow-wrap: anywhere; }
 .tr-msg .hl { color: var(--color-accent); }
 
 /* the session pane tail: the logtail block, taller for a pane */
@@ -770,15 +784,19 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
 .tx-side { border-left-style: dashed; opacity: 0.85; }
 .tx-assist { border-left: 2px solid var(--color-line); padding-left: var(--space-3); }
 .tx-chip-row { display: flex; }
+/* LOCA-136: the chip and its summary carry min-width: 0 so a long nowrap
+   summary shrinks into the ellipsis instead of sizing the transcript
+   column — max-width: 100% alone does not cap the min-content
+   contribution while the parent's width is still being computed. */
 .tx-chip {
   display: inline-flex; align-items: center; gap: var(--space-2);
-  max-width: 100%; background: var(--color-raised);
+  max-width: 100%; min-width: 0; background: var(--color-raised);
   border: 1px solid var(--color-line); border-radius: var(--radius-sm);
   padding: 6px 10px; font: var(--text-xs)/1.4 var(--font-mono);
 }
 .tx-chip-name { color: var(--color-ink); font-weight: 600; }
 .tx-chip-sum {
-  color: var(--color-faint); overflow: hidden;
+  color: var(--color-faint); overflow: hidden; min-width: 0;
   text-overflow: ellipsis; white-space: nowrap; max-width: 46ch;
 }
 .tx-chip-state { color: var(--color-muted); margin-left: auto; padding-left: var(--space-2); }

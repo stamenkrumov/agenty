@@ -88,12 +88,15 @@ project."* The watcher's version resolution now files **stable releases only**:
 
 1. **Pre-release targets are never filed.** A currency finding whose target is
    a pre-release — Maven/semver/npm suffixes (`rc`, `alpha`, `beta`, `-M`,
-   `-SNAPSHOT`, `dev`, `preview`, `canary`, `next`, `nightly`, `ea`, …) or PEP
-   440 glued forms (`1.0rc1`, `2.0b2`, `1.0dev12`) — is dropped in every
-   ecosystem the watcher scans (gradle / npm / pip), in `add_finding`, the
-   single funnel every scanner writes through. Stable platform/classifier
-   suffixes pass through (`-jre`, `-android`, `-redhat-1`, `.Final`,
-   `.post1` — a post-release is a stable release).
+   `-SNAPSHOT`, `dev`, `preview`, `canary`, `next`, `nightly`, `ea`, …),
+   dot-separated marker segments (`1.0.rc2`, `8.0.0.CR3` — the LOCA-140 fix,
+   2026-12-18: Maven's CR channel was missing from the marker list, so the
+   vodoravno hibernate-jcache target passed as stable) or PEP 440 glued forms
+   (`1.0rc1`, `2.0b2`, `1.0dev12`) — is dropped in every ecosystem the watcher
+   scans (gradle / npm / pip), in `add_finding`, the single funnel every
+   scanner writes through. Stable platform/classifier suffixes pass through
+   (`-jre`, `-android`, `-redhat-1`, `.Final`, `.post1` — a post-release is a
+   stable release).
 2. **No stable newer version → no finding.** The real trigger: Maven Central
    reports `com.fasterxml.jackson.core:jackson-annotations` `3.0-rc5` as both
    `<latest>` and `<release>` (the 3.0 line exists only as release candidates
@@ -110,8 +113,9 @@ project."* The watcher's version resolution now files **stable releases only**:
 4. **The rule is framework-wide**, not per-project: it lives in the watcher
    (all ecosystems), in the shared skeleton prompt every project inherits, and
    here. Behavior is covered by `tests/watcher.sh` **M19** (npm `latest` rc,
-   the jackson-annotations gradle case, pip `2.0.0rc1`, plus a stable control
-   per ecosystem and a pre-release CURRENT that still files its stable target).
+   the jackson-annotations gradle case, the hibernate-jcache `8.0.0.CR3`
+   case, pip `2.0.0rc1`, plus a stable control per ecosystem and a
+   pre-release CURRENT that still files its stable target).
 
 ## What it watches
 

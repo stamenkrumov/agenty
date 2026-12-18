@@ -3041,7 +3041,9 @@ s50_drain_redelivery_backoff() {
 #       latest, the gradle versions-plugin release channel — the jackson-
 #       annotations 3.0-rc5 case — and pip's PEP 440 glued form); a stable
 #       newer version still files, and a pre-release CURRENT still files its
-#       stable target (the filter is on the target only).
+#       stable target (the filter is on the target only). LOCA-140 extends it
+#       with the Maven dot-separated CR form (8.0.0.CR3 — the vodoravno
+#       hibernate-jcache case), checked both on the function and end to end.
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -3701,6 +3703,10 @@ EOF
 # form (2.0.0rc1). Plus one guard the other direction: a package whose CURRENT
 # version is a pre-release still files its STABLE target (the filter is on the
 # target only — upgrading off a pre-release is legitimate).
+# LOCA-140 (2026-12-18): the filter's dot-separated marker list lacked "cr",
+# so Maven-style CR targets (8.0.0.CR3 — the vodoravno hibernate-jcache
+# coordinate, re-commented hourly) passed as stable. The CR form joins the
+# gradle fixtures and the function itself is checked directly.
 m19_prerelease_targets_never_filed() {
   echo "== M19 stable-only targets → rc/alpha/SNAPSHOT never filed; stable controls still filed (LOCA-121) =="
   new_sandbox m19
@@ -3726,14 +3732,30 @@ EOF
     '{"rc-pkg":{"current":"1.0.0","latest":"2.0.0-rc1"},"ok-pkg":{"current":"1.0.0","latest":"1.1.0"},"primed-pkg":{"current":"1.0.0-beta1","latest":"1.1.0"}}' \
     ''
   # gradle: the exact VODO-584 coordinate — 3.0-rc5 is the plugin's release
-  # candidate channel output — plus a stable control.
-  write_maint_gradle "$proj" '{"outdated":{"count":2,"dependencies":[
+  # candidate channel output — the LOCA-140 Maven dot-separated CR form
+  # (8.0.0.CR3, the vodoravno hibernate-jcache coordinate) and a stable
+  # control.
+  write_maint_gradle "$proj" '{"outdated":{"count":3,"dependencies":[
     {"group":"com.fasterxml.jackson.core","name":"jackson-annotations","version":"2.22","available":{"release":"3.0-rc5"}},
+    {"group":"org.hibernate.jcache","name":"hibernate-jcache","version":"6.6.0.Final","available":{"release":"8.0.0.CR3"}},
     {"group":"org.example","name":"stable-lib","version":"1.0.0","available":{"release":"1.1.0"}}]}}'
   # pip: PEP 440 glued pre-release (2.0.0rc1) + stable control.
   printf '%s\n' '[{"name":"rc-py-pkg","version":"1.0.0","latest_version":"2.0.0rc1"},
                    {"name":"ok-py-pkg","version":"1.0.0","latest_version":"1.1.0"}]' \
     > "$SUITE/live/pip-outdated.json"
+  # LOCA-140: the acceptance form, checked directly on the filter — a
+  # Maven-style dot-separated CR marker must read as pre-release. The
+  # function lowercases its input, so CR and cr shapes share one code path.
+  sed -n '/^is_prerelease()/,/^}/p' "$MAINT_SH" > "$SUITE/live/is_prerelease.sh"
+  local pr_check
+  pr_check=$("$BASH_RUN" -c '
+    source "$1"
+    for v in 8.0.0.CR3 8.0.0.cr3; do
+      if is_prerelease "$v"; then printf "%s=pre " "$v"; else printf "%s=stable " "$v"; fi
+    done' _ "$SUITE/live/is_prerelease.sh")
+  [[ "$pr_check" == *"8.0.0.CR3=pre"* && "$pr_check" == *"8.0.0.cr3=pre"* ]] \
+    && ok "M19: is_prerelease() reads 8.0.0.CR3 / 8.0.0.cr3 as pre-release (LOCA-140)" \
+    || bad "M19: is_prerelease() misreads the Maven CR form — got: $pr_check"
   run_maint "$SB/out1.txt" --once
   local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
   [[ "$n" == 4 ]] && ok "M19: exactly the 4 stable-target findings filed" \
@@ -3744,14 +3766,14 @@ EOF
     [[ "$titles" == *"$t"* ]] && ok "M19: stable control '$t' filed" \
       || bad "M19: stable control '$t' missing from the created tasks"
   done
-  for bad_t in rc-pkg jackson-annotations rc-py-pkg; do
+  for bad_t in rc-pkg jackson-annotations hibernate-jcache rc-py-pkg; do
     if [[ "$titles$descs" == *"$bad_t"* ]]; then
       bad "M19: pre-release target '$bad_t' was filed — stable-only rule violated"
     else
       ok "M19: pre-release target '$bad_t' never filed"
     fi
   done
-  for bad_v in '2.0.0-rc1' '3.0-rc5' '2.0.0rc1'; do
+  for bad_v in '2.0.0-rc1' '3.0-rc5' '8.0.0.CR3' '2.0.0rc1'; do
     if [[ "$titles$descs" == *"$bad_v"* ]]; then
       bad "M19: pre-release version '$bad_v' appears in a filed task"
     else
@@ -3761,7 +3783,7 @@ EOF
   # The report mirror is built from the same findings — it must not leak them
   # either (a human reading last-report.md sees only stable targets).
   local rep="$SB/home/.local/state/agenty/maintenance/last-report.md"
-  if grep -qE 'rc-pkg|jackson-annotations|rc-py-pkg|3\.0-rc5|2\.0\.0rc1' "$rep" 2>/dev/null; then
+  if grep -qE 'rc-pkg|jackson-annotations|hibernate-jcache|rc-py-pkg|3\.0-rc5|8\.0\.0\.CR3|2\.0\.0rc1' "$rep" 2>/dev/null; then
     bad "M19: report mirror leaks a pre-release finding"
   else
     ok "M19: report mirror carries only stable findings"

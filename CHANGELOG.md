@@ -8,6 +8,16 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.72.1 — 2026-12-18
+
+- **The maintenance watcher's stable-only filter knows Maven's CR channel**
+  (LOCA-140): `is_prerelease()` missed `cr` in its dot-separated and PEP 440
+  glued marker lists, so a target like `8.0.0.CR3` passed as stable — the
+  vodoravno hibernate-jcache coordinate survived the LOCA-121 filter and was
+  re-commented into a worker session hourly. `cr` now joins both lists (the
+  hyphen form already had it), M19 covers the shape end to end and on the
+  function itself, and the maintenance README documents the form.
+
 ## 0.72.0 — 2026-12-18
 
 - **The web ui runs in the background** (LOCA-139): `agenty ui -d`

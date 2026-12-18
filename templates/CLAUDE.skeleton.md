@@ -343,9 +343,28 @@ in the Maintanance sprint.
 `BREAKING CHANGE:` flag is a semver-major jump. Before writing any code,
 record an **impact analysis + migration plan** as a comment on the task
 (what breaks, what the upgrade touches, the rollback path), then proceed
-through the normal flow. **Framework-level majors additionally await
-operator review** — do not implement them unilaterally. Minors and patches
-need no planning step.
+through the normal flow. Minors and patches need no planning step.
+
+**Autonomy boundary — auto class vs ask-and-block (LOCA-144, LOCA-138
+story).** The operator-approved boundary for maintenance work (plan
+`docs/PLAN-maint-autonomy-boundary.md`): a change is **auto class — no
+operator gate** when ALL of these hold: (a) it is fully exercised by the
+project's gate suite; (b) it is verified locally before the production
+merge; (c) it is revertible with git alone — no production-state surgery;
+(d) it involves no license change. Auto-class changes are implemented,
+verified, merged and **reported asynchronously** (task comment +
+spark-mail) — the veto is after-the-fact through revertibility, not a
+pre-gate. **Ask and block** (park in Blocked with a specific question) when
+the change is: a **framework-level major** — framework-level means the
+application framework and build stack (Spring Boot, the Gradle plugin,
+Hibernate ORM, the JDK/Node LTS line); majors of ordinary libraries (MySQL
+Connector/J, rest-assured, liquibase, springdoc, …) are **not**
+framework-level — framework-level decisions concentrate into
+**one stack-migration plan per stack** and await the operator's approval of
+that plan (one approval per migration, not thirteen per starter); anything with
+**production-incompatibility risk** (data/schema impact, license change,
+irreversible production state); **pre-release-only** targets; anything
+needing **credentials or external input**.
 
 **Dedupe is the watcher's job.** On re-scan, a finding that is still open
 gets a comment on the existing task instead of a duplicate — so closing a

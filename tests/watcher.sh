@@ -3870,6 +3870,71 @@ m21_pass_lock_serializes() {
     || bad "M21: expected 1 created task after release, got $n"
 }
 
+# LOCA-144 (LOCA-138 story): the operator-approved autonomy boundary travels
+# with EVERY filed task (the policy-travels-with-the-task pattern of
+# LOCA-119/121), so a worker classifies from the task text alone: the four
+# AUTO criteria (gate suite, locally verified before the production merge,
+# revertible with git alone, no license change) and the four ASK-AND-BLOCK
+# classes (framework-level majors — defined as the application framework and
+# build stack, their decisions concentrated into one stack-migration plan per
+# stack — production-incompatibility risk, pre-release-only targets,
+# credentials/external input). The BREAKING line carries the DEFINED boundary
+# instead of the old undefined "additionally await operator review" wording.
+# Red until the boundary lands (TDD, written first).
+m22_boundary_travels_with_filed_tasks() {
+  echo "== M22 filed task descriptions carry the autonomy boundary; BREAKING line carries the defined boundary (LOCA-144) =="
+  new_sandbox m22
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # One breaking (express 4→5) and one non-breaking (left-pad 1.0.0→1.1.0):
+  # the boundary line must ride BOTH; the defined framework-level wording
+  # rides the breaking one.
+  write_maint_npm '{"express":{"current":"4.18.2","latest":"5.1.0"},"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 2 ]] && ok "M22: both findings filed" \
+    || bad "M22: expected 2 created tasks (express, left-pad), got $n"
+  local all; all=$(jq -rs 'map(.description|tostring)|join(" ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  # The boundary line rides every filed task — markers checked per task, not
+  # just once across the join.
+  local nb; nb=$(jq -rs '[.[]|select((.description|tostring)|contains("Autonomy boundary (LOCA-144)"))]|length' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$nb" == 2 ]] && ok "M22: both filed tasks carry the boundary line" \
+    || bad "M22: only $nb of 2 filed tasks carry the boundary line"
+  for marker in 'revertible with git alone' 'no license change' \
+                'one stack-migration plan per stack' 'pre-release-only' \
+                'credentials or external input' 'Spring Boot'; do
+    [[ "$all" == *"$marker"* ]] \
+      && ok "M22: filed descriptions carry: $marker" \
+      || bad "M22: filed descriptions missing boundary marker: $marker"
+  done
+  # The BREAKING task carries the DEFINED framework-level boundary.
+  local brk; brk=$(jq -rs '[.[]|select(.title|contains("express"))][0].description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$brk" == *"BREAKING CHANGE"* ]] \
+    && ok "M22: breaking task carries the BREAKING flag" \
+    || bad "M22: breaking task missing the BREAKING flag"
+  [[ "$brk" == *"application framework and build stack"* ]] \
+    && ok "M22: BREAKING line carries the framework-level definition" \
+    || bad "M22: BREAKING line missing the framework-level definition"
+  [[ "$brk" == *"one stack-migration plan per stack"* ]] \
+    && ok "M22: BREAKING line carries the concentrated plan approval" \
+    || bad "M22: BREAKING line missing the concentrated plan approval"
+  # The old undefined wording is replaced everywhere it was filed.
+  if [[ "$all" == *"additionally await operator review"* ]]; then
+    bad "M22: undefined 'additionally await operator review' wording still filed"
+  else
+    ok "M22: undefined 'additionally await operator review' wording replaced"
+  fi
+  # The stable-only and self-containment lines stay unchanged (LOCA-121/119).
+  [[ "$all" == *"Stable-only policy (LOCA-121)"* ]] \
+    && ok "M22: stable-only line unchanged" || bad "M22: stable-only line missing"
+  [[ "$all" == *"Self-contained rule (LOCA-119)"* ]] \
+    && ok "M22: self-containment line unchanged" || bad "M22: self-containment line missing"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -3940,7 +4005,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m18_harness_no_engine_honest_skip
   m19_prerelease_targets_never_filed
   m20_dedupe_read_failure_fails_closed
-  m21_pass_lock_serializes)
+  m21_pass_lock_serializes
+  m22_boundary_travels_with_filed_tasks)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

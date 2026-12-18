@@ -286,6 +286,44 @@ done
 rm -f "$inbox_bc" "$inbox_bp"
 [[ $inbox_fail -eq 0 ]] && ok "all prompt sources carry the operator-message inbox sentence (LOCA-133)"
 
+echo "== maintenance autonomy boundary (LOCA-144) =="
+# The operator-approved boundary between what a maintenance worker lands
+# autonomously and what needs the operator (LOCA-138 story, plan
+# docs/PLAN-maint-autonomy-boundary.md, approval comment c30bd3a9): AUTO
+# class — no operator gate — when a change is fully exercised by the gate
+# suite, verified locally before the production merge, revertible with git
+# alone and carries no license change; ASK AND BLOCK otherwise —
+# framework-level majors, production-incompatibility risk, pre-release-only
+# targets, credentials/external input. "Framework-level" is DEFINED (the
+# application framework and build stack: Spring Boot, the Gradle plugin,
+# Hibernate ORM, the JDK/Node LTS line) and its majors concentrate into one
+# stack-migration plan per stack — one approval per migration. The
+# classification must live in both places the worker reads it: the shared
+# skeleton (Dependency maintenance section) and the maintenance task template
+# the watcher posts with every filed task (the policy-travels-with-the-task
+# pattern of LOCA-119/121) — guarded per source, so a boundary landing in
+# only one of the two must still fail. The old undefined wording ("additionally
+# await operator review") must be gone from both sources. Red until the
+# boundary lands (TDD, written first).
+bnd_fail=0
+for f in templates/CLAUDE.skeleton.md watchers/maintenance/maintenance.sh; do
+  for marker in 'revertible with git alone' 'no license change' \
+                'one stack-migration plan per stack' 'pre-release-only' \
+                'credentials or external input' 'framework-level'; do
+    if grep -qF "$marker" "$f"; then
+      ok "autonomy-boundary marker present: $f — '$marker'"
+    else
+      bad "autonomy-boundary marker missing in $f: '$marker'"
+      bnd_fail=1
+    fi
+  done
+  if grep -qF 'additionally await operator review' "$f"; then
+    bad "undefined 'additionally await operator review' wording still in $f — the defined boundary must replace it"
+    bnd_fail=1
+  fi
+done
+[[ $bnd_fail -eq 0 ]] && ok "skeleton and task template carry the autonomy boundary (LOCA-144)"
+
 echo "== watch help text is agent-neutral (LOCA-79) =="
 # The `agenty watch --help` text is extracted verbatim from watch.sh's header
 # comment block (lines 2-26) into go/cmd/agenty/usage.go — that file's header

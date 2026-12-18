@@ -270,12 +270,25 @@ merge → deploy).
 **Major breaking changes** get a mandatory **planning step before
 implementation**: the task carries the `breaking` flag and elevated
 importance, and a worker must record impact analysis + a migration plan in
-the task before starting code; framework-level majors additionally await
-operator review. **Where the rule lives:** a "Dependency maintenance"
-subsection of `templates/CLAUDE.skeleton.md` (the shared ruleset on `main`
-since LOCA-7), inherited by every project's CLAUDE.md, and embedded in the
-maintenance task template the watcher posts. Minor/patch updates proceed
-through the normal flow with no planning step.
+the task before starting code. **The autonomy boundary (LOCA-144)** decides
+what a worker lands without an operator gate: a change is **auto class**
+when it is fully exercised by the project's gate suite, verified locally
+before the production merge, revertible with git alone and carries no
+license change — implemented, verified, merged and reported asynchronously
+(task comment + spark-mail). Everything else is **ask and block** (park in
+Blocked with a specific question): framework-level majors — framework-level
+means the application framework and build stack (Spring Boot, the Gradle
+plugin, Hibernate ORM, the JDK/Node LTS line; majors of ordinary libraries
+are not framework-level) — production-incompatibility risk (data/schema
+impact, license change, irreversible production state), pre-release-only
+targets, credentials or external input. Framework-level decisions
+concentrate into **one stack-migration plan per stack** — one operator
+approval per migration, not one per starter. **Where the rule lives:** a
+"Dependency maintenance" subsection of `templates/CLAUDE.skeleton.md` (the
+shared ruleset on `main` since LOCA-7), inherited by every project's
+CLAUDE.md, and embedded in the maintenance task template the watcher posts
+with every filed task. Minor/patch updates proceed through the normal flow
+with no planning step.
 
 **Self-containment (LOCA-119, operator task 2026-12-17):** every maintenance
 task is self-contained — product work keeps priority, but once a maintenance

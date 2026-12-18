@@ -177,35 +177,43 @@ func TestUiBindWarning(t *testing.T) {
 	}
 }
 
-// TestUiParseBindFlags — LOCA-96: the optional bind-scope flags. --local and
-// --network are mutually exclusive; --network wants a usable address; an
-// unknown option is refused with the ui's own wording (the old parse loop's
-// contract, kept).
-func TestUiParseBindFlags(t *testing.T) {
+// TestUiParseFlags — LOCA-96's bind-scope flags and LOCA-139's background
+// surface in one parse. --local and --network are mutually exclusive;
+// --network wants a usable address; -d/--detach mark a background launch;
+// --__serve-bg marks the child of one; an unknown option is refused with the
+// ui's own wording (the old parse loop's contract, kept).
+func TestUiParseFlags(t *testing.T) {
 	cases := []struct {
-		args []string
-		want string
-		err  bool
+		args  []string
+		want  uiCliFlags
+		isErr bool
 	}{
-		{nil, "", false},
-		{[]string{"--local"}, "127.0.0.1", false},
-		{[]string{"--network", "192.168.1.50"}, "192.168.1.50", false},
-		{[]string{"--network", "localhost"}, "localhost", false},
-		{[]string{"--local", "--network", "192.168.1.50"}, "", true},
-		{[]string{"--network", "192.168.1.50", "--local"}, "", true},
-		{[]string{"--network"}, "", true},
-		{[]string{"--network", "--local"}, "", true},
-		{[]string{"--network", "not-an-ip"}, "", true},
-		{[]string{"--bogus"}, "", true},
+		{nil, uiCliFlags{}, false},
+		{[]string{"--local"}, uiCliFlags{bind: "127.0.0.1"}, false},
+		{[]string{"--network", "192.168.1.50"}, uiCliFlags{bind: "192.168.1.50"}, false},
+		{[]string{"--network", "localhost"}, uiCliFlags{bind: "localhost"}, false},
+		{[]string{"--local", "--network", "192.168.1.50"}, uiCliFlags{}, true},
+		{[]string{"--network", "192.168.1.50", "--local"}, uiCliFlags{}, true},
+		{[]string{"--network"}, uiCliFlags{}, true},
+		{[]string{"--network", "--local"}, uiCliFlags{}, true},
+		{[]string{"--network", "not-an-ip"}, uiCliFlags{}, true},
+		{[]string{"--bogus"}, uiCliFlags{}, true},
+		// LOCA-139: the background surface
+		{[]string{"-d"}, uiCliFlags{detached: true}, false},
+		{[]string{"--detach"}, uiCliFlags{detached: true}, false},
+		{[]string{"--__serve-bg"}, uiCliFlags{serveBg: true}, false},
+		{[]string{"-d", "--local"}, uiCliFlags{bind: "127.0.0.1", detached: true}, false},
+		{[]string{"--detach", "--network", "localhost"}, uiCliFlags{bind: "localhost", detached: true}, false},
+		{[]string{"-d", "--bogus"}, uiCliFlags{}, true},
 	}
 	for _, tc := range cases {
-		got, err := parseUiBindFlags(tc.args)
-		if (err != nil) != tc.err {
-			t.Errorf("parseUiBindFlags(%v): err = %v, want err=%v", tc.args, err, tc.err)
+		got, err := parseUiFlags(tc.args)
+		if (err != nil) != tc.isErr {
+			t.Errorf("parseUiFlags(%v): err = %v, want err=%v", tc.args, err, tc.isErr)
 			continue
 		}
-		if !tc.err && got != tc.want {
-			t.Errorf("parseUiBindFlags(%v) = %q, want %q", tc.args, got, tc.want)
+		if !tc.isErr && got != tc.want {
+			t.Errorf("parseUiFlags(%v) = %+v, want %+v", tc.args, got, tc.want)
 		}
 	}
 }

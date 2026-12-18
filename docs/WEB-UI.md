@@ -1,4 +1,4 @@
-# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126 and LOCA-127)
+# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126, LOCA-127 and LOCA-139)
 
 How to turn on, reach and safely operate the web UI (`agenty ui`) — the
 browser face over the whole framework: what is running, what the daemon
@@ -34,7 +34,8 @@ Without that opt-in `install.sh` deploys nothing UI-related and nothing
 starts at boot. An existing `agenty-ui.service` is never overwritten —
 a differing file is left in place for the operator to resolve. To run it
 without systemd at all: `agenty ui` in a terminal (same bind policy
-applies).
+applies), or `agenty ui -d` as a background session that survives a
+dropped ssh connection (The background session, below).
 
 ## The knobs
 
@@ -62,11 +63,51 @@ input wins):
 | `agenty ui --local` | bind `127.0.0.1` — loopback only; nothing beyond this machine can reach the UI |
 | `agenty ui --network <addr>` | bind one address (an IP or `localhost`), e.g. `--network 192.168.1.50` — the box's LAN address |
 
+A third flag, `-d` (`--detach`), changes *how* the server runs rather
+than where it binds — see The background session below.
+
 The Settings → Access & security card edits the knobs through the same
 line-preserving writer the rest of the panel uses (comments and
 untouched keys survive; re-saving the same values is a no-op). Saving a
 bind/port/TLS change answers `restart_required` — the bind policy reacts
 on the next start, never live.
+
+## The background session (LOCA-139)
+
+A plain `agenty ui` lives and dies with the terminal that started it —
+fine on a console, not sustainable over ssh from a phone, where a dropped
+connection takes the server down with it. `agenty ui -d` (`--detach`)
+starts the server as a **detached child of the binary**: it has its own
+session and no controlling terminal, and survives the launcher's terminal
+closing. The launcher confirms only once the port really answers, so a
+confirmation always names a session that is up.
+
+The session keeps a small record under `~/.local/state/agenty/ui/`:
+
+| File | What it is |
+|---|---|
+| `ui.pid` | the session's pid — written by the child, removed on every exit path |
+| `ui.log` | the session's journal: start-up line, bind warning, stop |
+
+The contract the mode keeps:
+
+- **Starting again while one runs is a no-op** — it confirms the running
+  session (its pid, the URL, how to stop it) and starts nothing.
+- **`agenty ui stop`** stops the session and waits for its graceful
+  shutdown, or reports that no session is running (exit 0 — a report, not
+  a failure).
+- A **stale record never reads as a session**: a dead pid is cleaned up on
+  sight, and a pid the kernel reused for another process is never
+  signalled — `stop` only signals a process whose command line carries the
+  background marker.
+- A **port already held** (a foreground `agenty ui`, any other listener)
+  is refused up front with a message naming the port — the launcher never
+  spawns a child that would die on the bind.
+
+The bind policy applies unchanged: `-d` warns on a non-loopback bind
+exactly like the foreground start, and the confirmation carries the same
+URL and sign-in guidance. The foreground path is untouched — `agenty ui`
+without `-d` registers no record and stops with Ctrl-C as before.
 
 ## The bind policy — warn and allow (LOCA-96)
 

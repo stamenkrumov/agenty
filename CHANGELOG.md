@@ -8,6 +8,18 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.72.0 — 2026-12-18
+
+- **The web ui runs in the background** (LOCA-139): `agenty ui -d`
+  (`--detach`) starts the server as a detached child of the binary — it
+  survives a dropped ssh connection — and journals to
+  `~/.local/state/agenty/ui/ui.log` with a pid record beside it. Starting
+  again while one runs is a no-op that confirms the running session;
+  `agenty ui stop` stops it or reports that none is running (a stale
+  record is cleaned up, and a pid the kernel reused is never signalled).
+  The foreground path is unchanged. Pinned by the ui behaviour suite
+  (tests/ui.sh) and Go unit tests for the record and flag parse.
+
 ## 0.71.3 — 2026-12-18
 
 - **The web ui no longer hands out the machine username** (LOCA-137):

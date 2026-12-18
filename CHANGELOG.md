@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.73.1 — 2026-12-18
+
+- **The maintenance watcher no longer re-files phantom gradle findings**
+  (LOCA-143): the versions-plugin's own resolution does not apply a platform
+  BOM's constraints, so a versionless dependency managed by e.g. Spring
+  Boot's dependency-management plugin reported a stale "current"
+  (value-screener's `io.micrometer:micrometer-observation` at 1.18.0 while
+  the real resolution had been 1.18.1 since SCRE-639) and every pass
+  regenerated the same "update available" task — a churn loop of 6 filings
+  in under 48 hours, each closed with zero real work done. The watcher's
+  init script now dumps the build's **actual resolved versions**
+  (`build/maint-resolved.json`, BOM constraints applied) alongside the
+  report, and `scan_gradle` drops a currency finding whose real resolution
+  already meets the target (new `ver_ge()`: dot-separated numeric segment
+  compare). Unknown never drops — a missing dump or an absent coordinate
+  keeps the finding exactly as reported (the pre-LOCA-143 shape); the
+  LOCA-141 dedupe / fail-closed behavior and the LTS/security findings are
+  untouched. Covered by hermetic **M23**; documented in
+  `watchers/maintenance/README.md`.
+
 ## 0.73.0 — 2026-12-18
 
 - **The maintenance autonomy boundary lands in the skeleton and the

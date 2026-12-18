@@ -407,6 +407,31 @@ is_prerelease() { # $1=version; rc 0 when it is a pre-release, 1 when stable
   return 1
 }
 
+# LOCA-143 (2026-12-18): numeric version comparison for the phantom-finding
+# cross-check. Dot-separated leading-integer segments — "1.10.0" beats
+# "1.9.0", which a string compare gets wrong. Non-numeric segments read as 0
+# ("6.6.0.Final" → 6.6.0.0); a pre-release suffix never reads a version BELOW
+# its own core ("1.19.0-rc1" >= "1.18.1" — a resolution already past the
+# latest stable, even on an rc channel, has nothing to update to). Leading
+# zeros are decimalised before the arithmetic (bash would read "08" as an
+# invalid octal literal).
+ver_ge() { # $1 >= $2 ? rc 0 when true (equal cores count as "meets")
+  local IFS='.'
+  local -a ra rb
+  read -ra ra <<<"$1"
+  read -ra rb <<<"$2"
+  local i na nb n=${#ra[@]}
+  (( ${#rb[@]} > n )) && n=${#rb[@]}
+  for ((i = 0; i < n; i++)); do
+    na="${ra[i]:-0}"; nb="${rb[i]:-0}"
+    na="${na%%[!0-9]*}"; nb="${nb%%[!0-9]*}"
+    na=$((10#${na:-0})); nb=$((10#${nb:-0}))
+    (( na > nb )) && return 0
+    (( na < nb )) && return 1
+  done
+  return 0
+}
+
 add_finding() { # base eco component current target kind severity fixinfo url
   local base="$1" eco="$2" comp="$3" cur="$4" tgt="$5" kind="$6" sev="$7" fix="$8" url="$9"
   local fp breaking
@@ -515,7 +540,8 @@ scan_npm() { # $1=scan-root $2=base
 }
 
 scan_gradle() { # $1=scan-root $2=base
-  local root="$1" base="$2" rep comp cur tgt url rc3=0
+  local root="$1" base="$2" rep comp cur tgt url rc3=0 resrep coord vs v maxv
+  local -A RESOLVED
   # The toolchain LTS check is pure file reads — it runs even when gradlew is
   # absent (only the dependencyUpdates check below needs the wrapper).
   scan_java_lts "$root" "$base"
@@ -542,6 +568,43 @@ gradle.afterProject { p ->
         t.outputFormatter = 'json'
         t.revision = 'release'
         t.reportfileName = 'maint-updates'
+        // LOCA-143 (2026-12-18): the plugin's own resolution does NOT apply a
+        // platform BOM's constraints, so a versionless dependency managed by
+        // e.g. Spring Boot's dependency-management plugin reports a STALE
+        // "current" (value-screener's micrometer-observation: 1.18.0 reported
+        // while the real resolution had been 1.18.1 since SCRE-639) and every
+        // pass re-files the same phantom "update available" finding. This
+        // doLast dumps the ACTUAL resolved versions (BOM constraints applied)
+        // per coordinate to build/maint-resolved.json; the watcher drops a
+        // currency finding whose real resolution already meets the target.
+        // Best-effort by contract: any failure here only means the watcher's
+        // cross-check is skipped (findings kept as reported) — it must never
+        // fail the build or the report.
+        t.doLast {
+            try {
+                def out = new File(p.layout.buildDirectory.get().asFile, 'maint-resolved.json')
+                def versions = [:]
+                ['compileClasspath', 'runtimeClasspath'].each { cn ->
+                    try {
+                        def c = p.configurations.findByName(cn)
+                        if (c != null && c.canBeResolved) {
+                            c.resolvedConfiguration.firstLevelModuleDependencies.each { d ->
+                                def v = d.module.version
+                                if (!v) return
+                                def key = d.module.group + ':' + d.module.name
+                                def lst = versions[key]
+                                if (lst == null) { lst = []; versions[key] = lst }
+                                if (!lst.contains(v)) lst << v
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                out.parentFile.mkdirs()
+                out.text = groovy.json.JsonOutput.toJson(versions)
+            } catch (Throwable ignored) {
+                p.logger.warn("agenty maintenance: resolved-version dump failed — phantom cross-check will be skipped")
+            }
+        }
     }
 }
 GROOVY
@@ -556,8 +619,41 @@ GROOVY
   if [[ -z "$rep" ]]; then
     log "  $base (gradle): no report produced — scan unavailable"; return 0
   fi
+  # LOCA-143: the actual resolved versions (the init script's doLast dump) let
+  # every currency finding be cross-checked against reality. A versionless
+  # dependency managed by a platform BOM resolves to the BOM's version, which
+  # the plugin's own resolution never sees — its stale "current" made every
+  # pass re-file the same phantom finding (the value-screener
+  # micrometer-observation churn loop). The dump is read best-effort: missing
+  # or unreadable → the cross-check has nothing to say and the findings are
+  # kept exactly as reported (the pre-LOCA-143 behavior is the conservative
+  # fallback — unknown never drops).
+  resrep=$(find "$root" -path '*/build/maint-resolved.json' -print -quit 2>/dev/null || true)
+  if [[ -n "$resrep" ]] && jq -e . "$resrep" >/dev/null 2>&1; then
+    while IFS=$'\t' read -r coord vs; do
+      [[ -n "$coord" && -n "$vs" ]] || continue
+      # Highest resolved version across the dumped configurations (compile /
+      # runtime classpaths resolve independently; the max is what the build
+      # actually consumes at least everywhere it matters).
+      maxv=""
+      for v in ${vs//,/ }; do
+        if [[ -z "$maxv" ]] || ver_ge "$v" "$maxv"; then maxv="$v"; fi
+      done
+      [[ -n "$maxv" ]] && RESOLVED["$coord"]="$maxv"
+    done < <(jq -r 'to_entries[]? | [.key, ((.value | if type == "array" then join(",") else tostring end))] | @tsv' "$resrep" 2>/dev/null || true)
+  else
+    log "  $base (gradle): no resolved-version dump — phantom cross-check skipped (findings kept as reported)"
+  fi
   while IFS=$'\t' read -r comp cur tgt url; do
-    [[ -n "$comp" ]] && add_finding "$base" gradle "$comp" "$cur" "$tgt" currency "" "" "$url"
+    [[ -n "$comp" ]] || continue
+    # Drop ONLY on positive evidence: a coordinate present in the dump whose
+    # real resolution already meets the target (a parseable version target —
+    # "?" means the plugin had no release channel, nothing to compare against).
+    if [[ -n "${RESOLVED[$comp]:-}" && "$tgt" =~ ^[0-9] ]] && ver_ge "${RESOLVED[$comp]}" "$tgt"; then
+      log "  dropped phantom finding: $comp — actual resolution ${RESOLVED[$comp]} already meets target $tgt (BOM-managed version; LOCA-143)"
+      continue
+    fi
+    add_finding "$base" gradle "$comp" "$cur" "$tgt" currency "" "" "$url"
   done < <(jq -r '.outdated.dependencies[]? | [((.group // "") + ":" + (.name // "?")), (.version // "?"), (.available.release // .available.milestone // .available.integration // "?"), (.projectUrl // "")] | @tsv' "$rep" 2>/dev/null || true)
 }
 

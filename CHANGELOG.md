@@ -8,6 +8,34 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.73.0 — 2026-12-18
+
+- **The maintenance autonomy boundary lands in the skeleton and the
+  filed-task template** (LOCA-144, outcome 1 of the LOCA-138 story): the
+  operator-approved boundary from `docs/PLAN-maint-autonomy-boundary.md`
+  now travels with every worker-facing surface, so a worker classifies from
+  the task text alone. A change is **auto class — no operator gate** when
+  it is fully exercised by the project's gate suite, verified locally
+  before the production merge, revertible with git alone and carries no
+  license change — implemented, verified, merged and reported
+  asynchronously (task comment + spark-mail). Everything else is **ask and
+  block** (park in Blocked with a specific question): framework-level
+  majors — now DEFINED as the application framework and build stack
+  (Spring Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line;
+  majors of ordinary libraries are not framework-level) —
+  production-incompatibility risk, pre-release-only targets, credentials or
+  external input. Framework-level decisions concentrate into one
+  stack-migration plan per stack — one operator approval per migration.
+  The skeleton's undefined "framework-level majors additionally await
+  operator review" sentence is replaced; every maintenance task the watcher
+  files carries an "Autonomy boundary (LOCA-144)" line and its BREAKING line
+  carries the defined boundary; the maintenance watcher README reflects the
+  new rule. New checks: M22 (tests/watcher.sh — the boundary rides every
+  filed task; the BREAKING line carries the definition) and a rule-presence
+  marker block in tests/smoke.sh guarded per source (skeleton + task
+  template — a boundary landing in only one still fails). Stable-only,
+  self-containment and workflow lines unchanged.
+
 ## 0.72.3 — 2026-12-18
 
 - **Plan: the maintenance autonomy boundary** (LOCA-138, story): the plan

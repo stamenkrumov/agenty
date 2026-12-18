@@ -465,6 +465,17 @@ write_maint_conf() { # $@ = target specs "dir|ecosystem|subdir"
     echo 'MAINT_SCAN_BUDGET_MIN=1'
     echo 'MAINT_IMPORTANCE=40'
     echo 'MAINT_BREAKING_IMPORTANCE=70'
+    # LOCA-145 hermeticity: EVERY sandboxed pass reads the version-list bases
+    # from fixture trees under $SUITE/live — absent unless the scenario wrote
+    # one, so curl answers rc≠0 and the watcher's conservative fallback keeps
+    # the registry target as reported (the pre-LOCA-145 shape). The shipped
+    # defaults (live registries) must NEVER be what a sandbox reads: leaking
+    # M19's jackson-annotations fixture to real Maven Central refined the rc
+    # target against live data and broke the stable-only check (2026-12-18
+    # gate failure). Scenarios needing real lists write fixtures into these
+    # same trees (write_maven_meta / write_pypi_releases).
+    echo "MAINT_MAVEN_BASE=\"file://$SUITE/live/maven\""
+    echo "MAINT_PYPI_BASE=\"file://$SUITE/live/pypi\""
   } > "$conf"
 }
 
@@ -522,18 +533,13 @@ EOF
 }
 
 # LOCA-145 fixtures: full version lists for compatible-line target resolution.
-# write_registry_bases redirects the two registries at these fixture trees via
-# the conf (MAINT_MAVEN_BASE / MAINT_PYPI_BASE, file:// URLs — curl answers
-# rc≠0 for a missing file, exactly a fetch failure). A scenario that writes no
-# fixture = every fetch fails = the watcher's conservative fallback files the
-# registry target as reported (the pre-LOCA-145 shape) — so adding the bases
-# to a conf can never surprise an older scenario.
-write_registry_bases() { # append the fixture-base overrides to the sandbox conf
-  {
-    echo "MAINT_MAVEN_BASE=\"file://$SUITE/live/maven\""
-    echo "MAINT_PYPI_BASE=\"file://$SUITE/live/pypi\""
-  } >> "$SB/home/.config/agenty/maintenance.conf"
-}
+# The registry bases (MAINT_MAVEN_BASE / MAINT_PYPI_BASE) are seeded hermetically
+# by write_maint_conf for EVERY scenario — file:// URLs under $SUITE/live that
+# curl answers rc≠0 for (rc 37) unless the scenario wrote a fixture into them,
+# which is exactly a fetch failure. A scenario that writes no fixture = every
+# fetch fails = the watcher's conservative fallback files the registry target as
+# reported (the pre-LOCA-145 shape) — so the fixture helpers can never surprise
+# an older scenario.
 
 write_maint_npm_versions() { # $1=json object {pkg: [versions]} ("" = no fixture)
   [[ -n "${1:-}" ]] && printf '%s\n' "$1" > "$SUITE/live/npm-versions.json"
@@ -573,7 +579,11 @@ new_sandbox() { # $1=scenario name
   SB="$SUITE/scen-$1"
   rm -rf "$SB"
   mkdir -p "$SB/home/.config/agenty" "$SB/projects"
-  rm -f "$SUITE"/live/* 2>/dev/null || true
+  # rm -rf, not -f: the LOCA-145 fixture trees (live/maven, live/pypi) are
+  # directories, and -f silently leaves them behind — a previous scenario's
+  # metadata would then answer a later scenario's fetch, breaking the premise
+  # M26 relies on ("fixture dirs absent → every fetch fails").
+  rm -rf "$SUITE"/live/* 2>/dev/null || true
   : > "$KEEP_LOG"
   # Fake MCP config: paca_api needs an API key to even try; this one is a
   # fixture value, never a real credential.
@@ -4106,14 +4116,14 @@ m23_bom_phantom_cross_check() {
 # <pkg> versions --json; pip → the PyPI JSON API. A coordinate whose newer
 # stables are ALL cross-major files no per-coordinate task — it emits a stack
 # signal (M25) for LOCA-146's choreography. Red until the resolution lands
-# (TDD, written first); the registry bases point at fixture trees via
-# write_registry_bases, so every list is stubbed — no live network (criterion d).
+# (TDD, written first); write_maint_conf seeds the registry bases at fixture
+# trees for every scenario, so every list is stubbed — no live network
+# (criterion d).
 m24_compatible_line_targets() {
   echo "== M24 compatible-line targets: highest stable within the current major line; pre-releases never selected (LOCA-145) =="
   new_sandbox m24
   local proj; proj=$(new_project proj1)
   write_maint_conf "$proj|npm|." "$proj|gradle|." "$proj|pip|."
-  write_registry_bases
   write_global_idle 5
   write_metrics 0 0
   board_fixtures work
@@ -4189,7 +4199,6 @@ m25_cross_major_signals() {
   new_sandbox m25
   local proj; proj=$(new_project proj1)
   write_maint_conf "$proj|npm|." "$proj|gradle|."
-  write_registry_bases
   write_global_idle 5
   write_metrics 0 0
   board_fixtures work
@@ -4259,7 +4268,8 @@ m26_version_fetch_failure_falls_back() {
   new_sandbox m26
   local proj; proj=$(new_project proj1)
   write_maint_conf "$proj|npm|." "$proj|gradle|." "$proj|pip|."
-  write_registry_bases   # fixture dirs absent → every fetch fails (curl rc 37)
+  # No maven/pypi fixtures written → the seeded bases point at absent trees,
+  # so every fetch fails (curl rc 37) — the fallback path under test.
   write_global_idle 5
   write_metrics 0 0
   board_fixtures work

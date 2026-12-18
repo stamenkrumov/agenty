@@ -1092,7 +1092,28 @@ func (w *watcher) passProject(proj string) {
 		case mcpTrigger == 1 && gentleAt == "0":
 			nextAction = w.mcpRotation(proj, sf, sess, mcpHash, attached, mcpRotatedAt, mcpGentleAt, mcpPath, now, gateOK, gateWhy, hHash)
 		default:
-			nextAction = w.noTriggerBranch(proj, sf, sess, external, attached, startedN, gentleAt, doneGentleAt, mcpGentleAt, now, gateOK, gateWhy, hHash)
+			// LOCA-133: the operator-message drain — nothing else acts on
+			// this pass, so the project's oldest queued message is
+			// delivered at the idle boundary (injected, verified, stamped).
+			// Mid-turn it stays queued and the drain is silent; the table
+			// keeps the plain RUNNING note. The drain runs BEFORE
+			// noTriggerBranch on purpose: a verified injection makes the
+			// conv dir fresh, which is exactly what defuses the stall
+			// trigger — injecting into a stalled session wakes it, and a
+			// failed verify lets the stall reclaim proceed honestly.
+			// A rotation-in-flight session (a gentle stage armed) is
+			// excluded: it is about to die, and a stamped delivery nobody
+			// reads is worse than the next session's prompt backstop.
+			drainNote := ""
+			if gentleAt == "0" && doneGentleAt == "0" && mcpGentleAt == "0" {
+				drainNote = w.drainMessages(proj, sess, external, attached)
+			}
+			nt := w.noTriggerBranch(proj, sf, sess, external, attached, startedN, gentleAt, doneGentleAt, mcpGentleAt, now, gateOK, gateWhy, hHash)
+			if drainNote != "" {
+				nextAction = drainNote
+			} else {
+				nextAction = nt
+			}
 		}
 	} else {
 		// ------------------------------------------- Monitor B — EXITED / NONE

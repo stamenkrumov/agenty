@@ -1982,8 +1982,11 @@ async function renderSessions(v) {
 // stays one toggle away, and a capability gap (frame 46) is a first-class
 // view: banner + pane tail + working composer, the toggle unavailable. The
 // composer posts to the message route (LOCA-131) and shows the inbox's
-// queued/delivered stamps — the watcher-tick drain that stamps them is
-// LOCA-133; until then a queued message honestly waits in the inbox.
+// queued/delivered stamps — the watcher-tick drain (LOCA-133) writes them:
+// a queued message is injected at the session's next idle boundary (wrapped
+// in the marker protocol the prompts teach the session about) and the stamp
+// flips on the queue's next poll. Mid-turn the amber "queued" state is the
+// honest mid-turn experience: the message waits for the turn boundary.
 const TRANSCRIPT_POLL_MS = 2000;
 // The watcher's decision vocabulary for the stream's slim framework banners
 // (spawn[…], reclaimed …, recovery …): the trace card below lists every

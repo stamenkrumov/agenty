@@ -283,6 +283,22 @@ project's operator-message inbox: one JSON file per message under
 `queued` at the POST and `delivered` when the watcher's drain (LOCA-133)
 hands it to the session.
 
+The drain itself (LOCA-133) runs on the watcher's own tick, in the pass
+where nothing else acts on the session, and only when the session sits at
+its idle REPL footer — watcher-owned, and not attached to by a human. A
+mid-turn message simply waits for the next idle boundary; that wait *is*
+the mid-turn experience from the operator's side. Delivery injects the
+oldest queued message through the watcher's existing chunked send, wrapped
+in the marker protocol `[operator message — read and keep in mind] …
+[/operator message]`, verifies it with the conversation-log freshness
+check (the spawn verify's machinery, the busy-REPL guard included), and
+stamps `delivered` + RFC3339 atomically. An unconfirmed delivery is never
+stamped — the message stays queued for the next pass. Every step audits to
+watch.log before it acts (the `message: delivering …` line precedes the
+injection), and the pull/continue prompts carry the matching
+standing-guidance sentence, so a message that lands between turns shapes
+the work it interrupts.
+
 The chat-style Sessions screen that consumes these routes (**LOCA-132**,
 doop frames 43–46 on canvas `MgQy45lKWS`) renders the transcript as a live
 conversation: operator turns as accent cards, assistant text as the stream,

@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.71.0 — 2026-12-18
+
+- **Mid-turn operator messages: the watcher-tick inbox drain** (LOCA-133):
+  a message the operator posts while a session is mid-turn now finds its
+  way in without a rotation. The watcher's own tick drains the
+  operator-message inbox (LOCA-131): when the session sits at its idle
+  REPL footer — watcher-owned, not attached to by a human, no gentle
+  timer armed — the oldest `queued` message is injected through the
+  chunked send, wrapped in the marker protocol `[operator message — read
+  and keep in mind] … [/operator message]`, and verified with the
+  conversation-log freshness check (the spawn verify's machinery, the
+  busy-REPL guard included). Confirmed deliveries are stamped
+  `delivered` + RFC3339 atomically; an unconfirmed delivery is never
+  stamped — the message stays queued for the next pass. Every step
+  audits to watch.log before it acts, and the pull/continue prompts
+  carry the matching standing-guidance sentence (all six sources,
+  bash/Go byte parity enforced), so a message that lands between turns
+  shapes the work it interrupts. Watcher suite S45–S48 cover the four
+  truths: idle delivery, mid-turn no-op, busy-REPL guard,
+  unconfirmed-stays-queued.
+
 ## 0.70.0 — 2026-12-18
 
 - **Session chat, part 3: the chat-style transcript UI** (LOCA-132): the

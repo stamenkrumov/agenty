@@ -168,6 +168,50 @@ still filed; `ver_ge` semantics checked directly; dump-less pass keeps the
 old shape). LTS and security findings never pass through the cross-check —
 their targets are not registry versions.
 
+## LOCA-145 revision (2026-12-18): compatible-line upgrade targets
+
+The operator's rule (LOCA-138 story, plan
+`docs/PLAN-maint-autonomy-boundary.md`): upgrades land on **the last stable
+version compatible with the current main stack** — "the highest stable version
+within the current major line" — not the registry's newest stable. The first
+real run's 58 findings showed why: for a Spring Boot 3.5 / Jackson 2 era stack
+the registry newest is routinely a different stack line (Spring Boot 4.2 /
+Jackson 3), and filing it per coordinate floods the Todo lane with breaking
+tasks no worker can land alone.
+
+1. **Every currency target resolves through the full version list** — gradle
+   via Maven Central `maven-metadata.xml` per coordinate, npm via
+   `npm view <pkg> versions --json`, pip via the PyPI JSON API. The selected
+   target is the **highest stable within the current major line**; pre-releases
+   never win the selection (LOCA-121's stable-only rule applies to the list
+   too). LTS and security findings are untouched — their targets are not
+   registry versions.
+2. **Cross-major-only coordinates file no per-coordinate task.** When no
+   stable newer than the installed version exists within the line and every
+   newer stable is cross-major, the coordinate becomes a **stack signal**:
+   logged, listed in the report mirror, and held as an internal marker
+   (`STACK_SIGNALS`) that LOCA-146's choreography groups into ONE
+   stack-migration main task with linked dependents. A coordinate that is
+   simply current produces nothing at all.
+3. **Unknown never drops — the conservative fallback.** When the version list
+   is unavailable (fetch failure, no usable versions) or the current version
+   is unusable, the coordinate keeps the registry target exactly as reported —
+   the pre-LOCA-145 shape (the LOCA-143 discipline). A transient registry
+   outage must not silently empty an hour's findings. The fallback never emits
+   a stack signal (the list said nothing) and never aborts the pass; the
+   fallback is logged (`keeping registry target … as reported`).
+4. **The registries are tunables**: `MAINT_MAVEN_BASE` / `MAINT_PYPI_BASE` in
+   the conf (mirrors or fixture trees — a `file://` base is how the suite
+   stubs them hermetically; no test ever touches the live network).
+
+Behavior is covered by `tests/watcher.sh` **M24** (within-line selection in
+all three ecosystems — the highest stable in line, not the registry newest,
+not the in-line pre-release; controls keep filing the in-line latest), **M25**
+(cross-major-only → no task + logged stack signal; an up-to-date coordinate is
+silent; dry-run stays write-free) and **M26** (fetch failure → registry target
+kept, no signals, pass completes). M02/M04/M06/M19 — fixture-less scenarios —
+stay green on the fallback path by design.
+
 ## What it watches
 
 Every repo listed in `~/.config/agenty/paca-projects.json` (today:

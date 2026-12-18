@@ -334,6 +334,19 @@ case "\${1:-}" in
     printf 'audit\n' >> "$SUITE/live/npm-calls.log"
     [[ -f "$SUITE/live/npm-audit.json" ]] && cat "$SUITE/live/npm-audit.json"
     exit 0 ;;
+  view)
+    # LOCA-145: \`npm view <pkg> versions --json\` — the full published version
+    # list, served from the per-scenario fixture (an object: pkg → array).
+    # No fixture or no entry for the package → EMPTY output, exactly the
+    # fetch failure the watcher's conservative fallback handles.
+    printf 'view %s\n' "\$*" >> "$SUITE/live/npm-calls.log"
+    if [[ -f "$SUITE/live/npm-versions.json" ]]; then
+      # The real npm answers a compact JSON ARRAY (the watcher parses it as
+      # JSON); a package missing from the fixture answers NOTHING — the
+      # fetch-failure shape the conservative fallback handles.
+      jq -c --arg p "\${2:-}" '.[\$p] // empty' "$SUITE/live/npm-versions.json" 2>/dev/null || true
+    fi
+    exit 0 ;;
 esac
 exit 0
 EOF
@@ -452,6 +465,17 @@ write_maint_conf() { # $@ = target specs "dir|ecosystem|subdir"
     echo 'MAINT_SCAN_BUDGET_MIN=1'
     echo 'MAINT_IMPORTANCE=40'
     echo 'MAINT_BREAKING_IMPORTANCE=70'
+    # LOCA-145 hermeticity: EVERY sandboxed pass reads the version-list bases
+    # from fixture trees under $SUITE/live — absent unless the scenario wrote
+    # one, so curl answers rc≠0 and the watcher's conservative fallback keeps
+    # the registry target as reported (the pre-LOCA-145 shape). The shipped
+    # defaults (live registries) must NEVER be what a sandbox reads: leaking
+    # M19's jackson-annotations fixture to real Maven Central refined the rc
+    # target against live data and broke the stable-only check (2026-12-18
+    # gate failure). Scenarios needing real lists write fixtures into these
+    # same trees (write_maven_meta / write_pypi_releases).
+    echo "MAINT_MAVEN_BASE=\"file://$SUITE/live/maven\""
+    echo "MAINT_PYPI_BASE=\"file://$SUITE/live/pypi\""
   } > "$conf"
 }
 
@@ -508,6 +532,46 @@ EOF
   chmod +x "$1/gradlew"
 }
 
+# LOCA-145 fixtures: full version lists for compatible-line target resolution.
+# The registry bases (MAINT_MAVEN_BASE / MAINT_PYPI_BASE) are seeded hermetically
+# by write_maint_conf for EVERY scenario — file:// URLs under $SUITE/live that
+# curl answers rc≠0 for (rc 37) unless the scenario wrote a fixture into them,
+# which is exactly a fetch failure. A scenario that writes no fixture = every
+# fetch fails = the watcher's conservative fallback files the registry target as
+# reported (the pre-LOCA-145 shape) — so the fixture helpers can never surprise
+# an older scenario.
+
+write_maint_npm_versions() { # $1=json object {pkg: [versions]} ("" = no fixture)
+  [[ -n "${1:-}" ]] && printf '%s\n' "$1" > "$SUITE/live/npm-versions.json"
+  return 0
+}
+
+write_maven_meta() { # $1=group:name $2..=versions → maven-metadata.xml fixture
+  local coord="$1" gp an
+  shift
+  gp="${coord%%:*}"; an="${coord#*:}"
+  mkdir -p "$SUITE/live/maven/${gp//./\/}/$an"
+  {
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<metadata>'
+    echo "  <groupId>$gp</groupId>"
+    echo "  <artifactId>$an</artifactId>"
+    echo '  <versioning>'
+    local v
+    for v in "$@"; do echo "    <version>$v</version>"; done
+    echo '  </versioning>'
+    echo '</metadata>'
+  } > "$SUITE/live/maven/${gp//./\/}/$an/maven-metadata.xml"
+}
+
+write_pypi_releases() { # $1=pkg $2..=versions → PyPI JSON API fixture
+  local pkg="$1" keys
+  shift
+  mkdir -p "$SUITE/live/pypi/$pkg"
+  keys=$(printf '%s\n' "$@" | jq -R . | jq -s 'reduce .[] as $v ({}; .[$v] = [])')
+  jq -n --argjson r "$keys" '{releases: $r}' > "$SUITE/live/pypi/$pkg/json"
+}
+
 # ------------------------------------------------------------- sandbox
 SB=""
 new_sandbox() { # $1=scenario name
@@ -515,7 +579,11 @@ new_sandbox() { # $1=scenario name
   SB="$SUITE/scen-$1"
   rm -rf "$SB"
   mkdir -p "$SB/home/.config/agenty" "$SB/projects"
-  rm -f "$SUITE"/live/* 2>/dev/null || true
+  # rm -rf, not -f: the LOCA-145 fixture trees (live/maven, live/pypi) are
+  # directories, and -f silently leaves them behind — a previous scenario's
+  # metadata would then answer a later scenario's fetch, breaking the premise
+  # M26 relies on ("fixture dirs absent → every fetch fails").
+  rm -rf "$SUITE"/live/* 2>/dev/null || true
   : > "$KEEP_LOG"
   # Fake MCP config: paca_api needs an API key to even try; this one is a
   # fixture value, never a real credential.
@@ -4040,6 +4108,216 @@ m23_bom_phantom_cross_check() {
     || bad "M23: dump-less pass expected 4 findings incl. exactly 1 micrometer, got $n2 / $mic"
 }
 
+# LOCA-145 (LOCA-138 story, component 3 — the operator's "last stable version
+# compatible with the current main stack" rule): every currency finding's
+# target resolves to the HIGHEST STABLE VERSION WITHIN THE CURRENT MAJOR LINE
+# instead of the registry's newest stable. Three ecosystems, one rule:
+# gradle → Maven Central maven-metadata.xml per coordinate; npm → npm view
+# <pkg> versions --json; pip → the PyPI JSON API. A coordinate whose newer
+# stables are ALL cross-major files no per-coordinate task — it emits a stack
+# signal (M25) for LOCA-146's choreography. Red until the resolution lands
+# (TDD, written first); write_maint_conf seeds the registry bases at fixture
+# trees for every scenario, so every list is stubbed — no live network
+# (criterion d).
+m24_compatible_line_targets() {
+  echo "== M24 compatible-line targets: highest stable within the current major line; pre-releases never selected (LOCA-145) =="
+  new_sandbox m24
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|." "$proj|gradle|." "$proj|pip|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # Scenario-local pip stub (same pattern as M19).
+  cat > "$SUITE/stubbin/pip" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == "list" ]] || exit 0
+printf 'pip list\n' >> "$SUITE/live/pip-calls.log"
+[[ -f "$SUITE/live/pip-outdated.json" ]] && cat "$SUITE/live/pip-outdated.json"
+exit 0
+EOF
+  chmod +x "$SUITE/stubbin/pip"
+  # npm: inl-pkg's registry latest is cross-major (2.0.0) but a higher STABLE
+  # 1.x exists (1.2.0), and 1.5.0-rc1 sits above it in the list — the resolver
+  # must pick 1.2.0 (highest STABLE in line), never the rc. lat-pkg: the
+  # registry latest IS the in-line highest (the control — unchanged filing).
+  write_maint_npm \
+    '{"inl-pkg":{"current":"1.0.0","latest":"2.0.0"},"lat-pkg":{"current":"1.0.0","latest":"1.1.0"}}' \
+    ''
+  write_maint_npm_versions '{"inl-pkg":["1.0.0","1.2.0","1.5.0-rc1","2.0.0"],"lat-pkg":["1.0.0","1.1.0"]}'
+  # gradle: the same shape through Maven Central metadata fixtures.
+  write_maint_gradle "$proj" '{"outdated":{"count":2,"dependencies":[
+    {"group":"org.example","name":"inl-lib","version":"1.0.0","available":{"release":"3.0.0"}},
+    {"group":"org.example","name":"lat-lib","version":"1.0.0","available":{"release":"1.1.0"}}]}}'
+  write_maven_meta org.example:inl-lib 1.0.0 1.4.2 2.0.0 3.0.0
+  write_maven_meta org.example:lat-lib 1.0.0 1.1.0
+  # pip: PyPI JSON API releases fixture.
+  printf '%s\n' '[{"name":"inl-py","version":"1.0.0","latest_version":"2.0.0"},
+                   {"name":"lat-py","version":"1.0.0","latest_version":"1.1.0"}]' \
+    > "$SUITE/live/pip-outdated.json"
+  write_pypi_releases inl-py 1.0.0 1.3.0 2.0.0
+  write_pypi_releases lat-py 1.0.0 1.1.0
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 6 ]] && ok "M24: all 6 coordinates filed (3 ecosystems × refined target + control)" \
+    || bad "M24: expected 6 created tasks, got $n"
+  local titles; titles=$(jq -rs 'map(.title)|join(" | ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  # The refined target: the highest STABLE version within the current major
+  # line — not the registry newest, not the in-line pre-release.
+  for want in 'inl-pkg 1.0.0 → 1.2.0' 'org.example:inl-lib 1.0.0 → 1.4.2' 'inl-py 1.0.0 → 1.3.0'; do
+    [[ "$titles" == *"$want"* ]] && ok "M24: within-line selection: $want" \
+      || bad "M24: within-line selection failed — expected '$want' in: $titles"
+  done
+  for lat in 'lat-pkg 1.0.0 → 1.1.0' 'org.example:lat-lib 1.0.0 → 1.1.0' 'lat-py 1.0.0 → 1.1.0'; do
+    [[ "$titles" == *"$lat"* ]] && ok "M24: in-line-latest control filed: $lat" \
+      || bad "M24: control missing: $lat"
+  done
+  # The registry's cross-major newest and the in-line pre-release are never a
+  # filed target (criterion a: pre-release targets still dropped).
+  for badv in '→ 2.0.0' '→ 3.0.0' '1.5.0-rc1'; do
+    if [[ "$titles" == *"$badv"* ]]; then
+      bad "M24: a filed target carries '$badv' — compatible-line rule violated"
+    else
+      ok "M24: no filed target carries '$badv'"
+    fi
+  done
+  # Refined within-line targets are routine: nothing is flagged breaking.
+  [[ "$(jq -rs 'map(.importance)|unique|join(",")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)" == 40 ]] \
+    && ok "M24: refined within-line targets stay routine (importance 40, no breaking)" \
+    || bad "M24: a refined target was flagged breaking or mis-importanced"
+}
+
+# M25 — the cross-major half of the rule (criterion a, second clause): a
+# coordinate whose newer stables are ALL cross-major files NO per-coordinate
+# task — the coordinate is logged as a stack signal (the internal marker
+# LOCA-146's choreography groups into one stack-migration main task) and the
+# report mirror carries it. A coordinate that is current (cur IS the newest
+# stable anywhere) produces nothing at all — no task, no signal. And the whole
+# shape must survive --dry-run with ZERO board writes (criterion c).
+m25_cross_major_signals() {
+  echo "== M25 cross-major-only → no per-coordinate task + stack signal; dry-run stays write-free (LOCA-145) =="
+  new_sandbox m25
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|." "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # cross-pkg / cross-lib: the only newer stable is cross-major → signal.
+  # upt-pkg: cur IS the newest stable anywhere → nothing at all (the fixture
+  # lists it as outdated only to exercise the resolver's up-to-date branch).
+  write_maint_npm '{"cross-pkg":{"current":"1.0.0","latest":"2.0.0"},"upt-pkg":{"current":"2.0.1","latest":"2.0.1"}}' ''
+  write_maint_npm_versions '{"cross-pkg":["1.0.0","2.0.0"],"upt-pkg":["1.0.0","2.0.0","2.0.1"]}'
+  write_maint_gradle "$proj" '{"outdated":{"count":1,"dependencies":[
+    {"group":"org.example","name":"cross-lib","version":"1.0.0","available":{"release":"2.0.0"}}]}}'
+  write_maven_meta org.example:cross-lib 1.0.0 2.0.0
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 0 ]] && ok "M25: no per-coordinate task filed for a cross-major-only coordinate" \
+    || bad "M25: expected 0 created tasks (signal, not a task), got $n"
+  # The coordinate is LOGGED as a stack signal, with the ecosystem and the
+  # observed cross-major latest — stdout AND the report mirror.
+  local rep="$SB/home/.local/state/agenty/maintenance/last-report.md"
+  for coord in cross-pkg cross-lib; do
+    if grep -q "stack signal.*$coord" "$SB/out1.txt" 2>/dev/null; then
+      ok "M25: stack signal logged for $coord"
+    else
+      bad "M25: no stack signal logged for $coord"
+    fi
+    grep -q "$coord" "$rep" 2>/dev/null \
+      && ok "M25: report mirror carries the signal for $coord" \
+      || bad "M25: report mirror missing the signal for $coord"
+  done
+  # upt-pkg produced NOTHING — not a task (asserted above) and not a signal.
+  if grep -q "stack signal.*upt-pkg" "$SB/out1.txt" 2>/dev/null; then
+    bad "M25: an up-to-date coordinate emitted a stack signal"
+  else
+    ok "M25: the up-to-date coordinate emitted no signal"
+  fi
+  # Dry-run in the SAME sandbox: zero NEW board writes (the recording files
+  # already hold the real pass's writes — the assertion is that the dry-run
+  # adds nothing), and the report mirror (rewritten by the dry-run pass)
+  # carries the signals too.
+  local wf=0 df=0 f
+  for f in created-tasks.jsonl created-comments.jsonl created-sprints.jsonl patched.jsonl; do
+    [[ -e "$SUITE/live/$f" ]] && wf=$((wf + $(wc -l < "$SUITE/live/$f")))
+  done
+  run_maint "$SB/out2.txt" --dry-run
+  for f in created-tasks.jsonl created-comments.jsonl created-sprints.jsonl patched.jsonl; do
+    [[ -e "$SUITE/live/$f" ]] && df=$((df + $(wc -l < "$SUITE/live/$f")))
+  done
+  [[ "$wf" == "$df" ]] && ok "M25: dry-run added ZERO board writes" \
+    || bad "M25: dry-run wrote to the board ($wf → $df recorded writes)"
+  grep -q "DRY RUN" "$SB/out2.txt" 2>/dev/null \
+    && grep -q "cross-pkg" "$rep" 2>/dev/null \
+    && ok "M25: dry-run report carries the DRY RUN banner and the signals" \
+    || bad "M25: dry-run report lost the banner or the signals"
+}
+
+# M26 — the conservative fallback (rule 5 of the task, read with the
+# acceptance criteria): when the version list is UNAVAILABLE (fetch failure,
+# unusable current version), the coordinate keeps the registry target exactly
+# as reported — the pre-LOCA-145 shape. Rationale: a transient registry
+# outage must not silently drop the hour's findings ("unknown never drops",
+# the LOCA-143 precedent), and M04/M19 (criterion b: existing checks stay
+# green) file registry targets in fixture-less scenarios — the strict
+# "skip the coordinate" reading would break both. What must NEVER happen on
+# the fallback path: a stack signal (the list said nothing) and a lost pass.
+m26_version_fetch_failure_falls_back() {
+  echo "== M26 version list unavailable → registry target kept as reported; no signals, pass survives (LOCA-145) =="
+  new_sandbox m26
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|." "$proj|gradle|." "$proj|pip|."
+  # No maven/pypi fixtures written → the seeded bases point at absent trees,
+  # so every fetch fails (curl rc 37) — the fallback path under test.
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  cat > "$SUITE/stubbin/pip" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == "list" ]] || exit 0
+printf 'pip list\n' >> "$SUITE/live/pip-calls.log"
+[[ -f "$SUITE/live/pip-outdated.json" ]] && cat "$SUITE/live/pip-outdated.json"
+exit 0
+EOF
+  chmod +x "$SUITE/stubbin/pip"
+  # npm: no npm-versions.json fixture → the stub's view answers empty.
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
+  # gradle: no maven fixtures → every metadata fetch fails. unknown-cur: the
+  # plugin reported no current version ("?") — the resolver cannot derive a
+  # major line, so the finding keeps the old shape.
+  write_maint_gradle "$proj" '{"outdated":{"count":2,"dependencies":[
+    {"group":"org.example","name":"fb-lib","version":"1.0.0","available":{"release":"2.0.0"}},
+    {"group":"org.example","name":"unknown-cur","version":"?","available":{"release":"1.1.0"}}]}}'
+  printf '%s\n' '[{"name":"fb-py","version":"1.0.0","latest_version":"1.1.0"}]' \
+    > "$SUITE/live/pip-outdated.json"
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 4 ]] && ok "M26: all 4 coordinates still filed on the fallback (npm, 2 gradle, pip)" \
+    || bad "M26: expected 4 created tasks on the fallback path, got $n"
+  local titles; titles=$(jq -rs 'map(.title)|join(" | ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  for want in 'left-pad 1.0.0 → 1.1.0' 'org.example:fb-lib 1.0.0 → 2.0.0' \
+              'org.example:unknown-cur ? → 1.1.0' 'fb-py 1.0.0 → 1.1.0'; do
+    [[ "$titles" == *"$want"* ]] && ok "M26: fallback keeps the registry target: $want" \
+      || bad "M26: fallback filing missing for '$want' — got: $titles"
+  done
+  # The fallback is LOGGED (audit trail) and produces NO stack signal — the
+  # version list said nothing, so the coordinate is not a stack decision.
+  grep -q "registry target" "$SB/out1.txt" 2>/dev/null \
+    && ok "M26: the fallback is logged" || bad "M26: fallback not logged"
+  if grep -q "stack signal" "$SB/out1.txt" 2>/dev/null; then
+    bad "M26: the fallback path emitted a stack signal (the list said nothing)"
+  else
+    ok "M26: no stack signal on the fallback path"
+  fi
+  # The pass completed and mirrored its report (it never aborted on the
+  # fetch failures — rule 5: never abort the scan).
+  [[ -s "$SB/home/.local/state/agenty/maintenance/last-report.md" ]] \
+    && ok "M26: the pass completed despite every fetch failing" \
+    || bad "M26: report mirror missing — the pass died on the fetch failures"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -4112,7 +4390,10 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m20_dedupe_read_failure_fails_closed
   m21_pass_lock_serializes
   m22_boundary_travels_with_filed_tasks
-  m23_bom_phantom_cross_check)
+  m23_bom_phantom_cross_check
+  m24_compatible_line_targets
+  m25_cross_major_signals
+  m26_version_fetch_failure_falls_back)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

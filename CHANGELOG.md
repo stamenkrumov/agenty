@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.71.3 — 2026-12-18
+
+- **The web ui no longer hands out the machine username** (LOCA-137):
+  the login form was prefilled with the machine account name through a
+  server-side `value`, and the same name sat in the hidden app scaffold
+  (`<user> @ <host>` sidebar line) — the shell document is served to
+  unauthenticated visitors, so anyone who could reach the page learned
+  the username without signing in. The username is now absent from the
+  served document entirely: the login form carries no prefill (the user
+  types it), and the signed-in sidebar takes the name from the
+  authenticated `/api/session` probe, keeping its `<user> @ <host>`
+  shape from the body's `data-hostname` attribute. Pinned by a
+  render-level Go test for both faces and two static smoke checks on
+  the template source.
+
 ## 0.71.2 — 2026-12-18
 
 - **Sessions screen fits a phone** (LOCA-136): at 390px the screen panned

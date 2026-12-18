@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.72.3 — 2026-12-18
+
+- **Plan: the maintenance autonomy boundary** (LOCA-138, story): the plan
+  document `docs/PLAN-maint-autonomy-boundary.md` records the operator-approved
+  boundary for maintenance watchers — a change is **auto** (no operator gate)
+  when it is gate-green, locally verified before the production merge, git-
+  revertible with no production-state surgery and no license change; everything
+  else (framework-level majors — defined as the application framework and build
+  stack — production-incompatibility risk, pre-release-only targets, credentials
+  or external input) blocks with a specific question, with framework-level
+  decisions concentrated into one stack-migration plan per stack. The story is
+  broken into outcome tasks LOCA-144 (boundary in the skeleton + filed-task
+  template), LOCA-145 (compatible-line upgrade targets), LOCA-146 (stack
+  upgrades as one main task with linked dependents) and the verification task
+  LOCA-147.
+
 ## 0.72.2 — 2026-12-18
 
 - **The maintenance watcher fails closed and runs one pass at a time**

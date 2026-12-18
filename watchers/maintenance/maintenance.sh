@@ -18,8 +18,16 @@
 # $AGENTY_MAINT_STATE/last-report.md. Currency targets resolve to the
 # highest STABLE version within the current major line (LOCA-145 — the
 # operator's compatible-stack rule); a coordinate whose newer stables are all
-# cross-major files no per-coordinate task but is held as a stack signal for
-# LOCA-146's stack-migration choreography.
+# cross-major files no per-coordinate task but is held as a stack signal.
+# LOCA-146 (stack-migration choreography) groups the signals into stack
+# FAMILIES (Spring Boot, Hibernate, Jackson, angular, …; conf-overridable via
+# MAINT_STACKS) and files ONE migration main task per family — breaking
+# importance, Todo lane, planning-step + approval-gate + plan-document lines —
+# with the per-coordinate upgrades as LINKED dependents (parent_task_id, a
+# WAITING-ON gate line). The family fingerprint lives on the main only: a
+# re-scan with the main open comments on it; once it is Done, the family
+# re-files fresh. A coordinate matching no rule names its own family — a
+# stack migration is never silently dropped.
 #
 # Lane routing (LOCA-37, operator directive 2026-12-10): CRITICAL maintenance —
 # security vulnerability fixes, dependency updates, tech-stack LTS upgrades —
@@ -102,6 +110,15 @@ MAINT_JAVA_LTS_MAJOR="${MAINT_JAVA_LTS_MAJOR:-21}"
 # either is the conservative fallback, never a pass failure.
 MAINT_MAVEN_BASE="${MAINT_MAVEN_BASE:-https://repo1.maven.org/maven2}"
 MAINT_PYPI_BASE="${MAINT_PYPI_BASE:-https://pypi.org/pypi}"
+# LOCA-146: stack family rules — "prefix|Family Name" entries that group the
+# cross-major stack signals into stack families (one migration main per
+# family). They are checked FIRST and override the built-in rules (Spring
+# Boot / Hibernate / Jackson for gradle, @angular for npm); the same Family
+# Name MERGES several groups into one family. Optional — the built-ins work
+# without this key (the live conf is seeded once and never overwritten), and
+# a coordinate matching no rule names its own family (a stack migration is
+# never silently dropped). Names must not contain "|" (the record separator).
+MAINT_STACKS=()
 MAINT_TARGETS=()
 
 # Config file sourced LAST — it wins over env and built-ins, the same rule
@@ -369,9 +386,17 @@ declare -A BASE_DIR=()
 # LOCA-145: stack signals — coordinates whose newer stables are ALL
 # cross-major. They file no per-coordinate task; each is one internal entry
 # (base|eco|coord|cur|latest-stable) that LOCA-146's stack choreography
-# groups into one stack-migration main task with linked dependents.
+# groups into stack families.
 STACK_SIGNALS=()
 declare -A SIGNAL_SEEN=()
+# LOCA-146: stack families — one entry per family grouped from the signals:
+#   base|eco|name|A|B|coords
+# where A = the lowest current major in the family, B = the highest latest
+# major (B > A always: a signal's latest is cross-major above its own cur),
+# and coords = "coord,cur,latest;;coord,cur,latest;;…" (the per-coordinate
+# linked dependents). Family identity is the NAME — the same name merges
+# (a MAINT_STACKS entry can fold several group-ids into one family).
+FAM_RECORDS=()
 
 major_of() { # leading integer of a version ("3.0-rc5" → 3; garbage → 0)
   if [[ "$1" =~ ^([0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '0'; fi
@@ -573,7 +598,7 @@ add_finding() { # base eco component current target kind severity fixinfo url
         if [[ -z "${SIGNAL_SEEN[$skey]:-}" ]]; then
           SIGNAL_SEEN[$skey]=1
           STACK_SIGNALS+=("$base|$eco|$comp|$cur|$latest")
-          log "  stack signal: $eco/$comp $cur — newer stables all cross-major (latest $latest); no per-coordinate task (LOCA-145; LOCA-146 groups stack migrations)"
+          log "  stack signal: $eco/$comp $cur — newer stables all cross-major (latest $latest); no per-coordinate task (LOCA-145; LOCA-146 groups these into stack families)"
         fi
         return 0
         ;;
@@ -614,6 +639,106 @@ add_finding() { # base eco component current target kind severity fixinfo url
   [[ -n "${SEEN_FP[$fp]:-}" ]] && return 0   # same finding twice in one pass
   SEEN_FP[$fp]=1
   FINDINGS+=("$base|$eco|$comp|$cur|$tgt|$kind|$sev|$fix|$url|$fp|$breaking")
+}
+
+# ------------------------------------------------------- stack families
+# LOCA-146 (LOCA-138 story, component 4 — the plan is
+# docs/PLAN-maint-autonomy-boundary.md): the choreography of the LOCA-145
+# stack signals. EVERY signal joins a stack family — the framework/stack the
+# coordinate belongs to — and each family files ONE migration main task with
+# the per-coordinate upgrades as linked dependents (board_phase). Family
+# identity is the NAME: the same name merges (so a MAINT_STACKS entry can
+# fold several group-ids into one family, and two ecosystems' rules can never
+# collide — the record key carries the ecosystem).
+
+stack_rules() { # $1=eco → "prefix|Family Name" lines; conf entries FIRST
+  # Precedence: MAINT_STACKS (the operator's live conf) is checked before the
+  # built-ins, so a conf entry overrides a built-in family for its prefix —
+  # the same "conf wins" rule every other key follows.
+  printf '%s\n' ${MAINT_STACKS[@]+"${MAINT_STACKS[@]}"}
+  case "$1" in
+    # The plan's component table names the framework-level stack: "Spring
+    # Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line". The
+    # Gradle plugin's coordinates carry the org.springframework.boot group,
+    # so one prefix covers both.
+    gradle) printf '%s\n' \
+      "org.springframework.boot|Spring Boot" \
+      "org.hibernate.orm|Hibernate" \
+      "com.fasterxml.jackson|Jackson" ;;
+    npm)    printf '%s\n' "@angular|angular" ;;
+    # pip: no built-in rules — conf entries only (package names vary too much
+    # to guess a family from).
+  esac
+}
+
+stack_family_name() { # $1=eco $2=coord → the family name on stdout
+  # Matching per ecosystem: gradle rules match the coordinate's GROUP at dot
+  # boundaries ("org.springframework.boot" covers the group but never
+  # "org.springframework.foosball"); npm rules match the SCOPE of a scoped
+  # coord ("@angular" matches "@angular/core"); pip rules prefix-match the
+  # package name. A coord matching no rule names its own family — the
+  # never-dropped rule (a stack migration is never silently dropped).
+  local eco="$1" comp="$2" pfx hit key
+  case "$eco" in
+    gradle) key="${comp%%:*}" ;;                          # group-id
+    npm)    key="$comp"
+            [[ "$key" == */* ]] && key="${comp%%/*}" ;;   # the scope of a scoped coord
+    *)      key="$comp" ;;
+  esac
+  while IFS='|' read -r pfx hit; do
+    [[ -n "$pfx" && -n "$hit" ]] || continue
+    case "$eco" in
+      gradle) [[ "$key" == "$pfx" || "$key" == "$pfx".* ]] && { printf '%s' "$hit"; return 0; } ;;
+      npm)    [[ "$key" == "$pfx" ]] && { printf '%s' "$hit"; return 0; } ;;
+      pip)    [[ "$comp" == "$pfx"* ]] && { printf '%s' "$hit"; return 0; } ;;
+      *) : ;;
+    esac
+  done < <(stack_rules "$eco")
+  # Fallback — the coordinate (or its scope, "@" stripped) names itself.
+  case "$eco" in
+    gradle) printf '%s' "$key" ;;
+    npm)    if [[ "$comp" == */* ]]; then printf '%s' "${key#@}"; else printf '%s' "$comp"; fi ;;
+    *)      printf '%s' "$comp" ;;
+  esac
+}
+
+group_stack_families() { # STACK_SIGNALS → FAM_RECORDS, deterministic order
+  # One record per family key (base|eco|name), sorted by the key; within a
+  # family the A/B majors are the min-current / max-latest across its
+  # coordinates (B > A always: a signal's latest is cross-major above its
+  # own cur, and every cur is at or above its family's lowest).
+  local s sb seco scomp scur slatest fam key a b k
+  declare -A famA=() famB=() famCoords=()
+  for s in ${STACK_SIGNALS[@]+"${STACK_SIGNALS[@]}"}; do
+    IFS='|' read -r sb seco scomp scur slatest <<<"$s"
+    fam=$(stack_family_name "$seco" "$scomp")
+    key="$sb|$seco|$fam"
+    a=$(major_of "$scur"); b=$(major_of "$slatest")
+    if [[ -z "${famA[$key]:-}" ]]; then
+      famA[$key]=$a; famB[$key]=$b; famCoords[$key]="$scomp,$scur,$slatest"
+    else
+      (( a < famA[$key] )) && famA[$key]=$a
+      (( b > famB[$key] )) && famB[$key]=$b
+      famCoords[$key]+=";;$scomp,$scur,$slatest"
+    fi
+  done
+  FAM_RECORDS=()
+  while IFS= read -r k; do
+    [[ -n "$k" ]] || continue
+    FAM_RECORDS+=("$k|${famA[$k]}|${famB[$k]}|${famCoords[$k]}")
+  done < <(printf '%s\n' "${!famA[@]}" | sort)
+}
+
+# format_family_coords — the family's coords field ("coord,cur,latest;;…") as
+# a display list "coord cur → latest; coord cur → latest". Echoes on stdout.
+format_family_coords() {
+  local raw="$1" part cc ccu ccl out=""
+  while IFS= read -r part; do
+    [[ -n "$part" ]] || continue
+    IFS=',' read -r cc ccu ccl <<<"$part"
+    out+="${out:+; }$cc $ccu → $ccl"
+  done <<<"${raw//;;/$'\n'}"
+  printf '%s' "$out"
 }
 
 # ---------------------------------------------------------- ecosystem scans
@@ -986,6 +1111,17 @@ desc_text() { # $1=description JSON (BlockNote array or plain string) → flat t
          elif type=="string" then . else "" end' <<<"$1" 2>/dev/null || printf ''
 }
 
+# LOCA-144 (LOCA-138 story, operator-approved boundary, plan
+# docs/PLAN-maint-autonomy-boundary.md): the autonomy boundary travels with
+# EVERY filed task, so the worker classifies from the task text alone (the
+# policy-travels-with-the-task pattern of LOCA-119/121). ONE source for all
+# three filing paths — the per-coordinate findings, the LOCA-146 stack-family
+# mains and their linked dependents — so the wording can never drift between
+# them.
+boundary_block() {
+  printf 'Autonomy boundary (LOCA-144): this change is AUTO class — implement, verify, merge and report asynchronously (task comment + spark-mail) — only when ALL of these hold: (1) fully exercised by the project%s gate suite; (2) verified locally before the production merge; (3) revertible with git alone — no production-state surgery; (4) no license change. Otherwise ASK AND BLOCK (park in Blocked with a specific question): a framework-level major — framework-level means the application framework and build stack (Spring Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line); majors of ordinary libraries are NOT framework-level — framework-level decisions concentrate into one stack-migration plan per stack and await the operator%s approval of that plan (one approval per migration); production-incompatibility risk (data/schema impact, license change, irreversible production state); pre-release-only targets; anything needing credentials or external input.\n' "'" "'"
+}
+
 mail_critical() { # base comp fp — spark-mail for critical security ONLY
   local base="$1" comp="$2" fp="$3"
   if [[ -f "$NOTIFY_BIN" || -x "$NOTIFY_BIN" ]]; then
@@ -1016,8 +1152,16 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
   local base dir pid statuses task_type epic_ids sprints_json maint_id existing resp
   local fp comp cur tgt kind sev fixinfo url breaking fp_line matched tid dtext lane_status lane_note
   local imp title desc_json
+  # LOCA-146: stack-family filing — one main per family + linked dependents.
+  local fbases fb seco fname fa fbB coords_raw coordlist part cc ccu ccl
+  local ffp ftitle mainid ltitle ldesc_json sorted_coords
 
-  for base in $(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | cut -d'|' -f1 | sort -u); do
+  # LOCA-146: the loop covers the UNION of finding bases and stack-family
+  # bases — a project whose only output is a stack signal (no per-coordinate
+  # finding at all) must still reach the board.
+  fbases=$( { printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | cut -d'|' -f1
+              printf '%s\n' "${FAM_RECORDS[@]+"${FAM_RECORDS[@]}"}" | cut -d'|' -f1; } | sort -u )
+  for base in $fbases; do
     dir="${BASE_DIR[$base]}"
     pid=$(jq -r --arg d "$dir" '.[$d] // empty' "$BOARD_MAP" 2>/dev/null || true)
     if [[ -z "$pid" ]]; then
@@ -1151,11 +1295,10 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
           # infer it (same pattern as the LOCA-119 self-containment rule).
           printf 'Stable-only policy (LOCA-121): the watcher files STABLE upgrade targets only — never rc/beta/alpha/SNAPSHOT. If this update appears to need a pre-release, do not act on it: park the task in Blocked and ask the operator.\n'
         fi
-        # LOCA-144 (LOCA-138 story, operator-approved boundary, plan
-        # docs/PLAN-maint-autonomy-boundary.md): the autonomy boundary travels
-        # with EVERY filed task, so the worker classifies from the task text
-        # alone (the policy-travels-with-the-task pattern of LOCA-119/121).
-        printf 'Autonomy boundary (LOCA-144): this change is AUTO class — implement, verify, merge and report asynchronously (task comment + spark-mail) — only when ALL of these hold: (1) fully exercised by the project%s gate suite; (2) verified locally before the production merge; (3) revertible with git alone — no production-state surgery; (4) no license change. Otherwise ASK AND BLOCK (park in Blocked with a specific question): a framework-level major — framework-level means the application framework and build stack (Spring Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line); majors of ordinary libraries are NOT framework-level — framework-level decisions concentrate into one stack-migration plan per stack and await the operator%s approval of that plan (one approval per migration); production-incompatibility risk (data/schema impact, license change, irreversible production state); pre-release-only targets; anything needing credentials or external input.\n' "'" "'"
+        # LOCA-144: the autonomy boundary travels with EVERY filed task (the
+        # policy-travels-with-the-task pattern of LOCA-119/121) — one source,
+        # boundary_block, shared with the LOCA-146 family mains + linked set.
+        boundary_block
         if (( breaking == 1 )); then
           printf 'BREAKING CHANGE: major version jump (%s → %s). Planning step required BEFORE implementation: record impact analysis + migration plan in this task before touching code. The autonomy boundary above applies in full: framework-level majors — the application framework and build stack (Spring Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line) — await operator approval of the stack-migration plan (one stack-migration plan per stack, one approval per migration); majors of ordinary libraries are NOT framework-level and follow the auto class when the four criteria hold.\n' "$cur" "$tgt"
         fi
@@ -1192,6 +1335,104 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
         log "  task creation failed for '$title' [$fp]"
       fi
     done < <(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}")
+
+    # LOCA-146: stack families — the choreography of the LOCA-145 signals.
+    # ONE main per family (breaking importance, Todo lane; the fingerprint is
+    # the FAMILY NAME) + the per-coordinate upgrades as LINKED dependents
+    # (parent_task_id set, the WAITING-ON gate line first). Dedupe rides the
+    # main only: a re-scan with the main open comments on it (naming the
+    # current coordinates); a Done main is closed history — the family re-files
+    # fresh and the old linked set stays behind ("closes with it").
+    # Partial-failure edge (the main filed, a linked POST failed): the next
+    # pass sees the open main and comments — the gap stays visible there and
+    # the family is never silently dropped; when the main is later re-fileed
+    # (Done), the full linked set is filed again.
+    while IFS='|' read -r fb seco fname fa fbB coords_raw; do
+      [[ "$fb" == "$base" ]] || continue
+      ffp="maint:$base:stack:$seco:$fname"
+      ftitle="stack($seco): $fname $fa → $fbB migration"
+      coordlist=$(format_family_coords "$coords_raw")
+      matched=""
+      while read -r tid tstatus tdesc; do
+        [[ "$tstatus" == "$st_done" ]] && continue
+        dtext=$(desc_text "$tdesc")
+        if [[ "$dtext" == *"MAINT-FP: $ffp"* ]]; then matched="$tid"; break; fi
+      done < <(jq -r '.data.items[]? | [.id, (.status_id // ""), (.description | tojson)] | @tsv' <<<"$existing" 2>/dev/null || true)
+      if [[ -n "$matched" ]]; then
+        log "  MAINT-FP re-scan — stack family [$ffp] still open (task $matched); commenting, no duplicate"
+        resp=$(board_api POST "/api/v1/projects/$pid/tasks/$matched/activities/comments" \
+          "$(printf 'MAINT-FP re-scan %s: stack family [%s] still open (%s). Current coordinates: %s. The existing migration task stands — no duplicate created; its linked dependents follow the lifecycle of the main and are never re-filed on their own. (agenty maintenance watcher)' "$TODAY" "$ffp" "$ftitle" "$coordlist" | blocks_from_lines \
+             | jq -c --arg tid "$matched" '{content: .}')") || resp=""
+        if [[ -n "$resp" ]]; then
+          commented=$((commented+1))
+          log "  repeat stack family — commented on task $matched [$ffp]"
+        else
+          log "  comment failed for stack main $matched [$ffp]"
+        fi
+        continue
+      fi
+      # File the family main — a stack migration is critical maintenance
+      # (is_critical_kind's routing): breaking importance, straight to Todo.
+      title="$ftitle"
+      imp="$MAINT_BREAKING_IMPORTANCE"
+      lane_status="$st_todo"; lane_note="Todo (breaking — stack family)"
+      {
+        printf '%s\n' "MAINT-FP: $ffp"
+        printf 'Project: %s · ecosystem: %s · detected: %s by the agenty maintenance watcher (LOCA-146 stack choreography).\n' "$base" "$seco" "$TODAY"
+        printf 'Stack family: %s — migration %s → %s. Coordinates currently held back as cross-major stack signals (LOCA-145): %s.\n' "$fname" "$fa" "$fbB" "$coordlist"
+        printf 'This is ONE migration, not N independent upgrades: the per-coordinate upgrades are filed as LINKED tasks under this main (parent task). They WAIT on this task — do not start any of them until the migration plan is approved and merged; they close with this main.\n'
+        printf 'Planning step required BEFORE any implementation: record the impact analysis + the migration plan + the rollback path in this task before touching code.\n'
+        printf 'Approval gate: framework-level majors await operator approval of the stack-migration plan — one approval per migration. A stack family IS the framework-level class (the application framework and build stack), so this migration awaits an operator decision; majors of ordinary libraries are NOT framework-level (see the autonomy boundary below).\n'
+        printf 'Plan reference: docs/PLAN-maint-autonomy-boundary.md (the LOCA-138 story plan — the autonomy boundary and this stack-choreography component).\n'
+        boundary_block
+        printf 'Self-contained rule (LOCA-119): this task must leave the project deployable to production at any time — never stop mid-change with the project broken. Product work always takes priority over maintenance work.\n'
+        printf 'Maintenance work also covers finding and fixing bugs that do not change the project in product perspective — fix what you meet, or file it as a task in the %s sprint.\n' "$SPRINT_NAME"
+      } > "$STATE/.desc-lines.$$"
+      desc_json=$(blocks_from_lines < "$STATE/.desc-lines.$$")
+      rm -f "$STATE/.desc-lines.$$"
+      resp=$(board_api POST "/api/v1/projects/$pid/tasks" \
+        "$(jq -n --arg p "$pid" --arg t "$title" --argjson d "$desc_json" --arg s "$lane_status" \
+                --arg ty "$task_type" --arg sp "$maint_id" --argjson imp "$imp" \
+           '{project_id:$p, title:$t, description:$d, status_id:$s, task_type_id:$ty,
+             sprint_id:$sp, importance:$imp, tags:["maintenance"]}')" ) || resp=""
+      mainid=$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)
+      if [[ -z "$mainid" ]]; then
+        log "  stack main creation failed for '$ftitle' [$ffp] — linked dependents NOT filed; the family re-files next pass"
+        continue
+      fi
+      created=$((created+1))
+      log "  created stack main '$ftitle' [$ffp] → $lane_note"
+      # The linked dependents — one per coordinate, sorted by coordinate for a
+      # deterministic file order.
+      sorted_coords=$(printf '%s' "$coords_raw" | tr ';' '\n' | sed '/^$/d' | sort)
+      while IFS= read -r part; do
+        [[ -n "$part" ]] || continue
+        IFS=',' read -r cc ccu ccl <<<"$part"
+        ltitle="deps($seco): $cc $ccu → $ccl"
+        {
+          printf 'WAITING ON the main task — do not start until the migration plan is approved and merged; closes with it.\n'
+          printf 'Parent: %s (%s) — the family main carries the fingerprint, the migration plan and the approval gate; this dependent closes with it.\n' "$mainid" "$ftitle"
+          printf 'Coordinate: %s %s → %s (newer stables are all cross-major — held as a stack signal by LOCA-145, choreographed by LOCA-146).\n' "$cc" "$ccu" "$ccl"
+          boundary_block
+          printf 'Self-contained rule (LOCA-119): this task must leave the project deployable to production at any time — never stop mid-change with the project broken. Product work always takes priority over maintenance work.\n'
+        } > "$STATE/.desc-lines.$$"
+        ldesc_json=$(blocks_from_lines < "$STATE/.desc-lines.$$")
+        rm -f "$STATE/.desc-lines.$$"
+        resp=$(board_api POST "/api/v1/projects/$pid/tasks" \
+          "$(jq -n --arg p "$pid" --arg t "$ltitle" --argjson d "$ldesc_json" --arg s "$st_todo" \
+                  --arg ty "$task_type" --arg sp "$maint_id" --argjson imp "$MAINT_BREAKING_IMPORTANCE" \
+                  --arg parent "$mainid" \
+           '{project_id:$p, title:$t, description:$d, status_id:$s, task_type_id:$ty,
+             sprint_id:$sp, importance:$imp, parent_task_id:$parent, tags:["maintenance"]}')" ) || resp=""
+        new_tid=$(jq -r '.data.id // empty' <<<"$resp" 2>/dev/null || true)
+        if [[ -n "$new_tid" ]]; then
+          created=$((created+1))
+          log "  created linked dependent '$ltitle' under $mainid"
+        else
+          log "  linked dependent creation failed for '$ltitle' under $mainid — the re-scan comments on the open main (the gap stays visible there)"
+        fi
+      done <<<"$sorted_coords"
+    done < <(printf '%s\n' "${FAM_RECORDS[@]+"${FAM_RECORDS[@]}"}")
 
     # Activation gate: BACKLOG (nice-to-have) tasks stay in the sprint's
     # Backlog until the product lanes are empty (no workable non-Epic task in
@@ -1352,6 +1593,11 @@ if ! flock -n 9; then
 fi
 
 scan_all_targets
+# LOCA-146: group the stack signals into families BEFORE the report and the
+# board phase — both mirror/file the families (a dry-run shows exactly the
+# shape a real pass would schedule; board_phase needs FAM_RECORDS for its
+# union base loop).
+group_stack_families
 
 CREATED=0; COMMENTED=0; ACTIVATED=0
 report_body="$STATE/.report-body.$$"
@@ -1372,18 +1618,19 @@ for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
   printf '\n' >> "$report_body"
 done >> "$report_body"
 
-# LOCA-145: stack signals (cross-major-only coordinates). LOCA-146 turns
-# them into stack-migration tasks; until then they write nothing to the board
-# but must never be silent — the report mirror names every coordinate the
-# watcher held back and why.
-if (( ${#STACK_SIGNALS[@]} > 0 )); then
-  printf '## Stack signals (LOCA-145 — cross-major coordinates; no per-coordinate task)\n' >> "$report_body"
-  # Top level (main flow) — no `local`; s and the read targets are assigned
+# LOCA-146: stack families — the choreography of the LOCA-145 cross-major
+# signals, mirrored so the report never goes silent: every family the pass
+# would schedule (one main + its linked coordinates) is named here, and a
+# dry-run shows exactly that shape. (The LOCA-145 "## Stack signals" section
+# is replaced: every signal now lives on inside a family.)
+if (( ${#FAM_RECORDS[@]} > 0 )); then
+  printf '## Stack families (LOCA-146 — cross-major coordinates choreographed)\n' >> "$report_body"
+  # Top level (main flow) — no `local`; f and the read targets are assigned
   # by the loop itself before any use.
-  for s in ${STACK_SIGNALS[@]+"${STACK_SIGNALS[@]}"}; do
-    IFS='|' read -r sb seco scomp scur slatest <<<"$s"
-    printf -- '- [%s] %s %s — newer stables all cross-major (latest %s); held for the stack-migration choreography (LOCA-146)\n' \
-      "$seco" "$scomp" "$scur" "$slatest" >> "$report_body"
+  for f in ${FAM_RECORDS[@]+"${FAM_RECORDS[@]}"}; do
+    IFS='|' read -r fb seco fname fa fbB coords_raw <<<"$f"
+    printf -- '- [%s] %s %s → %s migration — coordinates: %s\n' \
+      "$seco" "$fname" "$fa" "$fbB" "$(format_family_coords "$coords_raw")" >> "$report_body"
   done
   printf '\n' >> "$report_body"
 fi

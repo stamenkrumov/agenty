@@ -324,6 +324,28 @@ for f in templates/CLAUDE.skeleton.md watchers/maintenance/maintenance.sh; do
 done
 [[ $bnd_fail -eq 0 ]] && ok "skeleton and task template carry the autonomy boundary (LOCA-144)"
 
+echo "== stack-migration choreography markers (LOCA-146) =="
+# Component 4 of docs/PLAN-maint-autonomy-boundary.md: the filing template in
+# the maintenance watcher must carry the choreography's contract lines — the
+# WAITING-ON gate every linked dependent carries, the one-approval-per-
+# migration gate on the family main, the planning-step requirement (impact
+# analysis + migration plan + rollback path) and the plan-document reference.
+# The behavior itself is proven red-first by tests/watcher.sh M25/M27–M29;
+# these markers guard the template text so a future edit cannot drop the
+# contract wording from what gets filed. Red until component 4 lands.
+chk146_fail=0
+for marker in 'WAITING ON the main task' 'one approval per migration' \
+              'impact analysis' 'rollback path' \
+              'docs/PLAN-maint-autonomy-boundary.md'; do
+  if grep -qF "$marker" watchers/maintenance/maintenance.sh; then
+    ok "stack-choreography marker present in maintenance.sh: '$marker'"
+  else
+    bad "stack-choreography marker missing in maintenance.sh: '$marker'"
+    chk146_fail=1
+  fi
+done
+[[ $chk146_fail -eq 0 ]] && ok "stack-migration choreography markers present (LOCA-146)"
+
 echo "== watch help text is agent-neutral (LOCA-79) =="
 # The `agenty watch --help` text is extracted verbatim from watch.sh's header
 # comment block (lines 2-26) into go/cmd/agenty/usage.go — that file's header

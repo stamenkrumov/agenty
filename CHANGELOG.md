@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.71.2 — 2026-12-18
+
+- **Sessions screen fits a phone** (LOCA-136): at 390px the screen panned
+  sideways — 606px of document, the meta line cut mid-word, the pinned
+  composer wider than the viewport. The 1100px collapse set the sessions
+  grid to a bare `1fr`, and a `1fr` track's automatic minimum is
+  min-content: the detail column's widest unbreakable token (tmux tail
+  lines, marker paths, tool-chip summaries) set the column width, and
+  nothing inside clipped or scrolled. The collapse is now
+  `minmax(0, 1fr)` with `min-width: 0` on the grid children, and the
+  long-line containers keep their wide content in their own box: the
+  terminal tail scrolls (`overflow-x`), decision-trace rows and marker
+  values wrap (`overflow-wrap: anywhere`), tool chips shrink into their
+  ellipsis. Verified live at 360/390/412px (document width equals the
+  viewport, drawer nav and sticky composer intact) and unchanged on
+  desktop; six static smoke checks pin the mechanism.
+
 ## 0.71.1 — 2026-12-18
 
 - **Operator messages stop re-injecting mid-turn** (LOCA-135): the live

@@ -180,6 +180,13 @@ class H(http.server.BaseHTTPRequestHandler):
         if len(parts) >= 5 and parts[0] == "api" and parts[1] == "v1" and parts[2] == "projects":
             rest = "/".join(parts[4:])
             if rest == "tasks":
+                # LOCA-141: a per-scenario control file makes the tasks read
+                # FAIL (500) so the maintenance watcher's dedupe/activation
+                # "unknown ≠ empty" paths can be exercised — curl -f turns the
+                # 500 into a non-zero rc, exactly a real board-read failure.
+                if self._ctl("fail-tasks") is not None:
+                    self._raw(500, "{}")
+                    return
                 tasks = json.loads(self._ctl("board-tasks.json") or "[]")
                 sp = (q.get("sprint_id") or [None])[0]
                 st = (q.get("status_id") or [None])[0]
@@ -3790,6 +3797,79 @@ EOF
   fi
 }
 
+# LOCA-141: the dedupe set is read from the board; when that read FAILS the
+# script must fail CLOSED — skip creation for the project this pass and log it,
+# never substitute an empty set (which files duplicates). Mirrors the
+# activation gate's existing "unknown ≠ empty" rule.
+m20_dedupe_read_failure_fails_closed() {
+  echo "== M20 existing-read failure → creation skipped for the project, logged (LOCA-141) =="
+  new_sandbox m20
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
+  # The legacy-named sprint already exists, so the pass reaches the dedupe read
+  # without creating a sprint; board-tasks.json is irrelevant (the read fails).
+  cat > "$SUITE/live/board-sprints.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"id":"sp-maint","name":"Maintenance","status":"planned","created_at":"2026-12-07T00:00:00Z"},
+ {"id":"sp-old","status":"active","created_at":"2026-12-01T00:00:00Z"}]}}
+EOF
+  # Simulate the board-read failure the dedupe set depends on (GET …/tasks → 500
+  # via the stub's fail-tasks control; curl -f turns it into a non-zero rc).
+  printf 'fail\n' > "$SUITE/live/fail-tasks"
+  run_maint "$SB/out1.txt" --once
+  [[ ! -e "$SUITE/live/created-tasks.jsonl" ]] \
+    && ok "M20: no task created when the existing-read fails (fail closed)" \
+    || bad "M20: a task was created despite the failed existing-read (fail open — duplicates)"
+  assert_out "$SB/out1.txt" "creation skipped" "M20: the skip is logged for auditability"
+  # The pass still completes (report mirrored) — it skipped the project, it did
+  # not die on the read failure.
+  [[ -s "$SB/home/.local/state/agenty/maintenance/last-report.md" ]] \
+    && ok "M20: pass completed (report mirrored) despite the read failure" \
+    || bad "M20: report mirror missing — the pass died on the read failure"
+}
+
+# LOCA-141: no pass lock existed, so the hourly timer pass and a manual --once
+# run could overlap and both dedupe against the same (stale) existing set — the
+# 2026-12-18 10:00 duplicate pile-up. A flock on $STATE/.pass.lock serializes
+# them: a concurrent pass WAITS for the holder, it never runs beside it.
+m21_pass_lock_serializes() {
+  echo "== M21 pass lock → a concurrent pass waits; timer + manual runs cannot overlap (LOCA-141) =="
+  new_sandbox m21
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
+  local state="$SB/home/.local/state/agenty/maintenance"
+  local lock="$state/.pass.lock"
+  mkdir -p "$state"
+  # Phase 1 — a pass holds the lock; the watcher pass must BLOCK (produce no
+  # board writes inside the grace window) instead of running beside it.
+  ( flock 9; sleep 6 ) 9>"$lock" &
+  local holder=$!
+  sleep 1
+  run_maint "$SB/out1.txt" --once &
+  local passpid=$!
+  sleep 2.5
+  [[ ! -e "$SUITE/live/created-tasks.jsonl" ]] \
+    && ok "M21: concurrent pass blocked while the lock is held — no writes" \
+    || bad "M21: a concurrent pass wrote while the lock was held (no serialization)"
+  # Phase 2 — release the holder; the waiting pass acquires the lock and runs to
+  # completion (it serialized, it was not dropped).
+  wait "$holder" 2>/dev/null || true
+  wait "$passpid" 2>/dev/null || true
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M21: the waiting pass completed once the lock released" \
+    || bad "M21: expected 1 created task after release, got $n"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -3858,7 +3938,9 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m16_untagged_backoff_fails_safe
   m17_probe_failure_keeps_idle_counter
   m18_harness_no_engine_honest_skip
-  m19_prerelease_targets_never_filed)
+  m19_prerelease_targets_never_filed
+  m20_dedupe_read_failure_fails_closed
+  m21_pass_lock_serializes)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

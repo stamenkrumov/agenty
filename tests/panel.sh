@@ -250,9 +250,6 @@ print(s.getsockname()[1])
 s.close()')"
 BASE="http://127.0.0.1:$PORT"
 MACHINE_USER="$(id -un)"
-# the panel renders os.Hostname() into its shell; the same value `hostname`
-# prints (LOCA-45 footer pin compares against it)
-PANEL_HOST="$(hostname)"
 
 launch_panel() { # $1 = port (always the same here; a second launch must FAIL)
   env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
@@ -723,13 +720,19 @@ for screen in overview general prompts watcher mcp tools; do
   # component's slot content). LOCA-102: the role line names the machine
   # account in plain words — no mechanism names on the screen — so the pin
   # is the rendered role line (a comment may echo old phrases, so the pin
-  # is on the rendered line, not the string).
-  if [[ "$body" == *"<div class=\"sb-uname\">$MACHINE_USER @ $PANEL_HOST</div>"* \
+  # is on the rendered line, not the string). LOCA-137: the username is no
+  # longer server-rendered — the served document carries the EMPTY fill
+  # targets and app.js builds the `<user> @ <host>` line from the
+  # /api/session probe, so the pin is the exact empty footer structure +
+  # the role line; the rendered absence of the machine account name is
+  # pinned by TestLoginNoUsernamePrefill (ui_test.go, distinctive name).
+  if [[ "$body" == *"<div class=\"sb-uname\" id=\"sb-uname\"></div>"* \
+        && "$body" == *"<div class=\"sb-ava\" id=\"sb-ava\"></div>"* \
         && "$body" == *"<div class=\"sb-urole\">signed in with your machine account</div>"* \
         && "$body" != *"<div class=\"sb-urole\">machine user</div>"* ]]; then
-    ok "GET /ui/$screen serves the design-footer sidebar (user @ host · machine account)"
+    ok "GET /ui/$screen serves the design-footer sidebar (client-filled user @ host · machine account)"
   else
-    bad "GET /ui/$screen sidebar footer deviates from the design frames (LOCA-45)"
+    bad "GET /ui/$screen sidebar footer deviates from the design frames (LOCA-45/137)"
   fi
 done
 code="$(http_code GET "$BASE/ui/nope" -H "$AUTH")"

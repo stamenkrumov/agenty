@@ -309,6 +309,25 @@ func TestUiLoginBindLine(t *testing.T) {
 	}
 }
 
+// LOCA-137: the shell document is served to unauthenticated visitors, so
+// the machine account name must never appear in it — no prefill on the
+// login form and no username in the hidden app scaffold either. A visitor
+// who can reach the page must not learn the username; the signed-in
+// sidebar takes it from the /api/session probe instead (app.js).
+func TestLoginNoUsernamePrefill(t *testing.T) {
+	const machineUser = "loca137-machineuser"
+	for _, face := range []string{"ui", "panel"} {
+		p := &panel{user: machineUser, ttl: 8 * time.Hour, bind: "127.0.0.1",
+			port: 8421, confDir: "/tmp/agenty-test", face: face}
+		rec := httptest.NewRecorder()
+		p.renderShell(rec, "")
+		body := rec.Body.String()
+		if strings.Contains(body, machineUser) {
+			t.Errorf("face %q: the served shell still carries the machine username (LOCA-137)", face)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // LOCA-99 — the terminal voice of `agenty ui` (docs/PLAN-cli-ux-guidance.md
 // §3.2–3.4; doop canvas "agenty — settings panel", page "CLI UX (LOCA-97)",

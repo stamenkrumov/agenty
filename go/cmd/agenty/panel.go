@@ -115,7 +115,7 @@ type panel struct {
 	confDir  string
 	store    *sessionStore
 	ttl      time.Duration
-	user     string     // the machine user (login prefill + verification target)
+	user     string     // the machine user (login verification target; never server-rendered — LOCA-137)
 	port     int        // the resolved effective settings — GET /api/config/panel reports these
 	bind     string     // (the file may have been edited since; those changes need a restart)
 	started  time.Time  // process start — the About card and /api/status report it

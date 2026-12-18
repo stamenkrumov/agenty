@@ -32,7 +32,10 @@
     {{if eq .Face "ui"}}<p class="login-bind">bound to {{.Bind}}:{{.Port}} · {{.Transport}}</p>{{end}}
     <label class="field" for="login-user">
       <span class="field-label">username</span>
-      <input class="input" id="login-user" name="username" value="{{.User}}"
+      <!-- LOCA-137: no value prefill — the machine account name must never
+           appear in the served document (it is served to unauthenticated
+           visitors too), so the user types it. -->
+      <input class="input" id="login-user" name="username"
              autocomplete="username" spellcheck="false" autocapitalize="off">
     </label>
     <label class="field" for="login-pass">
@@ -164,15 +167,19 @@
     {{end}}
     <div class="sb-foot">
       <div class="sb-idrow">
-        <div class="sb-ava">{{.UserInit}}</div>
+        <div class="sb-ava" id="sb-ava"></div>
         <div class="sb-id">
           <!-- LOCA-45: the doop Sidebar component specifies `<user> @ <host>`
                and the role line — the old bare username and the
                `machine user` role line hid which host and which auth the
                session runs against. LOCA-102: the role line names the
                machine account in plain words — no mechanism names on the
-               screen (the wording audit, doop frame 32). -->
-          <div class="sb-uname">{{.User}} @ {{.Hostname}}</div>
+               screen (the wording audit, doop frame 32). LOCA-137: neither
+               the user nor the host is server-rendered here — the served
+               document must not carry the machine account name, so app.js
+               fills this line from the /api/session probe and the body's
+               data-hostname attribute. -->
+          <div class="sb-uname" id="sb-uname"></div>
           <div class="sb-urole">signed in with your machine account</div>
         </div>
       </div>

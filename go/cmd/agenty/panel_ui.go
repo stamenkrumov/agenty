@@ -183,13 +183,11 @@ func (p *panel) serveAsset(w http.ResponseWriter, fsPath, ctype string) {
 // back from <body data-screen>.
 func (p *panel) renderShell(w http.ResponseWriter, screen string) {
 	host, _ := os.Hostname()
-	init := ""
-	if p.user != "" {
-		init = strings.ToUpper(p.user[:1])
-	}
+	// LOCA-137: the shell never carries the machine username — not as a
+	// login-form prefill and not in the hidden scaffold either; the served
+	// document reaches unauthenticated visitors. The signed-in sidebar
+	// takes the name from the /api/session probe (app.js).
 	data := map[string]string{
-		"User":      p.user,
-		"UserInit":  init,
 		"Hostname":  host,
 		"TTLLabel":  p.ttlLabel(),
 		"Bind":      p.bind,

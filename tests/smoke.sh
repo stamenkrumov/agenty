@@ -4901,6 +4901,26 @@ else
   bad "a brand row is not the CLI banner's amber wordmark"
 fi
 
+echo "== web UI username privacy (LOCA-137) =="
+# The shell document is served to unauthenticated visitors (the login card
+# is always part of it), so the machine account name must never appear in
+# it: no value prefill on the login form, and no server-rendered username
+# in the hidden app scaffold either. The signed-in sidebar takes the name
+# from the /api/session probe (app.js); the hostname stays — it is not a
+# credential and the login card names the machine by it. The render-level
+# proof lives in TestLoginNoUsernamePrefill (ui_test.go); these static pins
+# guard the template source in the fast suite.
+if grep -A1 'id="login-user"' "$UIWEB/index.html" | grep -q 'value='; then
+  bad "the login username input still carries a value prefill (LOCA-137)"
+else
+  ok "the login username input carries no prefill (LOCA-137)"
+fi
+if grep -q '{{\.User}}\|{{\.UserInit}}' "$UIWEB/index.html"; then
+  bad "the shell still server-renders the machine username (LOCA-137)"
+else
+  ok "the shell never server-renders the username (LOCA-137)"
+fi
+
 echo "== web UI mobile layout (LOCA-122) =="
 # The phone screenshot that opened LOCA-122 showed the fixed 240px sidebar
 # eating a phone viewport and clipping the screen content beside it. The

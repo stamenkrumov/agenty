@@ -3210,6 +3210,13 @@ async function boot() {
     return;
   }
   showApp();
+  // LOCA-137: the served document never carries the machine username (it
+  // must not leak to an unauthenticated visitor); the signed-in sidebar
+  // takes it from this probe. The line keeps its `<user> @ <host>` shape
+  // (LOCA-45) — the host comes from the body's data attribute.
+  const uname = sess.user || '';
+  $('#sb-ava').textContent = uname ? uname.charAt(0).toUpperCase() : '';
+  $('#sb-uname').textContent = uname + ' @ ' + (document.body.dataset.hostname || '');
   notifyStartDelivery(); // LOCA-126: in-tab delivery while this tab is open
   await go(renderers[screen] ? screen : 'overview');
 }

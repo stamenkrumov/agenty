@@ -540,7 +540,7 @@ scan_npm() { # $1=scan-root $2=base
 }
 
 scan_gradle() { # $1=scan-root $2=base
-  local root="$1" base="$2" rep comp cur tgt url rc3=0 resrep coord vs v maxv
+  local root="$1" base="$2" rep comp cur tgt url rc3=0 resrep coord vs v maxv nres=0
   local -A RESOLVED
   # The toolchain LTS check is pure file reads — it runs even when gradlew is
   # absent (only the dependencyUpdates check below needs the wrapper).
@@ -577,6 +577,23 @@ gradle.afterProject { p ->
         // doLast dumps the ACTUAL resolved versions (BOM constraints applied)
         // per coordinate to build/maint-resolved.json; the watcher drops a
         // currency finding whose real resolution already meets the target.
+        //
+        // Gradle 9 compatibility (LOCA-143 follow-up, same day): the first
+        // version of this dump read `d.module.version` and walked only
+        // compileClasspath/runtimeClasspath — both wrong on Gradle 9 (all
+        // live targets run 9.x), verified against value-screener/9.1.0:
+        // (1) ResolvedDependency.module is an internal type whose .group/
+        //     .name/.version are NOT Groovy-accessible (MissingPropertyException
+        //     per dependency) — the per-config catch swallowed it and wrote an
+        //     EMPTY {} dump, which the watcher read as "nothing to cross-check";
+        // (2) the phantom coordinate was a testImplementation dependency, so a
+        //     main-configurations dump could never see it even if (1) were fixed.
+        //     This version walks EVERY resolvable configuration and the FULL
+        //     dependency graph (children, depth-capped), and extracts each
+        //     coordinate through a fallback chain proven on Gradle 8 and 9:
+        //     module.group/.name/.version (<=8), then module.id's own accessors
+        //     (9: DefaultModuleVersionIdentifier), then module.id.toString()
+        //     split on ':' (9's last resort — the object has no String methods).
         // Best-effort by contract: any failure here only means the watcher's
         // cross-check is skipped (findings kept as reported) — it must never
         // fail the build or the report.
@@ -584,20 +601,36 @@ gradle.afterProject { p ->
             try {
                 def out = new File(p.layout.buildDirectory.get().asFile, 'maint-resolved.json')
                 def versions = [:]
-                ['compileClasspath', 'runtimeClasspath'].each { cn ->
-                    try {
-                        def c = p.configurations.findByName(cn)
-                        if (c != null && c.canBeResolved) {
-                            c.resolvedConfiguration.firstLevelModuleDependencies.each { d ->
-                                def v = d.module.version
-                                if (!v) return
-                                def key = d.module.group + ':' + d.module.name
+                def walk
+                walk = { deps, depth ->
+                    deps.each { d ->
+                        try {
+                            def g = null; def n = null; def v = null
+                            try { g = d.module.group; n = d.module.name; v = d.module.version } catch (Throwable ig) { }
+                            if (v == null) {
+                                try {
+                                    def id = d.module.id
+                                    if (id != null) {
+                                        try { g = id.group; n = id.name; v = id.version } catch (Throwable ig2) { }
+                                        if (v == null) {
+                                            def parts = id.toString().split(':')
+                                            if (parts.length == 3) { g = parts[0]; n = parts[1]; v = parts[2] }
+                                        }
+                                    }
+                                } catch (Throwable ig2) { }
+                            }
+                            if (g && n && v) {
+                                def key = g + ':' + n
                                 def lst = versions[key]
                                 if (lst == null) { lst = []; versions[key] = lst }
                                 if (!lst.contains(v)) lst << v
                             }
-                        }
-                    } catch (Throwable ignored) { }
+                        } catch (Throwable ignored) { }
+                        try { if (depth < 40) walk(d.children, depth + 1) } catch (Throwable ig) { }
+                    }
+                }
+                p.configurations.findAll { it.canBeResolved }.each { c ->
+                    try { walk(c.resolvedConfiguration.firstLevelModuleDependencies, 0) } catch (Throwable ignored) { }
                 }
                 out.parentFile.mkdirs()
                 out.text = groovy.json.JsonOutput.toJson(versions)
@@ -639,8 +672,18 @@ GROOVY
       for v in ${vs//,/ }; do
         if [[ -z "$maxv" ]] || ver_ge "$v" "$maxv"; then maxv="$v"; fi
       done
-      [[ -n "$maxv" ]] && RESOLVED["$coord"]="$maxv"
+      [[ -n "$maxv" ]] && { RESOLVED["$coord"]="$maxv"; nres=$((nres+1)); }
     done < <(jq -r 'to_entries[]? | [.key, ((.value | if type == "array" then join(",") else tostring end))] | @tsv' "$resrep" 2>/dev/null || true)
+    # An empty-but-valid dump means the walk found no coordinates (Gradle API
+    # drift, exotic project shape) — the cross-check silently has nothing to
+    # say. Log it: LOCA-143's first fix shipped exactly this silent-empty state
+    # and the phantom survived to production before the dry-run caught it.
+    # Counted by the nres scalar, not ${#RESOLVED[@]}: a declared-but-empty
+    # associative array trips "unbound variable" under set -u when no entry was
+    # ever stored (the no-dump path — gate M06/M11, caught 2026-12-18).
+    if (( nres == 0 )); then
+      log "  $base (gradle): resolved-version dump EMPTY — phantom cross-check has nothing to compare (findings kept as reported)"
+    fi
   else
     log "  $base (gradle): no resolved-version dump — phantom cross-check skipped (findings kept as reported)"
   fi

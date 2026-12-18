@@ -133,9 +133,10 @@ The fix, in the watcher's own init script and `scan_gradle`:
 
 1. **The init script dumps the ACTUAL resolution.** A `doLast` appended to
    `dependencyUpdates` writes `build/maint-resolved.json` — every
-   first-level dependency's resolved version (BOM constraints applied) per
-   compile/runtime classpath. Best-effort by contract: a failure there only
-   means the cross-check is skipped; it never fails the build or the report.
+   resolvable configuration's FULL dependency graph (first-level plus
+   transitives, BOM constraints applied) as coordinate → resolved versions.
+   Best-effort by contract: a failure there only means the cross-check is
+   skipped; it never fails the build or the report.
 2. **`scan_gradle` drops findings reality contradicts.** A currency finding
    whose coordinate appears in the dump with a resolved version that already
    **meets the target** (numeric segment compare — `ver_ge`, "1.10.0" beats
@@ -146,6 +147,20 @@ The fix, in the watcher's own init script and `scan_gradle`:
    file) or a coordinate absent from it → the finding is kept exactly as
    reported — the pre-LOCA-143 behavior is the conservative fallback.
    Dedupe and fail-closed behavior (LOCA-141) are untouched.
+
+**Gradle 9 follow-up (same day).** The first version of the dump read
+`d.module.version` and walked only `compileClasspath`/`runtimeClasspath`.
+Both were wrong on Gradle 9 — every live target runs 9.x: `ResolvedDependency
+.module` became an internal type whose `.group/.name/.version` are not
+Groovy-accessible (the exception was swallowed per configuration, producing an
+**empty-but-valid** dump the watcher read as "nothing to cross-check"), and
+the value-screener phantom is a `testImplementation` dependency no main-config
+dump could ever see. The fixed dump walks **every resolvable configuration**
+and the full graph, and extracts coordinates through a fallback chain proven
+on Gradle 8 and 9 (`module.group/.name/.version` → `module.id` accessors →
+`module.id.toString()` split). An empty dump is now **logged**
+(`resolved-version dump EMPTY`) so the silent-empty state can never ship
+unnoticed again; the live dry-run against value-screener is what caught it.
 
 Behavior is covered by `tests/watcher.sh` **M23** (the micrometer phantom
 dropped; real update, resolution-below-target and absent-from-dump controls

@@ -540,7 +540,7 @@ scan_npm() { # $1=scan-root $2=base
 }
 
 scan_gradle() { # $1=scan-root $2=base
-  local root="$1" base="$2" rep comp cur tgt url rc3=0 resrep coord vs v maxv
+  local root="$1" base="$2" rep comp cur tgt url rc3=0 resrep coord vs v maxv nres=0
   local -A RESOLVED
   # The toolchain LTS check is pure file reads — it runs even when gradlew is
   # absent (only the dependencyUpdates check below needs the wrapper).
@@ -672,17 +672,20 @@ GROOVY
       for v in ${vs//,/ }; do
         if [[ -z "$maxv" ]] || ver_ge "$v" "$maxv"; then maxv="$v"; fi
       done
-      [[ -n "$maxv" ]] && RESOLVED["$coord"]="$maxv"
+      [[ -n "$maxv" ]] && { RESOLVED["$coord"]="$maxv"; nres=$((nres+1)); }
     done < <(jq -r 'to_entries[]? | [.key, ((.value | if type == "array" then join(",") else tostring end))] | @tsv' "$resrep" 2>/dev/null || true)
+    # An empty-but-valid dump means the walk found no coordinates (Gradle API
+    # drift, exotic project shape) — the cross-check silently has nothing to
+    # say. Log it: LOCA-143's first fix shipped exactly this silent-empty state
+    # and the phantom survived to production before the dry-run caught it.
+    # Counted by the nres scalar, not ${#RESOLVED[@]}: a declared-but-empty
+    # associative array trips "unbound variable" under set -u when no entry was
+    # ever stored (the no-dump path — gate M06/M11, caught 2026-12-18).
+    if (( nres == 0 )); then
+      log "  $base (gradle): resolved-version dump EMPTY — phantom cross-check has nothing to compare (findings kept as reported)"
+    fi
   else
     log "  $base (gradle): no resolved-version dump — phantom cross-check skipped (findings kept as reported)"
-  fi
-  # An empty-but-valid dump means the walk found no coordinates (Gradle API
-  # drift, exotic project shape) — the cross-check silently has nothing to say.
-  # Log it: LOCA-143's first fix shipped exactly this silent-empty state and
-  # the phantom survived to production before the dry-run caught it.
-  if (( ${#RESOLVED[@]} == 0 )); then
-    log "  $base (gradle): resolved-version dump EMPTY — phantom cross-check has nothing to compare (findings kept as reported)"
   fi
   while IFS=$'\t' read -r comp cur tgt url; do
     [[ -n "$comp" ]] || continue

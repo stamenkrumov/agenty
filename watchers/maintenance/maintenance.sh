@@ -858,8 +858,13 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
           # infer it (same pattern as the LOCA-119 self-containment rule).
           printf 'Stable-only policy (LOCA-121): the watcher files STABLE upgrade targets only — never rc/beta/alpha/SNAPSHOT. If this update appears to need a pre-release, do not act on it: park the task in Blocked and ask the operator.\n'
         fi
+        # LOCA-144 (LOCA-138 story, operator-approved boundary, plan
+        # docs/PLAN-maint-autonomy-boundary.md): the autonomy boundary travels
+        # with EVERY filed task, so the worker classifies from the task text
+        # alone (the policy-travels-with-the-task pattern of LOCA-119/121).
+        printf 'Autonomy boundary (LOCA-144): this change is AUTO class — implement, verify, merge and report asynchronously (task comment + spark-mail) — only when ALL of these hold: (1) fully exercised by the project%s gate suite; (2) verified locally before the production merge; (3) revertible with git alone — no production-state surgery; (4) no license change. Otherwise ASK AND BLOCK (park in Blocked with a specific question): a framework-level major — framework-level means the application framework and build stack (Spring Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line); majors of ordinary libraries are NOT framework-level — framework-level decisions concentrate into one stack-migration plan per stack and await the operator%s approval of that plan (one approval per migration); production-incompatibility risk (data/schema impact, license change, irreversible production state); pre-release-only targets; anything needing credentials or external input.\n' "'" "'"
         if (( breaking == 1 )); then
-          printf 'BREAKING CHANGE: major version jump (%s → %s). Planning step required BEFORE implementation: record impact analysis + migration plan in this task before touching code; framework-level majors additionally await operator review.\n' "$cur" "$tgt"
+          printf 'BREAKING CHANGE: major version jump (%s → %s). Planning step required BEFORE implementation: record impact analysis + migration plan in this task before touching code. The autonomy boundary above applies in full: framework-level majors — the application framework and build stack (Spring Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line) — await operator approval of the stack-migration plan (one stack-migration plan per stack, one approval per migration); majors of ordinary libraries are NOT framework-level and follow the auto class when the four criteria hold.\n' "$cur" "$tgt"
         fi
         printf 'Acceptance: the project%s full gate suite green (see its CLAUDE.md), landed through its normal per-task flow (branch → implement → gate → merge → deploy). Minor/patch updates need no planning step; the rule above applies to majors only.\n' "'"
         # LOCA-37 git-flow guidance (operator directive 2026-12-10) — the

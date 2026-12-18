@@ -4637,6 +4637,34 @@ else
   skip "install: --wizard non-TTY" "no Go toolchain — bash fallback has no setup subcommand"
 fi
 
+echo "== message drain re-delivery rules (LOCA-135) =="
+# The 2026-12-18 live flood: the ready footer is persistent chrome (claude
+# shows it mid-turn too), so the drain's mid-turn gate could not tell "idle
+# boundary" from "a turn is running" — it re-injected every pass and even
+# stamped a false "the REPL is idle" audit line. The fix pins as pure unit
+# rules (TestMsgDrain135*): the TRUE busy signal from the pane
+# (busy-pattern or idle-markers), a per-message redelivery backoff recorded
+# ON the message file (WATCH_MSG_REDELIVER_MIN), and the bounded verify
+# read. The end-to-end behavior rides in tests/watcher.sh scenarios S49/S50
+# (the watcher suite below); this section is the gate's fast unit side.
+# SKIPs cleanly with no toolchain reachable, like the cliui section above.
+# Red before the fix (TDD, written before it): the file check catches the
+# pins never landing — a missing test file would otherwise read as green.
+if [[ ! -f go/cmd/agenty/messages_test.go ]]; then
+  bad "go/cmd/agenty/messages_test.go missing — LOCA-135's drain rules have no unit pins"
+elif [[ -z "$SMOKE_GO" ]]; then
+  skip "message drain rules" "no Go toolchain reachable"
+else
+  msgdrain_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestMsgDrain135' -count=1) >"$msgdrain_log" 2>&1; then
+    ok "drain gates on the true busy signal, backs off honestly, verifies with a bounded read"
+  else
+    bad "message drain rules failed:"
+    sed -n '1,12p' "$msgdrain_log" | sed 's/^/  | /'
+  fi
+  rm -f "$msgdrain_log"
+fi
+
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own
 # sandboxes, stub board/metrics server, private tmux server — never the live

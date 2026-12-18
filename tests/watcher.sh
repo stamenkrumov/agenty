@@ -601,7 +601,7 @@ make_conv_dir() { # $1=proj → echoes fingerprint
 # the conversation quiet (the verify can then never succeed — that is the
 # busy-REPL no-retype guard's input). Every received line is appended to
 # $3, so a scenario can count how many times the watcher typed.
-make_repl_stub() { # $1=mode(wrap|silent) $2=busy-seconds $3=record-file
+make_repl_stub() { # $1=mode(wrap|silent|midturn) $2=busy-seconds $3=record-file
   local mode="$1" busy="$2" rec="$3"
   cat > "$SUITE/fake-repl.py" <<'PYEOF'
 #!/usr/bin/env python3
@@ -614,11 +614,18 @@ make_repl_stub() { # $1=mode(wrap|silent) $2=busy-seconds $3=record-file
 #   turn — appends the received line to the record file, optionally writes
 #          the conversation entry WRAPPED in <pasted_content> tags (claude
 #          2.1.337 shape), shows a busy line with NO footer and sleeps.
+#          mode=midturn adds the LOCA-135 shape: the busy screen ALSO carries
+#          the always-on ready footer — the real claude pane shows its
+#          footer at ALL times, mid-turn included, so replReady() cannot
+#          see mid-turn; this mode is the honest fixture for that blind spot.
 #
 # Loops until the suite's tmux kill-server ends it.
 import datetime, json, os, sys, time
 
-mode = sys.argv[1]          # wrap = record a wrapped conversation entry
+mode = sys.argv[1]          # wrap = record a wrapped conversation entry;
+                            # midturn = like silent, but the busy screen ALSO
+                            # carries the always-on ready footer (the real
+                            # claude mid-turn shape — LOCA-135's fixture)
 busy = float(sys.argv[2])  # seconds the fake turn stays busy
 rec = sys.argv[3]          # every received line is appended here
 
@@ -646,7 +653,12 @@ while True:
             f.write(json.dumps({"type": "user",
                                 "message": {"content": content},
                                 "timestamp": ts}) + "\n")
-    show("✻ Working… (2s · ↓ 8 tok)\n⏵⏵ esc to interrupt\n")
+    if mode == "midturn":
+        # LOCA-135: busy content NEXT TO the always-on footer — the live
+        # mid-turn shape (the footer is persistent chrome, not an idle gate).
+        show("✻ Working… (2s · ↓ 8 tok)\n⏵⏵ esc to interrupt\n⏵⏵ bypass permissions on · shift+tab to cycle\n")
+    else:
+        show("✻ Working… (2s · ↓ 8 tok)\n⏵⏵ esc to interrupt\n")
     time.sleep(busy)
 PYEOF
   cat > "$SUITE/bin-claude-repl" <<EOF
@@ -682,7 +694,7 @@ EOF
 # recorded, and (mode=wrap) the conversation entry the verify checks for
 # appears. make_repl_stub writes fake-repl.py (and a wrapper this fixture
 # never uses — no spawn happens here).
-make_drain_session() { # $1=proj $2=started_epoch $3=mode(wrap|silent) $4=busy $5=rec → echoes session name
+make_drain_session() { # $1=proj $2=started_epoch $3=mode(wrap|silent|midturn) $4=busy $5=rec → echoes session name
   local proj="$1" started="$2" mode="$3" busy="$4" rec="$5" sess i
   make_repl_stub "$mode" "$busy" "$rec"
   : > "$rec"   # the fake appends; the file exists even when nothing is injected
@@ -2650,7 +2662,7 @@ s44_noop_backoff_capped() {
   done
 }
 
-# ------------------------------------------------- inbox drain (S45–S48)
+# ------------------------------------------------- inbox drain (S45–S50)
 # The watcher-tick drain of the operator-message inbox (LOCA-133, plan
 # docs/PLAN-session-chat-ui.md §2.4): when the project's session sits at its
 # idle footer (repl_ready), the drain injects the OLDEST queued message
@@ -2822,6 +2834,154 @@ s48_drain_unconfirmed_stays_queued() {
   else
     bad "message was stamped without evidence:"
     sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+}
+
+# LOCA-135 — the live failure the drain must never repeat. The real claude
+# pane carries the READY FOOTER at ALL times (persistent chrome), so
+# replReady() cannot see mid-turn: the old drain injected into a running
+# turn, found no conv-log evidence (a mid-turn injection is never flushed
+# as a user line during the turn), never fired its busy guard (the footer
+# matched anyway), claimed "the REPL is idle" in the audit — and re-injected
+# on EVERY watcher pass for the whole turn. The midturn fixture mode
+# reproduces that exact shape: busy content next to the same footer, conv
+# log silent. Red until the drain gates on a TRUE busy signal (TDD).
+s49_drain_midturn_no_reflood() {
+  echo "== S49 drain: mid-turn with an always-on footer — one injection at the boundary, busy-path stamp, no reflood (LOCA-135) =="
+  if ! ensure_go_bin; then skipnote "s49_drain_midturn_no_reflood" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s49
+  local proj now sess rec mid esc i n
+  proj=$(new_project alpha); now=$(date +%s)
+  rec="$SB/received.log"
+  # midturn + busy=20: the operator's probe turn AND the drain's own injected
+  # turn both outlast the 15 s verify window, and the conv log stays silent —
+  # the busy-path stamp is the only honest verdict at the boundary.
+  sess=$(make_drain_session "$proj" $((now - 60)) midturn 20 "$rec")
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 60))" +%s)"
+  # The operator starts a turn by hand — the pane now shows busy content
+  # next to the always-on footer: the exact live mid-turn shape.
+  tmux_iso send-keys -t "$sess" "operator probe" Enter
+  sleep 1
+  mid=$(seed_message "$proj" "wait for the boundary")
+  esc="${proj//\//-}"
+  # Pass 1 (mid-turn): the drain must WAIT — no injection, no delivery
+  # audit, and never the false "the REPL is idle" claim (the footer was on
+  # screen, but a turn was running).
+  run_watch_go "$SB/out1.txt"
+  if grep -qF "wait for the boundary" "$rec" 2>/dev/null; then
+    bad "the drain injected into a BUSY REPL whose footer lied (replReady cannot see mid-turn)"
+  else
+    ok "mid-turn (footer + busy markers): no injection while the turn runs"
+  fi
+  assert_nolog "message: delivering" "pass 1: no delivery audit while the turn runs"
+  assert_nolog "the REPL is idle" "pass 1: no false idle claim in the audit"
+  assert_nolog "not confirmed" "pass 1: no unconfirmed verdict for a message never sent"
+  if grep -q '"state":"queued"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "message still queued (no false delivered stamp)"
+  else
+    bad "message state changed while the REPL was busy:"
+    sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+  assert_out "$SB/out1.txt" "running — no fresh/unconsumed handoff/done/mcp marker" "pass 1: plain RUNNING note (drain silent)"
+  # Wait the turn out: the fake returns to its footer-only idle screen.
+  for i in $(seq 1 40); do
+    tmux_iso capture-pane -p -t "$sess" 2>/dev/null | grep -q "esc to interrupt" || break
+    sleep 1
+  done
+  # Pass 2 (idle boundary): inject exactly once; the conv log stays silent
+  # and the injected turn (20 s) outlasts the 15 s verify window, so the
+  # honest verdict is the BUSY-path stamp on the TRUE busy signal.
+  run_watch_go "$SB/out2.txt"
+  if grep -qF "[operator message — read and keep in mind] wait for the boundary [/operator message]" "$rec" 2>/dev/null; then
+    ok "the message was injected at the idle boundary"
+  else
+    bad "nothing was injected at the boundary: $rec"
+  fi
+  n=$(grep -cF "wait for the boundary" "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "injected exactly once" || bad "injected $n times — expected exactly 1"
+  assert_log "REPL is BUSY" "the busy-path stamp fired on the true busy signal"
+  assert_log "stamped delivered" "busy-path stamp written"
+  if grep -q '"state":"delivered"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "message stamped delivered via the busy path"
+  else
+    bad "message not stamped after the boundary injection:"
+    sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+  assert_out "$SB/out2.txt" "delivered operator message" "decision table reports the boundary delivery"
+  # Pass 3 (the injected turn still runs): the message is stamped — the
+  # drain must never touch it again, busy or not.
+  run_watch_go "$SB/out3.txt"
+  n=$(grep -cF "wait for the boundary" "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "no re-injection while the session stays busy" \
+    || bad "re-injected: $n lines now — expected 1"
+}
+
+# LOCA-135 rate limit: an unconfirmable message must never flood — at most
+# ONE injection attempt per WATCH_MSG_REDELIVER_MIN seconds per message, and
+# the backoff expires HONESTLY (the retry lands; never a spin, never a false
+# stamp). The S48 shape (idle REPL, silent conv log, fake back at its footer
+# right after the turn) makes every delivery unconfirmable — only the
+# backoff keeps it from re-typing every pass. Red until the drain carries
+# the attempt record + backoff (TDD).
+s50_drain_redelivery_backoff() {
+  echo "== S50 drain: an unconfirmable message is rate-limited — the backoff expires honestly (LOCA-135) =="
+  if ! ensure_go_bin; then skipnote "s50_drain_redelivery_backoff" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s50
+  local proj now sess rec mid esc n d u
+  proj=$(new_project alpha); now=$(date +%s)
+  rec="$SB/received.log"
+  sess=$(make_drain_session "$proj" $((now - 60)) silent 0 "$rec")
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 60))" +%s)"
+  mid=$(seed_message "$proj" "retry me slowly")
+  esc="${proj//\//-}"
+  local logf="$SB/home/.local/state/agenty/watch.log"
+  # Pass 1: the one allowed attempt. The 30 s backoff keeps the scenario
+  # quick but still outlasts pass 1 (the 15 s verify window + pass overhead);
+  # the production floor is WATCH_MSG_REDELIVER_MIN, default 300 s.
+  run_watch_go "$SB/out1.txt" WATCH_MSG_REDELIVER_MIN=30
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "attempt 1 reached the REPL" || bad "attempt 1: expected 1 line in $rec, got $n"
+  assert_log "not confirmed received" "the honest unconfirmed verdict"
+  if grep -q '"attempts":1' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" \
+     && grep -q '"last_attempt":"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "the attempt is recorded on the message (attempts + last_attempt)"
+  else
+    bad "no attempt record on the message:"
+    sed 's/^/    | /' "$SB/home/.local/state/agenty/messages/$esc/$mid.json" 2>/dev/null
+  fi
+  # Pass 2 (immediately after): inside the backoff — NO re-injection, no
+  # second delivery audit (the flood the live watch.log showed).
+  run_watch_go "$SB/out2.txt" WATCH_MSG_REDELIVER_MIN=30
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 1 ]] && ok "pass 2 inside the backoff: no re-injection" \
+    || bad "re-injected inside the backoff: $n lines — expected 1"
+  d=$(grep -cF "message: delivering" "$logf" 2>/dev/null || echo 0)
+  [[ "$d" == 1 ]] && ok "pass 2: no second delivery audit" || bad "delivery audit lines: $d — expected 1"
+  # Wait the backoff out — it expires honestly: one more attempt, not a spin.
+  sleep 15
+  run_watch_go "$SB/out3.txt" WATCH_MSG_REDELIVER_MIN=30
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  [[ "$n" == 2 ]] && ok "after the backoff the retry lands — exactly 2 attempts" \
+    || bad "attempts after backoff: $n — expected 2"
+  d=$(grep -cF "message: delivering" "$logf" 2>/dev/null || echo 0)
+  [[ "$d" == 2 ]] && ok "the retry audits exactly once more" || bad "delivery audit lines: $d — expected 2"
+  u=$(grep -cF "not confirmed received" "$logf" 2>/dev/null || echo 0)
+  [[ "$u" == 2 ]] && ok "both attempts end in the honest unconfirmed verdict" \
+    || bad "unconfirmed lines: $u — expected 2"
+  if grep -q '"state":"queued"' "$SB/home/.local/state/agenty/messages/$esc/$mid.json"; then
+    ok "still queued (an unconfirmable message is never falsely stamped)"
+  else
+    bad "message was stamped without evidence"
   fi
 }
 
@@ -3656,6 +3816,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s46_drain_busy_queues
   s47_drain_verify_busy_guard
   s48_drain_unconfirmed_stays_queued
+  s49_drain_midturn_no_reflood
+  s50_drain_redelivery_backoff
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

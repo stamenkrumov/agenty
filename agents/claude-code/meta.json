@@ -51,6 +51,7 @@
   ],
   "ready-pattern": "(?i)(bypass permissions on|shift\\+tab to cycle)",
   "proc-pattern": "(?m)(^|[^A-Za-z0-9_])claude\\(",
+  "busy-pattern": "(?i)esc to interrupt",
   "idle-markers": ["✻", "Compacting", "Retrying", "Running…"],
   "idle-prompt": "❯",
   "idle-blank-rests": ["", "\u00a0", " ", "\u00a0 "],

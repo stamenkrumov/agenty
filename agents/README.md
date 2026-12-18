@@ -83,10 +83,14 @@ invocation).
   from a framework knob instead, e.g. `AGENTY_MAX_SUBAGENTS`).
 - `unset-env` — optional: environment variables stripped before exec (and
   in the pane's inner shell string — one list, both surfaces).
-- `ready-pattern` / `proc-pattern` / `idle-markers` — optional: how the
-  watcher recognizes the agent's REPL ready state, its process tree and its
-  live-activity markers. Both patterns are Go regexps, compiled at parse
-  time (a bad pattern is a validation error naming the file).
+- `ready-pattern` / `proc-pattern` / `busy-pattern` / `idle-markers` —
+  optional: how the watcher recognizes the agent's REPL ready state, its
+  process tree, its mid-turn busy state and its live-activity markers. The
+  patterns are Go regexps, compiled at parse time (a bad pattern is a
+  validation error naming the file). `busy-pattern` is what the drain's
+  mid-turn gate reads (LOCA-135) — the ready footer is persistent chrome, so
+  a footer match alone cannot tell "a turn is running" from "waiting for
+  input"; `idle-markers` feed the busy signal too.
 - `idle-prompt` / `idle-blank-rests` — optional: the prompt glyph the idle
   probe trims and the trailing-rest strings that count as an EMPTY input
   box. No blank-rests declared → the agent is never idle (honest).

@@ -113,8 +113,10 @@ type agentAdapter struct {
 	UnsetEnv        []string          // meta "unset-env" — scrubbed from the agent's env at exec AND in the pane's inner shell (one list, both places)
 	ReadyPattern    string            // meta "ready-pattern"
 	ProcPattern     string            // meta "proc-pattern"
+	BusyPattern     string            // meta "busy-pattern" — the explicit mid-turn signal (LOCA-135)
 	ReadyRe         *regexp.Regexp    // compiled from ReadyPattern (nil = no pattern declared)
 	ProcRe          *regexp.Regexp    // compiled from ProcPattern
+	BusyRe          *regexp.Regexp    // compiled from BusyPattern (nil = no pattern declared)
 	IdleMarkers     []string          // meta "idle-markers"
 	IdlePrompt      string            // meta "idle-prompt" — the REPL input glyph paneIdle strips
 	IdleBlankRests  []string          // meta "idle-blank-rests" — post-glyph suffixes that mean an EMPTY input box
@@ -135,7 +137,7 @@ var agentMetaKeys = map[string]bool{
 	"id": true, "display-name": true, "binary": true,
 	"launch-args": true, "launch-env": true,
 	"launch-flags": true, "env-roles": true, "unset-env": true,
-	"ready-pattern": true, "proc-pattern": true,
+	"ready-pattern": true, "proc-pattern": true, "busy-pattern": true,
 	"idle-markers": true, "idle-prompt": true, "idle-blank-rests": true,
 	"conv-log-dir":  true,
 	"mcp-cache-dir": true, "mcp-servers-file": true, "mcp-settle-marker": true, "trust-prompt": true,
@@ -196,6 +198,7 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 	}{
 		{"ready-pattern", &a.ReadyPattern},
 		{"proc-pattern", &a.ProcPattern},
+		{"busy-pattern", &a.BusyPattern},
 		{"conv-log-dir", &a.ConvLogDir},
 		{"prompt-mode", &a.PromptMode},
 		{"idle-prompt", &a.IdlePrompt},
@@ -301,6 +304,17 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 			return a, fmt.Errorf("agents: %s: key %q is not a valid regular expression: %v", path, "proc-pattern", err)
 		}
 		a.ProcRe = re
+	}
+	// busy-pattern (LOCA-135): the explicit mid-turn signal — the ready
+	// footer is persistent chrome (claude shows it mid-turn too), so the
+	// drain's busy gate needs a pattern that is ABSENT at rest. Same compile
+	// discipline: a bad regex is a load error naming the file.
+	if a.BusyPattern != "" {
+		re, err := regexp.Compile(a.BusyPattern)
+		if err != nil {
+			return a, fmt.Errorf("agents: %s: key %q is not a valid regular expression: %v", path, "busy-pattern", err)
+		}
+		a.BusyRe = re
 	}
 	return a, nil
 }

@@ -101,7 +101,14 @@ echo "== penpot hygiene (LOCA-21) =="
 # still has it) and dated benchmark notes, watch.sh and this file carry
 # dated historical comments — accurate history, not claims of a live
 # penpot. Red until the docs are purged (TDD, written before the fix).
-penpot_docs="$(git ls-files | grep '\.md$' | tr '\n' '\0' | xargs -0 -r grep -niIE 'penpot' 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -vE 'LOCA-(13|21)' || true)"
+# The catalog seeds (templates/workflows/, templates/skills/, LOCA-150) are
+# out of scope for the same reason code files are: they carry the framework's
+# prompt rules byte-exactly as the code oracles do (prompts.go / watch.sh —
+# the design-tool rule there says "never present or use penpot as a live
+# tool", a prohibition, not a claim), and their bodies must stay
+# byte-identical to those oracles (the LOCA-150 byte-identity contract), so
+# a line-level tag is not available to them.
+penpot_docs="$(git ls-files | grep '\.md$' | tr '\n' '\0' | xargs -0 -r grep -niIE 'penpot' 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -vE '^templates/(workflows|skills)/' | grep -vE 'LOCA-(13|21)' || true)"
 if [[ -z "$penpot_docs" ]]; then
   ok "no doc presents penpot as live (historical lines tagged LOCA-13/21)"
 else
@@ -4149,6 +4156,52 @@ else
   done
   rm -f "$SKG_LOG"
   (( skg_fail == 0 )) && ok "skills catalog engine contract pinned (LOCA-149)"
+fi
+
+echo "== skills catalog seeds (LOCA-150) =="
+# LOCA-150 (story LOCA-148, docs/PLAN-skills-catalog.md §3.2): the shipped
+# seeds — templates/workflows/{single,worker,worker-resume,maintenance}.md
+# and templates/skills/*.md — split the two monolithic builtin prompts into
+# the catalog. Core contract (acceptance criterion 1): Compose("worker") ==
+# builtinPullPrompt and Compose("worker-resume") == builtinContinuePrompt,
+# byte for byte. The engine joins sections with a blank line and the oracle
+# blobs contain no newlines, so each worker workflow ships its builtin blob
+# as ONE section — the category skills carry the mechanical extraction and
+# are pinned lossless (their spans partition each blob) by the Go tests.
+# prompts.go stays untouched as the parity oracle and nothing spawns from
+# the seeds yet (the watcher integration is LOCA-152). Pinned through the
+# suite-shared GOCACHE like the engine section above; "no tests to run"
+# must not count as green, so every test name needs a PASS line. Not behind
+# the watcher-suite skip flag (one package, -run-filtered — fast on the
+# commit path). Red until the seeds land (TDD).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "skills catalog seeds" "no Go toolchain reachable"
+else
+  SCS_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestSkillsSeeds' -count=1 -v ) >"$SCS_LOG" 2>&1; then
+    scs_rc=0
+  else
+    scs_rc=1
+  fi
+  scs_fail=0
+  if (( scs_rc != 0 )); then
+    bad "skills catalog seeds: go test failed — $(tail -5 "$SCS_LOG" | tr '\n' ';')"
+    scs_fail=1
+  fi
+  for scs_tn in TestSkillsSeedsByteIdentity \
+                TestSkillsSeedsSingleEmpty \
+                TestSkillsSeedsValidate \
+                TestSkillsSeedsPartitionBuiltins; do
+    if grep -q -- "--- PASS: $scs_tn" "$SCS_LOG"; then
+      ok "skills catalog seeds: $scs_tn"
+    else
+      bad "skills catalog seeds: $scs_tn missing or not passing (red until the seeds land)"
+      scs_fail=1
+    fi
+  done
+  rm -f "$SCS_LOG"
+  (( scs_fail == 0 )) && ok "skills catalog seeds byte-identity contract pinned (LOCA-150)"
 fi
 
 echo "== setup wizard engine (LOCA-49) =="

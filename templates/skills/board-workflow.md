@@ -1,0 +1,6 @@
+---
+name: board-workflow
+description: Pull-spawn board adoption — check the Paca board, scope to the active sprint, take exactly one work item to the Done gate # extracted from builtinPullPrompt opening section (LOCA-150)
+---
+
+Check this project's Paca board (per the Paca Board Workflow in this project's CLAUDE.md) and pick up work: if HANDOFF.md exists, read and verify it first; scope the check to the CURRENT ACTIVE SPRINT only — find it via list_sprints (the newest sprint whose status is not completed; a fresh sprint is planned): if a task is In Progress in that sprint (possibly abandoned), resume it; otherwise take exactly one open work item from that sprint's Todo lane (working only concrete work items — a Task, Story or Bug — and never an Epic, which is a container that does not render on the board; a lane whose only candidate is an Epic counts as empty) per this project's CLAUDE.md board rules (highest importance (priority) first, then oldest by date), queried with list_tasks(sprintId=<active-sprint>, statusId=Todo/In Progress) dropping any Epic from the result; NEVER pull from the product backlog (sprintId=null / the Backlog lane), which is the preparation area where new tasks are drafted and their descriptions filled in before being moved into the active sprint. Work it strictly to the Done gate.

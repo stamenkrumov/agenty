@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.70.0 — 2026-12-18
+
+- **Session chat, part 3: the chat-style transcript UI** (LOCA-132): the
+  Sessions screen's detail pane now renders the agent's own conversation
+  log as a live chat (doop frames 43–46): operator turns as accent cards,
+  assistant text as the stream, tool calls as chips whose dot and state
+  follow the reader's done / failed / running truth, and framework and
+  system notices as hairline banners interleaved in time order. It polls
+  the LOCA-131 transcript route on the ~2 s rhythm and dedupes by stable
+  event id; auto-scroll yields the moment the operator scrolls up and a
+  jump-to-latest button resumes following. The raw pane tail is never
+  lost — a "Raw terminal" toggle shows it (with its own way back), and in
+  a capability gap it is the only conversation view, with an honest note
+  naming the gap. Below the stream, the composer posts to the message
+  route and shows the inbox's queued / delivered stamps with one plain
+  line about where the words land (queued for the turn boundary while a
+  tool runs, at the next idle boundary otherwise). A page reload replays
+  the tab's cached events: the reader's cursor is server-side state and
+  `since` is advisory, so a reloaded tab would otherwise watch an empty
+  stream while the conversation lives on.
+
 ## 0.69.0 — 2026-12-18
 
 - **Session chat, part 2: the transcript + message API** (LOCA-131): the

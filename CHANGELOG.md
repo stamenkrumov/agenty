@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.72.2 — 2026-12-18
+
+- **The maintenance watcher fails closed and runs one pass at a time**
+  (LOCA-141): the dedupe read of the maintenance sprint substituted an empty
+  set when the board read failed, then proceeded to create — filing the
+  2026-12-18 hourly duplicate pile-up. It now skips creation for that project
+  this pass and logs it, the same "unknown ≠ empty" rule the activation gate
+  already honors. A `flock` on `.pass.lock` serializes the timer pass and any
+  manual run, so two passes can never dedupe against the same stale set, and
+  the matched task id is logged on every dedupe hit for auditability. Covered
+  by M20 (a simulated read failure creates nothing) and M21 (a concurrent
+  pass blocks on the lock).
+
 ## 0.72.1 — 2026-12-18
 
 - **The maintenance watcher's stable-only filter knows Maven's CR channel**

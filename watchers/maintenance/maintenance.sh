@@ -35,7 +35,12 @@
 #   * the Gradle scan injects the versions-plugin through a WATCHER-OWNED
 #     init script (--init-script); no project build file is ever touched.
 #   * unknown is never treated as empty: a failed board read skips the
-#     corresponding writes (fail-safe), a failed engine probe reads as busy.
+#     corresponding writes (fail-safe) — including the dedupe set, so a
+#     failed existing-read skips creation rather than filing duplicates
+#     (LOCA-141) — a failed engine probe reads as busy.
+#   * one pass at a time: a flock on $AGENTY_MAINT_STATE/.pass.lock
+#     serializes the timer pass and any manual run, so two passes can never
+#     dedupe against the same stale set and duplicate (LOCA-141).
 #
 # Modes:  --once (the timer/CI pass) | --dry-run (scan + report, zero board
 #         writes, no mail) | --status (read-only rendering) | --project DIR
@@ -129,6 +134,10 @@ done
 LOGF="$STATE/maintenance.log"
 REPORT="$STATE/last-report.md"
 INIT="$STATE/gradle-init.gradle"
+# LOCA-141: the pass lock — one file serializes every scanning pass (timer
+# --once, manual --once/--dry-run) so two passes can never run beside each
+# other and dedupe against the same stale existing set.
+LOCK="$STATE/.pass.lock"
 TODAY="$(date '+%F')"
 
 log() { # stdout always; file only in scanning modes (--status stays read-only)
@@ -777,8 +786,15 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
     fi
 
     # Existing tasks in the sprint (dedupe set): fingerprint-marked + open.
+    # LOCA-141: FAIL CLOSED. A failed (or empty) existing-read must never be
+    # treated as an empty set — that files duplicates, the exact failure the
+    # activation gate already refuses ("unknown ≠ empty"). Skip creation for
+    # this project this pass and log it; the next pass re-reads.
     existing=$(board_get "/api/v1/projects/$pid/tasks?page_size=200&sprint_id=$maint_id") || existing=""
-    [[ -n "$existing" ]] || existing='{"data":{"items":[]}}'
+    if [[ -z "$existing" ]]; then
+      log "  $base: existing-task read failed — creation skipped this pass (unknown ≠ empty)"
+      continue
+    fi
 
     while IFS='|' read -r b eco comp cur tgt kind sev fixinfo url fp breaking; do
       [[ "$b" == "$base" ]] || continue
@@ -793,6 +809,9 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
         if [[ "$dtext" == *"MAINT-FP: $fp"* ]]; then matched="$tid"; break; fi
       done < <(jq -r '.data.items[]? | [.id, (.status_id // ""), (.description | tojson)] | @tsv' <<<"$existing" 2>/dev/null || true)
       if [[ -n "$matched" ]]; then
+        # LOCA-141: log the matched id the moment the dedupe decides, so the
+        # audit trail records the match independent of the comment outcome.
+        log "  dedupe hit — existing open task $matched still carries [$fp]; commenting, no duplicate"
         resp=$(board_api POST "/api/v1/projects/$pid/tasks/$matched/activities/comments" \
           "$(printf 'MAINT-FP re-scan %s: finding still open (%s). Component state unchanged since the last scan; the existing task stands — no duplicate created. (agenty maintenance watcher)' "$TODAY" "$fp" | blocks_from_lines \
              | jq -c --arg tid "$matched" '{content: .}')") || resp=""
@@ -1021,6 +1040,18 @@ while :; do
   sleep $(( MAINT_RETRY_MIN * 60 ))
 done
 log "box idle — scanning ${#MAINT_TARGETS[@]} target(s)"
+
+# LOCA-141 pass lock: acquired AFTER the idle gate (the retry-window sleeps
+# must never hold the lock) and held through scan + board writes to process
+# exit. A second concurrent pass (hourly timer vs a manual run) BLOCKS here
+# until the first finishes — it never runs beside it, so the two can no longer
+# dedupe against the same stale existing set and file duplicates (the
+# 2026-12-18 10:00 pile-up). fd 9 is unused everywhere else in this script.
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  log "another maintenance pass holds the lock — waiting for it to finish (serialization)"
+  flock 9 || { log "could not acquire the pass lock $LOCK — exiting"; exit 1; }
+fi
 
 scan_all_targets
 

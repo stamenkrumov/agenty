@@ -235,7 +235,21 @@ ordering is the second line of defense.
 
 **Dedupe** by fingerprint (project + ecosystem + component +
 advisory/target): a repeat finding comments on the existing open task
-instead of creating a duplicate.
+instead of creating a duplicate, and the matched task id is logged on every
+hit for auditability. **Fail closed (LOCA-141):** when the read of the
+sprint's existing tasks fails, the watcher skips creation for that project
+this pass and logs it — it never substitutes an empty set, which is what
+filed the 2026-12-18 duplicates. This is the same "unknown ≠ empty" rule the
+activation gate already honors, applied to the dedupe read.
+
+**One pass at a time (LOCA-141):** a `flock` on
+`~/.local/state/agenty/maintenance/.pass.lock` serializes every scanning
+pass — the hourly timer run and any manual `--once`/`--dry-run` wait for a
+pass already in flight instead of running beside it. Two overlapping passes
+used to dedupe against the same stale existing set and create duplicates (the
+2026-12-18 10:00 timer + manual pile-up); the lock removes that race. It is
+acquired after the idle gate (the retry-window sleeps never hold it) and held
+through the scan and board writes to process exit.
 
 **Severity → notice:** critical security patches → spark-mail (fixed
 single recipient, per the global rule); everything else → task only. Plus

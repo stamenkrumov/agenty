@@ -174,7 +174,7 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | Screen | Shows | Can steer |
 |---|---|---|
 | **Dashboard** | engine / sessions / watcher / queue stat cards; the projects table (the `--status` decision table rendered); log tail; machine facts | — |
-| **Sessions** | the per-project list; the selected session's pane tail, markers and decision trace | pause / resume / rotate / stop |
+| **Sessions** | the per-project list; the selected session's chat-style transcript (the raw pane tail one toggle away), markers and decision trace | pause / resume / rotate / stop |
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
 
@@ -281,9 +281,26 @@ available. `GET`/`POST /api/ui/message/<project>` read and write the
 project's operator-message inbox: one JSON file per message under
 `~/.local/state/agenty/messages/<escaped project path>/`, each stamped
 `queued` at the POST and `delivered` when the watcher's drain (LOCA-133)
-hands it to the session. The chat-style Sessions screen that consumes
-these routes is **LOCA-132**; until it lands, the pane tail is the only
-conversation view — and in the gap state it is the only view there will be.
+hands it to the session.
+
+The chat-style Sessions screen that consumes these routes (**LOCA-132**,
+doop frames 43–46 on canvas `MgQy45lKWS`) renders the transcript as a live
+conversation: operator turns as accent cards, assistant text as the stream,
+tool calls as chips whose dot and state follow the reader's own done /
+failed / running truth, framework and system notices as hairline banners
+interleaved with the conversation in time order. It polls on the app's
+~2 s rhythm, dedupes by stable event id, and yields auto-scroll the moment
+the operator scrolls up (a jump-to-latest button resumes following). The
+pane tail is never lost: a "Raw terminal" toggle shows it (with its own way
+back), and in a capability gap (`no-conv-log` / `no-conv-files`) it is the
+only conversation view — an honest note names the gap and the tail carries
+the screen. Below the stream sits the composer: it posts to the message
+route, shows the inbox's queued / delivered stamps under the box, and one
+line says plainly where the words land — queued for the turn boundary while
+a tool runs, at the next idle boundary otherwise. A page reload replays the
+tab's cached events (the reader's cursor is server-side state and
+`since` is advisory, so a reloaded tab would otherwise watch an empty
+stream) and then follows live from there.
 
 ## The audit trail
 

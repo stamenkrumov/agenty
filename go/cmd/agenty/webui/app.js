@@ -1932,11 +1932,21 @@ async function renderSessions(v) {
   $('#spawn-now').addEventListener('click', () => steer('spawn'));
   const pn = await api('/api/ui/pane/' + encodeURIComponent(sel.base));
   const paneOn = pn.ok && pn.body.exists;
-  detail.appendChild(card('Session terminal',
-    'Live tail of the tmux pane (capture-pane) — read-only, as the session writes it.',
-    paneOn ? `<pre class="logtail pane-tail">${esc((pn.body.lines || []).join('\n'))}</pre>`
-           : '<p class="empty">No live session — the pane tail appears while the session runs.</p>',
-    { actions: badge(sel.attached ? 'ok' : 'neutral', `attached: ${sel.attached ? 'yes' : 'none'}`) }));
+  // LOCA-132 (doop frames 43-46): the detail's conversation face is three
+  // views — the transcript stream (default), the raw pane tail (one toggle
+  // away) and the capability-gap fallback (frame 46: banner + pane tail,
+  // the toggle unavailable). The transcript card carries the stream and
+  // the composer; the pane card carries the tail and hosts the composer in
+  // the gap view. Markers and trace follow below, unchanged.
+  txReset(sel, (d.adapter || {}).display_name);
+  const gapCard = txGapCard();
+  const txCardEl = txTranscriptCard();
+  const paneCardEl = txPaneCard(pn, paneOn, sel);
+  detail.appendChild(gapCard);
+  detail.appendChild(txCardEl);
+  detail.appendChild(paneCardEl);
+  txWire(paneCardEl);
+  txStart();
   const mb = (label, value) => `<div><div class="mb-label">${esc(label)}</div><div class="mb-value">${value}</div></div>`;
   const hd = sel.handoff || {};
   const dn = sel.done || {};
@@ -1956,6 +1966,426 @@ async function renderSessions(v) {
       ? entries.map((e) => `<div class="trace-row"><span class="tr-time">${esc(e.time)}</span><span class="tr-msg">${hlAction(esc(e.msg))}</span></div>`).join('')
       : '<p class="empty">No decisions logged for this project yet.</p>'));
   detail.appendChild(h('<p class="field-hint">Steering is deliberate: pause holds a folder until you resume it; force rotate stops the session gracefully (C-c, grace period, then kill) and restarts it on the continue prompt; stop skips the restart.</p>'));
+}
+
+// ---------------------------------------------------------------------------
+// session transcript (LOCA-132, doop frames 43-46)
+// ---------------------------------------------------------------------------
+// The Sessions detail's conversation face: the reader's event stream
+// (LOCA-130/131) rendered as a chat — operator turns as accent cards,
+// assistant text as the stream, tool uses as chips that flip to done when
+// their result lands, framework decisions and system notices as slim
+// banners — polled on the app's ~2 s rhythm with the cursor echoed back and
+// events deduped by stable id (a server restart re-serves the same ids; the
+// seen set keeps them out of the stream). Follow/auto-scroll yields the
+// moment the operator scrolls up; jump-to-latest resumes. The raw pane tail
+// stays one toggle away, and a capability gap (frame 46) is a first-class
+// view: banner + pane tail + working composer, the toggle unavailable. The
+// composer posts to the message route (LOCA-131) and shows the inbox's
+// queued/delivered stamps — the watcher-tick drain that stamps them is
+// LOCA-133; until then a queued message honestly waits in the inbox.
+const TRANSCRIPT_POLL_MS = 2000;
+// The watcher's decision vocabulary for the stream's slim framework banners
+// (spawn[…], reclaimed …, recovery …): the trace card below lists every
+// decision; the stream shows the decisions an operator watches a run for.
+const TX_FRAME_VERB = /^(spawn|rotate|handoff|blocked|pause|resume|stop|reclaim|stall|recover)/i;
+const TX_BANNER_CAP = 12; // framework banners on the first fill, newest kept
+
+let txTimer = 0;          // the poll interval (0 = not started)
+let txSeen = new Set();    // event ids already in the stream (dedup across polls)
+let txSeenFrame = new Set(); // time|msg banners already in the stream
+let txChips = new Map();  // toolUseId -> true while its chip counts as running
+let txRunning = 0;        // chips still running — the "working" hint's truth
+let txFollow = true;      // auto-scroll follows until the operator scrolls up
+let txRaw = false;        // the raw-terminal toggle's state
+let txGap = '';            // the reader's capability gap, '' = none
+let txGapShown = null;    // the gap the view was last built for
+let txAlive = false;
+let txBase = '';
+let txCursor = '';
+let txFirst = true;       // first tick: merge both feeds chronologically
+let txQueuedN = 0;        // messages in state queued (the hint's count)
+let txAgent = 'AGENT';
+// element refs (set by the builders, read by the tick)
+let txEl = null, txJump = null, txLive = null, txRawBtn = null, txRawBack = null;
+let txPane = null, txPaneEmpty = null, txPaneBody = null;
+let txComposer = null, txInputEl = null, txSendBtn = null, txQueue = null, txHint = null, txErr = null;
+let txGapText = null, txGapCardEl = null, txCardEl = null, txPaneCardEl = null;
+
+const txPad = (n) => String(n).padStart(2, '0');
+
+// txClock renders a wire stamp as the clock an operator reads (HH:MM:SS);
+// a stamp that will not parse shows itself verbatim rather than "Invalid".
+function txClock(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return String(ts);
+  return `${txPad(d.getHours())}:${txPad(d.getMinutes())}:${txPad(d.getSeconds())}`;
+}
+
+// txSortKey is the wall-clock both feeds sort by: the trace stamp is
+// already local "YYYY-MM-DD HH:MM:SS"; an event's RFC3339 instant becomes
+// the same shape in the browser's zone (the watcher and the panel share it).
+function txSortKey(ts) {
+  if (!ts) return '9999-99-99 99:99:99';
+  if (/^\d{4}-\d{2}-\d{2} /.test(ts)) return ts;
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '9999-99-99 99:99:99';
+  return `${d.getFullYear()}-${txPad(d.getMonth() + 1)}-${txPad(d.getDate())} ` +
+    `${txPad(d.getHours())}:${txPad(d.getMinutes())}:${txPad(d.getSeconds())}`;
+}
+
+// txBannerHtml is the slim row framework decisions and system notices share:
+// the text between hairlines, the stamp on the left, the source on the right
+// (frame 43's "session spawned — continue prompt · watcher").
+function txBannerHtml(ts, msg, source) {
+  const stamp = /^\d{4}-\d{2}-\d{2} /.test(ts || '') ? String(ts).slice(11) : txClock(ts);
+  return `<div class="tx-row tx-banner"><span class="tx-banner-text">${hlAction(esc(msg))}</span>` +
+    `<span class="tx-banner-time">${esc(stamp)}</span><span class="tx-banner-src">${esc(source)}</span></div>`;
+}
+
+// txRowFor is the event model's dispatch — one face per kind. Tool results
+// are not rows: they flip the chip their toolUseId names (a chip's status
+// is fixed at emit time; the result is what tells the operator it landed).
+function txRowFor(ev) {
+  const key = txSortKey(ev.ts);
+  if (ev.kind === 'operator') {
+    return { kind: 'row', key, html:
+      `<div class="tx-row tx-op${ev.sidechain ? ' tx-side' : ''}">
+        <div class="tx-head"><span class="tx-label tx-label-op">operator${ev.sidechain ? ' · sidechain' : ''}</span><span class="tx-time">${esc(txClock(ev.ts))}</span></div>
+        <div class="tx-text">${esc(ev.text)}</div>
+      </div>` };
+  }
+  if (ev.kind === 'assistant') {
+    return { kind: 'row', key, html:
+      `<div class="tx-row tx-assist">
+        <div class="tx-head"><span class="tx-label">${esc(txAgent)}${ev.sidechain ? ' · sidechain' : ''}</span><span class="tx-time">${esc(txClock(ev.ts))}</span></div>
+        <div class="tx-text tx-prose">${esc(ev.text)}</div>
+      </div>` };
+  }
+  if (ev.kind === 'tool_use') {
+    const st = ev.status || 'running';
+    const tool = ev.toolUseId || ev.id;
+    // A chip counts as running only while it is one: a result landing in the
+    // same window emits it done, and the result's flip must not retire a
+    // count that was never started (the hint's "working" truth).
+    if (st !== 'done' && st !== 'failed') { txRunning += 1; txChips.set(tool, true); }
+    return { kind: 'row', key, html:
+      `<div class="tx-row tx-chip-row"><span class="tx-chip" data-tx-tool="${esc(ev.toolUseId || ev.id)}">
+        <span class="tx-dot ${st === 'done' ? 'tx-dot-ok' : st === 'failed' ? 'tx-dot-bad' : 'tx-dot-run'}"></span>
+        <span class="tx-chip-name">${esc(ev.tool || 'tool')}</span>
+        <span class="tx-chip-sum">${esc(ev.text || '')}</span>
+        <span class="tx-chip-state">${esc(st === 'running' ? 'running…' : st)}</span>
+      </span></div>` };
+  }
+  if (ev.kind === 'tool_result') {
+    return { kind: 'flip', key, tool: ev.toolUseId, status: ev.status };
+  }
+  if (ev.kind === 'system') {
+    return { kind: 'row', key, html: txBannerHtml(ev.ts, ev.text, 'system') };
+  }
+  // An unknown kind is a notice like any other — never a dropped event.
+  return { kind: 'row', key, html: txBannerHtml(ev.ts, ev.text || ev.kind, 'event') };
+}
+
+// txFlipTool lands a tool result: the chip it names stops running. Only a chip
+// that counted as running retires a count — one emitted already done (its
+// result landed in the same window) flips its face but keeps no balance. A
+// result whose chip is gone (a resync edge) flips nothing and says nothing.
+function txFlipTool(toolUseId, status) {
+  if (!toolUseId || !txEl) return;
+  const chip = txEl.querySelector(`[data-tx-tool="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(toolUseId) : toolUseId}"]`);
+  if (!chip) return;
+  if (txChips.get(toolUseId)) {
+    txChips.delete(toolUseId);
+    txRunning = Math.max(0, txRunning - 1);
+  }
+  const failed = status === 'failed';
+  const dot = chip.querySelector('.tx-dot');
+  if (dot) dot.className = 'tx-dot ' + (failed ? 'tx-dot-bad' : 'tx-dot-ok');
+  const st = chip.querySelector('.tx-chip-state');
+  if (st) st.textContent = failed ? 'failed' : 'done';
+}
+
+// txReset clears the screen-local transcript state for a fresh render —
+// the stream, its seen sets and the cursor are per screen visit, never
+// carried across projects (the cursor is the server's, the stream is ours).
+function txReset(sel, agentDisplay) {
+  if (txTimer) { clearInterval(txTimer); txTimer = 0; }
+  txSeen = new Set(); txSeenFrame = new Set(); txChips = new Map();
+  txRunning = 0; txFollow = true; txRaw = false;
+  txGap = ''; txGapShown = null; txAlive = false;
+  txBase = sel.base; txCursor = ''; txFirst = true; txQueuedN = 0;
+  txAgent = `AGENT · ${String(agentDisplay || 'agent').toUpperCase()}`;
+}
+
+// txGapCard is frame 46's honest note: what the gap means and that the
+// pane tail carries the view. Its wording is built once, when the first
+// poll names the gap (txGapText below).
+function txGapCard() {
+  txGapCardEl = h(`<section class="card tx-gap-card" hidden>
+    <div class="card-body"><div class="tx-gap">
+      <span class="badge badge-info">capability gap</span>
+      <p class="tx-gap-text" id="tx-gap-text"></p>
+    </div></div>
+    <div class="card-foot"><span class="mono dim">messages deliver the same way with or without a structured transcript</span></div>
+  </section>`);
+  txGapText = $('#tx-gap-text', txGapCardEl);
+  return txGapCardEl;
+}
+
+// txTranscriptCard is the default view (frame 43): the stream, the jump
+// affordance, the live badge and the raw-terminal toggle in the head.
+function txTranscriptCard() {
+  txCardEl = card('Session transcript',
+    'The agent’s own conversation log, rendered live — turns, tool calls and framework events. The raw pane tail stays one toggle away.',
+    `<div class="tx-wrap">
+       <div class="tx-stream" id="tx-stream"></div>
+       <button class="btn btn-ghost btn-sm tx-jump" id="tx-jump" type="button" hidden>jump to latest ↓</button>
+     </div>`,
+    { tight: true,
+      actions: '<span class="badge badge-ok" id="tx-live">live</span>' +
+               '<button class="btn btn-ghost btn-sm" id="tx-raw" type="button">Raw terminal</button>' });
+  txEl = $('#tx-stream', txCardEl);
+  txJump = $('#tx-jump', txCardEl);
+  txLive = $('#tx-live', txCardEl);
+  txRawBtn = $('#tx-raw', txCardEl);
+  return txCardEl;
+}
+
+// txPaneCard is the pane tail's home — the raw view and the gap view's
+// carrier (frame 46). The composer is moved into its body when either view
+// is up, so the operator can always talk to the session.
+function txPaneCard(pn, paneOn, sel) {
+  txPaneCardEl = card('Session terminal',
+    'Live tail of the tmux pane (capture-pane) — read-only, as the session writes it.',
+    `<pre class="logtail pane-tail" id="tx-pane"${paneOn ? '' : ' hidden'}>${esc((pn.body || {}).lines ? (pn.body.lines || []).join('\n') : '')}</pre>
+     <p class="empty" id="tx-pane-empty"${paneOn ? ' hidden' : ''}>No live session — the pane tail appears while the session runs.</p>`,
+    { actions: badge(sel.attached ? 'ok' : 'neutral', `attached: ${sel.attached ? 'yes' : 'none'}`) +
+               '<button class="btn btn-ghost btn-sm" id="tx-raw-back" type="button" hidden>Transcript</button>' });
+  txPane = $('#tx-pane', txPaneCardEl);
+  txPaneEmpty = $('#tx-pane-empty', txPaneCardEl);
+  txPaneBody = $('.card-body', txPaneCardEl);
+  return txPaneCardEl;
+}
+
+// txComposerHtml is the composer (frames 43/44): the box, the Send, the
+// inbox's stamps and the one line that says where the words land.
+function txComposerHtml() {
+  return `<div class="tx-composer" id="tx-composer">
+    <div class="tx-comp-box">
+      <textarea class="tx-input" id="tx-input" rows="1" spellcheck="false"
+                placeholder="Message the agent — it lands when the current turn ends"></textarea>
+      <button class="btn btn-primary btn-sm" id="tx-send" type="button">Send</button>
+    </div>
+    <div class="tx-queue" id="tx-queue" hidden></div>
+    <div class="tx-err err-text" id="tx-err" hidden></div>
+    <div class="tx-hint"><span class="tx-dot tx-dot-run"></span><span id="tx-hint-text"></span></div>
+  </div>`;
+}
+
+// txWire binds the view's controls: the toggle, the scroll-yield, the jump
+// and the composer's send (POST to the message route — LOCA-131's face).
+function txWire(paneCardEl) {
+  // The toggle lives in the transcript card's head, its way back in the pane
+  // card's — the raw view hides the transcript card, so without the second
+  // face the operator would be stuck reading the tail.
+  const toggleRaw = () => { txRaw = !txRaw; txApplyView(); };
+  txRawBtn.addEventListener('click', toggleRaw);
+  txRawBack = $('#tx-raw-back', paneCardEl);
+  if (txRawBack) txRawBack.addEventListener('click', toggleRaw);
+  txEl.addEventListener('scroll', () => {
+    // The yield: following ends the moment the operator scrolls up, and
+    // resumes when they come back to the bottom — no flag to race.
+    const atBottom = txEl.scrollTop + txEl.clientHeight >= txEl.scrollHeight - 30;
+    if (atBottom !== txFollow) { txFollow = atBottom; txUpdateFace(); }
+  });
+  txJump.addEventListener('click', () => {
+    txFollow = true;
+    txEl.scrollTop = txEl.scrollHeight;
+    txUpdateFace();
+  });
+  txComposer = h(txComposerHtml());
+  txInputEl = $('#tx-input', txComposer);
+  txSendBtn = $('#tx-send', txComposer);
+  txQueue = $('#tx-queue', txComposer);
+  txErr = $('#tx-err', txComposer);
+  txHint = $('#tx-hint-text', txComposer);
+  txSendBtn.addEventListener('click', async () => {
+    const text = (txInputEl.value || '').trim();
+    if (!text) return;
+    txSendBtn.disabled = true;
+    txErr.hidden = true;
+    const r = await api('/api/ui/message/' + encodeURIComponent(txBase), { method: 'POST', body: { text } });
+    txSendBtn.disabled = false;
+    if (r.ok && r.body && r.body.ok) {
+      txInputEl.value = '';
+      await txTick(); // the inbox's fresh answer, same tick's discipline
+      return;
+    }
+    txErr.hidden = false;
+    txErr.textContent = (r.body && r.body.error) || `the message could not be queued (${r.status})`;
+  });
+  txWire.paneCard = paneCardEl;
+}
+
+// txApplyView shows exactly one conversation view and moves the composer
+// into it: transcript (default), raw pane tail (the toggle), or the gap
+// fallback (frame 46 — the toggle unavailable, banner above the tail).
+function txApplyView() {
+  const gap = txGap !== '';
+  txGapCardEl.hidden = !gap;
+  txCardEl.hidden = gap || txRaw;
+  txPaneCardEl.hidden = !gap && !txRaw;
+  txRawBtn.hidden = gap;
+  if (txRawBack) txRawBack.hidden = !txRaw || gap;
+  const host = gap || txRaw ? txPaneBody : $('.card-body', txCardEl);
+  if (txComposer && txComposer.parentElement !== host) host.appendChild(txComposer);
+  txUpdateFace();
+}
+
+// txUpdateFace keeps the live badge, the jump affordance and the hint's one
+// line truthful on every tick: the badge names follow state, the jump shows
+// while following has yielded, the hint names queued messages and whether
+// the agent is working (a chip still running is the truth of "working").
+function txUpdateFace() {
+  if (txLive) {
+    if (!txAlive) { txLive.className = 'badge badge-neutral'; txLive.textContent = 'not live'; }
+    else if (txFollow) { txLive.className = 'badge badge-ok'; txLive.textContent = 'live · following'; }
+    else { txLive.className = 'badge badge-ok'; txLive.textContent = 'live'; }
+  }
+  if (txJump) txJump.hidden = txFollow;
+  if (txHint) {
+    const parts = [];
+    if (txQueuedN) parts.push(`${txQueuedN} queued`);
+    parts.push(txRunning
+      ? 'the agent is working · your message queues for the turn boundary'
+      : 'your message lands at the next idle boundary');
+    parts.push('delivered messages are stamped and audited');
+    txHint.textContent = parts.join(' · ');
+  }
+  if (txGapShown !== txGap) {
+    txGapShown = txGap;
+    if (txGapText && txGap) {
+      txGapText.textContent = txGap === 'no-conv-files'
+        ? 'The conversation-log directory is declared but holds no files yet — the pane tail carries the view until the first turn lands.'
+        : 'The agent declares no conversation-log directory — its history lives somewhere the reader cannot parse, a shipped fact, not a gap to fake. The reader reports the absence once per session and the pane tail below carries the view, exactly as today’s screen does.';
+    }
+    txApplyView();
+  }
+}
+
+// txRenderQueue shows the inbox's stamps under the composer (frame 44):
+// the last few messages with their state and stamp, queued in amber and
+// delivered in sage — the drain's stamps, read straight off the GET.
+function txRenderQueue(msgs) {
+  txQueuedN = msgs.filter((m) => m.state === 'queued').length;
+  const last = msgs.slice(-3);
+  txQueue.innerHTML = last.map((m) => {
+    const stamp = txClock(m.delivered || m.created);
+    const dot = m.state === 'delivered' ? 'tx-dot-ok' : 'tx-dot-run';
+    return `<span class="tx-q-row"><span class="tx-dot ${dot}"></span>${esc(m.state)} ${esc(stamp)}${m.text ? `<span class="tx-q-sum">${esc(m.text)}</span>` : ''}</span>`;
+  }).join('');
+  txQueue.hidden = !last.length;
+  txUpdateFace();
+}
+
+// txRefreshPane keeps the raw view's tail live while that view is up —
+// the same capture-pane the screen fetched once at render.
+async function txRefreshPane() {
+  const pn = await api('/api/ui/pane/' + encodeURIComponent(txBase));
+  const on = pn.ok && pn.body && pn.body.exists;
+  txPane.hidden = !on;
+  txPaneEmpty.hidden = !!on;
+  if (on) txPane.textContent = (pn.body.lines || []).join('\n');
+}
+
+// txTick is one poll: the transcript batch (cursor echoed back), the
+// framework decisions and the inbox, merged chronologically for this tick
+// and appended — the ~2 s rhythm the plan names, deduped by event id.
+// A page reload lands with the server's cursor already at EOF: the reader
+// serves only what is new (`since` is advisory — LOCA-131), so a reloaded tab
+// would watch an empty stream while the conversation lives on. The tab keeps
+// its last-seen events in sessionStorage and replays them on first fill, so a
+// reload shows the conversation again and the live poll only adds what
+// arrived since. Capped, and a blocked or full store costs the replay, never
+// the poll.
+const TX_CACHE_CAP = 500;
+function txCacheKey(base) { return 'agenty.tx.' + base; }
+function txCacheLoad(base) {
+  try {
+    const raw = sessionStorage.getItem(txCacheKey(base));
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function txCacheSave(base, evs) {
+  if (!evs || !evs.length) return;
+  try {
+    const cur = txCacheLoad(base);
+    const seen = new Set(cur.map((e) => e && e.id));
+    for (const ev of evs) if (ev && ev.id && !seen.has(ev.id)) cur.push(ev);
+    sessionStorage.setItem(txCacheKey(base), JSON.stringify(cur.slice(-TX_CACHE_CAP)));
+  } catch (e) { /* a full or blocked store costs the replay, never the poll */ }
+}
+
+async function txTick() {
+  const rows = [];
+  // First fill on a fresh screen: the cached events of this tab are the only
+  // honest history left when the server's cursor is already past EOF.
+  if (txFirst) {
+    for (const ev of txCacheLoad(txBase)) {
+      if (!ev || !ev.id || txSeen.has(ev.id)) continue;
+      txSeen.add(ev.id);
+      rows.push(txRowFor(ev));
+    }
+  }
+  try {
+    const t = await api('/api/ui/transcript/' + encodeURIComponent(txBase) +
+      (txCursor !== '' ? '?since=' + encodeURIComponent(txCursor) : ''));
+    if (t.ok && t.body && t.body.ok) {
+      txAlive = !!t.body.alive;
+      txGap = t.body.gap || '';
+      if (t.body.cursor !== undefined && t.body.cursor !== null) txCursor = t.body.cursor;
+      for (const ev of t.body.events || []) {
+        if (txSeen.has(ev.id)) continue;
+        txSeen.add(ev.id);
+        rows.push(txRowFor(ev));
+      }
+      txCacheSave(txBase, t.body.events || []);
+    }
+    const tr = await api('/api/ui/trace/' + encodeURIComponent(txBase) + '?lines=60');
+    if (tr.ok && tr.body && tr.body.entries) {
+      const frames = (tr.body.entries || []).slice().reverse().filter((e) => TX_FRAME_VERB.test(e.msg));
+      for (const e of (txFirst ? frames.slice(-TX_BANNER_CAP) : frames)) {
+        const key = e.time + '|' + e.msg;
+        if (txSeenFrame.has(key)) continue;
+        txSeenFrame.add(key);
+        rows.push({ kind: 'row', key: txSortKey(e.time), html: txBannerHtml(e.time, e.msg, 'watcher') });
+      }
+    }
+    const mg = await api('/api/ui/message/' + encodeURIComponent(txBase));
+    if (mg.ok && mg.body) txRenderQueue(mg.body.messages || []);
+    if (txRaw || txGap !== '') await txRefreshPane();
+  } catch (e) {
+    // A failed poll retries on the next tick; the screen stays up.
+  }
+  rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  for (const r of rows) {
+    if (r.kind === 'flip') { txFlipTool(r.tool, r.status); continue; }
+    txEl.insertAdjacentHTML('beforeend', r.html);
+  }
+  txFirst = false;
+  if (txFollow) txEl.scrollTop = txEl.scrollHeight;
+  txUpdateFace();
+}
+
+// txStart wires the screen: first fill now, then the ~2 s tick until the
+// screen is left (renderSessions clears the timer on every re-render).
+function txStart() {
+  txApplyView();
+  txTick();
+  txTimer = setInterval(txTick, TRANSCRIPT_POLL_MS);
 }
 
 // ----------------------------------------------------------------- activity

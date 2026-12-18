@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.73.2 — 2026-12-18
+
+- **The maintenance gradle dump is Gradle 9-compatible — LOCA-143's phantom
+  suppression now actually works in production** (LOCA-143 follow-up): the
+  first version of the resolved-version dump read `d.module.version` and
+  walked only `compileClasspath`/`runtimeClasspath`. On Gradle 9 — which
+  every live target runs — both were wrong: `ResolvedDependency.module` is
+  an internal type whose `.group/.name/.version` are not Groovy-accessible,
+  so the per-configuration catch swallowed the exception and wrote an
+  **empty-but-valid** dump the watcher read as "nothing to cross-check";
+  and the value-screener phantom is a `testImplementation` dependency no
+  main-configurations dump could ever see. A live dry-run against
+  value-screener caught the phantom surviving the deployed 0.73.1. The
+  fixed dump walks **every resolvable configuration** and the **full
+  dependency graph** (children, depth-capped), and extracts coordinates
+  through a fallback chain proven on Gradle 8 and 9. An empty dump is now
+  **logged** (`resolved-version dump EMPTY`) so the silent-empty state can
+  never ship unnoticed again. Verified: a value-screener dry-run now logs
+  `dropped phantom finding: io.micrometer:micrometer-observation — actual
+  resolution 1.18.1 already meets target 1.18.1` and the project's gradle
+  findings go to zero.
+
 ## 0.73.1 — 2026-12-18
 
 - **The maintenance watcher no longer re-files phantom gradle findings**

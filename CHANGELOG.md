@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.71.1 — 2026-12-18
+
+- **Operator messages stop re-injecting mid-turn** (LOCA-135): the live
+  watch.log showed the drain re-sending the same queued message every
+  ~90 s, each pass logging a false "the REPL is idle" verdict. Root
+  cause: the ready footer ("bypass permissions on · shift+tab to cycle")
+  is persistent chrome — claude shows it mid-turn too — so the drain's
+  mid-turn gate could not see that a turn was running, the verify's
+  busy-REPL guard never fired on the same blind spot, and nothing
+  rate-limited the retries. The drain now gates on the TRUE busy signal
+  (new `busy-pattern` meta key — "esc to interrupt" in the shipped
+  claude-code adapter — plus the existing `idle-markers`), records every
+  injection attempt ON the message (`attempts` + `last_attempt`, which
+  survives a watcher restart) and rate-limits redelivery to one attempt
+  per `WATCH_MSG_REDELIVER_MIN` seconds per message (default 300), the
+  verify's conversation-log read is bounded to the last MiB per file per
+  pass (a multi-MB log once stalled a whole pass ~90 s), and the
+  "not confirmed" audit line names what was observed instead of the
+  false idle claim. Watcher suite S49/S50 reproduce the flood and pin
+  the fix end to end; the drain rules also carry Go unit pins
+  (TestMsgDrain135*).
+
 ## 0.71.0 — 2026-12-18
 
 - **Mid-turn operator messages: the watcher-tick inbox drain** (LOCA-133):

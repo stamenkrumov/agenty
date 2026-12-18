@@ -243,7 +243,12 @@ class H(http.server.BaseHTTPRequestHandler):
                               "sprint_id": body.get("sprint_id"),
                               "status_id": body.get("status_id"),
                               "importance": body.get("importance"),
-                              "description": body.get("description")})
+                              "description": body.get("description"),
+                              # LOCA-146: the stack choreography files linked
+                              # dependents with parent_task_id — the fixture
+                              # carries it like the real API does, so a re-scan
+                              # scenario reads the same shape production does.
+                              "parent_task_id": body.get("parent_task_id")})
                 self._save_board_tasks(tasks)
                 self._raw(200, json.dumps({"success": True, "data": {"id": tid}}))
                 return
@@ -4188,14 +4193,19 @@ EOF
 }
 
 # M25 — the cross-major half of the rule (criterion a, second clause): a
-# coordinate whose newer stables are ALL cross-major files NO per-coordinate
-# task — the coordinate is logged as a stack signal (the internal marker
-# LOCA-146's choreography groups into one stack-migration main task) and the
-# report mirror carries it. A coordinate that is current (cur IS the newest
-# stable anywhere) produces nothing at all — no task, no signal. And the whole
-# shape must survive --dry-run with ZERO board writes (criterion c).
+# coordinate whose newer stables are ALL cross-major files NO STANDALONE
+# per-coordinate currency task. LOCA-146 evolution (2026-12-18): the signal
+# is no longer dead weight — it is grouped into its stack family and filed as
+# ONE migration main with the coordinate as a LINKED dependent
+# (parent_task_id set), so this scenario asserts that shape instead of "zero
+# tasks". Both families here are single-coordinate self-named ones (npm
+# unscoped "cross-pkg", gradle group "org.example") — the never-dropped rule
+# files the main regardless of family size. A coordinate that is current (cur
+# IS the newest stable anywhere) still produces nothing at all — no task, no
+# signal. And the whole shape must survive --dry-run with ZERO board writes
+# (criterion c).
 m25_cross_major_signals() {
-  echo "== M25 cross-major-only → no per-coordinate task + stack signal; dry-run stays write-free (LOCA-145) =="
+  echo "== M25 cross-major-only → no standalone task; family main + linked dependent; dry-run write-free (LOCA-145/146) =="
   new_sandbox m25
   local proj; proj=$(new_project proj1)
   write_maint_conf "$proj|npm|." "$proj|gradle|."
@@ -4213,8 +4223,18 @@ m25_cross_major_signals() {
   write_maven_meta org.example:cross-lib 1.0.0 2.0.0
   run_maint "$SB/out1.txt" --once
   local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
-  [[ "$n" == 0 ]] && ok "M25: no per-coordinate task filed for a cross-major-only coordinate" \
-    || bad "M25: expected 0 created tasks (signal, not a task), got $n"
+  [[ "$n" == 4 ]] && ok "M25: 2 family mains + 2 linked dependents filed (no standalone currency task)" \
+    || bad "M25: expected 4 created tasks (2 mains + 2 linked), got $n"
+  # The choreography's shape: one stack(...) main per family, and EVERY
+  # deps-shaped task is a linked dependent (parent set) — a cross-major
+  # coordinate never becomes a standalone currency task again.
+  local mains orphan
+  mains=$(jq -rs 'map(select(.title|startswith("stack(")))|length' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$mains" == 2 ]] && ok "M25: 2 stack-family mains filed (one per family)" \
+    || bad "M25: expected 2 stack mains, got $mains"
+  orphan=$(jq -rs '[.[] | select((.title|startswith("deps(")) and ((.parent_task_id // "") == ""))]|length' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$orphan" == 0 ]] && ok "M25: no standalone per-coordinate task — every deps task is linked" \
+    || bad "M25: $orphan standalone currency task(s) filed for a cross-major coordinate"
   # The coordinate is LOGGED as a stack signal, with the ecosystem and the
   # observed cross-major latest — stdout AND the report mirror.
   local rep="$SB/home/.local/state/agenty/maintenance/last-report.md"
@@ -4318,6 +4338,238 @@ EOF
     || bad "M26: report mirror missing — the pass died on the fetch failures"
 }
 
+# M27 — the stack-migration choreography core (LOCA-146, component 4 of the
+# LOCA-138 plan): cross-major coordinates in ONE stack family file ONE main
+# task (breaking importance, Todo lane, planning-step + approval-gate +
+# plan-document lines) with the per-coordinate upgrades as LINKED dependents
+# (parent_task_id set, WAITING-ON line). Two families here — gradle Spring
+# Boot (2 coords) and npm @angular (2 coords) — each a named built-in family.
+m27_stack_families() {
+  echo "== M27 stack families → one main + N linked dependents with parentTaskId (LOCA-146) =="
+  new_sandbox m27
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|." "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # Spring Boot family: both coords' newer stables are cross-major (4.x vs
+  # the 3.5.6 line) → signals; the family files ONE main "Spring Boot 3 → 4".
+  write_maint_gradle "$proj" '{"outdated":{"count":2,"dependencies":[
+    {"group":"org.springframework.boot","name":"spring-boot-starter-web","version":"3.5.6","available":{"release":"4.2.0"}},
+    {"group":"org.springframework.boot","name":"spring-boot-starter-data-jpa","version":"3.5.6","available":{"release":"4.2.0"}}]}}'
+  write_maven_meta org.springframework.boot:spring-boot-starter-web 3.5.6 4.0.0 4.2.0
+  write_maven_meta org.springframework.boot:spring-boot-starter-data-jpa 3.5.6 4.1.0 4.2.0
+  # angular family: scoped npm coords, group by scope (built-in @angular).
+  write_maint_npm \
+    '{"@angular/core":{"current":"17.0.0","latest":"19.0.0"},"@angular/common":{"current":"17.0.0","latest":"19.0.0"}}' ''
+  write_maint_npm_versions \
+    '{"@angular/core":["17.0.0","18.0.0","19.0.0"],"@angular/common":["17.0.0","18.0.0","19.0.0"]}'
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 6 ]] && ok "M27: 2 mains + 4 linked dependents filed" \
+    || bad "M27: expected 6 created tasks (2 mains + 4 linked), got $n"
+  local titles; titles=$(jq -rs 'map(.title)|join(" | ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  # The mains carry the family, the ecosystem and the two migration lines.
+  for want in 'stack(gradle): Spring Boot 3 → 4 migration' \
+              'stack(npm): angular 17 → 19 migration'; do
+    [[ "$titles" == *"$want"* ]] && ok "M27: family main filed: $want" \
+      || bad "M27: missing main '$want' — got: $titles"
+  done
+  # The Spring Boot main: breaking importance, Todo lane, and the planning /
+  # approval / plan-document lines the choreography mandates.
+  local m1 m1id
+  # -s (slurp): the recording file is JSONL — without it jq parses each line
+  # separately and `.[]` walks the task's FIELD VALUES (strings), which dies
+  # with "cannot index string with title".
+  m1=$(jq -sc '[.[]|select(.title=="stack(gradle): Spring Boot 3 → 4 migration")][0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  m1id=$(jq -r '.id // empty' <<<"$m1")
+  [[ "$(jq -r '.importance // empty' <<<"$m1")" == 70 ]] \
+    && ok "M27: the family main is at breaking importance" \
+    || bad "M27: family main not at breaking importance"
+  [[ "$(jq -r '.status_id // empty' <<<"$m1")" == "st-todo" ]] \
+    && ok "M27: the family main lands in Todo (critical)" \
+    || bad "M27: family main not in Todo"
+  for marker in 'MAINT-FP: maint:proj1:stack:gradle:Spring Boot' \
+                'impact analysis' 'migration plan' 'rollback path' \
+                'one approval per migration' \
+                'docs/PLAN-maint-autonomy-boundary.md' \
+                'Autonomy boundary (LOCA-144)'; do
+    [[ "$m1" == *"$marker"* ]] \
+      && ok "M27: main description carries: $marker" \
+      || bad "M27: main description missing: $marker"
+  done
+  # Both Spring Boot coords are linked UNDER that main (parent_task_id),
+  # each carrying the WAITING-ON gate line and its cur → latest upgrade.
+  local web par
+  web=$(jq -sc '[.[]|select(.title|contains("spring-boot-starter-web"))][0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  par=$(jq -r '.parent_task_id // empty' <<<"$web")
+  [[ -n "$par" && "$par" == "$m1id" ]] \
+    && ok "M27: starter-web is a linked dependent of the Spring Boot main" \
+    || bad "M27: starter-web parent '$par' ≠ main '$m1id'"
+  [[ "$web" == *"WAITING ON the main task"* ]] \
+    && ok "M27: linked task carries the WAITING-ON gate line" \
+    || bad "M27: linked task missing the WAITING-ON line"
+  [[ "$web" == *"org.springframework.boot:spring-boot-starter-web 3.5.6 → 4.2.0"* ]] \
+    && ok "M27: linked title carries the coordinate and its cross-major upgrade" \
+    || bad "M27: linked title wrong: $(jq -r '.title // empty' <<<"$web")"
+  local jpa; jpa=$(jq -sc '[.[]|select(.title|contains("spring-boot-starter-data-jpa"))][0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ -n "$m1id" && "$(jq -r '.parent_task_id // empty' <<<"$jpa")" == "$m1id" ]] \
+    && ok "M27: starter-data-jpa is linked under the same main" \
+    || bad "M27: starter-data-jpa not linked under the Spring Boot main"
+  # The angular family files its own main + 2 linked (scope grouping).
+  local m2 m2id ac
+  m2=$(jq -sc '[.[]|select(.title=="stack(npm): angular 17 → 19 migration")][0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  m2id=$(jq -r '.id // empty' <<<"$m2")
+  ac=$(jq -sc '[.[]|select(.title|contains("@angular/core"))][0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ -n "$m2id" && "$(jq -r '.parent_task_id // empty' <<<"$ac")" == "$m2id" ]] \
+    && ok "M27: @angular/core is linked under the angular main" \
+    || bad "M27: @angular/core not linked under the angular main"
+  # (the web/jpa/angular parent assertions above guard -n: an empty id must
+  # never pass as "" == "" — a vacuous green is a check bug)
+  # No standalone currency task: every deps-shaped record is linked.
+  local orphan; orphan=$(jq -rs '[.[] | select((.title|startswith("deps(")) and ((.parent_task_id // "") == ""))]|length' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$orphan" == 0 ]] && ok "M27: no standalone currency task for a cross-major coordinate" \
+    || bad "M27: $orphan standalone currency task(s) filed"
+}
+
+# M28 — the family dedupe + lifecycle (LOCA-146, criterion a last clause):
+# a re-scan with the main OPEN comments on it instead of filing a duplicate
+# (the fingerprint lives on the main; linked tasks follow its lifecycle and
+# are never re-filed on their own); once the main is DONE it is closed
+# history — the finding re-emerges as a fresh main + fresh linked set.
+m28_stack_dedupe_lifecycle() {
+  echo "== M28 stack re-scan → comment on the open main; Done main → fresh re-file (LOCA-146) =="
+  new_sandbox m28
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_gradle "$proj" '{"outdated":{"count":2,"dependencies":[
+    {"group":"org.springframework.boot","name":"spring-boot-starter-web","version":"3.5.6","available":{"release":"4.2.0"}},
+    {"group":"org.springframework.boot","name":"spring-boot-starter-data-jpa","version":"3.5.6","available":{"release":"4.2.0"}}]}}'
+  write_maven_meta org.springframework.boot:spring-boot-starter-web 3.5.6 4.0.0 4.2.0
+  write_maven_meta org.springframework.boot:spring-boot-starter-data-jpa 3.5.6 4.1.0 4.2.0
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 3 ]] && ok "M28: first pass filed 1 main + 2 linked" \
+    || bad "M28: expected 3 created tasks, got $n"
+  # `// empty` not just for form: a missing main makes jq print the literal
+  # "null", which would sail through a plain -n guard and match a "null"
+  # ctid — the vacuous-green trap this guard exists to close.
+  local m1id; m1id=$(jq -rs '[.[]|select(.title|startswith("stack("))][0].id // empty' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  # Re-scan with the main open: comment on the main, ZERO new tasks.
+  run_maint "$SB/out2.txt" --once
+  local n2 c1
+  n2=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n2=${n2:-0}
+  c1=$(grep -c . "$SUITE/live/created-comments.jsonl" 2>/dev/null || true); c1=${c1:-0}
+  [[ "$n2" == 3 ]] && ok "M28: the re-scan filed NO duplicate (3 tasks still)" \
+    || bad "M28: re-scan duplicated the family ($n2 tasks now)"
+  [[ "$c1" == 1 ]] && ok "M28: the re-scan commented once" \
+    || bad "M28: expected 1 comment, got $c1"
+  local ctid; ctid=$(jq -rs '[.[].task_id][-1]' "$SUITE/live/created-comments.jsonl" 2>/dev/null)
+  [[ -n "$m1id" && "$ctid" == "$m1id" ]] && ok "M28: the comment landed on the family main" \
+    || bad "M28: comment target '$ctid' ≠ main '$m1id'"
+  grep -q "MAINT-FP re-scan" "$SB/out2.txt" 2>/dev/null \
+    && ok "M28: the re-scan is logged (audit trail)" || bad "M28: re-scan not logged"
+  # The main goes Done (closed history): the next pass re-files the family
+  # fresh — a new main + a new linked set; the old linked tasks stay as the
+  # operator closes them with the main (the WAITING-ON line says "closes
+  # with it"). The stub's reflected fixtures carry the title as "name" (the
+  # recording file carries it as "title" — both mirror the real API's shapes).
+  jq 'map(if ((.name // .title // "")|startswith("stack(")) then .status_id = "st-done" else . end)' \
+    "$SUITE/live/board-tasks.json" > "$SUITE/live/board-tasks.json.tmp" \
+    && mv "$SUITE/live/board-tasks.json.tmp" "$SUITE/live/board-tasks.json"
+  run_maint "$SB/out3.txt" --once
+  local n3 c2
+  n3=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n3=${n3:-0}
+  c2=$(grep -c . "$SUITE/live/created-comments.jsonl" 2>/dev/null || true); c2=${c2:-0}
+  [[ "$n3" == 6 ]] && ok "M28: Done main → the family re-files (1 new main + 2 linked)" \
+    || bad "M28: expected 6 tasks after the Done re-file, got $n3"
+  [[ "$c2" == 1 ]] && ok "M28: the re-file pass added no comment (main was Done)" \
+    || bad "M28: expected still 1 comment, got $c2"
+}
+
+# M29 — the conf override + the never-dropped edges (LOCA-146, criterion b):
+# MAINT_STACKS entries override the built-ins and MERGE groups into one named
+# family (same name = same family); a family with a SINGLE cross-major
+# coordinate still files its main; a coordinate matching NO rule is its own
+# family (the group-id names it) — a stack migration is never silently
+# dropped.
+m29_stack_conf_override() {
+  echo "== M29 MAINT_STACKS override merges families; single-coord family files; unmatched self-names (LOCA-146) =="
+  new_sandbox m29
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  # The live conf is seeded once and never overwritten — the scenario appends
+  # the override exactly like an operator would edit the live file.
+  cat >> "$SB/home/.config/agenty/maintenance.conf" <<'EOF'
+MAINT_STACKS=(
+  "org.example.platform|Platform"
+  "org.example.tools|Platform"
+)
+EOF
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # platform:core + tools:cli — two groups the override MERGES into "Platform";
+  # hibernate-core — a built-in family with a SINGLE coordinate (never dropped);
+  # solo — no rule matches: its group-id "org.example" names its own family.
+  write_maint_gradle "$proj" '{"outdated":{"count":4,"dependencies":[
+    {"group":"org.example.platform","name":"core","version":"1.0.0","available":{"release":"2.0.0"}},
+    {"group":"org.example.tools","name":"cli","version":"1.0.0","available":{"release":"2.0.0"}},
+    {"group":"org.hibernate.orm","name":"hibernate-core","version":"6.0.0","available":{"release":"8.0.0"}},
+    {"group":"org.example","name":"solo","version":"1.0.0","available":{"release":"2.0.0"}}]}}'
+  write_maven_meta org.example.platform:core 1.0.0 2.0.0
+  write_maven_meta org.example.tools:cli 1.0.0 2.0.0
+  write_maven_meta org.hibernate.orm:hibernate-core 6.0.0 7.0.0 8.0.0
+  write_maven_meta org.example:solo 1.0.0 2.0.0
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 7 ]] && ok "M29: 3 family mains + 4 linked dependents filed" \
+    || bad "M29: expected 7 created tasks (3 mains + 4 linked), got $n"
+  local titles; titles=$(jq -rs 'map(.title)|join(" | ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  for want in 'stack(gradle): Platform 1 → 2 migration' \
+              'stack(gradle): Hibernate 6 → 8 migration' \
+              'stack(gradle): org.example 1 → 2 migration'; do
+    [[ "$titles" == *"$want"* ]] && ok "M29: family main filed: $want" \
+      || bad "M29: missing main '$want' — got: $titles"
+  done
+  # The override MERGED two groups into one family: the Platform main carries
+  # BOTH coordinates and one fp (the name is the family identity).
+  local plat
+  plat=$(jq -sc '[.[]|select(.title=="stack(gradle): Platform 1 → 2 migration")][0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$plat" == *"org.example.platform:core"* && "$plat" == *"org.example.tools:cli"* ]] \
+    && ok "M29: the override merged both groups into the Platform main" \
+    || bad "M29: Platform main missing a merged coordinate: $(jq -r '.title // empty' <<<"$plat")"
+  [[ "$plat" == *"MAINT-FP: maint:proj1:stack:gradle:Platform"* ]] \
+    && ok "M29: the family fingerprint is the NAME (merge identity)" \
+    || bad "M29: Platform fp wrong"
+  # The Platform family's linked set has BOTH coords under the one main.
+  # (The -n guard on mid: an empty id must never match as "" == "" — a vacuous
+  # green is a check bug; same discipline as M27/M28.)
+  local linked mid
+  mid=$(jq -r '.id // empty' <<<"$plat")
+  linked=$(jq -rs --arg mid "$mid" \
+    '[.[]|select((.parent_task_id // "") == $mid and (.title|startswith("deps(")))]|length' \
+    "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ -n "$mid" && "$linked" == 2 ]] && ok "M29: both merged coords are linked under the Platform main" \
+    || bad "M29: expected 2 linked under Platform, got $linked (main id '$mid')"
+  # Single-coordinate built-in family: the Hibernate main still files (its
+  # lone linked under it).
+  local hib hlinked himd
+  hib=$(jq -sc '[.[]|select(.title=="stack(gradle): Hibernate 6 → 8 migration")][0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  himd=$(jq -r '.id // empty' <<<"$hib")
+  hlinked=$(jq -rs --arg mid "$himd" \
+    '[.[]|select((.parent_task_id // "") == $mid)]|length' \
+    "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ -n "$himd" && "$hlinked" == 1 ]] && ok "M29: a single-coordinate family still files its main + linked" \
+    || bad "M29: Hibernate family expected 1 linked, got $hlinked (main id '$himd')"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -4393,7 +4645,10 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m23_bom_phantom_cross_check
   m24_compatible_line_targets
   m25_cross_major_signals
-  m26_version_fetch_failure_falls_back)
+  m26_version_fetch_failure_falls_back
+  m27_stack_families
+  m28_stack_dedupe_lifecycle
+  m29_stack_conf_override)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

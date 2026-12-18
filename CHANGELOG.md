@@ -8,6 +8,44 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.75.0 — 2026-12-18
+
+- **The maintenance watcher choreographs stack migrations as ONE piece of
+  work — LOCA-146, component 4 of the LOCA-138 autonomy boundary.** The stack
+  signals LOCA-145 holds (coordinates whose newer stables are all
+  cross-major) are grouped into **stack families** — Spring Boot, Hibernate
+  ORM, Jackson (gradle group-ids), `@angular` (npm scope) — and each family
+  files ONE migration main task: `stack(<eco>): <name> <A> → <B> migration`,
+  at breaking importance, straight in the Todo lane, carrying the planning
+  step (impact analysis + migration plan + rollback path), the approval gate
+  (one approval per migration — framework-level decisions concentrate into
+  one stack-migration plan) and the plan-document reference. Each coordinate
+  becomes a **linked dependent** (`parent_task_id` = the main) whose first
+  line is the WAITING-ON gate: do not start until the migration plan is
+  approved and merged; it closes with the main.
+- **A stack migration is never silently dropped.** A coordinate matching no
+  rule names its own family (gradle: the group-id; npm scoped: the scope;
+  pip: the package name). `MAINT_STACKS` in `maintenance.conf`
+  (`"prefix|Family Name"` entries) is checked first and overrides the
+  built-ins; the same family name **merges** several groups into one family.
+- **Dedupe rides the main only.** The family fingerprint
+  (`MAINT-FP: maint:<base>:stack:<eco>:<name>`) lives on the main: a re-scan
+  with the main open comments on it (naming the current coordinates); a Done
+  main is closed history — the family re-files fresh and the old linked set
+  stays behind as history. The report mirrors the families
+  (`## Stack families`), and the board phase covers the union of finding
+  bases and family bases — a project whose only output is a stack signal
+  still reaches the board.
+- **Verification**: `tests/watcher.sh` **M27** (the family core: one main per
+  family with the planning / approval / plan-document markers at breaking
+  importance in Todo, plus linked dependents carrying the parent and the
+  WAITING-ON line), **M28** (re-scan with the main open → one comment, zero
+  new tasks; Done main → fresh re-file) and **M29** (the `MAINT_STACKS`
+  override merges groups; a single-coordinate family still files; an
+  unmatched coordinate self-names). **M25** evolved with this revision (its
+  signals now materialize as family mains + linked dependents). Docs:
+  `watchers/maintenance/README.md` §LOCA-146 revision.
+
 ## 0.74.0 — 2026-12-18
 
 - **The maintenance watcher files compatible-line upgrade targets — LOCA-145,

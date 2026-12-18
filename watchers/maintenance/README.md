@@ -207,10 +207,60 @@ tasks no worker can land alone.
 Behavior is covered by `tests/watcher.sh` **M24** (within-line selection in
 all three ecosystems — the highest stable in line, not the registry newest,
 not the in-line pre-release; controls keep filing the in-line latest), **M25**
-(cross-major-only → no task + logged stack signal; an up-to-date coordinate is
-silent; dry-run stays write-free) and **M26** (fetch failure → registry target
-kept, no signals, pass completes). M02/M04/M06/M19 — fixture-less scenarios —
-stay green on the fallback path by design.
+(cross-major-only → no standalone per-coordinate task + logged stack signal —
+evolved by LOCA-146, see below; an up-to-date coordinate is silent; dry-run
+stays write-free) and **M26** (fetch failure → registry target kept, no
+signals, pass completes). M02/M04/M06/M19 — fixture-less scenarios — stay
+green on the fallback path by design.
+
+## LOCA-146 revision (2026-12-18): stack-migration choreography
+
+Component 4 of the LOCA-138 story (plan `docs/PLAN-maint-autonomy-boundary.md`):
+the stack signals LOCA-145 holds are no longer dead weight — the watcher
+**choreographs a stack migration as ONE piece of work** instead of leaving
+cross-major coordinates unfiled:
+
+1. **Every signal joins a stack family.** A family is the framework/stack a
+   coordinate belongs to: built-in rules cover Spring Boot, Hibernate ORM and
+   Jackson (gradle group-ids, dot-boundary matching) and `@angular` (npm
+   scope). A coordinate matching no rule names its own family (gradle: the
+   group-id; npm scoped: the scope without `@`; npm unscoped: the coordinate;
+   pip: the package name) — **a stack migration is never silently dropped**.
+   `MAINT_STACKS` in the conf (`"prefix|Family Name"` entries) is checked
+   first and overrides the built-ins; the same family name **merges** several
+   groups into one family. Family identity is the name.
+2. **One main per family; the per-coordinate upgrades are linked.** The main
+   — `stack(<eco>): <name> <A> → <B> migration`, A/B the migration's two major
+   lines — is filed at breaking importance, straight in Todo, and carries the
+   planning step (impact analysis + migration plan + rollback path), the
+   approval gate (**one approval per migration** — a framework-level decision
+   that concentrates into one stack-migration plan), and the plan-document
+   reference. Each coordinate becomes a **linked dependent**
+   (`deps(<eco>): <coord> <cur> → <latest>`, `parent_task_id` = the main) whose
+   first line is the WAITING-ON gate: do not start until the migration plan is
+   approved and merged; it closes with the main.
+3. **Dedupe rides the main only.** The family fingerprint
+   (`MAINT-FP: maint:<base>:stack:<eco>:<name>`) lives on the main: a re-scan
+   with the main open comments on it (naming the current coordinates) and never
+   files a duplicate; a Done main is closed history — the family re-files fresh
+   and the old linked set stays behind as history. Linked tasks follow the
+   main's lifecycle and are never re-filed on their own.
+4. **The report mirrors the families** (`## Stack families`), replacing the
+   LOCA-145 signals section — a dry-run shows exactly the shape a real pass
+   would schedule. The board phase covers the union of finding bases and
+   family bases, so a project whose only output is a stack signal still
+   reaches the board.
+
+Behavior is covered by `tests/watcher.sh` **M27** (the core: two families —
+gradle Spring Boot, npm angular — each filing ONE main with the planning /
+approval / plan-document markers at breaking importance in Todo, plus linked
+dependents carrying the parent and the WAITING-ON line; no standalone
+currency task), **M28** (re-scan with the main open → one comment, zero new
+tasks; Done main → fresh re-file) and **M29** (the `MAINT_STACKS` override
+merges two group-ids into one family; a single-coordinate family still files;
+an unmatched coordinate self-names). **M25** evolved with this revision: its
+signals now materialize as family mains + linked dependents instead of "zero
+tasks".
 
 ## What it watches
 

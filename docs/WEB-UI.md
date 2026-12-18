@@ -285,17 +285,26 @@ hands it to the session.
 
 The drain itself (LOCA-133) runs on the watcher's own tick, in the pass
 where nothing else acts on the session, and only when the session sits at
-its idle REPL footer — watcher-owned, and not attached to by a human. A
-mid-turn message simply waits for the next idle boundary; that wait *is*
-the mid-turn experience from the operator's side. Delivery injects the
-oldest queued message through the watcher's existing chunked send, wrapped
-in the marker protocol `[operator message — read and keep in mind] …
-[/operator message]`, verifies it with the conversation-log freshness
-check (the spawn verify's machinery, the busy-REPL guard included), and
-stamps `delivered` + RFC3339 atomically. An unconfirmed delivery is never
-stamped — the message stays queued for the next pass. Every step audits to
-watch.log before it acts (the `message: delivering …` line precedes the
-injection), and the pull/continue prompts carry the matching
+its idle REPL boundary — watcher-owned, not attached to by a human, and no
+busy marker on screen. The busy signal is what makes "idle boundary" mean
+that (LOCA-135): the ready footer is persistent chrome — claude shows it
+mid-turn too — so the gate carries the adapter's busy indicator
+(`busy-pattern`, e.g. "esc to interrupt", plus the `idle-markers` list) to
+tell "a turn is running" from "waiting for input". A mid-turn message
+simply waits for the next idle boundary; that wait *is* the mid-turn
+experience from the operator's side. Delivery injects the oldest queued
+message through the watcher's existing chunked send, wrapped in the marker
+protocol `[operator message — read and keep in mind] … [/operator message]`,
+verifies it with the conversation-log freshness check (the spawn verify's
+machinery, with a bounded read — the last MiB of each log per pass — and
+the busy-REPL guard on the true busy signal), and stamps `delivered` +
+RFC3339 atomically. An unconfirmed delivery is never stamped — the message
+stays queued, and a per-message redelivery backoff
+(`WATCH_MSG_REDELIVER_MIN`, default 300 s) paces the next attempt, so an
+unconfirmable message can never flood; every attempt is recorded ON the
+message (attempts + timestamp), which survives a watcher restart. Every
+step audits to watch.log before it acts (the `message: delivering …` line
+precedes the injection), and the pull/continue prompts carry the matching
 standing-guidance sentence, so a message that lands between turns shapes
 the work it interrupts.
 

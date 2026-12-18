@@ -520,8 +520,8 @@ func TestShippedClaudeMetaMatchesDefault(t *testing.T) {
 	got.Source, got.Dir = want.Source, want.Dir
 	// The compiled regexps are compared via their pattern strings (below);
 	// two separately compiled regexps are not DeepEqual-comparable.
-	got.ReadyRe, got.ProcRe = nil, nil
-	want.ReadyRe, want.ProcRe = nil, nil
+	got.ReadyRe, got.ProcRe, got.BusyRe = nil, nil, nil
+	want.ReadyRe, want.ProcRe, want.BusyRe = nil, nil, nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("shipped meta.json diverges from the compiled-in default:\n got %+v\nwant %+v", got, want)
 	}

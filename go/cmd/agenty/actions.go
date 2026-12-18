@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,6 +170,47 @@ func (w *watcher) replReady(sess string) bool {
 	return a.ReadyRe.MatchString(out)
 }
 
+// paneIndicators reads ONE capture-pane output and reports (ready, busy):
+// ready = the adapter's idle-input footer pattern is on screen (replReady's
+// contract, LOCA-65); busy = a live-activity signal is on screen — the
+// adapter's busy-pattern (claude-code: "esc to interrupt") or any of its
+// idle-markers (the live-activity list, the same one paneIdle treats as
+// work). LOCA-135: the ready footer is persistent chrome — claude shows it
+// at ALL times, mid-turn included — so the footer alone cannot see mid-turn
+// (the live drain injected into running turns and re-injected every pass);
+// the busy signal is what separates "at the idle boundary" from "a turn is
+// running". An adapter declaring neither is never busy — honest, never a
+// guess. Pure so the unit tests pin it against recorded pane captures.
+func paneIndicators(a *agentAdapter, out string) (ready, busy bool) {
+	if a.ReadyRe != nil && a.ReadyRe.MatchString(out) {
+		ready = true
+	}
+	if a.BusyRe != nil && a.BusyRe.MatchString(out) {
+		busy = true
+	}
+	if !busy {
+		for _, mk := range a.IdleMarkers {
+			if strings.Contains(out, mk) {
+				busy = true
+				break
+			}
+		}
+	}
+	return
+}
+
+// paneState is replReady's LOCA-135 sibling: ONE capture-pane, both signals.
+// The drain gates on it — the footer alone lies mid-turn; the busy markers
+// tell. A failed capture is (false, false): never ready, never busy.
+func (w *watcher) paneState(sess string) (ready, busy bool) {
+	a := currentAgent()
+	out, ok := w.tmux("capture-pane", "-p", "-t", sess)
+	if !ok {
+		return false, false
+	}
+	return paneIndicators(a, out)
+}
+
 // ---------------------------------------------------------------------------
 // mcp_wait_settled + paca_log_epoch (watch.sh 1006–1056)
 // ---------------------------------------------------------------------------
@@ -281,12 +323,59 @@ func isDirPath(p string) bool {
 // conv_prompt_fresh (watch.sh 1318–1384) — session-scoped submission check
 // ---------------------------------------------------------------------------
 
+// convScanTailMax bounds one verify iteration's read of a conversation log:
+// the last MiB. LOCA-135's live evidence: a multi-MB conv log made the
+// 30-iteration verify loop stall a whole watcher pass ~90 s (full-file reads
+// AND full parses, every iteration), delaying every other project's
+// decisions. The jsonl is append-only and the line being verified is the
+// freshest user entry — at the TAIL — so reading the last convScanTailMax
+// bytes bounds the cost. A file at or under the cap scans exactly as before
+// (the parity fixtures' logs are tiny, so the oracle comparison is
+// unaffected); over the cap, the cut partial line is dropped (convFileTail).
+const convScanTailMax = 1 << 20 // 1 MiB
+
+// convFileTail reads at most the last max bytes of path (max <= 0 → the
+// whole file). When the cap bites, the first partial line is dropped — only
+// whole JSON lines are ever parsed. An unreadable file is an error, never a
+// silent empty read that could masquerade as "no evidence".
+func convFileTail(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	off := int64(0)
+	if max > 0 && st.Size() > max {
+		off = st.Size() - max
+	}
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	if off > 0 {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			return nil, nil // the whole window is one partial line — nothing whole to scan
+		}
+		b = b[i+1:]
+	}
+	return b, nil
+}
+
 // convPromptFresh mirrors the python heredoc: a user message carrying the
 // prompt prefix in a conversation file that did not exist / did not change
 // before typing (fresh vs the spawn baseline), with a fresh message
 // timestamp. claude ≥ 2.1.337 wraps pasted input in <pasted_content> tags —
 // whether to strip that wrapper is adapter data (strip-pasted; see
 // promptMatches) and both sides are compared whitespace-normalised.
+// LOCA-135: each iteration's read is bounded by convScanTailMax (convFileTail).
 func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
 	a := currentAgent()
 	// LOCA-65/67: an adapter that declares no conv-log-dir has no evidence to
@@ -340,7 +429,8 @@ func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
 		if !fresh {
 			continue
 		}
-		b, err := os.ReadFile(cf.path)
+		// LOCA-135: bounded tail read — see convScanTailMax.
+		b, err := convFileTail(cf.path, convScanTailMax)
 		if err != nil {
 			continue
 		}

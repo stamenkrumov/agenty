@@ -661,6 +661,7 @@ type cfg struct {
 	MinFreeMemKB       int
 	VerifyFreshWindow  int // WATCH_VERIFY_FRESH_WINDOW (inline default 120, watch.sh 1321)
 	SendChunk          int // LC_SEND_CHUNK clamped to [64,12000] (1086–1091)
+	MsgRedeliverMin    int // WATCH_MSG_REDELIVER_MIN (default 300) — LOCA-135: the operator-message redelivery backoff floor
 
 	// string knobs
 	DryRun              int // WATCH_DRY_RUN, used as 0/1
@@ -749,6 +750,7 @@ func loadCfg() cfg {
 		Preempt:             envInt("WATCH_PREEMPT", 1),
 		MinFreeMemKB:        envInt("WATCH_MIN_FREE_MEM_KB", 8000000),
 		VerifyFreshWindow:   envInt("WATCH_VERIFY_FRESH_WINDOW", 120),
+		MsgRedeliverMin:     envInt("WATCH_MSG_REDELIVER_MIN", 300),
 		DryRun:              envInt("WATCH_DRY_RUN", 0),
 		NewSessionMode:      envStr("WATCH_NEW_SESSION_MODE", ""),
 		AllowAttached:       envInt("WATCH_ALLOW_ATTACHED_ROTATION", 0),
@@ -862,6 +864,7 @@ func setStrConf(c *cfg, vals map[string]string) {
 	i("WATCH_MIN_FREE_MEM_KB", &c.MinFreeMemKB)
 	i("WATCH_ALLOW_ATTACHED_ROTATION", &c.AllowAttached)
 	i("WATCH_VERIFY_FRESH_WINDOW", &c.VerifyFreshWindow)
+	i("WATCH_MSG_REDELIVER_MIN", &c.MsgRedeliverMin)
 	if v, ok := vals["WATCH_DRY_RUN"]; ok {
 		if n, err := atoiSafe(v); err == nil {
 			c.DryRun = n

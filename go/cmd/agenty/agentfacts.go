@@ -76,8 +76,13 @@ func defaultAgentAdapter() agentAdapter {
 			"CLAUDECODE",
 			"CLAUDE_CODE_ENTRYPOINT",
 		},
-		ReadyPattern:    `(?i)(bypass permissions on|shift\+tab to cycle)`,
-		ProcPattern:     `(?m)(^|[^A-Za-z0-9_])claude\(`,
+		ReadyPattern: `(?i)(bypass permissions on|shift\+tab to cycle)`,
+		ProcPattern:  `(?m)(^|[^A-Za-z0-9_])claude\(`,
+		// LOCA-135: the ready footer is persistent chrome — claude shows it
+		// mid-turn too — so the drain's busy gate carries the explicit
+		// mid-turn signal: "esc to interrupt" is on screen ONLY while a turn
+		// runs (verified live 2026-12-18, LOCA-134's mid-turn capture).
+		BusyPattern:     `(?i)esc to interrupt`,
 		IdleMarkers:     []string{"✻", "Compacting", "Retrying", "Running…"},
 		IdlePrompt:      "❯",
 		IdleBlankRests:  []string{"", "\u00a0", " ", "\u00a0 "},
@@ -93,6 +98,7 @@ func defaultAgentAdapter() agentAdapter {
 	}
 	a.ReadyRe = regexp.MustCompile(a.ReadyPattern)
 	a.ProcRe = regexp.MustCompile(a.ProcPattern)
+	a.BusyRe = regexp.MustCompile(a.BusyPattern)
 	return a
 }
 

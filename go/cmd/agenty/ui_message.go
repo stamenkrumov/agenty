@@ -82,6 +82,12 @@ type uiMessage struct {
 	Created   string `json:"created"`
 	Delivered string `json:"delivered,omitempty"`
 	Text      string `json:"text"`
+	// LOCA-135 rate limit: the drain's injection-attempt history. Additive —
+	// the composer's list reads the fields it knows and ignores these; the
+	// attempt rides ON the message file so the backoff survives a watcher
+	// restart (the harness runs one process per pass).
+	Attempts    int    `json:"attempts,omitempty"`
+	LastAttempt string `json:"last_attempt,omitempty"`
 }
 
 // messageInboxDir is the project's operator-message inbox: one directory per

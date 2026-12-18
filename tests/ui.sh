@@ -1988,6 +1988,112 @@ else
   skip "terminal start-up card (pty)" "script/setsid not available"
 fi
 
+# ================================================ LOCA-132 (doop frames 43-46)
+# The Sessions screen's chat-style transcript UI: the stream renders the
+# reader's event kinds (operator / assistant / tool_use / tool_result /
+# system), polls the transcript route on the app's ~2 s rhythm with cursor
+# echo and id dedup, yields auto-scroll the moment the operator scrolls up
+# (jump-to-latest resumes following), keeps the raw pane tail one toggle
+# away, and degrades honestly on a capability gap (frame 46: gap banner +
+# pane tail, toggle unavailable). The composer posts to the message route
+# (LOCA-131) and shows the inbox's queued/delivered stamps. These checks
+# pin the wiring and the structure the screen ships with — the same
+# grep-structure idiom LOCA-90's wiring check uses, on the repo files (the
+# served assets are embedded copies of them).
+TXJS="$ROOT/go/cmd/agenty/webui/app.js"
+TXCSS="$ROOT/go/cmd/agenty/webui/app.css"
+if ! [[ -f "$TXJS" && -f "$TXCSS" ]]; then
+  bad "LOCA-132 webui files missing"
+else
+  # (1) the stream and the composer ride the two LOCA-131 routes on a fixed
+  #     ~2 s tick — the plan's polling rhythm, not a one-shot render.
+  if grep -qF '/api/ui/transcript/' "$TXJS" \
+     && grep -qF '/api/ui/message/' "$TXJS" \
+     && grep -qF 'TRANSCRIPT_POLL_MS' "$TXJS"; then
+    ok "the transcript stream and composer poll the LOCA-131 routes on a fixed tick"
+  else
+    bad "transcript/message route wiring or the poll tick missing from app.js"
+  fi
+
+  # (2) every event kind of the reader's model renders in its own face:
+  #     operator turns as accent cards, assistant text as the stream, tool
+  #     uses as chips, tool results flip a chip, system notices as banners.
+  tx_kinds_fail=""
+  for k in operator assistant tool_use tool_result system; do
+    grep -qF "ev.kind === '$k'" "$TXJS" || tx_kinds_fail="$tx_kinds_fail $k"
+  done
+  if [[ -z "$tx_kinds_fail" ]]; then
+    ok "the stream renders every transcript event kind in its own face"
+  else
+    bad "transcript kind dispatch missing:$tx_kinds_fail"
+  fi
+
+  # (3) follow/auto-scroll yields on operator scroll-up and a
+  #     jump-to-latest control resumes following (frame 43).
+  if grep -qF 'txFollow' "$TXJS" && grep -qF 'tx-jump' "$TXJS" \
+     && grep -qF 'scrollTop' "$TXJS"; then
+    ok "auto-scroll yields on scroll-up and jump-to-latest resumes following"
+  else
+    bad "follow / scroll-yield / jump-to-latest wiring missing from app.js"
+  fi
+
+  # (4) live polling without duplicate events: a per-screen seen set keyed
+  #     on the stable event id (a resync after a server restart re-serves
+  #     the same ids — the set is what keeps them out of the stream).
+  if grep -qF 'txSeen' "$TXJS" && grep -qF '.add(ev.id)' "$TXJS"; then
+    ok "the stream dedupes events by stable id across polls"
+  else
+    bad "event dedup by id missing from app.js"
+  fi
+
+  # (5) the raw terminal stays one toggle away, and a capability gap is a
+  #     first-class view (frame 46): banner + pane tail, toggle unavailable.
+  #    and the raw view keeps its way back (a toggle that only exists in the
+  #    hidden transcript card would trap the operator reading the tail).
+  if grep -qF 'Raw terminal' "$TXJS" && grep -qF 'tx-raw' "$TXJS" \
+     && grep -qF 'tx-raw-back' "$TXJS" \
+     && grep -qF 'capability gap' "$TXJS" \
+     && grep -qF 'no-conv-files' "$TXJS"; then
+    ok "raw-terminal toggle, its way back and the gap fallback view ship"
+  else
+    bad "raw-terminal toggle, back toggle or gap fallback missing from app.js"
+  fi
+
+  # (6) the composer is live, not a dead box: it posts to the message
+  #     route and shows the inbox's queued/delivered stamps (frame 44).
+  if grep -qF 'tx-composer' "$TXJS" && grep -qF 'tx-send' "$TXJS" \
+     && grep -qF 'tx-queue' "$TXJS"; then
+    ok "the composer posts to the message route and shows inbox stamps"
+  else
+    bad "composer send/queue wiring missing from app.js"
+  fi
+
+  # (7) the stream's faces exist in the stylesheet, and the phone layout
+  #     pins the composer at the viewport bottom (frame 45, LOCA-122 pattern).
+  tx_css_fail=""
+  for c in tx-stream tx-chip tx-banner tx-gap tx-composer; do
+    grep -qF "$c" "$TXCSS" || tx_css_fail="$tx_css_fail $c"
+  done
+  if [[ -z "$tx_css_fail" ]] && grep -qF 'position: sticky' "$TXCSS"; then
+    ok "the transcript faces are styled and the phone composer is pinned"
+  else
+    bad "transcript stylesheet missing:$tx_css_fail"
+  fi
+
+  # (8) a page reload must not blank the conversation: the reader's cursor is
+  #     server-side state and `since` is advisory (LOCA-131), so a reloaded tab
+  #     would otherwise watch an empty stream while the conversation lives on.
+  #     The screen keeps its last-seen events in a per-tab session cache and
+  #     replays them on first fill; the live poll only adds what is new.
+  if grep -qF 'sessionStorage' "$TXJS" \
+     && grep -qF 'txCacheSave' "$TXJS" \
+     && grep -qF 'txCacheLoad' "$TXJS"; then
+    ok "a page reload replays the cached transcript instead of blanking"
+  else
+    bad "reload replay (session cache) missing from app.js"
+  fi
+fi
+
 # ------------------------------------------------------------- hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW"; do

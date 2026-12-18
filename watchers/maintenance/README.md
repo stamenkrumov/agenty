@@ -117,6 +117,42 @@ project."* The watcher's version resolution now files **stable releases only**:
    case, pip `2.0.0rc1`, plus a stable control per ecosystem and a
    pre-release CURRENT that still files its stable target).
 
+## LOCA-143 revision (2026-12-18): the phantom "current" — resolution cross-check
+
+The gradle scan trusted the versions-plugin's own view of a dependency's
+current version. That view does not apply a platform BOM's constraints: for a
+versionless dependency managed by e.g. Spring Boot's dependency-management
+plugin, the plugin reported a **stale** current (value-screener's
+`io.micrometer:micrometer-observation` at 1.18.0 while the real resolution had
+been 1.18.1 ever since SCRE-639 bumped the platform), so every pass re-filed
+the same phantom "update available" finding — a churn loop of six filings on
+value-screener in under 48 hours, each closed by a worker session as "stale
+finding — already satisfied" with zero real work done.
+
+The fix, in the watcher's own init script and `scan_gradle`:
+
+1. **The init script dumps the ACTUAL resolution.** A `doLast` appended to
+   `dependencyUpdates` writes `build/maint-resolved.json` — every
+   first-level dependency's resolved version (BOM constraints applied) per
+   compile/runtime classpath. Best-effort by contract: a failure there only
+   means the cross-check is skipped; it never fails the build or the report.
+2. **`scan_gradle` drops findings reality contradicts.** A currency finding
+   whose coordinate appears in the dump with a resolved version that already
+   **meets the target** (numeric segment compare — `ver_ge`, "1.10.0" beats
+   "1.9.0") produces no finding; the drop is logged with the coordinate
+   (`dropped phantom finding: …`) so an operator can see why. The "available"
+   side keeps coming from the plugin.
+3. **Unknown never drops.** No dump (old Gradle, failed doLast, unreadable
+   file) or a coordinate absent from it → the finding is kept exactly as
+   reported — the pre-LOCA-143 behavior is the conservative fallback.
+   Dedupe and fail-closed behavior (LOCA-141) are untouched.
+
+Behavior is covered by `tests/watcher.sh` **M23** (the micrometer phantom
+dropped; real update, resolution-below-target and absent-from-dump controls
+still filed; `ver_ge` semantics checked directly; dump-less pass keeps the
+old shape). LTS and security findings never pass through the cross-check —
+their targets are not registry versions.
+
 ## What it watches
 
 Every repo listed in `~/.config/agenty/paca-projects.json` (today:
@@ -186,8 +222,12 @@ Per project, per enabled ecosystem:
   `com.github.ben-manes.versions` plugin, applied through a
   **watcher-owned init script** (`--init-script`), so no project's build
   file is ever touched; output parsed into current → latest per coordinate.
-  (Init-script plugin injection is a known Gradle pattern; LOCA-4 verifies
-  it against each project's Gradle version.)
+  The same init script also dumps the build's **actual resolved versions**
+  (`build/maint-resolved.json`, LOCA-143), and every currency finding is
+  cross-checked against it before filing — a BOM-managed dependency whose
+  real resolution already meets the target files nothing (see the LOCA-143
+  section above). (Init-script plugin injection is a known Gradle pattern;
+  LOCA-4 verifies it against each project's Gradle version.)
 - **npm** — `npm outdated` (built-in) for the major/minor/patch buckets and
   `npm audit --json` (built-in) for advisories with severity + fix path.
 - **pip** (where present) — `pip list --outdated`; `pip-audit` optional

@@ -490,9 +490,16 @@ write_maint_npm() { # $1=outdated-json $2=audit-json
 # Gradle fixture: a stub gradlew in the project dir (records the call) plus
 # the versions-plugin report the real run would have produced, at the exact
 # path the watcher reads (verified shape, LOCA-4 spike against Gradle 9.1).
-write_maint_gradle() { # $1=proj-dir $2=report-json
+# The optional $3 is the LOCA-143 resolved-version dump the init script's
+# doLast writes next to the build dir (build/maint-resolved.json); omitted =
+# the pre-LOCA-143 shape (no dump → the cross-check has nothing to say).
+write_maint_gradle() { # $1=proj-dir $2=report-json [$3=resolved-json]
   mkdir -p "$1/build/dependencyUpdates"
   printf '%s\n' "$2" > "$1/build/dependencyUpdates/maint-updates.json"
+  if [[ -n "${3:-}" ]]; then
+    mkdir -p "$1/build"
+    printf '%s\n' "$3" > "$1/build/maint-resolved.json"
+  fi
   cat > "$1/gradlew" <<EOF
 #!/usr/bin/env bash
 printf 'gradlew cwd=%s args=%s\n' "\$PWD" "\$*" >> "$SUITE/live/gradle-calls.log"
@@ -3935,6 +3942,104 @@ m22_boundary_travels_with_filed_tasks() {
     && ok "M22: self-containment line unchanged" || bad "M22: self-containment line missing"
 }
 
+# M23 — the BOM-managed phantom "current" (LOCA-143): the versions-plugin's
+# own resolution does not apply a platform BOM's constraints, so a versionless
+# dependency managed by e.g. Spring Boot's dependency-management plugin reports
+# a STALE "current" (value-screener's io.micrometer:micrometer-observation at
+# 1.18.0 while the real resolution had been 1.18.1 since SCRE-639) and every
+# pass re-files the same phantom finding — a churn loop (6 filings on
+# value-screener in under 48h, each closed "stale finding — already satisfied").
+# The fix: the injected init script dumps the ACTUAL resolved versions (BOM
+# constraints applied) to build/maint-resolved.json, and scan_gradle drops a
+# currency finding whose real resolution already meets the target. The test is
+# one sandbox with four coordinates — the phantom (dropped), a real update
+# (filed), a resolution below the target (filed — proves the check compares
+# against the TARGET, not "resolution != reported current") and a coordinate
+# absent from the dump (filed — unknown never drops; the pre-LOCA-143 shape is
+# the conservative fallback) — plus a direct check of ver_ge()'s numeric
+# semantics ("1.10.0" beats "1.9.0", the comparator the drop decision rests
+# on). Dedupe / fail-closed behavior (LOCA-141) is untouched and stays
+# covered by M03/M20.
+m23_bom_phantom_cross_check() {
+  echo "== M23 BOM-managed versionless dep resolved at/above target → NO finding; real findings still filed (LOCA-143) =="
+  new_sandbox m23
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # The plugin report: micrometer's phantom (stale current 1.18.0, the exact
+  # value-screener coordinate), plus three controls. The dump: micrometer
+  # resolved 1.18.1 (BOM constraint applied — max of the dumped list), the
+  # real update resolved 1.0.0 (below its target), partial-lib resolved 1.2.0
+  # (above its reported current, still below its target).
+  write_maint_gradle "$proj" '{"outdated":{"count":4,"dependencies":[
+    {"group":"io.micrometer","name":"micrometer-observation","version":"1.18.0","available":{"release":"1.18.1"}},
+    {"group":"org.example","name":"real-update","version":"1.0.0","available":{"release":"1.2.0"}},
+    {"group":"org.example","name":"partial-lib","version":"1.0.0","available":{"release":"1.3.0"}},
+    {"group":"org.example","name":"absent-lib","version":"1.0.0","available":{"release":"2.0.0"}}]}}' \
+    '{"io.micrometer:micrometer-observation":["1.17.0","1.18.1"],
+      "org.example:real-update":["1.0.0"],
+      "org.example:partial-lib":["0.9.0","1.2.0"]}'
+  # ver_ge() directly: dot-separated numeric segments, leading zeros safe
+  # (bash arithmetic would read "08" as invalid octal), missing segments read 0.
+  sed -n '/^ver_ge()/,/^}/p' "$MAINT_SH" > "$SUITE/live/ver_ge.sh"
+  local vg_check
+  vg_check=$("$BASH_RUN" -c '
+    source "$1"
+    ver_ge "1.18.1" "1.18.1" && printf "eq " || printf "eq!= "
+    ver_ge "1.10.0" "1.9.0" && printf "110gt19 " || printf "110lt19!= "
+    ver_ge "1.9.0" "1.10.0" && printf "19gt110!= " || printf "19lt110 "
+    ver_ge "1.08" "1.9" && printf "zeros!= " || printf "zeros "
+    ver_ge "2.0" "1.9.9" && printf "shortgt " || printf "shortlt!= "
+    ver_ge "1.19.0-rc1" "1.18.1" && printf "pre-suffix " || printf "pre-suffix!= "
+  ' _ "$SUITE/live/ver_ge.sh")
+  [[ "$vg_check" == "eq 110gt19 19lt110 zeros shortgt pre-suffix " ]] \
+    && ok "M23: ver_ge() numeric semantics (segments, leading zeros, suffixes)" \
+    || bad "M23: ver_ge() misbehaves — got: $vg_check"
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 3 ]] \
+    && ok "M23: the 3 non-phantom findings filed" \
+    || bad "M23: expected 3 created tasks (real-update, partial-lib, absent-lib), got $n"
+  local titles descs
+  titles=$(jq -rs 'map(.title)|join(" ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  descs=$(jq -rs 'map(.description|tostring)|join(" ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  if [[ "$titles$descs" == *micrometer* ]]; then
+    bad "M23: the phantom micrometer-observation finding was filed — cross-check missing"
+  else
+    ok "M23: phantom micrometer-observation dropped (resolution 1.18.1 meets target)"
+  fi
+  for t in real-update partial-lib absent-lib; do
+    [[ "$titles" == *"$t"* ]] && ok "M23: control '$t' still filed" \
+      || bad "M23: control '$t' missing — the cross-check over-drops"
+  done
+  # The drop is logged (audit trail — the same discipline as LOCA-121's
+  # "dropped pre-release target" line): an operator can see WHY the coordinate
+  # produced nothing.
+  grep -q "phantom" "$SB/out1.txt" 2>/dev/null \
+    && grep -q "micrometer-observation" "$SB/out1.txt" 2>/dev/null \
+    && ok "M23: the phantom drop is logged with the coordinate" \
+    || bad "M23: phantom drop not logged"
+  # No dump at all → the pre-LOCA-143 shape: nothing dropped (unknown never
+  # drops). The same board file accumulates both passes (3 from the first run
+  # + 1 from the dump-less second), so the discriminator is the micrometer
+  # count: exactly ONE — the dump-less pass's filing. M06/M19 already run
+  # dump-less end to end; this pins it for the phantom coordinate specifically.
+  local proj2; proj2=$(new_project proj2)
+  write_maint_conf "$proj2|gradle|."
+  write_boardmap "$proj" "$proj2"
+  write_maint_gradle "$proj2" '{"outdated":{"count":1,"dependencies":[
+    {"group":"io.micrometer","name":"micrometer-observation","version":"1.18.0","available":{"release":"1.18.1"}}]}}'
+  run_maint "$SB/out2.txt" --once
+  local n2 mic; n2=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n2=${n2:-0}
+  mic=$(jq -rs '[.[]|select((.title|tostring)|contains("micrometer"))]|length' "$SUITE/live/created-tasks.jsonl" 2>/dev/null); mic=${mic:-0}
+  [[ "$n2" == 4 && "$mic" == 1 ]] \
+    && ok "M23: dump-less pass files the phantom (unknown never drops — pre-LOCA-143 shape kept)" \
+    || bad "M23: dump-less pass expected 4 findings incl. exactly 1 micrometer, got $n2 / $mic"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -4006,7 +4111,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m19_prerelease_targets_never_filed
   m20_dedupe_read_failure_fails_closed
   m21_pass_lock_serializes
-  m22_boundary_travels_with_filed_tasks)
+  m22_boundary_travels_with_filed_tasks
+  m23_bom_phantom_cross_check)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

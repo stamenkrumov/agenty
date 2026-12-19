@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.81.1 — 2026-12-19
+
+- **Builtin fallback prompts no longer name a retired CLAUDE.md section
+  (LOCA-161).** The builtin CONTINUE/PULL fallback prompts (the last-resort
+  path used only when the catalog cannot compose and the legacy prompt file
+  is absent) told the session to follow "the Paca Board Workflow in this
+  project's CLAUDE.md" — a section name that re-aligned projects dropped at
+  LOCA-159 in favor of "Board pins". Both builtins now say "the board rules
+  in this project's CLAUDE.md", section-name-free so the reference resolves
+  in both pre- and post-LOCA-159 project shapes. Re-worded byte-identically
+  in both lineages (the Go `prompts.go` copies and the `watch.sh` oracle),
+  and a new smoke section pins the wording per lineage — a stale section
+  name in only one lineage fails the suite.
+
 ## 0.81.0 — 2026-12-19
 
 - **The catalog screens become the prompt face; the legacy Agent & Prompts

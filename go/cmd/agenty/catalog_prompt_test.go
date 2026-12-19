@@ -1,19 +1,21 @@
 package main
 
 // LOCA-152 — watcher integration: the catalog-backed prompt resolution
-// (docs/PLAN-skills-catalog.md §3.4, story LOCA-148).
+// (docs/PLAN-skills-catalog.md §3.4, story LOCA-148). LOCA-158 retired the
+// legacy prompt-file hop: the chain is compose → builtin, and the tests
+// follow that shape.
 //
 // Two faces are pinned here:
 //
 //   - resolveCatalogPromptFile — the rotation watcher's chain
-//     compose → legacy prompt file → builtin: a compose hit lands the
-//     composed text (byte-identical to the rich production templates via the
-//     LOCA-157 contract — pinned in catalog_seeds_test.go; this test pins
-//     the mechanism, not the content) in the prompt file the spawn path
-//     already consumes; a corrupted/missing/empty compose warns and falls
-//     back; a machine without any catalog directory stays in silent legacy
-//     mode (the parity harnesses' sandbox shape — no warning may leak into a
-//     byte-compared watch.log).
+//     compose → builtin: a compose hit lands the composed text
+//     (byte-identical to the rich production templates via the LOCA-157
+//     contract — pinned in catalog_seeds_test.go; this test pins the
+//     mechanism, not the content) in the prompt file the spawn path already
+//     consumes; a corrupted/missing/empty compose warns and falls through to
+//     the builtin; a machine without any catalog directory goes straight to
+//     the builtin SILENT (the parity harnesses' sandbox shape — no warning
+//     may leak into a byte-compared watch.log).
 //   - cwPromptBytes + the validator's PROMPT=workflow:<name> preservation
 //     — custom watchers compose at spawn; a failed or empty compose is an
 //     error, so the spawn is refused (logged, retried) and an empty prompt
@@ -70,10 +72,8 @@ func catalogPromptUserCatalog(t *testing.T) (string, string) {
 // warns.
 func TestCatalogPromptComposeHit(t *testing.T) {
 	c := catalogPromptSeedsCatalog(t)
-	dir := t.TempDir()
-	missing := filepath.Join(dir, "prompt-pull.md")
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, missing, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
 	t.Cleanup(func() { os.Remove(got) })
 	if len(warns) != 0 {
 		t.Fatalf("compose hit must not warn, got %v", warns)
@@ -91,7 +91,7 @@ func TestCatalogPromptComposeHit(t *testing.T) {
 			skillsFirstDiff(string(b), want+"\n"))
 	}
 	// The resume workflow resolves through the same chain the same way.
-	got2 := resolveCatalogPromptFile(c, workflowPromptResume, missing, builtinContinuePrompt, func(string) {})
+	got2 := resolveCatalogPromptFile(c, workflowPromptResume, builtinContinuePrompt, func(string) {})
 	t.Cleanup(func() { os.Remove(got2) })
 	want2, err := c.Compose(workflowPromptResume)
 	if err != nil {
@@ -105,9 +105,9 @@ func TestCatalogPromptComposeHit(t *testing.T) {
 }
 
 // TestCatalogPromptComposeErrorFallback — acceptance criterion 2: a
-// corrupted workflow file triggers the fallback path with a warning. The
-// legacy prompt file wins the fallback when it exists; without it the
-// builtin temp file does (resolvePromptFile's mktemp mirror).
+// corrupted workflow file falls through to the builtin temp file with a
+// warning naming the workflow (LOCA-158: the legacy prompt-file hop is
+// retired — the builtin is the only fallback).
 func TestCatalogPromptComposeErrorFallback(t *testing.T) {
 	tmp := t.TempDir()
 	userW, _ := catalogPromptUserCatalog(t)
@@ -118,34 +118,17 @@ func TestCatalogPromptComposeErrorFallback(t *testing.T) {
 	}
 	c := newSkillCatalog(userW, filepath.Join(tmp, "skills"), "", "")
 
-	// (a) the legacy file exists → its path is the fallback, one warning
-	// naming the workflow.
-	legacy := filepath.Join(tmp, "prompt-pull.md")
-	if err := os.WriteFile(legacy, []byte("legacy pull prompt\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, legacy, builtinPullPrompt, func(m string) { warns = append(warns, m) })
-	if got != legacy {
-		t.Fatalf("compose error must fall back to the legacy file, got %q", got)
-	}
+	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	t.Cleanup(func() { os.Remove(got) })
 	if len(warns) != 1 || !strings.Contains(warns[0], workflowPromptPull) {
 		t.Fatalf("expected one warning naming the workflow, got %v", warns)
 	}
-
-	// (b) no legacy file → the builtin temp file, still warned.
-	warns = nil
-	missing := filepath.Join(tmp, "no-such-prompt.md")
-	got2 := resolveCatalogPromptFile(c, workflowPromptPull, missing, builtinPullPrompt, func(m string) { warns = append(warns, m) })
-	t.Cleanup(func() { os.Remove(got2) })
-	if len(warns) != 1 {
-		t.Fatalf("expected one warning, got %v", warns)
-	}
-	b2, err := os.ReadFile(got2)
+	b, err := os.ReadFile(got)
 	if err != nil {
 		t.Fatalf("builtin fallback file unreadable: %v", err)
 	}
-	if string(b2) != builtinPullPrompt+"\n" {
+	if string(b) != builtinPullPrompt+"\n" {
 		t.Fatal("builtin fallback is not the builtin prompt + newline")
 	}
 }
@@ -153,7 +136,7 @@ func TestCatalogPromptComposeErrorFallback(t *testing.T) {
 // TestCatalogPromptEmptyComposeFallback — the fail-safe invariant's other
 // face: a workflow that composes to the empty string (bodyless, no skills —
 // the `single` shape) is a compose FAILURE for the spawn chain: warn, fall
-// back, never hand the spawn path an empty prompt.
+// through to the builtin, never hand the spawn path an empty prompt.
 func TestCatalogPromptEmptyComposeFallback(t *testing.T) {
 	userW, _ := catalogPromptUserCatalog(t)
 	if err := os.WriteFile(filepath.Join(userW, "worker.md"),
@@ -161,57 +144,42 @@ func TestCatalogPromptEmptyComposeFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newSkillCatalog(userW, "", "", "")
-	tmp := t.TempDir()
-	legacy := filepath.Join(tmp, "prompt-pull.md")
-	if err := os.WriteFile(legacy, []byte("legacy\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, legacy, builtinPullPrompt, func(m string) { warns = append(warns, m) })
-	if got != legacy {
-		t.Fatalf("empty compose must fall back to the legacy file, got %q", got)
-	}
+	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	t.Cleanup(func() { os.Remove(got) })
 	if len(warns) != 1 {
 		t.Fatalf("empty compose must warn, got %v", warns)
 	}
+	b, _ := os.ReadFile(got)
+	if string(b) != builtinPullPrompt+"\n" {
+		t.Fatal("empty compose must fall through to the builtin prompt + newline")
+	}
 }
 
-// TestCatalogPromptLegacyMode — a machine with NO catalog directory at all
-// (a pre-LOCA-151 install, or a parity harness's sandbox HOME) is legacy
-// mode: the resolver is silent (nothing is misconfigured) and behaves
-// exactly like resolvePromptFile did — the legacy file when present, the
-// builtin temp file when not. This is what keeps both parity harnesses
-// byte-green: their Go runs never warn into a compared watch.log.
-func TestCatalogPromptLegacyMode(t *testing.T) {
+// TestCatalogPromptNoCatalogSilent — a machine with NO catalog directory at
+// all (a pre-LOCA-151 install, or a parity harness's sandbox HOME) takes the
+// builtin hop SILENTLY: nothing is misconfigured, and no warning may leak
+// into a byte-compared watch.log. This is what keeps both parity harnesses
+// byte-green: their Go runs never warn.
+func TestCatalogPromptNoCatalogSilent(t *testing.T) {
 	c := newSkillCatalog("", "", "", "")
-	tmp := t.TempDir()
-	legacy := filepath.Join(tmp, "prompt-pull.md")
-	if err := os.WriteFile(legacy, []byte("legacy\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, legacy, builtinPullPrompt, func(m string) { warns = append(warns, m) })
-	if got != legacy {
-		t.Fatalf("legacy mode must use the legacy file, got %q", got)
-	}
-	missing := filepath.Join(tmp, "no-such-prompt.md")
-	got2 := resolveCatalogPromptFile(c, workflowPromptPull, missing, builtinPullPrompt, func(m string) { warns = append(warns, m) })
-	t.Cleanup(func() { os.Remove(got2) })
+	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	t.Cleanup(func() { os.Remove(got) })
 	if len(warns) != 0 {
-		t.Fatalf("legacy mode must never warn, got %v", warns)
+		t.Fatalf("the no-catalog hop must never warn, got %v", warns)
 	}
-	b, _ := os.ReadFile(got2)
+	b, _ := os.ReadFile(got)
 	if string(b) != builtinPullPrompt+"\n" {
-		t.Fatal("legacy mode without a legacy file must fall back to the builtin temp file")
+		t.Fatal("the no-catalog hop must land the builtin prompt + newline")
 	}
 }
 
 // TestCatalogPromptNeverEmpty — acceptance criterion 4: no empty prompt is
 // ever written or sent. Across every branch of the chain (compose hit,
-// compose error, empty compose, legacy mode, legacy present, legacy missing,
-// legacy present but EMPTY), the file the spawn path reads is never empty.
+// compose error, empty compose, no catalog), the file the spawn path reads
+// is never empty.
 func TestCatalogPromptNeverEmpty(t *testing.T) {
-	tmp := t.TempDir()
 	_, userS := catalogPromptUserCatalog(t)
 	corruptW, _ := catalogPromptUserCatalog(t)
 	if err := os.WriteFile(filepath.Join(corruptW, "worker.md"),
@@ -223,35 +191,21 @@ func TestCatalogPromptNeverEmpty(t *testing.T) {
 		[]byte("---\nname: worker\n---\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	legacyOK := filepath.Join(tmp, "legacy-ok.md")
-	if err := os.WriteFile(legacyOK, []byte("legacy\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	legacyEmpty := filepath.Join(tmp, "legacy-empty.md")
-	if err := os.WriteFile(legacyEmpty, []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	missing := filepath.Join(tmp, "missing.md")
 
 	cases := []struct {
 		name     string
 		cat      *skillCatalog
-		legacy   string
 		wantWarn bool
 	}{
-		{"compose hit", catalogPromptSeedsCatalog(t), missing, false},
-		{"compose error, legacy present", newSkillCatalog(corruptW, userS, "", ""), legacyOK, true},
-		{"compose error, legacy missing", newSkillCatalog(corruptW, userS, "", ""), missing, true},
-		{"empty compose, legacy present", newSkillCatalog(emptyW, userS, "", ""), legacyOK, true},
-		{"empty compose, legacy missing", newSkillCatalog(emptyW, userS, "", ""), missing, true},
-		{"legacy mode, legacy present", newSkillCatalog("", "", "", ""), legacyOK, false},
-		{"legacy mode, legacy missing", newSkillCatalog("", "", "", ""), missing, false},
-		{"deployed catalog, empty legacy file", newSkillCatalog(corruptW, userS, "", ""), legacyEmpty, true},
-		{"legacy mode, empty legacy file", newSkillCatalog("", "", "", ""), legacyEmpty, true},
+		{"compose hit", catalogPromptSeedsCatalog(t), false},
+		{"compose error", newSkillCatalog(corruptW, userS, "", ""), true},
+		{"empty compose", newSkillCatalog(emptyW, userS, "", ""), true},
+		{"no catalog", newSkillCatalog("", "", "", ""), false},
 	}
 	for _, tc := range cases {
 		var warns []string
-		got := resolveCatalogPromptFile(tc.cat, workflowPromptPull, tc.legacy, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+		got := resolveCatalogPromptFile(tc.cat, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+		t.Cleanup(func() { os.Remove(got) })
 		b, err := os.ReadFile(got)
 		if err != nil {
 			t.Fatalf("%s: resolved file unreadable: %v", tc.name, err)
@@ -264,10 +218,6 @@ func TestCatalogPromptNeverEmpty(t *testing.T) {
 		}
 		if !tc.wantWarn && len(warns) != 0 {
 			t.Fatalf("%s: unexpected warnings %v", tc.name, warns)
-		}
-		if strings.HasPrefix(got, tmp) || strings.Contains(got, "legacy-") {
-			// a temp file we created must not shadow the legacy fixtures
-			os.Remove(got)
 		}
 	}
 }

@@ -315,18 +315,18 @@ func watchMain(args []string) {
 		os.Exit(1)
 	}
 
-	// Prompt files (watch.sh main() 2341–2349): the configured dir wins; a
-	// missing file falls back to a temp file holding the builtin prompt — a
-	// spawn must never send an empty prompt. LOCA-152: the catalog engine is
-	// the resolution source now — compose → legacy file → builtin
-	// (catalog_prompt.go, PLAN-skills-catalog §3.4); the composed text lands
-	// in the prompt file the spawn path already consumes, the transport is
-	// untouched. Resolution is once per process (the daemon's startup);
-	// fallback warnings go to the watch log under the "*" base.
+	// Prompt files (watch.sh main() 2341–2349): the spawn path consumes a
+	// prompt FILE — a spawn must never send an empty prompt. LOCA-152 made
+	// the catalog engine the resolution source; LOCA-158 retired the legacy
+	// prompt-file hop, so the chain is compose → builtin (catalog_prompt.go,
+	// PLAN-skills-catalog §3.4); the composed text lands in the prompt file
+	// the spawn path already consumes, the transport is untouched.
+	// Resolution is once per process (the daemon's startup); fallback
+	// warnings go to the watch log under the "*" base.
 	promptCat := skillsCatalogFromEnv()
 	promptWarn := func(msg string) { w.log("*", msg) }
-	w.cfg.PromptContinueFile = resolveCatalogPromptFile(promptCat, workflowPromptResume, filepath.Join(w.cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt, promptWarn)
-	w.cfg.PromptPullFile = resolveCatalogPromptFile(promptCat, workflowPromptPull, filepath.Join(w.cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt, promptWarn)
+	w.cfg.PromptContinueFile = resolveCatalogPromptFile(promptCat, workflowPromptResume, builtinContinuePrompt, promptWarn)
+	w.cfg.PromptPullFile = resolveCatalogPromptFile(promptCat, workflowPromptPull, builtinPullPrompt, promptWarn)
 
 	if pauseTarget != "" {
 		if st, err := os.Stat(pauseTarget); err != nil || !st.IsDir() {

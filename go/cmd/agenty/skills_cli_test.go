@@ -141,7 +141,7 @@ func TestSkillsCliShowCompose(t *testing.T) {
 		t.Fatalf("unknown show must fail naming the looked-in file, got %v", err)
 	}
 
-	compose, err := workflowsComposeText(cat, "worker")
+	compose, err := workflowsComposeText(cat, "worker", false)
 	if err != nil {
 		t.Fatalf("compose: %v", err)
 	}
@@ -150,15 +150,32 @@ func TestSkillsCliShowCompose(t *testing.T) {
 			t.Fatalf("compose missing %q:\n%s", want, compose)
 		}
 	}
-	if _, err := workflowsComposeText(cat, "nope"); err == nil {
+	if _, err := workflowsComposeText(cat, "nope", false); err == nil {
 		t.Fatal("compose of an unknown workflow must fail")
+	}
+
+	// LOCA-158: --sections cuts the SAME text into labelled pieces — the
+	// base rule, each skill's rule, and a count line naming the sections; the
+	// bodies are the compose bodies (the pin lives in panel_skills_test.go).
+	composeSec, err := workflowsComposeText(cat, "worker", true)
+	if err != nil {
+		t.Fatalf("compose --sections: %v", err)
+	}
+	for _, want := range []string{"BASE — ", "SKILL — ", "WORKER BODY", "BOARD", "GIT", "sections", "workflow worker (shipped)"} {
+		if !strings.Contains(composeSec, want) {
+			t.Fatalf("compose --sections missing %q:\n%s", want, composeSec)
+		}
 	}
 
 	// The empty-compose shape (frontmatter only — the `single` seed shape).
 	skillsWrite(t, uw, "bare", "---\nname: bare\n---\n")
-	emptyOut, err := workflowsComposeText(cat, "bare")
+	emptyOut, err := workflowsComposeText(cat, "bare", false)
 	if err != nil || !strings.Contains(emptyOut, "empty text") || !strings.Contains(emptyOut, "0 chars") {
 		t.Fatalf("empty compose must note it and count zero: %q, err %v", emptyOut, err)
+	}
+	emptySec, err := workflowsComposeText(cat, "bare", true)
+	if err != nil || !strings.Contains(emptySec, "empty text") || !strings.Contains(emptySec, "0 sections") {
+		t.Fatalf("empty --sections must note it and count zero: %q, err %v", emptySec, err)
 	}
 }
 

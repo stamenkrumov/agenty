@@ -68,12 +68,13 @@ func (s *uiServer) uiWatcher() *watcher {
 	s.promptOnce.Do(func() {
 		// LOCA-152: the same catalog-first resolution the daemon runs at
 		// startup (catalog_prompt.go, PLAN-skills-catalog §3.4) — a steer
-		// spawn sends exactly the prompt a daemon spawn would. Fallback
+		// spawn sends exactly the prompt a daemon spawn would. LOCA-158
+		// retired the legacy prompt-file hop (compose → builtin). Fallback
 		// warnings are buffered here and logged once, by the first request
 		// that triggers the resolve (the daemon logs its at startup).
 		cat := skillsCatalogFromEnv()
-		s.promptContinue = resolveCatalogPromptFile(cat, workflowPromptResume, filepath.Join(cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
-		s.promptPull = resolveCatalogPromptFile(cat, workflowPromptPull, filepath.Join(cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
+		s.promptContinue = resolveCatalogPromptFile(cat, workflowPromptResume, builtinContinuePrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
+		s.promptPull = resolveCatalogPromptFile(cat, workflowPromptPull, builtinPullPrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
 	})
 	cfg.PromptContinueFile = s.promptContinue
 	cfg.PromptPullFile = s.promptPull

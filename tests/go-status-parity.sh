@@ -536,13 +536,19 @@ reset_c() {
   cp -a "$SUITE/c-base/." "$STATE_DIR/"
 }
 
-# Log normalization: timestamps, and the per-run mktemp prompt basename
-# (do_spawn's DRY line logs `prompt=tmp.XXXXXXXXXX` — a fresh random name in
-# every run). Everything else must be byte-identical.
+# Log normalization: timestamps, and the prompt-file token in the spawn lines.
+# LOCA-158 changed what each runner resolves, so the two log shapes must
+# collapse to ONE token: the oracle still reads the seeded legacy file
+# (frozen reference — `prompt=prompt-pull.md`, and the flattened line names
+# its full path), while the Go port composes the catalog into a per-run
+# `tmp.XXXXXXXX` file (same bytes, different name). Everything else must be
+# byte-identical.
 norm_log() {
   sed -E \
     -e 's/^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\]/[TS]/' \
+    -e 's#prompt=[^ ]*prompt-(pull|continue)\.md#prompt=TMP#g' \
     -e 's/prompt=tmp\.[A-Za-z0-9]+/prompt=TMP/g' \
+    -e 's|flattened to ([0-9]+) chars from [^ ]+|flattened to \1 chars from TMP|g' \
     -e 's/life=[0-9]+s/life=LS/g'   # LOCA-40 fixture J: the no-op detector's life counter is wall-clock jitter between sequential runs
 }
 norm_state() { sed -E -e 's/"[0-9]{10}"/"TS"/g' -e 's/"idle_run": [0-9]+/"idle_run": IR/g'; }   # epoch-string values → TS; idle_run ticks per --once run (fixture J)
@@ -1223,22 +1229,32 @@ keep_after_f="$(wc -c < "$KEEP_LOG")"
 # verify succeeds on attempt 1 (the LOCA-11 regression shape stays covered:
 # "attempt 2/3" and "not confirmed submitted" must NOT appear).
 #
-# The prompt file is SEEDED (like a production install — install.sh seeds
-# ~/.config/agenty/prompt-pull.md), not the mktemp builtin fallback: the log
-# lines then carry a deterministic path, and the prompt is short and pure
-# ASCII for its first 60 bytes (the verify prefix slice ${prompt:0:60} must
-# never land mid-multibyte-character) with em-dash/arrow/ellipsis later on
-# (the C-locale runners count BYTES in ${#var} and the chunk window — the
-# multibyte tail keeps that semantic honest). The total stays far under both
-# the pty canonical line limit (~4 KiB — the fake reads via input(), unlike
-# the real raw-mode REPL) and the 6000 B chunk window (one chunk).
+# The oracle's prompt file is SEEDED here (the pre-LOCA-158 production shape —
+# install.sh used to seed ~/.config/agenty/prompt-pull.md): the oracle's file
+# hop is the parity harness's frozen reference and still reads it, so the log
+# lines carry a deterministic path, and the prompt is short and pure ASCII for
+# its first 60 bytes (the verify prefix slice ${prompt:0:60} must never land
+# mid-multibyte-character) with em-dash/arrow/ellipsis later on (the C-locale
+# runners count BYTES in ${#var} and the chunk window — the multibyte tail
+# keeps that semantic honest). The total stays far under both the pty
+# canonical line limit (~4 KiB — the fake reads via input(), unlike the real
+# raw-mode REPL) and the 6000 B chunk window (one chunk).
+#
+# LOCA-158: the Go port no longer reads that file — its chain is
+# compose → builtin, so reset_g ALSO seeds a user workflow overlay whose
+# composed body is byte-identical to the seeded file (Compose returns the
+# body with edges trimmed; the spawn path appends the one newline back), and
+# both runners type the same bytes from different sources. The port eagerly
+# resolves BOTH worker prompts at startup, so reset_g seeds a second overlay
+# for the continue side (a body never typed here) to keep startup clean.
+# The log token for the prompt file is normalized to one shape (norm_log).
 #
 # reset_g restores the post-C state baseline, re-seeds the original marker
-# (the wrapper overwrote it with the spawn's fresh one), deletes the previous
-# run's conversation dir (its baseline fingerprint must be empty both times)
-# and kills the spawned session. The rec file (every line the REPL received)
-# is compared BYTE-FOR-BYTE between the runs: the prompt the Go port types
-# must be the prompt the oracle types.
+# (the wrapper overwrote it with the spawn's fresh one), seeds the overlay,
+# deletes the previous run's conversation dir (its baseline fingerprint must
+# be empty both times) and kills the spawned session. The rec file (every
+# line the REPL received) is compared BYTE-FOR-BYTE between the runs: the
+# prompt the Go port types must be the prompt the oracle types.
 projG="$SB/projects-g/epsilon"
 mkdir -p "$SB/projects-g" "$projG"
 nowG=$(date +%s)
@@ -1339,6 +1355,19 @@ reset_g() {
   rm -rf "$CONV_G"
   : > "$SUITE/rec-g.txt"
   : > "$REQ_LOG"
+  # LOCA-158: the Go run composes this overlay — its body is the seeded
+  # prompt file's content minus the trailing newline (the parser trims the
+  # body's edges), so compose + the spawn path's newline == the file bytes
+  # the oracle reads. Re-seeded on every reset: each run starts catalog-clean.
+  mkdir -p "$SB/home/.config/agenty/workflows"
+  printf -- '---\nname: worker\ndescription: fixture G parity overlay\n---\n\n%s\n' \
+    "$(cat "$PROMPT_G")" > "$SB/home/.config/agenty/workflows/worker.md"
+  # LOCA-158: the Go port eagerly resolves BOTH worker prompts at startup
+  # (the compose → builtin chain), so the continue side needs a workflow too
+  # — a distinct body, never typed here (this fixture spawns pull), keeps
+  # startup warning-free exactly as a deployed catalog would be.
+  printf -- '---\nname: worker-resume\ndescription: fixture G parity continue overlay\n---\n\nfixture G continue overlay — never typed in this fixture (the spawn is pull).\n' \
+    > "$SB/home/.config/agenty/workflows/worker-resume.md"
   write_marker "$projG" "$startedG" >/dev/null
   tmux_iso kill-session -t "$sessG" 2>/dev/null || true
 }
@@ -1474,6 +1503,10 @@ keep_after_g="$(wc -l < "$KEEP_LOG")"
 (( keep_after_g == keep_before_g + 2 )) \
   && ok "fixture G: exactly two spawns total (one per runner)" \
   || bad "fixture G: spawn count drift (KEEP_LOG lines: $keep_after_g, baseline $keep_before_g)"
+# LOCA-158: leave the sandbox as G found it — the fixture overlay must not
+# leak into later fixtures' Go runs (their prompt resolution has to stay in
+# the pre-catalog shape, silent builtin fallback included).
+rm -rf "$SB/home/.config/agenty/workflows"
 
 # ----------------- fixture H: LOCA-25 session-name migration (orphan-recovery parity)
 # Two markerless live sessions: one named by the NEW ag-<base>-<hash>
@@ -1826,13 +1859,23 @@ reset_k() {
   rm -rf "$SB/projects-k"
   rm -f "$claude_k" "$tools_conf_k" "$LOG_PATH" "$SUITE/boardmap-k.json" \
         "$SB/home/.config/agenty/prompt-pull.md" "$SB/home/.config/agenty/prompt-continue.md"
+  rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/skills"
   rm -f "$STATE_DIR"/*.json
   mkdir -p "$SB/projects-k"
   : > "$KEEP_LOG"
 }
 seed_k() {
+  # The oracle's frozen reference: the seeded legacy prompt files (the
+  # pre-LOCA-158 production shape).
   cp "$ROOT/templates/prompt-pull.md" "$SB/home/.config/agenty/prompt-pull.md"
   cp "$ROOT/templates/prompt-continue.md" "$SB/home/.config/agenty/prompt-continue.md"
+  # LOCA-158: the Go port composes instead of reading those files — seed the
+  # repo's shipped catalog seeds as the user catalog. By the LOCA-157
+  # byte-identity contract Compose("worker") is the template's content
+  # modulo the trailing newline the spawn path appends back, so both runners
+  # render the same bytes (placeholders included).
+  cp -r "$ROOT/templates/workflows" "$SB/home/.config/agenty/workflows"
+  cp -r "$ROOT/templates/skills"    "$SB/home/.config/agenty/skills"
   printf '{"$schema-note":"order = priority; first available tool wins","categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}\n' \
     > "$tools_conf_k"
   printf '{"mcpServers":{"paca":{},"doop":{}}}\n' > "$claude_k"
@@ -1937,6 +1980,7 @@ fi
 rm -rf "$SB/projects-k" "$SUITE/empty-adapters"
 rm -f "$claude_k" "$tools_conf_k" "$(state_file "$projK")" "$LOG_PATH" \
       "$SB/home/.config/agenty/prompt-pull.md" "$SB/home/.config/agenty/prompt-continue.md"
+rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/skills"
 
 result
 (( FAIL == 0 )) || exit 1

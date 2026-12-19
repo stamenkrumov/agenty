@@ -99,9 +99,6 @@ WATCH_PRIORITY="alpha=10 beta=5"
 WATCH_MAX_SESSIONS=auto              # auto | <int>
 CONF
 
-printf 'pull seed v1\n' > "$CONF_DIR/prompt-pull.md"
-printf 'continue seed v1\n' > "$CONF_DIR/prompt-continue.md"
-
 cat > "$CONF_DIR/mcp-keep.json" <<JSON
 {
   "mcpServers": {
@@ -127,8 +124,6 @@ cat > "$CONF_DIR/mcp-keep.json" <<JSON
 JSON
 
 CONF_PATH="$CONF_DIR/watch.conf"
-PULL_PATH="$CONF_DIR/prompt-pull.md"
-CONT_PATH="$CONF_DIR/prompt-continue.md"
 MCP_PATH="$CONF_DIR/mcp-keep.json"
 
 # ---------------------------------------------- LOCA-43: tools surface seed
@@ -429,21 +424,19 @@ code="$(http_code PUT "$BASE/api/config/watch" -H "$AUTH" -H 'Content-Type: text
   && ok "non-JSON mutation is refused (CSRF guard)" \
   || bad "non-JSON PUT returned $code (want 415/400)"
 
-# --------------------------------------------------------- prompt surface
-prompts_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/config/prompts")"
-if printf '%s' "$prompts_get" | grep -q 'pull seed v1' && printf '%s' "$prompts_get" | grep -q 'continue seed v1'; then
-  ok "GET /api/config/prompts returns both prompt files"
-else
-  bad "GET /api/config/prompts incomplete"
-fi
-curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
-  --data '{"pull":"pull seed v2 with more text\n"}' "$BASE/api/config/prompts" > /dev/null
-if grep -q 'pull seed v2' "$PULL_PATH" && grep -q 'continue seed v1' "$CONT_PATH" \
-   && ls "$CONF_DIR"/prompt-pull.md.bak-pre-panel-* >/dev/null 2>&1; then
-  ok "PUT rewrites one prompt file with a backup and leaves the other untouched"
-else
-  bad "prompt PUT did not round-trip"
-fi
+# ------------------------------------------------- retired prompt surface
+# LOCA-158: the legacy prompt routes are gone — the catalog is the prompt
+# face. The retired routes must 404 (not silently serve), and the /ui/prompts
+# screen must be out of the allowlist.
+for spec in "GET /api/config/prompts" "PUT /api/config/prompts" "POST /api/prompts/restore"; do
+  set -- $spec
+  code="$(http_code "$1" "$BASE$2" -H "$AUTH" -H 'Content-Type: application/json' --data '{}')"
+  [[ "$code" == "404" ]] && ok "$1 $2 is 404 (retired with LOCA-158)" \
+                         || bad "$1 $2 returned $code (want 404)"
+done
+code="$(http_code GET "$BASE/ui/prompts" -H "$AUTH")"
+[[ "$code" == "404" ]] && ok "GET /ui/prompts is 404 (screen retired)" \
+                      || bad "GET /ui/prompts returned $code (want 404)"
 
 # ------------------------------------------------------------ MCP surface
 mcp_get="$(curl -s --max-time 5 -H "$AUTH" "$BASE/api/config/mcp")"
@@ -751,7 +744,7 @@ fi
 
 # login → GET each screen → 200 (acceptance criterion); the shell marks the
 # requested screen on <body data-screen="…"> so each route is distinguishable.
-for screen in overview general prompts watcher mcp tools; do
+for screen in overview general watcher mcp tools; do
   body="$(curl -s --max-time 5 -H "$AUTH" "$BASE/ui/$screen")"
   if [[ "$(http_code GET "$BASE/ui/$screen" -H "$AUTH")" == "200" && "$body" == *"data-screen=\"$screen\""* ]]; then
     ok "GET /ui/$screen → 200 with the $screen screen marked"
@@ -842,21 +835,6 @@ code="$(http_code POST "$BASE/api/watcher/pause" -H "$AUTH" -H 'Content-Type: ap
   --data "{\"folder\":\"$HOME_DIR/work/unreg\"}")"
 [[ "$code" == "400" ]] && ok "pausing an unregistered folder is refused (400)" \
                        || bad "unregistered pause returned $code (want 400)"
-
-# ---------------------------------------------- LOCA-31: stock prompt restore
-curl -s --max-time 5 -X PUT -H "$AUTH" -H 'Content-Type: application/json' \
-  --data '{"pull":"pull seed v3 edited in place\n"}' "$BASE/api/config/prompts" > /dev/null
-res_resp="$(curl -s --max-time 5 -X POST -H "$AUTH" -H 'Content-Type: application/json' \
-  --data '{"file":"pull"}' "$BASE/api/prompts/restore")"
-if printf '%s' "$res_resp" | grep -q '"ok":true' && ! grep -q 'pull seed v3' "$PULL_PATH" && [[ -s "$PULL_PATH" ]]; then
-  ok "prompts restore replaces the edited file with the stock prompt"
-else
-  bad "restore did not round-trip: $(printf '%s' "$res_resp" | head -c 200)"
-fi
-code="$(http_code POST "$BASE/api/prompts/restore" -H "$AUTH" -H 'Content-Type: application/json' \
-  --data '{"file":"nope"}')"
-[[ "$code" == "400" ]] && ok "restore with a bad file name is 400" \
-                       || bad "bad restore file returned $code (want 400)"
 
 # ------------------------------------------------------- logout + session
 code="$(http_code POST "$BASE/api/logout" -H "$AUTH")"

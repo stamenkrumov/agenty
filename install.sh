@@ -38,8 +38,13 @@
 #   bin/collect-tool-catalog             -> ~/.local/bin/collect-tool-catalog
 #                                   (LOCA-42: catalog collector, run by
 #                                   `agenty tools refresh`)
-#   templates/prompt-continue.md          -> ~/.config/agenty/ (seed if missing)
-#   templates/prompt-pull.md              -> ~/.config/agenty/ (seed if missing)
+#   ~/.config/agenty/prompt-*.md          -> RETIRED (LOCA-158: the catalog is
+#                                   the prompt face; a leftover legacy prompt
+#                                   file is backed up as *.bak-pre-retire-<ts>
+#                                   and removed — a genuine customization is
+#                                   migrated into the user workflow catalog
+#                                   first; the templates/ originals stay in
+#                                   the repo as frozen lineage anchors)
 #   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
 #   watchers/maintenance/maintenance.conf -> ~/.config/agenty/maintenance.conf (seed)
 #   ~/.config/agenty/watchers.d/           -> created EMPTY (LOCA-57: custom
@@ -439,7 +444,7 @@ migrate_old_layout() {
     if [[ $DRY -eq 1 ]]; then
       note "would refresh template-derived config files from the renamed templates"
     else
-      for f in prompt-continue.md prompt-pull.md watch.conf paca-projects.json MUTATION-SUSPENDED.md; do
+      for f in watch.conf paca-projects.json MUTATION-SUSPENDED.md; do
         [[ -e "$CONF_DIR/$f" ]] || continue
         mv "$CONF_DIR/$f" "$CONF_DIR/$f.bak-pre-rename-$TS"
         note "will re-seed $f (previous copy backed up as $f.bak-pre-rename-$TS)"
@@ -651,8 +656,9 @@ deploy_code "$REPO/bin/collect-tool-catalog"      "$BIN_DIR/collect-tool-catalog
 
 # ---------------------------------------------------------------------- config
 step "Config (seeded only when missing — live config is never overwritten)"
-seed_config "$REPO/templates/prompt-continue.md"  "$CONF_DIR/prompt-continue.md"
-seed_config "$REPO/templates/prompt-pull.md"      "$CONF_DIR/prompt-pull.md"
+# LOCA-158: prompt-continue.md / prompt-pull.md are NOT seeded anymore — the
+# catalog is the prompt face (compose → builtin), and the retirement step
+# after the migration below backs up and removes any leftover seeded copies.
 seed_config "$REPO/templates/watch.conf.example"  "$CONF_DIR/watch.conf"
 seed_config "$REPO/watchers/maintenance/maintenance.conf" "$CONF_DIR/maintenance.conf"
 seed_config "$REPO/config/paca-projects.json"     "$CONF_DIR/paca-projects.json"
@@ -738,8 +744,10 @@ legacy_matches_seed_history() {
 # pristine legacy file (identical to the seed — the common case) is left
 # alone, a stale seed is left alone (the share tree carries the current
 # seeds), and a later user edit of the migrated entry (or a user entry
-# created by hand) is never copied over. Runs AFTER the prompt seeding
-# above, so a fresh machine compares the freshly seeded (pristine) files.
+# created by hand) is never copied over. Runs BEFORE the LOCA-158
+# retirement below, so a genuine customization is safe in the user catalog
+# before its legacy file is backed up and removed; on a fresh machine
+# (LOCA-158 seeds no legacy prompt file) the loop is a no-op.
 migrate_legacy_prompts() {
   local pair legacy seed wf target
   for pair in "prompt-pull.md:worker" "prompt-continue.md:worker-resume"; do
@@ -769,6 +777,30 @@ migrate_legacy_prompts() {
   done
 }
 migrate_legacy_prompts
+
+# LOCA-158: retire the legacy prompt files. The catalog is the prompt face
+# (the Go chain is compose → builtin; the bash oracle keeps its file hop only
+# as the parity harness's frozen reference), so nothing reads
+# ~/.config/agenty/prompt-{pull,continue}.md anymore and a fresh install no
+# longer seeds them. Any leftover is backed up next to itself as
+# *.bak-pre-retire-<ts> and removed — migrate_legacy_prompts ran first, so a
+# genuine customization is already safe in the user workflow catalog. The
+# repo's templates/prompt-*.md originals are untouched: frozen lineage
+# anchors the seeds are pinned against (TestSkillsSeedsByteIdentity).
+retire_legacy_prompts() {
+  local f backup
+  for f in prompt-pull.md prompt-continue.md; do
+    [[ -f "$CONF_DIR/$f" ]] || continue
+    backup="$CONF_DIR/$f.bak-pre-retire-$TS"
+    if [[ $DRY -eq 1 ]]; then
+      note "would retire $(basename "$f") (backup kept as $(basename "$backup"))"
+      continue
+    fi
+    mv "$CONF_DIR/$f" "$backup"
+    note "retired $f (backup: $(basename "$backup"))"
+  done
+}
+retire_legacy_prompts
 
 # ---------------------------------------------------------------- git hooks
 step "Git hooks (repo-local)"

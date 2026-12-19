@@ -3,8 +3,12 @@ package main
 // LOCA-153 — the workflows face of the catalog CLI (docs/PLAN-skills-catalog.md
 // §3.5, story LOCA-148). `agenty workflows` is the compose-and-curate face:
 // compose prints what a spawn would actually send (the same Compose() call
-// the watcher makes — LOCA-152), attach/detach curate a workflow's skill list
-// copy-on-write, and list/show/new/delete share the cores in skills_cli.go.
+// the watcher makes — LOCA-152); LOCA-158 added `compose <name> --sections`,
+// the same text cut into its labelled pieces (base chain, then each attached
+// skill) — the CLI face of the web UI's compose preview, so both show the
+// separation between the workflow base and every skill part of the final
+// prompt. attach/detach curate a workflow's skill list copy-on-write, and
+// list/show/new/delete share the cores in skills_cli.go.
 //
 // The copy-on-write rule is the file's reason to exist: a shipped workflow
 // is NEVER edited in place — attach/detach first copy the seed into the user
@@ -57,10 +61,18 @@ func workflowsMain(args []string) {
 		}
 		fmt.Println(out)
 	case "compose":
-		if len(args) != 2 {
+		// LOCA-158: `compose <name>` prints the exact spawn bytes;
+		// `compose <name> --sections` prints the same text cut into its
+		// labelled pieces (the CLI face of the web UI's compose preview).
+		sections := false
+		switch {
+		case len(args) == 2:
+		case len(args) == 3 && args[2] == "--sections":
+			sections = true
+		default:
 			workflowsUsage()
 		}
-		out, err := workflowsComposeText(cat, args[1])
+		out, err := workflowsComposeText(cat, args[1], sections)
 		if err != nil {
 			skillsCliDie("workflows", err)
 		}
@@ -108,7 +120,14 @@ func workflowsMain(args []string) {
 // empty text (the `single` shape: no body, no attachments) gets a dim note
 // instead of a mystery — the count line still prints, so the output shape is
 // one.
-func workflowsComposeText(cat *skillCatalog, name string) (string, error) {
+//
+// sections=true (LOCA-158, `--sections`) prints the SAME text cut into its
+// labelled pieces instead — each section under a "── LABEL ───…" rule, in the
+// engine's own order (base chain parent-first, then the attachments), with the
+// count line naming the section count. It is a reading aid, never a second
+// source of truth: the default path stays the exact spawn bytes, and the
+// sections walk is pinned to compose byte-for-byte in panel_skills_test.go.
+func workflowsComposeText(cat *skillCatalog, name string, sections bool) (string, error) {
 	text, err := cat.Compose(name)
 	if err != nil {
 		return "", err
@@ -118,6 +137,26 @@ func workflowsComposeText(cat *skillCatalog, name string) (string, error) {
 		source = doc.Source
 	}
 	var b strings.Builder
+	if sections {
+		secs, serr := skillsComposeSections(cat, name)
+		if serr != nil {
+			return "", serr
+		}
+		if len(secs) == 0 {
+			b.WriteString(dim(fmt.Sprintf("note: workflow %q composes to empty text — no body, no attachments", name)))
+		}
+		for i, s := range secs {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			fmt.Fprintf(&b, "%s %s\n\n", s.Label, dim(strings.Repeat("─", 30)))
+			b.WriteString(s.Body + "\n")
+		}
+		b.WriteString("\n")
+		fmt.Fprintf(&b, "%d chars · %d sections · workflow %s (%s)",
+			utf8.RuneCountInString(text), len(secs), name, source)
+		return b.String(), nil
+	}
 	if strings.TrimSpace(text) == "" {
 		b.WriteString(dim(fmt.Sprintf("note: workflow %q composes to empty text — no body, no attachments", name)))
 	} else {

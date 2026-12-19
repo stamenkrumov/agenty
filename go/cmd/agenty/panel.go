@@ -22,9 +22,7 @@ package main
 //	GET  /api/session       who am I
 //	GET  /api/status        the read-only --status pass, serialized (LOCA-31)
 //	POST /api/watcher/pause|resume|register   {folder} (LOCA-31)
-//	POST /api/prompts/restore                 {file:pull|continue} (LOCA-31)
 //	GET/PUT /api/config/watch     watch.conf knobs (line-preserving edits)
-//	GET/PUT /api/config/prompts  prompt-pull.md / prompt-continue.md
 //	GET/PUT /api/config/mcp       mcp-keep.json allowlist (secrets masked)
 //	GET/PUT /api/config/panel    the panel's own knobs
 //	GET  /api/tools              tool categories (LOCA-43)
@@ -479,8 +477,6 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("POST /api/logout", p.requireAuth(p.handleLogout))
 	mux.HandleFunc("GET /api/config/watch", p.requireAuth(p.handleWatchGet))
 	mux.HandleFunc("PUT /api/config/watch", p.requireAuth(p.jsonGuard(p.handleWatchPut)))
-	mux.HandleFunc("GET /api/config/prompts", p.requireAuth(p.handlePromptsGet))
-	mux.HandleFunc("PUT /api/config/prompts", p.requireAuth(p.jsonGuard(p.handlePromptsPut)))
 	mux.HandleFunc("GET /api/config/mcp", p.requireAuth(p.handleMcpGet))
 	mux.HandleFunc("PUT /api/config/mcp", p.requireAuth(p.jsonGuard(p.handleMcpPut)))
 	mux.HandleFunc("GET /api/config/panel", p.requireAuth(p.handlePanelGet))
@@ -500,7 +496,6 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("POST /api/watcher/pause", p.requireAuth(p.jsonGuard(p.handleWatcherPause)))
 	mux.HandleFunc("POST /api/watcher/resume", p.requireAuth(p.jsonGuard(p.handleWatcherResume)))
 	mux.HandleFunc("POST /api/watcher/register", p.requireAuth(p.jsonGuard(p.handleWatcherRegister)))
-	mux.HandleFunc("POST /api/prompts/restore", p.requireAuth(p.jsonGuard(p.handlePromptsRestore)))
 	mux.HandleFunc("GET /api/tools", p.requireAuth(p.handleToolsGet))
 	mux.HandleFunc("PUT /api/tools", p.requireAuth(p.jsonGuard(p.handleToolsPut)))
 	mux.HandleFunc("GET /api/tools/catalog", p.requireAuth(p.handleToolsCatalogGet))
@@ -714,13 +709,7 @@ func (p *panel) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 func (p *panel) watchPath() string { return filepath.Join(p.confDir, "watch.conf") }
 func (p *panel) panelPath() string { return filepath.Join(p.confDir, "panel.conf") }
-func (p *panel) pullPath() string {
-	return filepath.Join(p.confDir, "prompt-pull.md")
-}
-func (p *panel) continuePath() string {
-	return filepath.Join(p.confDir, "prompt-continue.md")
-}
-func (p *panel) mcpPath() string { return filepath.Join(p.confDir, "mcp-keep.json") }
+func (p *panel) mcpPath() string   { return filepath.Join(p.confDir, "mcp-keep.json") }
 
 func (p *panel) handleWatchGet(w http.ResponseWriter, r *http.Request) {
 	keys, _, err := confKeys(p.watchPath(), watchKnobs)
@@ -822,80 +811,6 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// ---------------------------------------------------------------------------
-// config endpoints — prompts
-// ---------------------------------------------------------------------------
-
-func (p *panel) handlePromptsGet(w http.ResponseWriter, r *http.Request) {
-	read := func(path string) map[string]any {
-		b, err := os.ReadFile(path)
-		return map[string]any{
-			"path":    path,
-			"content": string(b),
-			"exists":  err == nil,
-		}
-	}
-	jsonOut(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"pull":     read(p.pullPath()),
-		"continue": read(p.continuePath()),
-	})
-}
-
-func (p *panel) handlePromptsPut(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Pull     *string `json:"pull"`
-		Continue *string `json:"continue"`
-	}
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-	p.wmu.Lock()
-	defer p.wmu.Unlock()
-	changed := []string{}
-	backup := ""
-	for _, item := range []struct {
-		name string
-		path string
-		val  *string
-	}{{"pull", p.pullPath(), body.Pull}, {"continue", p.continuePath(), body.Continue}} {
-		if item.val == nil {
-			continue
-		}
-		if strings.ContainsRune(*item.val, 0) {
-			jsonError(w, http.StatusBadRequest, item.name+": NUL bytes are not allowed")
-			return
-		}
-		cur, err := os.ReadFile(item.path)
-		if err != nil && !os.IsNotExist(err) {
-			jsonError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if err == nil && string(cur) == *item.val {
-			continue // unchanged → no write, no backup
-		}
-		b, err := writeAtomic(item.path, *item.val)
-		if err != nil {
-			jsonError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if b != "" {
-			backup = b
-		}
-		changed = append(changed, item.name)
-	}
-	if len(changed) > 0 {
-		logf("config write prompts changed=%v backup=%s", strings.Join(changed, ","), orNone(backup))
-	}
-	resp := map[string]any{"ok": true, "changed": changed}
-	if backup != "" {
-		resp["backup"] = backup
-	} else {
-		resp["backup"] = nil
-	}
-	jsonOut(w, http.StatusOK, resp)
 }
 
 // ---------------------------------------------------------------------------

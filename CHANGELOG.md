@@ -8,6 +8,44 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.81.0 — 2026-12-19
+
+- **The catalog screens become the prompt face; the legacy Agent & Prompts
+  screen is retired (LOCA-158).** Operator decision (task comment
+  2026-12-19): for a local framework working with files there is no need
+  for a fallback to the legacy prompt files, so the Workflows screen is now
+  the **prompt face** — it shows the exact bytes every fresh session's
+  spawn receives, composed from the workflow and the skills attached to it,
+  with each part strongly separated: the compose preview cuts the bytes
+  into boxed sections (base body first, then each attached skill in order,
+  each header naming the entry and its size), and the CLI prints the same
+  cut with `agenty workflows compose <name> --sections`. The retired
+  screen's nav entry, renderer, hub deep link and API routes are gone, and
+  the product spawn chain is **compose → builtin** — the Go binary no
+  longer reads `~/.config/agenty/prompt-{pull,continue}.md`. `install.sh`
+  no longer seeds those files; copies a previous install left behind are
+  retired with a backup (`*.bak-pre-retire-<ts>`), after the customization
+  migration has preserved any edits. The templates stay in `templates/` as
+  the frozen lineage anchors of the byte-identity contract, and the bash
+  oracle keeps its legacy file hop as the parity harness's frozen reference
+  (bash cannot compose; a fresh install never seeds the files, so the hop
+  never fires on a new machine).
+- **Protection made visible, with reset to factory (LOCA-158).** Shipped
+  catalog seeds can never be deleted or edited in place, and the screens now
+  say so: the source badge reads `shipped · protected`, an entry you
+  overrode reads `overlay of <name>` and offers **Reset to factory**, and an
+  entry of your own reads `yours` and offers **Delete** — on both the
+  Workflows and the Skills screens. The delete endpoint already refused
+  shipped-only names; the UI surfaces the same rule and the reset it
+  implies (removing an overlay reveals the seed again).
+- **The rotation knobs move to the Watcher screen (LOCA-158).** The two real
+  policy knobs (`WATCH_ALLOW_ATTACHED_ROTATION`, `WATCH_DRY_RUN`) now live
+  in a "Rotation policy" card on the Watcher screen, beside the always-on
+  behaviors stated plainly, instead of the retired prompts screen; they
+  write straight to watch.conf and the running watcher picks them up on its
+  next pass. The ui face's Configure group is reordered Workflows → Skills
+  → Settings, the catalog pair leading. Design source: doop frames 51/52.
+
 ## 0.80.0 — 2026-12-19
 
 - **Catalog skills for the five process areas the LOCA-159 re-cut left

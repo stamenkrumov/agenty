@@ -29,6 +29,18 @@ task explicitly states it.
   byte-identity contract holds, and the Go catalog seed test is re-pinned
   red-first onto the twelve-skill split. The skeleton's "Process rules live
   in the skills" enumeration lists the new areas.
+- **Legacy-prompt migration: a stale seed is not a customization
+  (LOCA-160 fix-forward).** The one-shot migration compared the config
+  `prompt-{pull,continue}.md` against the CURRENT shipped seed; seeding never
+  refreshes an existing file, so the first template evolution after seeding
+  (LOCA-160's own) made an unedited config file differ from the seed — the
+  migration misread it as a user customization and copied the stale prompt
+  into the user workflow catalog, where it then shadowed the new seeds by
+  identity (compose served the old prompt on this machine). The pristine
+  test is now version-aware: a legacy file matching ANY git version of the
+  seed is a stale seed and is left alone; only a file matching no version
+  (a true edit) migrates. Pinned by a new smoke case (a stale-seed install
+  creates no user entry).
 
 ## 0.79.0 — 2026-12-19
 

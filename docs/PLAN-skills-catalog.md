@@ -170,10 +170,13 @@ skills is a possible future step, **not** in scope.
    tree and creates the user catalog dirs; re-runs are no-ops (seed only when
    missing, never overwrite — the framework's hard idempotence rule).
    **One-shot migration:** if a legacy `prompt-{pull,continue}.md` in the
-   config dir differs from the shipped seed (a user customized it), it is
-   copied into the user workflow catalog as that workflow's base body, so
-   existing customizations keep working through the new mechanism; the copy
-   happens once and is never repeated over a later user edit.
+   config dir differs from the shipped seed AND matches no version of it in
+   git history (a true user edit — seeding never refreshes an existing
+   file, so a stale-but-unedited file differs from the evolved seed too;
+   the history test is LOCA-160), it is copied into the user workflow
+   catalog as that workflow's base body, so existing customizations keep
+   working through the new mechanism; the copy happens once and is never
+   repeated over a later user edit.
 4. **Watcher integration** — the Go engine resolves `worker` / `worker-resume`
    at spawn (and steering reuses the same resolution, `ui_steer.go`): the
    composed text is written to the prompt file the spawn machinery already

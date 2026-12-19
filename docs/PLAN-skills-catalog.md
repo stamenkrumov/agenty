@@ -8,13 +8,33 @@ linked in the story's resolution comment.
 
 ## 1. Problem
 
-The framework's behavior is defined by two monolithic prompt blobs —
-`builtinPullPrompt` / `builtinContinuePrompt` (`go/cmd/agenty/prompts.go`,
-mirrored byte-for-byte in the bash oracle `watchers/task-rotation/watch.sh`
-and seeded to `~/.config/agenty/prompt-{pull,continue}.md` by `install.sh`).
-Each is a single multi-thousand-character paragraph covering board workflow,
-git flow, handoff, blocked parking, documentation state, operator messages,
-the design-tool rule and the mutation suspension — all in one piece.
+The framework's behavior is defined by two monolithic prompt lineages:
+
+- the **rich production templates** — `templates/prompt-pull.md` /
+  `templates/prompt-continue.md` (~17 KB each, seeded to
+  `~/.config/agenty/prompt-{pull,continue}.md` by `install.sh`): what worker
+  sessions actually receive;
+- the **condensed builtin fallbacks** — `builtinPullPrompt` /
+  `builtinContinuePrompt` (`go/cmd/agenty/prompts.go`, mirrored
+  byte-for-byte in the bash oracle `watchers/task-rotation/watch.sh`): used
+  only when the legacy prompt file is missing.
+
+Each lineage is a single multi-thousand-character prompt covering board
+workflow, git flow, handoff, blocked parking, documentation state, operator
+messages, the design-tool rule and the mutation suspension — all in one
+piece.
+
+> **LOCA-157 reconciliation (2026-12-19).** This section originally stated
+> that `install.sh` seeds the *builtins* to `~/.config/agenty/prompt-*.md` —
+> false: it seeds the rich templates there (the builtins are the degraded
+> fallback). LOCA-150/156 cut the shipped catalog seeds from the condensed
+> builtins instead, so LOCA-152's compose path silently swapped production
+> spawns from the rich ~17 KB lineage to the condensed ~7 KB builtins.
+> LOCA-157 re-cut the seeds onto the rich templates: the §3.2 byte-identity
+> contract now reads `Compose("worker") == templates/prompt-pull.md` and
+> `Compose("worker-resume") == templates/prompt-continue.md`. The builtins
+> stay as they were — the last-resort fallback — and are no longer the
+> seeds' oracle.
 
 Consequences:
 
@@ -102,15 +122,16 @@ Resolution rules (the engine contract):
 | Workflow | Kind | Today's equivalent |
 |---|---|---|
 | `single` | interactive session (user runs `agenty …` by hand) | no prompt sent today; the workflow exists so skills can be attached and injected opt-in — default behavior unchanged |
-| `worker` | task-rotation watcher, pull spawn | `builtinPullPrompt` / `prompt-pull.md` |
-| `worker-resume` | task-rotation watcher, continue spawn (HANDOFF.md present) | `builtinContinuePrompt` / `prompt-continue.md` |
+| `worker` | task-rotation watcher, pull spawn | `prompt-pull.md` (the rich template; the condensed `builtinPullPrompt` is the degraded fallback) |
+| `worker-resume` | task-rotation watcher, continue spawn (HANDOFF.md present) | `prompt-continue.md` (the rich template; the condensed `builtinContinuePrompt` is the degraded fallback) |
 | `maintenance` | maintenance worker session | the headless maintenance watcher spawns no sessions today; the type ships as the named extension point for maintenance-lane work (e.g. stack-migration skills) |
 
 The shipped seeds are **self-contained** — no `extends` among them (each
-composes byte-identically to today's blob on its own); `extends` is how user
-compositions build on the seeds (`review-session extends worker`), and
-`single` ships with an empty base body, so a user workflow extending it
-inherits nothing and injects nothing until skills are attached.
+composes byte-identically to its rich production template on its own);
+`extends` is how user compositions build on the seeds
+(`review-session extends worker`), and `single` ships with an empty base
+body, so a user workflow extending it inherits nothing and injects nothing
+until skills are attached.
 
 Custom watchers (LOCA-54) keep `PROMPT=<path>` working unchanged; the
 watcher-integration outcome adds `PROMPT=workflow:<name>` resolution.
@@ -132,15 +153,19 @@ skills is a possible future step, **not** in scope.
    `Compose(workflow) (string, error)`, and `Validate()` for the CLI/UI.
    Unit tests + smoke checks.
 2. **Shipped seeds** — `templates/workflows/{single,worker,worker-resume,
-   maintenance}.md` and `templates/skills/*.md`: the two builtin blobs split
-   into their existing sections (each section today = one skill; shared text
-   becomes one skill attached to both workflows). **Byte-identity contract:**
-   `Compose("worker") == builtinPullPrompt` and
-   `Compose("worker-resume") == builtinContinuePrompt`, byte for byte,
-   asserted by a smoke check. Sharing rule: a skill is shared between the two
-   workflows **only where the shipped text is identical**; where the texts
-   differ (e.g. the board-scoping sentence), they are separate skills —
-   byte-identity first, DRY second.
+   maintenance}.md` and `templates/skills/*.md`: the rich production
+   templates split into their existing sections (each section = one skill;
+   shared text becomes one skill attached to both workflows; the workflow's
+   base body is the session-intent paragraph). **Byte-identity contract
+   (LOCA-157 re-pin — see §1):** `Compose("worker") == templates/prompt-pull.md`
+   and `Compose("worker-resume") == templates/prompt-continue.md`, byte for
+   byte, asserted by a smoke check. Sharing rule: a skill is shared between
+   the two workflows **only where the shipped text is identical**; where the
+   texts differ (the numbered-rules block: steps 1, 2 and 6 differ between
+   pull and resume), they are separate skills — byte-identity first, DRY
+   second. (The original contract named the condensed builtins as the oracle;
+   that was the LOCA-157 defect — the builtins were never what the legacy
+   prompt files contained.)
 3. **Install / deploy** — `install.sh` deploys the seed catalogs to the share
    tree and creates the user catalog dirs; re-runs are no-ops (seed only when
    missing, never overwrite — the framework's hard idempotence rule).
@@ -155,7 +180,9 @@ skills is a possible future step, **not** in scope.
    consumes; on compose error the legacy file/builtin fallback applies with a
    warning line in the watch log. The **bash oracle is not touched** — it
    keeps its builtins as the legacy fallback, and the parity harnesses stay
-   green because the composed bytes equal the oracle's builtins.
+   green because they never deploy the catalog (their Go runs are sandboxed
+   with no catalog directory reachable — silent legacy mode, byte-compared
+   watch.logs cannot drift).
 5. **CLI** — `agenty skills` and `agenty workflows` (Go-only subcommand
    precedent: LOCA-30/40/49/54/68/75/87 — the bash oracle and parity
    harnesses never invoke them):
@@ -189,8 +216,12 @@ skills is a possible future step, **not** in scope.
 The task requires existing behavior preserved **100% accurately**, with the
 rules refactored *into* the new mechanism rather than duplicated beside it:
 
-- Composed `worker` / `worker-resume` prompts are **byte-identical** to today's
-  builtins (smoke check + the existing parity harnesses stay green).
+- Composed `worker` / `worker-resume` prompts are **byte-identical** to the
+  rich production templates the sessions receive today
+  (`templates/prompt-{pull,continue}.md` — the LOCA-157 re-pin of this
+  contract; the original wording named the condensed builtins by mistake,
+  see §1). The existing parity harnesses stay green (they never deploy the
+  catalog).
 - Spawn mechanics unchanged: the watcher still writes/uses a prompt file;
   only its content's origin changes.
 - The bash oracle keeps working as the legacy fallback; no parity-harness
@@ -209,7 +240,7 @@ verification task created last with the Blocked-parking rule.
 | # | Outcome | Depends on | Plan § |
 |---|---|---|---|
 | O1 | Catalog engine: md format, seed/overlay lookup, extends + skill composition, errors | — | §2, §3.1 |
-| O2 | Shipped seeds: builtin blobs split into 4 workflows + category skills; byte-identity smoke check | O1 | §2, §3.2 |
+| O2 | Shipped seeds: builtin blobs split into 4 workflows + category skills; byte-identity smoke check (LOCA-157 re-cut the seeds onto the rich production templates — see §1) | O1 | §2, §3.2 |
 | O3 | Install/deploy: share-tree seeds, user dirs, one-shot legacy-edit migration, idempotence | O2 | §3.3 |
 | O4 | Watcher integration: spawn/steering compose `worker`/`worker-resume`, fail-safe fallback, `PROMPT=workflow:<name>` for custom watchers, parity green | O2, O3 | §3.4 |
 | O5 | CLI: `agenty skills` / `agenty workflows` | O1, O2 | §3.5 |

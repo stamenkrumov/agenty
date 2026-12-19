@@ -7,11 +7,12 @@ package main
 //
 //   - resolveCatalogPromptFile — the rotation watcher's chain
 //     compose → legacy prompt file → builtin: a compose hit lands the
-//     composed text (byte-identical to the builtins via the LOCA-150
-//     contract) in the prompt file the spawn path already consumes; a
-//     corrupted/missing/empty compose warns and falls back; a machine
-//     without any catalog directory stays in silent legacy mode (the
-//     parity harnesses' sandbox shape — no warning may leak into a
+//     composed text (byte-identical to the rich production templates via the
+//     LOCA-157 contract — pinned in catalog_seeds_test.go; this test pins
+//     the mechanism, not the content) in the prompt file the spawn path
+//     already consumes; a corrupted/missing/empty compose warns and falls
+//     back; a machine without any catalog directory stays in silent legacy
+//     mode (the parity harnesses' sandbox shape — no warning may leak into a
 //     byte-compared watch.log).
 //   - cwPromptBytes + the validator's PROMPT=workflow:<name> preservation
 //     — custom watchers compose at spawn; a failed or empty compose is an
@@ -63,9 +64,10 @@ func catalogPromptUserCatalog(t *testing.T) (string, string) {
 }
 
 // TestCatalogPromptComposeHit — acceptance criterion 1: the spawn sends the
-// composed prompt. The composed text (== the builtin, byte-identical per the
-// LOCA-150 contract) is what lands in the prompt file the spawn path
-// consumes, and a successful compose never warns.
+// composed prompt. Whatever the seeds compose (byte-identity with the rich
+// production templates is pinned in catalog_seeds_test.go) is what lands in
+// the prompt file the spawn path consumes, and a successful compose never
+// warns.
 func TestCatalogPromptComposeHit(t *testing.T) {
 	c := catalogPromptSeedsCatalog(t)
 	dir := t.TempDir()
@@ -76,21 +78,29 @@ func TestCatalogPromptComposeHit(t *testing.T) {
 	if len(warns) != 0 {
 		t.Fatalf("compose hit must not warn, got %v", warns)
 	}
+	want, err := c.Compose(workflowPromptPull)
+	if err != nil {
+		t.Fatalf("Compose(%q): %v", workflowPromptPull, err)
+	}
 	b, err := os.ReadFile(got)
 	if err != nil {
 		t.Fatalf("resolved prompt file unreadable: %v", err)
 	}
-	if string(b) != builtinPullPrompt+"\n" {
-		t.Fatalf("resolved prompt is not the composed worker builtin + newline (%s)",
-			skillsFirstDiff(string(b), builtinPullPrompt+"\n"))
+	if string(b) != want+"\n" {
+		t.Fatalf("resolved prompt is not the composed worker prompt + newline (%s)",
+			skillsFirstDiff(string(b), want+"\n"))
 	}
 	// The resume workflow resolves through the same chain the same way.
 	got2 := resolveCatalogPromptFile(c, workflowPromptResume, missing, builtinContinuePrompt, func(string) {})
 	t.Cleanup(func() { os.Remove(got2) })
+	want2, err := c.Compose(workflowPromptResume)
+	if err != nil {
+		t.Fatalf("Compose(%q): %v", workflowPromptResume, err)
+	}
 	b2, _ := os.ReadFile(got2)
-	if string(b2) != builtinContinuePrompt+"\n" {
-		t.Fatalf("worker-resume did not compose to the continue builtin (%s)",
-			skillsFirstDiff(string(b2), builtinContinuePrompt+"\n"))
+	if string(b2) != want2+"\n" {
+		t.Fatalf("worker-resume did not compose to its composed prompt (%s)",
+			skillsFirstDiff(string(b2), want2+"\n"))
 	}
 }
 

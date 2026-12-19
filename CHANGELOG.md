@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.7 — 2026-12-19
+
+- **Worker catalog seeds attach their category skills (LOCA-156).** An
+  operator report found two things: the settings UI still presented the
+  legacy prompt files as the prompt face, and the worker workflows read
+  "no skills attached". The assessment showed why: the shipped seeds
+  carried each builtin prompt as ONE section with no attachments — the
+  category skills existed but were orphaned — and attaching them onto the
+  unbroken blobs would have broken the byte-identity contract, because
+  the engine joins sections with a blank line the blobs never contained.
+  This release re-cuts both oracle blobs (bash watcher and Go constant,
+  re-extracted together, still byte-identical) into paragraphs aligned
+  with the skill spans, so the worker and worker-resume workflows now
+  attach their nine ordered category skills over an empty base body —
+  the PLAN-skills-catalog.md §3.2 intent, live — and the Workflows
+  screen's compose preview shows the real attachments. The Agent &
+  Prompts screen copy is reframed: the legacy files are the fallback
+  used only when the catalog cannot compose. Follow-ups filed in the
+  sprint's Todo lane: reconcile the rich production prompt lineage into
+  the catalog (LOCA-157), rework or retire the Agent & Prompts screen
+  (LOCA-158), and move common process rules out of project CLAUDE.md
+  skeletons into skills (LOCA-159).
+
 ## 0.77.6 — 2026-12-19
 
 - **Skills-catalog docs consistency pass (LOCA-155, story LOCA-148).** The

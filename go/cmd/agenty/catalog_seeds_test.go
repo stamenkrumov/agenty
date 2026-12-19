@@ -5,17 +5,18 @@ package main
 // two monolithic builtin prompts into templates/workflows/ +
 // templates/skills/. The core contract is byte-identity —
 // Compose("worker") == builtinPullPrompt and
-// Compose("worker-resume") == builtinContinuePrompt, byte for byte — which
-// is why each worker workflow ships its builtin blob as ONE section: the
-// engine joins sections with a blank line and the blobs contain no
-// newlines, so attaching the category skills would insert separators the
-// oracle does not have. The category skills carry the mechanical
-// extraction (7 spans shared byte-identically by both blobs, 4 spans that
-// differ kept separate — byte-identity first, DRY second) and are pinned
-// lossless by TestSkillsSeedsPartitionBuiltins. prompts.go stays untouched
-// as the parity oracle; the suite-level contract is pinned by the
-// "skills catalog seeds" section of tests/smoke.sh, which requires these
-// named tests to pass.
+// Compose("worker-resume") == builtinContinuePrompt, byte for byte. LOCA-156
+// re-cut both oracle blobs into blank-line-separated paragraphs at the
+// skill-span boundaries (watch.sh + prompts.go, re-extracted together), so
+// the worker workflows attach the category skills — empty base body, the
+// PLAN §3.2 intent — and the engine's blank-line join reproduces the
+// builtins exactly. The category skills carry the mechanical extraction
+// (7 spans shared byte-identically by both blobs, 4 spans that differ kept
+// separate — byte-identity first, DRY second) and are pinned lossless by
+// TestSkillsSeedsPartitionBuiltins; the attachment list itself is pinned
+// by TestSkillsSeedsWorkerAttachesSkills. The suite-level contract is
+// pinned by the "skills catalog seeds" section of tests/smoke.sh, which
+// requires these named tests to pass.
 
 import (
 	"fmt"
@@ -125,11 +126,11 @@ var skillsSeedOrders = map[string][]string{
 }
 
 // TestSkillsSeedsPartitionBuiltins — the extraction is lossless: the
-// ordered skill spans of each workflow, joined with the single space that
-// separated them in the blob (the spans' trailing periods are kept; only
-// the separating spaces were trimmed), reproduce the builtin exactly. This
-// pins every seed skill file against the oracle — a dropped or mistyped
-// sentence fails here even though Validate() stays green.
+// ordered skill spans of each workflow, joined with the blank line that
+// separates the re-cut oracle's paragraphs (LOCA-156; before the re-cut the
+// spans were separated by a single space), reproduce the builtin exactly.
+// This pins every seed skill file against the oracle — a dropped or
+// mistyped sentence fails here even though Validate() stays green.
 func TestSkillsSeedsPartitionBuiltins(t *testing.T) {
 	c := skillsSeedsCatalog(t)
 	want := map[string]string{
@@ -145,10 +146,38 @@ func TestSkillsSeedsPartitionBuiltins(t *testing.T) {
 			}
 			parts = append(parts, doc.Body)
 		}
-		got := strings.Join(parts, " ")
+		got := strings.Join(parts, "\n\n")
 		if got != want[wf] {
 			t.Fatalf("%s: skill spans do not partition the builtin — %s",
 				wf, skillsFirstDiff(got, want[wf]))
+		}
+	}
+}
+
+// TestSkillsSeedsWorkerAttachesSkills — LOCA-156: the worker workflows
+// attach their category skills, the PLAN §3.2 intent ("each section today =
+// one skill ... attached to both workflows"). Before LOCA-156 the seeds
+// shipped each blob as ONE section with no skills: the engine joins sections
+// with a blank line and the oracle blobs contained no newlines, so attaching
+// would have broken byte-identity — and the Workflows screen honestly read
+// "no skills attached". The oracle re-cut (LOCA-156: the builtin blobs become
+// blank-line-separated paragraphs at the span boundaries) makes the
+// attachment possible: each worker workflow's base body is empty and the
+// ordered skills carry the whole prompt, still byte-identical to the builtins.
+func TestSkillsSeedsWorkerAttachesSkills(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	for _, wf := range []string{"worker", "worker-resume"} {
+		want := skillsSeedOrders[wf]
+		doc, err := c.skillsResolve(skillKindWorkflow, wf)
+		if err != nil {
+			t.Fatalf("resolve workflow %q: %v", wf, err)
+		}
+		if doc.Body != "" {
+			t.Fatalf("%s: the base body must be empty — the attached skills "+
+				"carry the whole prompt (byte-identity with the re-cut builtin)", wf)
+		}
+		if strings.Join(doc.Skills, ",") != strings.Join(want, ",") {
+			t.Fatalf("%s: attached skills = %v, want %v", wf, doc.Skills, want)
 		}
 	}
 }

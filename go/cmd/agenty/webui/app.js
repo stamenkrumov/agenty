@@ -413,7 +413,7 @@ async function renderPrompts(v) {
 
   v.innerHTML = '';
   v.appendChild(screenHeader('Agent & Prompts',
-    'the two prompt files the watcher feeds fresh sessions, and the rotation policy', ''));
+    'the two legacy fallback prompt files and the rotation policy — fresh sessions are composed from the Workflows / Skills catalog', ''));
 
   const promptCard = (name, title, desc) => {
     const f = files[name] || {};
@@ -429,8 +429,8 @@ async function renderPrompts(v) {
         foot: 'Restore replaces the file with the prompt built into this binary; the previous content is backed up first.' });
     return c;
   };
-  const pullCard = promptCard('pull', 'Pull prompt', 'sent when the watcher spawns a session for a prepared task');
-  const contCard = promptCard('continue', 'Continue prompt', 'sent when the watcher rotates a session at a task boundary');
+  const pullCard = promptCard('pull', 'Pull prompt', 'fallback for pull spawns — sent only when the catalog cannot compose; the Workflows screen is the prompt face');
+  const contCard = promptCard('continue', 'Continue prompt', 'fallback for resume spawns — sent only when the catalog cannot compose; the Workflows screen is the prompt face');
   const grid = h('<div class="card-grid"></div>');
   grid.appendChild(pullCard);
   grid.appendChild(contCard);
@@ -2600,7 +2600,7 @@ async function renderDaemon(v) {
 // on the ui face.
 const SETTINGS_SCREENS = [
   ['general', 'General', 'framework + panel knobs'],
-  ['prompts', 'Agent & Prompts', 'prompt-pull / prompt-continue'],
+  ['prompts', 'Agent & Prompts', 'legacy prompt fallbacks'],
   ['watcher', 'Watcher', 'cadence + valves'],
   ['custom-watchers', 'Custom watchers', 'watchers.d definitions'],
   ['mcp', 'MCP Servers', 'the allowlist + board creds'],

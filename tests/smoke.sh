@@ -166,7 +166,11 @@ for v in "$dt_bc" "$dt_bp"; do
 done
 for pair in "builtinContinuePrompt:$dt_bc" "builtinPullPrompt:$dt_bp"; do
   gconst="${pair%%:*}"; bvar="${pair##*:}"
-  gtxt="$(sed -n "s/^const $gconst = \`\(.*\)\`$/\1/p" go/cmd/agenty/prompts.go)"
+  # LOCA-156: the constants are multi-line raw strings now (paragraph re-cut),
+  # so the extraction is a range from the const line to the closing backtick —
+  # which still handles the historical single-line form (a line matching both
+  # range endpoints is a one-line range).
+  gtxt="$(sed -n "/^const $gconst = \`/,/\`\$/p" go/cmd/agenty/prompts.go | sed '1s/^const [^=]* = `//; $s/`$//')"
   if [[ -n "$gtxt" && "$gtxt" == "$(cat "$bvar")" ]]; then
     ok "builtin parity (bash == Go): $gconst"
   else
@@ -4284,12 +4288,11 @@ echo "== skills catalog seeds (LOCA-150) =="
 # and templates/skills/*.md — split the two monolithic builtin prompts into
 # the catalog. Core contract (acceptance criterion 1): Compose("worker") ==
 # builtinPullPrompt and Compose("worker-resume") == builtinContinuePrompt,
-# byte for byte. The engine joins sections with a blank line and the oracle
-# blobs contain no newlines, so each worker workflow ships its builtin blob
-# as ONE section — the category skills carry the mechanical extraction and
-# are pinned lossless (their spans partition each blob) by the Go tests.
-# prompts.go stays untouched as the parity oracle and nothing spawns from
-# the seeds yet (the watcher integration is LOCA-152). Pinned through the
+# byte for byte. LOCA-156 re-cut both oracle blobs into blank-line-separated
+# paragraphs at the skill-span boundaries, so the worker workflows attach
+# their category skills (empty base body — PLAN §3.2's "each section = one
+# skill") and the spans partition each blob losslessly, pinned by the Go
+# tests; the Workflows screen now shows the attachments. Pinned through the
 # suite-shared GOCACHE like the engine section above; "no tests to run"
 # must not count as green, so every test name needs a PASS line. Not behind
 # the watcher-suite skip flag (one package, -run-filtered — fast on the
@@ -4312,7 +4315,8 @@ else
   for scs_tn in TestSkillsSeedsByteIdentity \
                 TestSkillsSeedsSingleEmpty \
                 TestSkillsSeedsValidate \
-                TestSkillsSeedsPartitionBuiltins; do
+                TestSkillsSeedsPartitionBuiltins \
+                TestSkillsSeedsWorkerAttachesSkills; do
     if grep -q -- "--- PASS: $scs_tn" "$SCS_LOG"; then
       ok "skills catalog seeds: $scs_tn"
     else
@@ -4321,7 +4325,7 @@ else
     fi
   done
   rm -f "$SCS_LOG"
-  (( scs_fail == 0 )) && ok "skills catalog seeds byte-identity contract pinned (LOCA-150)"
+  (( scs_fail == 0 )) && ok "skills catalog seeds byte-identity + attachment contract pinned (LOCA-150/156)"
 fi
 
 echo "== skills catalog watcher integration (LOCA-152) =="

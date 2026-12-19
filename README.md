@@ -195,6 +195,13 @@ that already carries the category's `{{TOOLS.<category>}}` placeholder
 keeps its rendered prose and gets no pointer; an unresolved optional
 category is omitted silently, and an unavailable required category warns
 without ever failing the compose.
+Declared tools also align the MCP allowlist at spawn (LOCA-168): a declared
+tool's MCP server missing from the effective config is merged in from the
+agent's MCP-server registration file before the lean write, so the derived
+lean config carries it — the strict session never lacks a tool the prompt
+declares; a declared server registered nowhere warns one line and the
+session still spawns. `agenty tools check` annotates each resolved tool
+with the workflows / skills that declare it.
 Both catalogs are browsable and curatable from the terminal (LOCA-153):
 `agenty workflows` (list / show / compose / new / delete / attach / detach)
 and `agenty skills` (list / show / new / delete / validate). Writes always

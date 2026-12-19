@@ -50,8 +50,12 @@ its resolution status. The declarations feed the story LOCA-164 alignment
 outcomes: strict tool pointers in the composed text (O2 — landed, LOCA-167:
 each resolved category anchors one pointer line at the end of the declaring
 entry's section; a section carrying the category's `{{TOOLS.<category>}}`
-placeholder gets no pointer) and the spawn allowlist merge (O3 — pending),
-per `docs/PLAN-skills-tools-alignment.md`.
+placeholder gets no pointer) and the spawn allowlist merge (O3 — landed,
+LOCA-168: a declared tool's MCP server missing from the effective config is
+merged in from the agent's MCP-server registration file before the lean
+write, so the derived lean config carries it; a declared server registered
+nowhere warns one line and the session still spawns), per
+`docs/PLAN-skills-tools-alignment.md`.
 
 ## Where the prose renders — placeholders
 

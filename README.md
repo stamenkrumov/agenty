@@ -155,10 +155,14 @@ audited there, so nothing depends on a channel being on. Design:
 2. **The watcher adopts work** — newest active sprint first, In Progress
    before Todo, highest importance first; one concrete work item at a time
    (Epics are containers, never work).
-3. **A session works it** — the agent follows the project's engineering
-   ruleset (`CLAUDE.md`, seeded per project from `templates/CLAUDE.skeleton.md`):
-   reproduce, TDD, verify, commit on a per-task branch, merge, deploy, and
-   only then mark the task Done with a resolution comment.
+3. **A session works it** — the common process rules (board workflow,
+   per-task loop, handoff, branch mechanics, verification discipline) arrive
+   with the session's prompt, composed from the agenty skills catalog
+   (LOCA-152); the project's own values live in its `CLAUDE.md` (seeded per
+   project from `templates/CLAUDE.skeleton.md` — board pins, commands,
+   conventions, gate, deploy mechanics). The session reproduces, TDDs,
+   verifies, commits on a per-task branch, merges, deploys, and only then
+   marks the task Done with a resolution comment.
 4. **The session hands off** — it rewrites `HANDOFF.md` (what is in flight,
    the branch, the queue, the environment) and ends its turn; the watcher
    rotates to a fresh session. When the queue is exhausted the session marks
@@ -217,8 +221,9 @@ templates/
   workflows/               shipped workflow catalog seeds (install deploys
   skills/                  them to the share tree; the user catalog lives
                            in ~/.config/agenty and is never overwritten)
-  CLAUDE.skeleton.md        the shared engineering ruleset every managed
-                           project is built from
+  CLAUDE.skeleton.md       the shared template for the project-specific
+                           half of every managed project's CLAUDE.md
+                           (process rules live in the skills catalog)
   watch.conf.example        default WATCH_* knobs
 config/
   paca-projects.json       project directory → Paca project mapping

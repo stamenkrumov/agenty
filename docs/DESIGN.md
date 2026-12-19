@@ -488,9 +488,12 @@ Workable task types: Task `0e8d77f9-20e0-49e9-bbce-b4930cd03e20`, Story
 `cad3f29f-32c1-49c6-adf3-da26585b0e72`, Bug `46adaed7-c886-4012-9ba7-11d4a3564aca`;
 **not workable:** Epic `2556c184-0d9e-4395-85aa-b844ecaa000e` (a container —
 always skipped when picking/adopting; a lane with only an Epic counts as empty).
-This principle is enforced in the static prompts (§7 / built-ins), in
-`watch.sh` (both `BUILTIN_*_PROMPT` + the Monitor B header comment), and in each
-project's `CLAUDE.md` "Paca Board Workflow" (vodoravno is the reference).
+This principle is enforced in the worker skills composed at spawn (LOCA-152;
+§7's quoted texts are the pre-catalog snapshot), in the builtin fallback
+prompts (`watch.sh` both `BUILTIN_*_PROMPT` + the Monitor B header comment),
+and in each project's `CLAUDE.md` — the "Paca Board Workflow" section that
+carried it pre-LOCA-159 is now the "Board pins" section (vodoravno is the
+reference, migrated 2026-12-19).
 
 ## 8. Framework layout & CLI
 

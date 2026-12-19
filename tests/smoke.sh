@@ -310,15 +310,16 @@ echo "== maintenance autonomy boundary (LOCA-144) =="
 # application framework and build stack: Spring Boot, the Gradle plugin,
 # Hibernate ORM, the JDK/Node LTS line) and its majors concentrate into one
 # stack-migration plan per stack — one approval per migration. The
-# classification must live in both places the worker reads it: the shared
-# skeleton (Dependency maintenance section) and the maintenance task template
-# the watcher posts with every filed task (the policy-travels-with-the-task
-# pattern of LOCA-119/121) — guarded per source, so a boundary landing in
-# only one of the two must still fail. The old undefined wording ("additionally
-# await operator review") must be gone from both sources. Red until the
-# boundary lands (TDD, written first).
+# classification must live where the worker reads it at task time: the
+# maintenance task template the watcher posts with every filed task (the
+# policy-travels-with-the-task pattern of LOCA-119/121). LOCA-159 re-cut:
+# the shared skeleton's Dependency-maintenance copy was retired there — its
+# process prose moved to the skills, and the maintenance policy travels with
+# each filed task instead. The old undefined wording ("additionally await
+# operator review") must be gone from the template. Red until the boundary
+# lands (TDD, written first).
 bnd_fail=0
-for f in templates/CLAUDE.skeleton.md watchers/maintenance/maintenance.sh; do
+for f in watchers/maintenance/maintenance.sh; do
   for marker in 'revertible with git alone' 'no license change' \
                 'one stack-migration plan per stack' 'pre-release-only' \
                 'credentials or external input' 'framework-level'; do
@@ -334,7 +335,7 @@ for f in templates/CLAUDE.skeleton.md watchers/maintenance/maintenance.sh; do
     bnd_fail=1
   fi
 done
-[[ $bnd_fail -eq 0 ]] && ok "skeleton and task template carry the autonomy boundary (LOCA-144)"
+[[ $bnd_fail -eq 0 ]] && ok "the filed-task template carries the autonomy boundary (LOCA-144, LOCA-159 re-cut)"
 
 echo "== stack-migration choreography markers (LOCA-146) =="
 # Component 4 of docs/PLAN-maint-autonomy-boundary.md: the filing template in
@@ -432,28 +433,45 @@ else
   bad "template's Authorization value is missing or not a <REPLACE_ME> placeholder"
 fi
 
-echo "== engineering-ruleset skeleton (LOCA-7) =="
-# templates/CLAUDE.skeleton.md is the shared engineering ruleset every
-# watcher-managed project is built from (LOCA-7; docs/ROADMAP.md §2). This
-# check guards that it exists and still carries the universal sections and
-# placeholders a project application needs — a skeleton missing any of them
-# silently under-specifies every project derived from it. Red until the
-# skeleton lands (TDD, written before templates/CLAUDE.skeleton.md).
+echo "== engineering-ruleset skeleton (LOCA-7, re-cut by LOCA-159) =="
+# templates/CLAUDE.skeleton.md is the shared project ruleset every
+# watcher-managed project is built from (LOCA-7; docs/ROADMAP.md §2). Since
+# LOCA-159 the skeleton carries ONLY project-specific content: the common
+# development process (board workflow, sprint model, task adoption, the
+# per-task loop, handoff behavior, branch mechanics, verification discipline)
+# lives in the agenty skills attached to the worker workflows
+# (templates/skills/, composed into every worker prompt at spawn), and the
+# skeleton points at them instead of duplicating them. This check guards the
+# NEW contract: the skeleton exists, carries the pointer section, and keeps
+# every project-specific section and placeholder a project application needs
+# — a skeleton missing any of them silently under-specifies every project
+# derived from it. The negative guards pin the drift the task removed: the
+# heavy common-process sections must not creep back. (The pre-LOCA-159
+# marker list guarded the old shape; re-cut with the skeleton — TDD, the
+# check is red until the re-cut skeleton lands.)
 skel="templates/CLAUDE.skeleton.md"
 if [[ ! -f "$skel" ]]; then
   bad "skeleton template missing: $skel"
 else
-  for marker in '<PROJECT>' '{{BOARD_WORKFLOW}}' '{{TOOLS.design}}' '## Workflow' \
-                '## Paca Board Workflow' '## Dependency maintenance' 'Maintanance' '## Code Review' \
-                '## MCP Artifacts' \
-                '## Context Window Monitoring' '### Session handoff protocol' \
-                '## Commands' '## Code Conventions' '## Verification pipeline & Test Quality' \
-                '## Git Flow' '## Deploy' '## Ground rules & safety' \
+  for marker in '<PROJECT>' '{{BOARD_WORKFLOW}}' '{{TOOLS.design}}' \
+                '## Nomenclature' '## Process rules live in the skills' \
+                '## Board pins' '## Per-task loop' '## Session handoff' \
+                '## Commands' '## Local dev env files' '## Code Conventions' \
+                '## Verification' '## Git Flow' '### Release tasks' \
+                '## Ground rules & safety' \
                 'list_task_statuses' 'HANDOFF.md'; do
     if grep -qF -- "$marker" "$skel"; then
       ok "skeleton carries: $marker"
     else
       bad "skeleton missing required marker: $marker"
+    fi
+  done
+  for gone in '## Paca Board Workflow' '## Dependency maintenance' \
+              '## Context Window Monitoring' '## Verification pipeline & Test Quality'; do
+    if grep -qF -- "$gone" "$skel"; then
+      bad "skeleton still carries the retired common-process section '$gone' — since LOCA-159 the skills carry it"
+    else
+      ok "skeleton no longer duplicates: $gone"
     fi
   done
 fi
@@ -1786,39 +1804,33 @@ else
   bad "maint coverage: seed template lacks a linux-phone MAINT_TARGETS entry (LOCA-117 drift — the coverage guard flags it on every pass)"
 fi
 
-echo "== maintenance self-containment rule (LOCA-119) =="
+echo "== maintenance self-containment rule (LOCA-119, LOCA-159 re-cut) =="
 # LOCA-119 (operator task, 2026-12-17): product work stays higher priority,
 # but every maintenance task must be SELF-CONTAINED — after it, the project is
 # deployable to production at any time, never left broken mid-change. The rule
-# lives on three surfaces: the task description the watcher posts (travels
-# with every finding), the shared skeleton prompt every project inherits, and
-# the maintenance design doc. Checks: the rule phrase is present in the
-# watcher's description template and in the skeleton; the skeleton states the
-# hourly cadence and no longer carries the stale "weekly Sunday 04:00" claim
-# (LOCA-81 drift — fixed by LOCA-119).
+# lives where the worker reads it at task time: the task description the
+# watcher posts (travels with every finding). The hourly cadence is guarded on
+# the roadmap, where it is stated once. LOCA-159 re-cut: the shared
+# skeleton's Dependency-maintenance copy was retired there (process prose
+# moved to the skills), so its greps — including the stale "weekly Sunday"
+# negative — are gone; the skeleton carries no maintenance prose to drift.
 grep -q 'deployable to production at any time' "$ROOT/watchers/maintenance/maintenance.sh" \
   && ok "maint rule: watcher task description carries the self-containment rule" \
   || bad "maint rule: watcher task description lacks the self-containment rule"
-grep -q 'deployable to production at any time' "$ROOT/templates/CLAUDE.skeleton.md" \
-  && ok "maint rule: skeleton prompt carries the self-containment rule" \
-  || bad "maint rule: skeleton prompt lacks the self-containment rule"
-grep -q 'hourly by default' "$ROOT/templates/CLAUDE.skeleton.md" \
-  && ok "maint rule: skeleton states the hourly cadence" \
-  || bad "maint rule: skeleton does not state the hourly cadence"
-if grep -q 'weekly Sunday' "$ROOT/templates/CLAUDE.skeleton.md"; then
-  bad "maint rule: skeleton still claims the stale weekly Sunday cadence"
-else
-  ok "maint rule: skeleton no longer claims the stale weekly cadence"
-fi
+grep -q 'hourly by default' "$ROOT/docs/ROADMAP.md" \
+  && ok "maint rule: roadmap states the hourly cadence" \
+  || bad "maint rule: roadmap does not state the hourly cadence"
 
-echo "== maintenance stable-only policy (LOCA-121) =="
+echo "== maintenance stable-only policy (LOCA-121, LOCA-159 re-cut) =="
 # LOCA-121 (operator ruling on vodoravno VODO-584, 2026-12-17): the watcher
 # files STABLE upgrade targets only — never rc/beta/alpha/SNAPSHOT. The
 # behavior is covered by tests/watcher.sh M19 (npm/gradle/pip rc fixtures +
 # stable controls + the jackson-annotations case); these static checks guard
 # the surfaces the rule must live on: the watcher's version funnel (the drop
-# + its audit log + the policy line that travels with filed currency tasks),
-# the shared skeleton prompt every project inherits, and the design doc.
+# + its audit log + the policy line that travels with filed currency tasks)
+# and the design doc. LOCA-159 re-cut: the shared skeleton's copy was
+# retired there (process prose moved to the skills); the policy now travels
+# with the filed task and lives in the design doc.
 grep -q 'is_prerelease' "$ROOT/watchers/maintenance/maintenance.sh" \
   && grep -q 'dropped pre-release target' "$ROOT/watchers/maintenance/maintenance.sh" \
   && ok "maint stable-only: watcher funnel drops pre-release currency targets" \
@@ -1826,9 +1838,6 @@ grep -q 'is_prerelease' "$ROOT/watchers/maintenance/maintenance.sh" \
 grep -q 'Stable-only policy (LOCA-121)' "$ROOT/watchers/maintenance/maintenance.sh" \
   && ok "maint stable-only: filed currency tasks carry the policy" \
   || bad "maint stable-only: filed currency tasks lack the policy line"
-grep -q 'Stable-only upgrade targets' "$ROOT/templates/CLAUDE.skeleton.md" \
-  && ok "maint stable-only: skeleton prompt carries the framework rule" \
-  || bad "maint stable-only: skeleton prompt lacks the rule"
 grep -q 'LOCA-121 revision' "$ROOT/watchers/maintenance/README.md" \
   && ok "maint stable-only: design doc carries the revision section" \
   || bad "maint stable-only: design doc lacks the revision section"

@@ -29,6 +29,18 @@ ok()   { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 
+# LOCA-170: sandbox registry. Every throwaway directory the suite creates is
+# made through smoke_sandbox(), which registers it in SMOKE_SANDBOXES; the
+# single EXIT trap below removes the whole list. The pre-LOCA-170 design
+# re-trapped per installer scenario and hand-maintained each trap's rm list:
+# a re-trap silently dropped the variables it did not list, and a
+# reassignment orphaned the old directory — one or more /tmp/tmp.* dirs
+# leaked on every run. Registry + one trap: no creation site can be forgotten
+# and reassignment is safe (old and new dirs are both registered).
+SMOKE_SANDBOXES=()
+smoke_sandbox() { local -n __sb_ref="$1"; __sb_ref="$(mktemp -d)"; SMOKE_SANDBOXES+=("$__sb_ref"); }
+trap 'for d in "${SMOKE_SANDBOXES[@]}"; do rm -rf "$d"; done' EXIT
+
 SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
          install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh .githooks/pre-commit)
 
@@ -58,6 +70,31 @@ if git ls-files --error-unmatch config/mcp-keep.json config/mcp-keep.lean.json >
 else
   ok "mcp-keep*.json not tracked"
 fi
+
+echo "== sandbox-cleanup hygiene (LOCA-170) =="
+# LOCA-170 sandbox-hygiene checks
+# Every throwaway sandbox directory must be created through smoke_sandbox()
+# — which registers it in SMOKE_SANDBOXES — and removed by the single EXIT
+# trap near the top of this file. The pre-LOCA-170 design re-trapped per
+# installer scenario and hand-maintained each trap's rm list: a re-trap
+# silently dropped the variables it did not list (TMPHOME7, TMPHOME8) and a
+# reassignment orphaned the old directory (TMPHOME6, TMPHOME8), leaking one
+# or more /tmp/tmp.* directories per run. The scan removes this very block
+# first (sed sentinel), so it never matches its own source lines.
+sb_src="$(sed '/^# LOCA-170 sandbox-hygiene checks$/,/^# end LOCA-170 sandbox-hygiene checks$/d' "$ROOT/tests/smoke.sh")"
+sb_untracked="$(printf '%s\n' "$sb_src" | grep -n 'mktemp -d' | grep -v '^[0-9]*:smoke_sandbox()' || true)"
+if [[ -z "$sb_untracked" ]]; then
+  ok "every sandbox directory is created through smoke_sandbox (registered for the EXIT trap)"
+else
+  bad "unregistered sandbox creation(s) in tests/smoke.sh: $(printf '%s' "$sb_untracked" | head -3 | tr '\n' ';')"
+fi
+sb_traps="$(printf '%s\n' "$sb_src" | grep -cE '^[[:space:]]*trap .*EXIT' || true)"
+if [[ "$sb_traps" -eq 1 ]]; then
+  ok "exactly one EXIT trap — the SMOKE_SANDBOXES registry cleanup"
+else
+  bad "tests/smoke.sh carries $sb_traps EXIT traps (want exactly 1 — per-scenario re-traps drop sandbox variables, LOCA-170)"
+fi
+# end LOCA-170 sandbox-hygiene checks
 
 echo "== session-artifacts hygiene (LOCA-20) =="
 # .mcp/ holds per-session MCP artifacts (screenshots, captures, reference
@@ -850,7 +887,7 @@ else
   if ! command -v script >/dev/null 2>&1; then
     skip "cli banner pty run" "script(1) not available"
   else
-    B114_SB="$(mktemp -d)"
+    smoke_sandbox B114_SB
     if ! (cd go && "$SMOKE_GO" build -o "$B114_SB/agenty" ./cmd/agenty) >"$B114_SB/build.log" 2>&1; then
       bad "cli banner: go build failed: $(sed -n '1,5p' "$B114_SB/build.log" | sed 's/^/ | /' | tr '\n' ';')"
     else
@@ -956,9 +993,8 @@ GOEOF
   [[ $up_fail -eq 0 ]] && ok "usage.go <-> watch.sh help text parity (LOCA-86)"
 fi
 
-SMOKE_GOCACHE="$(mktemp -d)"
-TMPHOME="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$SMOKE_GOCACHE"' EXIT
+smoke_sandbox SMOKE_GOCACHE
+smoke_sandbox TMPHOME
 # Every sandboxed run gets a throwaway HOME and an empty XDG_RUNTIME_DIR.
 # DBUS_SESSION_BUS_ADDRESS must ALSO be scrubbed: systemctl --user prefers it
 # over XDG_RUNTIME_DIR, and it is inherited by every shell inside a tmux pane —
@@ -1297,8 +1333,7 @@ echo "== link→copy transition (sandboxed HOME #2) =="
 # must REPLACE a correct symlink with a real deployed copy — the old
 # "already in place" check accepted the symlink and silently kept the repo
 # tree live. Second sandbox so the uninstall semantics above stay intact.
-TMPHOME2="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$SMOKE_GOCACHE"' EXIT
+smoke_sandbox TMPHOME2
 sandbox2() {
   ( export HOME="$TMPHOME2" XDG_RUNTIME_DIR="$TMPHOME2/xdg"
     mkdir -p "$XDG_RUNTIME_DIR"
@@ -1345,8 +1380,7 @@ echo "== rename migration (LOCA-14, sandboxed HOME #3) =="
 # renamed templates, and secrets survive untouched. The old name is derived
 # from OLDFW below so this check does not defeat the nomenclature-hygiene
 # guard (only its tagged definition line carries the literal).
-TMPHOME3="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$SMOKE_GOCACHE"' EXIT
+smoke_sandbox TMPHOME3
 OLDFW="local-claude"   # LOCA-14: pre-rename framework name (stages the old layout)
 sandbox3() {
   ( export HOME="$TMPHOME3" XDG_RUNTIME_DIR="$TMPHOME3/xdg"
@@ -1448,8 +1482,7 @@ echo "== skills catalog deploy + legacy migration (LOCA-151, sandboxed HOME #8) 
 # (LOCA-160) a stale-but-unedited file — an older seed version — is left
 # alone too: differing from the CURRENT seed is not by itself a
 # customization signal.
-TMPHOME8="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME8" "$SMOKE_GOCACHE"' EXIT
+smoke_sandbox TMPHOME8
 sandbox8() {
   ( export HOME="$TMPHOME8" XDG_RUNTIME_DIR="$TMPHOME8/xdg"
     mkdir -p "$XDG_RUNTIME_DIR"
@@ -1639,17 +1672,16 @@ echo "== panel service packaging (LOCA-33, sandboxed HOME #4) =="
 # reachable bus, and answers `list-unit-files` from the sandbox's own
 # ~/.config/systemd/user. It is a test double only; nothing here can reach
 # the real manager.
-TMPHOME4="$(mktemp -d)"
-PANEL_SHIM="$(mktemp -d)"
+smoke_sandbox TMPHOME4
+smoke_sandbox PANEL_SHIM
 # LOCA-57: the custom-watcher systemd-wiring checks get their own sandbox HOME
-# (they reuse the systemctl shim defined above). Defined here — next to the
-# other sandbox HOMEs — so every EXIT trap below cleans it up.
-TMPHOME6="$(mktemp -d)"
+# (they reuse the systemctl shim defined above). Registered with the sandbox
+# list, so the EXIT trap cleans it up.
+smoke_sandbox TMPHOME6
 # LOCA-87: the web-UI unit's packaging checks get their own sandbox HOME
-# (they reuse the systemctl shim defined below). Defined here — next to the
-# other sandbox HOMEs — so every EXIT trap cleans it up.
-TMPHOME7="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME6" "$TMPHOME7" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+# (they reuse the systemctl shim defined below). Registered with the sandbox
+# list, so the EXIT trap cleans it up.
+smoke_sandbox TMPHOME7
 cat > "$PANEL_SHIM/systemctl" <<'EOF'
 #!/usr/bin/env bash
 # fake systemctl for the hermetic panel-packaging checks (LOCA-33)
@@ -2170,7 +2202,7 @@ echo "== mcp-doctor dry-run probe (LOCA-16) =="
 # outcome must carry the tool's diagnostic output with a documented exit
 # code (0 healthy | 1 marker raised | 2 backend down | 3 environment);
 # anything else (crash, 126/127, exit without diagnostics) is a FAIL.
-probe_proj="$(mktemp -d)"
+smoke_sandbox probe_proj
 repo_marker_before=0; [[ -e "$ROOT/.agenty-mcp-stale" ]] && repo_marker_before=1
 probe_out="$( "$ROOT/bin/mcp-doctor" "$probe_proj" 2>&1 )"
 probe_rc=$?
@@ -2224,11 +2256,12 @@ echo "== go unit tests + tools CLI (LOCA-40) =="
 if [[ -z "$SMOKE_GO" ]]; then
   skip "go unit tests + tools CLI" "no Go toolchain reachable"
 else
-  TMPHOME5="$(mktemp -d)"
+  smoke_sandbox TMPHOME5
   # LOCA-80 sandbox: a second throwaway HOME carrying an agents.json + a
   # plugin adapter that declares its own MCP-registration file.
-  TMPHOME8="$(mktemp -d)"
-  trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "$TMPHOME5" "$TMPHOME6" "$TMPHOME8" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+  # LOCA-170: re-creating TMPHOME8 here (a second scenario's sandbox) is
+  # safe — the registry keeps the old directory for the EXIT trap.
+  smoke_sandbox TMPHOME8
   TOOLS_CONF5="$TMPHOME5/.config/agenty/tools.json"
   TOOLS_BUILT=0
   TOOLS_BIN="$TMPHOME5/agenty-tools"
@@ -4306,7 +4339,7 @@ echo "== tool catalog (LOCA-42) =="
 # server (never the network): full run (dedupe, keyword filter, license
 # filter, order preservation), the --category filter, verified carry-forward,
 # and a clean offline failure with no partial writes.
-CAT6="$(mktemp -d)"
+smoke_sandbox CAT6
 cat > "$CAT6/server.py" <<'PYEOF'
 import http.server, sys
 PORT_FILE, BODY_FILE = sys.argv[1], sys.argv[2]
@@ -4976,7 +5009,7 @@ if [[ -z "${SMOKE_GO:-}" || "${TOOLS_BUILT:-0}" != "1" ]]; then
 elif ! command -v python3 >/dev/null 2>&1; then
   skip "setup wizard engine" "no python3 for the stub server"
 else
-  WIZ6="$(mktemp -d)"
+  smoke_sandbox WIZ6
   # LOCA-69: the wizard's agent step needs ONE available agent to pin — a
   # stub `claude` on the sandbox PATH makes the shipped claude-code adapter
   # available (availability is a PATH fact, the stub never runs). The
@@ -5496,8 +5529,9 @@ echo "== install-time wizard hook (LOCA-52) =="
 # non-interactive contract (CI, scripted installs) stays untouched: no hint,
 # and a non-TTY --wizard rides the wizard's own guard (plan printed, exit 0,
 # no state written) instead of prompting.
-TMPHOME6="$(mktemp -d)"
-trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME4" "${TMPHOME5:-}" "$TMPHOME6" "$SMOKE_GOCACHE" "$PANEL_SHIM"' EXIT
+# LOCA-170: reassignment is safe — the registry still holds the first
+# TMPHOME6 sandbox, so the EXIT trap removes both directories.
+smoke_sandbox TMPHOME6
 sandbox6() {
   ( export HOME="$TMPHOME6" XDG_RUNTIME_DIR="$TMPHOME6/xdg"
     mkdir -p "$XDG_RUNTIME_DIR"

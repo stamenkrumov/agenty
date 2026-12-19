@@ -42,7 +42,10 @@ package main
 //  1. extends: chains resolve parent-first; a cycle is an error.
 //  2. An entry without skills: inherits the parent's attachment list; a
 //     declared list replaces it (documented, deliberate — simplest semantics).
-//  3. A missing extends/skill reference is an error at compose time.
+//  3. A missing extends/skill reference — or an unknown `tools:` declaration
+//     (LOCA-166: every declared reference must be a known category or
+//     adapter tool id; catalog ids are refused, the browse-only contract) —
+//     is an error at compose time.
 //  4. Composition joins resolved bodies with a blank line, in order: base
 //     chain (outermost ancestor first) → attached skills in order. Empty
 //     sections contribute nothing (a `single` workflow with no body and no
@@ -59,6 +62,7 @@ package main
 // same bytes.
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,6 +92,7 @@ type skillDoc struct {
 	Extends     string   // optional parent (same catalog); "" = none
 	Description string   // one-line summary for list views
 	Skills      []string // attachment order = render order
+	Tools       []string // declared tool categories / adapter ids (LOCA-166)
 	Body        string   // plain-text prompt body (frontmatter stripped, edges trimmed)
 	Path        string   // the file the entry was loaded from
 	Source      string   // skillSourceUser or skillSourceShipped
@@ -119,11 +124,12 @@ func newSkillCatalog(userWorkflows, userSkills, seedWorkflows, seedSkills string
 // skillsParseDoc parses one catalog file. The format is markdown with an
 // optional frontmatter block delimited by lines that are exactly "---":
 // `key: value` pairs (an inline comment — "#" at the start of the value or
-// preceded by whitespace — is stripped), `skills:` as a block list ("- item"
-// lines), and the plain-text body after the closing delimiter (the whole
-// file when there is no frontmatter). Unknown frontmatter keys are an error:
-// the format is framework-owned, and a silently dropped key (e.g. "skill:"
-// for "skills:") would compose the wrong prompt without anyone noticing.
+// preceded by whitespace — is stripped), `skills:` and `tools:` (LOCA-166)
+// as block lists ("- item" lines), and the plain-text body after the
+// closing delimiter (the whole file when there is no frontmatter). Unknown
+// frontmatter keys are an error: the format is framework-owned, and a
+// silently dropped key (e.g. "skill:" for "skills:") would compose the wrong
+// prompt without anyone noticing.
 func skillsParseDoc(path, source string) (*skillDoc, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -167,7 +173,7 @@ func skillsParseFrontmatter(path string, lines []string, doc *skillDoc) error {
 		}
 		if strings.HasPrefix(trimmed, "-") {
 			if listKey == "" {
-				return fmt.Errorf("%s: list item '%s' outside any list key (only 'skills:' takes a list)", path, trimmed)
+				return fmt.Errorf("%s: list item '%s' outside any list key (only 'skills:' or 'tools:' takes a list)", path, trimmed)
 			}
 			item := strings.TrimSpace(skillsStripComment(strings.TrimSpace(trimmed[1:])))
 			if item == "" {
@@ -176,6 +182,8 @@ func skillsParseFrontmatter(path string, lines []string, doc *skillDoc) error {
 			switch listKey {
 			case "skills":
 				doc.Skills = append(doc.Skills, item)
+			case "tools":
+				doc.Tools = append(doc.Tools, item)
 			}
 			continue
 		}
@@ -199,8 +207,13 @@ func skillsParseFrontmatter(path string, lines []string, doc *skillDoc) error {
 				return fmt.Errorf("%s: 'skills:' takes a block list ('- item' lines), not an inline value", path)
 			}
 			listKey = "skills"
+		case "tools":
+			if value != "" {
+				return fmt.Errorf("%s: 'tools:' takes a block list ('- item' lines), not an inline value", path)
+			}
+			listKey = "tools"
 		default:
-			return fmt.Errorf("%s: unknown frontmatter key '%s' (known: name, extends, description, skills)", path, key)
+			return fmt.Errorf("%s: unknown frontmatter key '%s' (known: name, extends, description, skills, tools)", path, key)
 		}
 	}
 	return nil
@@ -215,6 +228,77 @@ func skillsStripComment(s string) string {
 		}
 	}
 	return s
+}
+
+// ---------------------------------------------------------------------------
+// Tool-reference vocabulary — the `tools:` declarations (LOCA-166)
+// ---------------------------------------------------------------------------
+
+// skillsEffectiveCategories returns the category → ordered-ids map the tool
+// system resolves against: tools.json's `categories` when the file is
+// present and valid, else the shipped defaults (the same fallback
+// toolsRenderPrompt uses — a missing file is the feature-inactive state, a
+// malformed one falls back to the defaults).
+func skillsEffectiveCategories(confDir string) map[string][]string {
+	cats := toolsDefaultCategories()
+	raw, err := os.ReadFile(filepath.Join(confDir, "tools.json"))
+	if err != nil {
+		return cats
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil || top == nil {
+		return cats
+	}
+	catsRaw, has := top["categories"]
+	if !has {
+		return cats
+	}
+	if parsed, ok := toolsParseCategories(catsRaw); ok {
+		cats = parsed
+	}
+	return cats
+}
+
+// skillsToolVocab is the reference vocabulary for `tools:` declarations:
+// the known category names and the known adapter tool ids. Catalog ids are
+// deliberately NOT part of it — the browsing catalog never feeds resolution
+// (docs/TOOL-CATALOG.md's one contract), so a catalog-only id is an unknown
+// reference.
+type skillsToolVocab struct {
+	cats map[string]bool
+	ids  map[string]bool
+}
+
+// skillsLoadToolVocab builds the vocabulary from the effective configuration:
+// categories via skillsEffectiveCategories (tools.json, else the shipped
+// defaults), ids via the adapters registry (toolsServerRegistry — the adapters
+// tree, else the shipped fallback when the tree is unreachable).
+func skillsLoadToolVocab() skillsToolVocab {
+	v := skillsToolVocab{cats: map[string]bool{}, ids: map[string]bool{}}
+	for name := range skillsEffectiveCategories(toolsConfDir()) {
+		v.cats[name] = true
+	}
+	for id := range toolsServerRegistry() {
+		v.ids[id] = true
+	}
+	return v
+}
+
+// known reports whether ref is a usable `tools:` reference.
+func (v skillsToolVocab) known(ref string) bool {
+	return v.cats[ref] || v.ids[ref]
+}
+
+// skillsCheckToolRefs returns the first unknown `tools:` reference of doc,
+// or "" when every declaration resolves — the missing-reference rule
+// (compose rule 3) extended to tool references.
+func skillsCheckToolRefs(vocab skillsToolVocab, doc *skillDoc) string {
+	for _, tool := range doc.Tools {
+		if !vocab.known(tool) {
+			return tool
+		}
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------------------
@@ -274,8 +358,9 @@ func (c *skillCatalog) skillsResolve(kind, name string) (*skillDoc, error) {
 // or parse error is returned as an error — the caller (watcher, LOCA-152)
 // must fall back to the legacy prompt, never spawn with an empty prompt.
 func (c *skillCatalog) Compose(name string) (string, error) {
+	vocab := skillsLoadToolVocab()
 	var sections []string
-	if err := c.skillsAppend(skillKindWorkflow, name, &sections, nil); err != nil {
+	if err := c.skillsAppend(skillKindWorkflow, name, &sections, nil, vocab); err != nil {
 		return "", err
 	}
 	return strings.Join(sections, "\n\n"), nil
@@ -286,7 +371,7 @@ func (c *skillCatalog) Compose(name string) (string, error) {
 // skills' resolved text in order. stack is the resolution path (kind/name
 // pairs) for cycle detection; it is copied per level, so sibling attachments
 // never see each other — only true cycles on one path do.
-func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack []string) error {
+func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack []string, vocab skillsToolVocab) error {
 	key := kind + "/" + name
 	for _, s := range stack {
 		if s == key {
@@ -297,6 +382,12 @@ func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack
 	doc, err := c.skillsResolve(kind, name)
 	if err != nil {
 		return err
+	}
+	// Tool references (LOCA-166): every declaration must resolve — an
+	// unknown reference is a compose error, exactly like a missing
+	// extends/skill reference (rule 3, extended).
+	if bad := skillsCheckToolRefs(vocab, doc); bad != "" {
+		return fmt.Errorf("%s: unknown tool reference '%s' (not a known category or tool id)", key, bad)
 	}
 	stack = append(append([]string{}, stack...), key)
 
@@ -322,6 +413,12 @@ func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack
 		if err != nil {
 			return fmt.Errorf("%s: extends '%s': %w", key, cur.Extends, err)
 		}
+		// The parent's body composes into this entry, so its declarations
+		// are checked too (LOCA-166).
+		if bad := skillsCheckToolRefs(vocab, parent); bad != "" {
+			return fmt.Errorf("%s: extends '%s': unknown tool reference '%s' (not a known category or tool id)",
+				key, cur.Extends, bad)
+		}
 		chain = append(chain, parent)
 		chainKeys = append(chainKeys, pk)
 		cur = parent
@@ -346,7 +443,7 @@ func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack
 		}
 	}
 	for _, sk := range attachments {
-		if err := c.skillsAppend(skillKindSkill, sk, sections, stack); err != nil {
+		if err := c.skillsAppend(skillKindSkill, sk, sections, stack, vocab); err != nil {
 			return err
 		}
 	}
@@ -359,8 +456,8 @@ func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack
 
 // Validate scans every entry in both catalogs and returns human-readable
 // problems; an empty slice means the catalogs are consistent. It reports
-// parse errors, missing extends/skill references and extends cycles, each
-// naming the offending file. Attachment cycles (skill A attaches B, B
+// parse errors, missing extends/skill references, unknown `tools:`
+// references (LOCA-166) and extends cycles, each naming the offending file. Attachment cycles (skill A attaches B, B
 // attaches A) are reported too — Compose() catches them at resolve time, but
 // a validate run should surface them before a spawn does. Problems are
 // sorted by text so the output is deterministic.
@@ -368,6 +465,7 @@ func (c *skillCatalog) Validate() []string {
 	var problems []string
 	wfs := c.skillsListEntries(skillKindWorkflow, &problems)
 	sks := c.skillsListEntries(skillKindSkill, &problems)
+	vocab := skillsLoadToolVocab()
 
 	for _, kind := range []string{skillKindWorkflow, skillKindSkill} {
 		union := sks
@@ -402,6 +500,14 @@ func (c *skillCatalog) Validate() []string {
 			for _, sk := range doc.Skills {
 				if _, ok := sks[sk]; !ok {
 					problems = append(problems, fmt.Sprintf("%s: skill '%s' not found", doc.Path, sk))
+				}
+			}
+			// tool references (LOCA-166): every declared reference must be a
+			// known category or adapter tool id — a catalog id is refused
+			// (the browse-only contract), anything else is unknown.
+			for _, tool := range doc.Tools {
+				if !vocab.known(tool) {
+					problems = append(problems, fmt.Sprintf("%s: unknown tool reference '%s' (not a known category or tool id)", doc.Path, tool))
 				}
 			}
 		}

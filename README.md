@@ -184,6 +184,9 @@ session. Custom watchers can reference the catalog with `PROMPT=
 workflow:<name>` in their `.conf` alongside plain `PROMPT=<path>`; a failed
 compose there refuses the spawn (logged, retried) rather than sending
 nothing. Editing a workflow file changes the next spawn — no restart needed.
+Entries declare the tools they need with a `tools:` frontmatter key (a
+category or an adapter id, LOCA-166): `show` renders each declaration with
+its resolution status and `validate` refuses unknown references.
 Both catalogs are browsable and curatable from the terminal (LOCA-153):
 `agenty workflows` (list / show / compose / new / delete / attach / detach)
 and `agenty skills` (list / show / new / delete / validate). Writes always

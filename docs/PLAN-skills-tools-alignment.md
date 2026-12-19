@@ -1,6 +1,8 @@
 # Plan — Align the skills catalog with the tools system (LOCA-164)
 
-Status: planned (story plan, 2026-12-19). Story: LOCA-164 "Align workflows
+Status: in progress — **O1 landed** (LOCA-166, `tools:` metadata: parse,
+validation, CLI show/validate, panel entry JSON); O2–O4 pending. Story plan
+dated 2026-12-19. Story: LOCA-164 "Align workflows
 and skills with the tools catalog", Skills Catalog sprint. Procedure:
 `docs/STORY-PROCEDURE.md`. **No doop deliverable** — the story changes no
 UI/UX; the reasoning is recorded in §6 so the procedure's design-first rule

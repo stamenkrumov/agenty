@@ -4560,6 +4560,9 @@ echo "== skills catalog engine (LOCA-149) =="
 # requires a PASS line for every pinned test name. Not behind the
 # watcher-suite skip flag (same convention as the LOCA-40 go-test section):
 # one package, -run-filtered, warm GOCACHE — fast on the commit path.
+# LOCA-166 (O1 of story LOCA-164) added TestSkillsCatalogToolsMetadata: the
+# `tools:` frontmatter — parse, Validate() and compose-time validation
+# against the effective categories + adapters ids, catalog ids refused.
 if [[ -z "$SMOKE_GO" ]]; then
   skip "skills catalog engine" "no Go toolchain reachable"
 else
@@ -4583,7 +4586,8 @@ else
                 TestSkillsCatalogUserOverrideSeed \
                 TestSkillsCatalogDeterminism \
                 TestSkillsCatalogValidate \
-                TestSkillsCatalogEnvDirs; do
+                TestSkillsCatalogEnvDirs \
+                TestSkillsCatalogToolsMetadata; do
     if grep -q -- "--- PASS: $skg_tn" "$SKG_LOG"; then
       ok "skills catalog engine: $skg_tn"
     else
@@ -4743,7 +4747,8 @@ else
                 TestSkillsCliAttachOverlaySeedUntouched \
                 TestSkillsCliDetach \
                 TestSkillsCliNewDelete \
-                TestSkillsCliValidateText; do
+                TestSkillsCliValidateText \
+                TestSkillsCliShowToolsLine; do
     if grep -q -- "--- PASS: $scl_tn" "$SCL_LOG"; then
       ok "skills catalog CLI: $scl_tn"
     else
@@ -5689,7 +5694,8 @@ else
                 TestSkillsWebJsonGuard \
                 TestSkillsWebUiMount \
                 TestSkillsWebHandlerShapes \
-                TestSkillsWebOverlayNote; do
+                TestSkillsWebOverlayNote \
+                TestSkillsWebEntryTools; do
     if grep -q -- "--- PASS: $swu_tn" "$SWU_LOG"; then
       ok "skills catalog web UI: $swu_tn"
     else

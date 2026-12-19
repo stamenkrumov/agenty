@@ -359,6 +359,12 @@ func skillsEntryView(cat *skillCatalog, kind string, doc *skillDoc, withBody boo
 	if declared == nil {
 		declared = []string{}
 	}
+	// LOCA-166: the declared tools ride along in the entry JSON
+	// (forward-compatible — the screens do not render it yet, plan §6).
+	tools := doc.Tools
+	if tools == nil {
+		tools = []string{}
+	}
 	_, seedDir := cat.skillsDirs(kind)
 	overlay := doc.Source == skillSourceUser && seedDir != "" &&
 		isRegularFile(filepath.Join(seedDir, doc.Name+".md"))
@@ -370,6 +376,7 @@ func skillsEntryView(cat *skillCatalog, kind string, doc *skillDoc, withBody boo
 		"description":     doc.Description,
 		"skills":          eff,
 		"declared_skills": declared,
+		"tools":           tools,
 		"inherits":        len(doc.Skills) == 0 && doc.Extends != "",
 		"overlay":         overlay,
 		"path":            doc.Path,

@@ -263,11 +263,16 @@ application/json`):
 
 | Route | Does |
 |---|---|
-| `GET /api/workflows` · `GET /api/skills` | the list: source, extends chain, attached skills, and (for skills) the workflows using each |
+| `GET /api/workflows` · `GET /api/skills` | the list: source, extends chain, attached skills, declared tools, and (for skills) the workflows using each |
 | `GET /api/workflows/{name}` · `GET /api/skills/{name}` | one entry in full, body included |
 | `PUT` / `DELETE /api/workflows/{name}` · `…/skills/{name}` | write or delete — a write to a shipped name creates the user overlay, never touches the seed |
 | `GET /api/workflows/{name}/compose` | the composed text section by section — byte-identical to `agenty workflows compose <name>` |
 | `POST /api/workflows/{name}/attach` · `…/detach` | copy-on-write: the overlay gains or loses the skill, the seed untouched |
+
+The entry JSON carries the declared `tools:` (LOCA-166) — forward-compatible
+metadata; the screens do not render it yet, and the editor does not expose it
+as a structured field (file + `$EDITOR` + the CLI remain the authoring
+surface — `docs/PLAN-skills-tools-alignment.md` §6).
 
 ## Notifications settings (LOCA-125, browser channel LOCA-126, email channel LOCA-127)
 

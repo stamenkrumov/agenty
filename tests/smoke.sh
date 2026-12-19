@@ -1047,6 +1047,15 @@ sandbox "$ROOT/uninstall.sh" >/dev/null 2>&1 \
 # deployment is framework data and stays, like maintenance.sh/DESIGN.md).
 [[ ! -e "$TMPHOME/.local/share/agenty/adapters" ]] \
   && ok "uninstall: adapters link removed" || bad "uninstall: adapters link still present"
+# LOCA-151: the catalog seed trees go with the other repo links (link mode
+# links them at the repo); the USER catalog under ~/.config/agenty is machine
+# config and stays — uninstall removes only the share-tree catalog dirs.
+[[ ! -e "$TMPHOME/.local/share/agenty/workflows" ]] \
+  && ok "uninstall: workflows catalog link removed" || bad "uninstall: share-tree workflows link still present"
+[[ ! -e "$TMPHOME/.local/share/agenty/skills" ]] \
+  && ok "uninstall: skills catalog link removed" || bad "uninstall: share-tree skills link still present"
+[[ -d "$TMPHOME/.config/agenty/workflows" && -d "$TMPHOME/.config/agenty/skills" ]] \
+  && ok "uninstall: user catalog kept" || bad "uninstall: user catalog was removed"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "uninstall: config kept"         || bad "uninstall: config was removed"
 [[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
@@ -1182,6 +1191,94 @@ sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "migration: heal run exits 0" || bad "migration: heal run failed"
 [[ -f "$TMPHOME3/work/value-screener/.agenty-session" && ! -e "$TMPHOME3/work/value-screener/.$OLDFW-session" ]] \
   && ok "migration: straggler marker healed on re-run" || bad "migration: straggler marker not healed"
+
+echo "== skills catalog deploy + legacy migration (LOCA-151, sandboxed HOME #8) =="
+# LOCA-151: the catalog is part of the deploy (docs/PLAN-skills-catalog.md
+# §3.3). install.sh refreshes the shipped seed catalogs into the share tree
+# (templates/{workflows,skills} -> ~/.local/share/agenty/{workflows,skills},
+# the same tree-refresher idiom as adapters/agents), creates the EMPTY user
+# catalog dirs (~/.config/agenty/{workflows,skills}/), and runs the one-shot
+# legacy migration: a prompt-{pull,continue}.md that DIFFERS from the shipped
+# seed is a user customization — its content is copied into the user workflow
+# catalog as that workflow's base body, exactly once. This sandbox pins both
+# paths end to end: a pristine legacy file is left alone (no user entry
+# appears), a customized one migrates once (a later legacy edit and a
+# pre-existing user entry never trigger a re-copy), and a re-run is a no-op.
+TMPHOME8="$(mktemp -d)"
+trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME8" "$SMOKE_GOCACHE"' EXIT
+sandbox8() {
+  ( export HOME="$TMPHOME8" XDG_RUNTIME_DIR="$TMPHOME8/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    unset DBUS_SESSION_BUS_ADDRESS
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    # LOCA-24: same toolchain override + shared build cache as sandbox().
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
+    "$@" )
+}
+# A) fresh machine: the seed catalogs deploy to the share tree, the user
+#    dirs exist, and the freshly seeded (pristine) legacy prompts are left
+#    alone — a machine that never customized anything gains no user entries.
+sandbox8 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+  && ok "catalog: install exits 0" || bad "catalog: install exited non-zero"
+cmp -s "$ROOT/templates/workflows/worker.md" \
+       "$TMPHOME8/.local/share/agenty/workflows/worker.md" \
+  && ok "catalog: workflow seeds deployed to the share tree" \
+  || bad "catalog: share-tree workflow seeds missing or differ from the repo"
+cmp -s "$ROOT/templates/skills/board-workflow.md" \
+       "$TMPHOME8/.local/share/agenty/skills/board-workflow.md" \
+  && ok "catalog: skill seeds deployed to the share tree" \
+  || bad "catalog: share-tree skill seeds missing or differ from the repo"
+[[ -d "$TMPHOME8/.config/agenty/workflows" && -d "$TMPHOME8/.config/agenty/skills" ]] \
+  && ok "catalog: user catalog dirs created (empty)" \
+  || bad "catalog: user catalog dirs missing"
+[[ ! -e "$TMPHOME8/.config/agenty/workflows/worker.md" \
+   && ! -e "$TMPHOME8/.config/agenty/workflows/worker-resume.md" ]] \
+  && ok "catalog: pristine legacy prompts left alone (no migration)" \
+  || bad "catalog: migration fired on a pristine legacy prompt"
+# B) upgraded machine with a CUSTOMIZED legacy prompt (the pre-refactor
+#    customization the plan must preserve): the next install copies it into
+#    the user workflow catalog as that workflow's base body — the user entry
+#    then overrides the shipped seed by identity, so the customization keeps
+#    working through the new mechanism. The legacy file itself is kept.
+printf 'MY CUSTOMIZED PULL PROMPT v1\n' > "$TMPHOME8/.config/agenty/prompt-pull.md"
+sandbox8 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+  && ok "catalog: migration-run install exits 0" || bad "catalog: migration-run install exited non-zero"
+cmp -s <(printf 'MY CUSTOMIZED PULL PROMPT v1\n') \
+       "$TMPHOME8/.config/agenty/workflows/worker.md" \
+  && ok "catalog: customized legacy prompt migrated into the user catalog" \
+  || bad "catalog: customized legacy prompt was not migrated (or migrated wrong)"
+cmp -s <(printf 'MY CUSTOMIZED PULL PROMPT v1\n') \
+       "$TMPHOME8/.config/agenty/prompt-pull.md" \
+  && ok "catalog: legacy file kept in place (migration copies, never moves)" \
+  || bad "catalog: migration touched the legacy file itself"
+# C) one-shot + never-overwrite gates, in one re-run:
+#    * the legacy pull prompt is edited AGAIN after the migration — the
+#      migrated entry must NOT be re-copied over (fires exactly once);
+#    * the user manages worker-resume themselves (entry pre-created) and the
+#      legacy continue prompt differs from the seed — the existing entry must
+#      survive untouched (gate: no user workflow entry exists yet).
+printf 'MY CUSTOMIZED PULL PROMPT v2 — edited after the migration\n' \
+  > "$TMPHOME8/.config/agenty/prompt-pull.md"
+printf 'user-owned resume entry\n' \
+  > "$TMPHOME8/.config/agenty/workflows/worker-resume.md"
+printf 'MY CUSTOMIZED CONTINUE PROMPT\n' > "$TMPHOME8/.config/agenty/prompt-continue.md"
+bk8_before="$(find "$TMPHOME8" -name '*.bak-pre-repo-*' 2>/dev/null | wc -l)"
+sandbox8 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+  && ok "catalog: re-run install exits 0" || bad "catalog: re-run install exited non-zero"
+cmp -s <(printf 'MY CUSTOMIZED PULL PROMPT v1\n') \
+       "$TMPHOME8/.config/agenty/workflows/worker.md" \
+  && ok "catalog: migration fires exactly once (later legacy edit not re-copied)" \
+  || bad "catalog: a later legacy edit re-copied over the migrated entry"
+cmp -s <(printf 'user-owned resume entry\n') \
+       "$TMPHOME8/.config/agenty/workflows/worker-resume.md" \
+  && ok "catalog: existing user entry never overwritten (gate: no user entry yet)" \
+  || bad "catalog: re-run overwrote the user's worker-resume entry"
+bk8_after="$(find "$TMPHOME8" -name '*.bak-pre-repo-*' 2>/dev/null | wc -l)"
+[[ "$bk8_before" == "$bk8_after" ]] \
+  && ok "catalog: re-run idempotent (no new backups)" \
+  || bad "catalog: re-run created backups — not idempotent"
 
 echo "== panel service packaging (LOCA-33, sandboxed HOME #4) =="
 # The panel's systemd unit is OPT-IN (default OFF): install.sh seeds and

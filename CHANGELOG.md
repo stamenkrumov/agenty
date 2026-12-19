@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.2 — 2026-12-19
+
+- **Skills & workflows catalog — install seeding + one-shot legacy prompt
+  migration (LOCA-151).** The catalog is now part of the deploy:
+  `install.sh` refreshes the shipped seed catalogs into the share tree
+  (`~/.local/share/agenty/{workflows,skills}/`, the same tree-refresher
+  idiom as adapters/agents), creates the empty user catalog dirs
+  (`~/.config/agenty/{workflows,skills}/`), and migrates a *customized*
+  legacy `prompt-{pull,continue}.md` into the user workflow catalog as that
+  workflow's base body — exactly once, gated on "legacy differs from the
+  shipped seed AND no user workflow entry exists yet", so a pristine legacy
+  file is left alone and no copy ever repeats over a later user edit.
+  `uninstall.sh` removes only the share-tree catalog dirs (the user catalog
+  is machine config and stays). Pinned end to end by the new sandboxed
+  installer section in `tests/smoke.sh` (both migration paths + re-run
+  idempotence).
+
 ## 0.77.1 — 2026-12-19
 
 - **Skills & workflows catalog — shipped seeds (LOCA-150).** The two

@@ -183,6 +183,9 @@ agents/                    agent adapter registry (pluggable agents)
 templates/
   prompt-continue.md       worker prompt: resume from HANDOFF.md
   prompt-pull.md           worker prompt: pull the next board task
+  workflows/               shipped workflow catalog seeds (install deploys
+  skills/                  them to the share tree; the user catalog lives
+                           in ~/.config/agenty and is never overwritten)
   CLAUDE.skeleton.md        the shared engineering ruleset every managed
                            project is built from
   watch.conf.example        default WATCH_* knobs
@@ -216,8 +219,8 @@ install.sh / uninstall.sh
 | Thing | Location |
 |---|---|
 | The command (wrapper + watcher in one binary) | `~/.local/bin/agenty` |
-| Watcher design doc, adapters, agents, tool catalog | `~/.local/share/agenty/` |
-| Machine config (knobs, prompts, board map, registries, MCP allowlist) | `~/.config/agenty/` |
+| Watcher design doc, adapters, agents, tool catalog, workflow + skill catalog seeds | `~/.local/share/agenty/` |
+| Machine config (knobs, prompts, board map, registries, MCP allowlist, workflow + skill user catalog) | `~/.config/agenty/` |
 | Watcher state + log | `~/.local/state/agenty/` |
 | Per-project markers (`HANDOFF.md`, `.agenty-done`, session marker) | inside each project repo, git-ignored there |
 

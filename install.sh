@@ -22,6 +22,16 @@
 #   agents/                             -> ~/.local/share/agenty/agents
 #                                   (LOCA-64: the agent adapter registry —
 #                                   same tree refresh as adapters/)
+#   templates/workflows/                -> ~/.local/share/agenty/workflows
+#                                   (LOCA-151: the shipped workflow catalog
+#                                   seeds — same tree refresh as adapters/;
+#                                   the share tree is never hand-edited)
+#   templates/skills/                   -> ~/.local/share/agenty/skills
+#                                   (LOCA-151: the shipped skill catalog
+#                                   seeds — same tree refresh)
+#   ~/.config/agenty/{workflows,skills}/ -> created EMPTY (LOCA-151: the
+#                                   user catalog — entries are never
+#                                   overwritten by an install)
 #   config/tool-catalog.json            -> ~/.local/share/agenty/tool-catalog.json
 #                                   (LOCA-42: curated BROWSING catalog — never
 #                                   fed to resolution)
@@ -624,6 +634,14 @@ deploy_adapters "$REPO/adapters" "$SHARE_DIR/adapters"
 # tree in dev), so it deploys through the same generic tree refresher:
 # identical content is a no-op, a differing tree is backed up and replaced.
 deploy_adapters "$REPO/agents" "$SHARE_DIR/agents"
+# LOCA-151: the shipped catalog seeds (workflow + skill md files,
+# docs/PLAN-skills-catalog.md §3.2) deploy through the same generic tree
+# refresher — identical content is a no-op, a differing tree is backed up
+# and replaced wholesale. The share tree is refreshed, never hand-edited;
+# user entries live in the config dir (Config step below) and are never
+# touched here.
+deploy_adapters "$REPO/templates/workflows" "$SHARE_DIR/workflows"
+deploy_adapters "$REPO/templates/skills"    "$SHARE_DIR/skills"
 # LOCA-42: the tool catalog deploys with the code — curated BROWSING data
 # (`agenty tools catalog` reads it exe-relative; `agenty tools refresh` writes
 # a local overlay that never affects resolution) plus the collector it runs,
@@ -675,6 +693,51 @@ if [[ ! -e "$CONF_DIR/mcp-keep.json" ]]; then
   note "mcp-keep.json NOT seeded (it holds API keys and is never committed)."
   note "On a fresh box, create it from config/mcp-keep.template.json by hand."
 fi
+# LOCA-151: the user catalog dirs are created EMPTY — the shipped seeds
+# deploy to the share tree (Code step above); user entries live here and
+# override the shipped ones by identity (PLAN-skills-catalog.md §2). mkdir
+# -p is idempotent and never seeds or overwrites a file, so a re-install
+# cannot clobber a user's entries (the framework's hard idempotence rule).
+if [[ $DRY -eq 1 ]]; then
+  note "would create $CONF_DIR/workflows/ + $CONF_DIR/skills/ (empty user catalog)"
+else
+  mkdir -p "$CONF_DIR/workflows" "$CONF_DIR/skills"
+  note "ready $CONF_DIR/workflows/ + $CONF_DIR/skills/ (user catalog — never overwritten)"
+fi
+# LOCA-151: one-shot legacy migration (PLAN-skills-catalog.md §3.3). A
+# legacy prompt-{pull,continue}.md that DIFFERS from the shipped seed is a
+# user customization; its content is copied into the user workflow catalog
+# as that workflow's base body (the user entry then overrides the shipped
+# seed by identity), so existing customizations keep working through the
+# new mechanism. The copy happens exactly once — it is gated on "the legacy
+# file differs from the seed AND no user workflow entry exists yet": a
+# pristine legacy file (identical to the seed — the common case) is left
+# alone, and a later user edit of the migrated entry (or a user entry
+# created by hand) is never copied over. Runs AFTER the prompt seeding
+# above, so a fresh machine compares the freshly seeded (pristine) files.
+migrate_legacy_prompts() {
+  local pair legacy seed wf target
+  for pair in "prompt-pull.md:worker" "prompt-continue.md:worker-resume"; do
+    legacy="$CONF_DIR/${pair%%:*}"
+    seed="$REPO/templates/${pair%%:*}"
+    wf="${pair##*:}"
+    target="$CONF_DIR/workflows/$wf.md"
+    [[ -f "$legacy" ]] || continue
+    [[ -f "$seed" ]] || continue
+    # pristine (identical to the shipped seed): nothing to migrate
+    if cmp -s "$legacy" "$seed"; then continue; fi
+    # a user workflow entry already exists: never repeat the copy over a
+    # later user edit (the entry belongs to the user now)
+    if [[ -e "$target" ]]; then continue; fi
+    if [[ $DRY -eq 1 ]]; then
+      note "would migrate customized $(basename "$legacy") -> user workflow '$wf'"
+      continue
+    fi
+    install -m 644 "$legacy" "$target"
+    note "migrated customized $(basename "$legacy") -> user workflow '$wf' (one-shot)"
+  done
+}
+migrate_legacy_prompts
 
 # ---------------------------------------------------------------- git hooks
 step "Git hooks (repo-local)"

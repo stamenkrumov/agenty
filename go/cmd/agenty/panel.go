@@ -37,6 +37,13 @@ package main
 //	PUT    /api/watchers/<name>       edit keys in place (revalidated)
 //	DELETE /api/watchers/<name>       remove the definition (state kept)
 //	POST   /api/watchers/<name>/run   run now; {dry_run} decides
+//	GET    /api/workflows             the workflow catalog: seeds + user entries (LOCA-154)
+//	GET    /api/workflows/<name>      one entry in full, body included
+//	PUT    /api/workflows/<name>      create, or overlay a seed (the seed stays byte-identical)
+//	DELETE /api/workflows/<name>      remove the user entry; a shipped-only name refuses
+//	GET    /api/workflows/<name>/compose   the composed text, sections labelled as the CLI shows them
+//	POST   /api/workflows/<name>/attach|detach   {skill} — copy-on-write overlay edits
+//	GET/PUT/DELETE /api/skills[/<name>]   the same shape for the skill catalog
 //
 // Security posture (LOCA-30/31, hardened by LOCA-32): loopback bind by
 // default — a non-loopback bind is REFUSED unless PANEL_ALLOW_NON_LOOPBACK=1
@@ -526,6 +533,23 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("PUT /api/watchers/{name}", p.requireAuth(p.jsonGuard(p.handleCwPut)))
 	mux.HandleFunc("DELETE /api/watchers/{name}", p.requireAuth(p.handleCwDelete))
 	mux.HandleFunc("POST /api/watchers/{name}/run", p.requireAuth(p.jsonGuard(p.handleCwRun)))
+	// LOCA-154: the skills & workflows catalog faces (doop frames 47/48) —
+	// the Workflows and Skills screens' API (panel_catalog.go). Writes land
+	// in the user catalog only: a PUT to a shipped name creates the user
+	// overlay and leaves the seed byte-identical, the same copy-on-write rule
+	// the CLI's attach/detach use. DELETE carries no body, so it rides
+	// requireAuth alone like the watchers' does.
+	mux.HandleFunc("GET /api/workflows", p.requireAuth(p.handleWorkflowsGet))
+	mux.HandleFunc("GET /api/workflows/{name}", p.requireAuth(p.handleWorkflowGet))
+	mux.HandleFunc("PUT /api/workflows/{name}", p.requireAuth(p.jsonGuard(p.handleWorkflowPut)))
+	mux.HandleFunc("DELETE /api/workflows/{name}", p.requireAuth(p.handleWorkflowDelete))
+	mux.HandleFunc("GET /api/workflows/{name}/compose", p.requireAuth(p.handleWorkflowCompose))
+	mux.HandleFunc("POST /api/workflows/{name}/attach", p.requireAuth(p.jsonGuard(p.handleWorkflowAttach)))
+	mux.HandleFunc("POST /api/workflows/{name}/detach", p.requireAuth(p.jsonGuard(p.handleWorkflowDetach)))
+	mux.HandleFunc("GET /api/skills", p.requireAuth(p.handleSkillsGet))
+	mux.HandleFunc("GET /api/skills/{name}", p.requireAuth(p.handleSkillGet))
+	mux.HandleFunc("PUT /api/skills/{name}", p.requireAuth(p.jsonGuard(p.handleSkillPut)))
+	mux.HandleFunc("DELETE /api/skills/{name}", p.requireAuth(p.handleSkillDelete))
 	// LOCA-126: the service worker at root scope, before the `/` catch-all
 	// that would otherwise answer /sw.js with the shell (same route as the
 	// ui server's — both commands serve the same app.js).

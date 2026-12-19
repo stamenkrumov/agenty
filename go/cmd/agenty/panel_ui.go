@@ -90,6 +90,11 @@ var uiScreens = map[string]bool{
 	// browser and email channels and their shared filter, reading and
 	// writing notify.conf through the panel's config API.
 	"notifications": true,
+	// LOCA-154 (doop frames 47/48): the skills & workflows catalog screens —
+	// the Configure group's Workflows and Skills, reading and writing the
+	// user catalog through the panel's catalog API (panel_catalog.go).
+	"workflows": true,
+	"skills":    true,
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the

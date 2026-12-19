@@ -104,6 +104,17 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><line x1="2" y1="5" x2="14" y2="5"/><line x1="2" y1="11" x2="14" y2="11"/><circle cx="6" cy="5" r="1.9"/><circle cx="11" cy="11" r="1.9"/></svg>
         Settings
       </a>
+      <!-- LOCA-154 (doop frames 47/48): the catalog screens join the Configure
+           group — Workflows first, then Skills (the pair's reading order: a
+           workflow composes a base body with the skills attached on top). -->
+      <a class="nav-item" data-nav="workflows" href="/ui/workflows">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.6" r="1.8"/><circle cx="4.5" cy="12.4" r="1.8"/><circle cx="11.5" cy="12.4" r="1.8"/><line x1="4.5" y1="5.4" x2="4.5" y2="10.6"/><path d="M11.5 10.6V7.4a2 2 0 0 0-2-2H6.1"/></svg>
+        Workflows
+      </a>
+      <a class="nav-item" data-nav="skills" href="/ui/skills">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4C6.9 2.6 5.4 2.2 3.8 2.2c-.7 0-1.3.1-1.8.2v9.9c.5-.1 1.1-.2 1.8-.2 1.6 0 3.1.4 4.2 1.2 1.1-.8 2.6-1.2 4.2-1.2.7 0 1.3.1 1.8.2V2.4c-.5-.1-1.1-.2-1.8-.2-1.6 0-3.1.4-4.2 1.2z"/><line x1="8" y1="3.4" x2="8" y2="13.3"/></svg>
+        Skills
+      </a>
     </nav>
     {{else}}
     <nav class="sb-nav" aria-label="screens">
@@ -162,6 +173,17 @@
       <a class="nav-item" data-nav="notifications" href="/ui/notifications">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9a4.3 4.3 0 0 0-4.3 4.3v2.5L2.3 10.9h11.4l-1.4-2.2V6.2A4.3 4.3 0 0 0 8 1.9z"/><path d="M6.5 12.4a1.5 1.5 0 0 0 3 0"/></svg>
         Notifications
+      </a>
+      <!-- LOCA-154: the catalog screens join the panel's flat settings nav
+           the way Notifications did in LOCA-125 — same routes, same screens,
+           under the panel's own sign-in. -->
+      <a class="nav-item" data-nav="workflows" href="/ui/workflows">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.6" r="1.8"/><circle cx="4.5" cy="12.4" r="1.8"/><circle cx="11.5" cy="12.4" r="1.8"/><line x1="4.5" y1="5.4" x2="4.5" y2="10.6"/><path d="M11.5 10.6V7.4a2 2 0 0 0-2-2H6.1"/></svg>
+        Workflows
+      </a>
+      <a class="nav-item" data-nav="skills" href="/ui/skills">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4C6.9 2.6 5.4 2.2 3.8 2.2c-.7 0-1.3.1-1.8.2v9.9c.5-.1 1.1-.2 1.8-.2 1.6 0 3.1.4 4.2 1.2 1.1-.8 2.6-1.2 4.2-1.2.7 0 1.3.1 1.8.2V2.4c-.5-.1-1.1-.2-1.8-.2-1.6 0-3.1.4-4.2 1.2z"/><line x1="8" y1="3.4" x2="8" y2="13.3"/></svg>
+        Skills
       </a>
     </nav>
     {{end}}

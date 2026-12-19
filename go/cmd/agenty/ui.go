@@ -702,6 +702,21 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("PUT /api/watchers/{name}", s.requireAuth(p.jsonGuard(p.handleCwPut)))
 	mux.HandleFunc("DELETE /api/watchers/{name}", s.requireAuth(p.jsonGuard(p.handleCwDelete)))
 	mux.HandleFunc("POST /api/watchers/{name}/run", s.requireAuth(p.jsonGuard(p.handleCwRun)))
+	// LOCA-154: the catalog faces ride the same mount rule as the settings
+	// routes above — the ui's Configure group (Workflows, Skills) is those
+	// screens' face under the UI's own sign-in; the handlers are the panel's
+	// verbatim (panel_catalog.go), the catalogs resolve from the same env.
+	mux.HandleFunc("GET /api/workflows", s.requireAuth(p.handleWorkflowsGet))
+	mux.HandleFunc("GET /api/workflows/{name}", s.requireAuth(p.handleWorkflowGet))
+	mux.HandleFunc("PUT /api/workflows/{name}", s.requireAuth(p.jsonGuard(p.handleWorkflowPut)))
+	mux.HandleFunc("DELETE /api/workflows/{name}", s.requireAuth(p.handleWorkflowDelete))
+	mux.HandleFunc("GET /api/workflows/{name}/compose", s.requireAuth(p.handleWorkflowCompose))
+	mux.HandleFunc("POST /api/workflows/{name}/attach", s.requireAuth(p.jsonGuard(p.handleWorkflowAttach)))
+	mux.HandleFunc("POST /api/workflows/{name}/detach", s.requireAuth(p.jsonGuard(p.handleWorkflowDetach)))
+	mux.HandleFunc("GET /api/skills", s.requireAuth(p.handleSkillsGet))
+	mux.HandleFunc("GET /api/skills/{name}", s.requireAuth(p.handleSkillGet))
+	mux.HandleFunc("PUT /api/skills/{name}", s.requireAuth(p.jsonGuard(p.handleSkillPut)))
+	mux.HandleFunc("DELETE /api/skills/{name}", s.requireAuth(p.handleSkillDelete))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
 	// LOCA-88..90. LOCA-126: the service worker at root scope, before the

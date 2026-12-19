@@ -1,0 +1,154 @@
+package main
+
+// LOCA-150 unit tests for the shipped catalog seeds
+// (docs/PLAN-skills-catalog.md §3.2, story LOCA-148): the seeds split the
+// two monolithic builtin prompts into templates/workflows/ +
+// templates/skills/. The core contract is byte-identity —
+// Compose("worker") == builtinPullPrompt and
+// Compose("worker-resume") == builtinContinuePrompt, byte for byte — which
+// is why each worker workflow ships its builtin blob as ONE section: the
+// engine joins sections with a blank line and the blobs contain no
+// newlines, so attaching the category skills would insert separators the
+// oracle does not have. The category skills carry the mechanical
+// extraction (7 spans shared byte-identically by both blobs, 4 spans that
+// differ kept separate — byte-identity first, DRY second) and are pinned
+// lossless by TestSkillsSeedsPartitionBuiltins. prompts.go stays untouched
+// as the parity oracle; the suite-level contract is pinned by the
+// "skills catalog seeds" section of tests/smoke.sh, which requires these
+// named tests to pass.
+
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// skillsSeedsCatalog builds the catalog over the repo's shipped seed
+// directories, resolved from this test file's own location (go/cmd/agenty →
+// ../../../templates) so the test is independent of the working directory.
+// No user dirs: the seeds compose exactly as shipped.
+func skillsSeedsCatalog(t *testing.T) *skillCatalog {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller(0) failed")
+	}
+	// go/cmd/agenty → repo root is three levels up.
+	templates := filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "templates")
+	return newSkillCatalog("", "",
+		filepath.Join(templates, "workflows"),
+		filepath.Join(templates, "skills"))
+}
+
+// skillsFirstDiff reports the first byte where got and want diverge (with
+// context), or the length difference when the prefixes agree — so a
+// byte-identity failure is debuggable without dumping 7 KB of prompt.
+func skillsFirstDiff(got, want string) string {
+	n := min(len(got), len(want))
+	for i := 0; i < n; i++ {
+		if got[i] != want[i] {
+			lo := max(0, i-20)
+			hi := min(i+20, len(got))
+			hiw := min(i+20, len(want))
+			return fmt.Sprintf("first difference at byte %d: got %q, want %q",
+				i, got[lo:hi], want[lo:hiw])
+		}
+	}
+	if len(got) != len(want) {
+		return fmt.Sprintf("prefixes equal; lengths %d vs %d", len(got), len(want))
+	}
+	return "identical"
+}
+
+// TestSkillsSeedsByteIdentity — the story's core contract (LOCA-150
+// acceptance criterion 1): the composed worker workflows are byte-identical
+// to the builtin prompts in prompts.go (the parity oracle, untouched).
+func TestSkillsSeedsByteIdentity(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	for _, tc := range []struct{ workflow, want string }{
+		{"worker", builtinPullPrompt},
+		{"worker-resume", builtinContinuePrompt},
+	} {
+		got, err := c.Compose(tc.workflow)
+		if err != nil {
+			t.Fatalf("Compose(%q): %v", tc.workflow, err)
+		}
+		if got != tc.want {
+			t.Fatalf("Compose(%q) not byte-identical to the builtin — %s",
+				tc.workflow, skillsFirstDiff(got, tc.want))
+		}
+	}
+}
+
+// TestSkillsSeedsSingleEmpty — acceptance criterion 2: `single` composes to
+// the empty string (opt-in injection: nothing is sent until the user
+// attaches skills); `maintenance` ships the same shape (named extension
+// point, no attachments yet).
+func TestSkillsSeedsSingleEmpty(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	for _, name := range []string{"single", "maintenance"} {
+		got, err := c.Compose(name)
+		if err != nil {
+			t.Fatalf("Compose(%q): %v", name, err)
+		}
+		if got != "" {
+			t.Fatalf("Compose(%q) = %q, want the empty string", name, got)
+		}
+	}
+}
+
+// TestSkillsSeedsValidate — acceptance criterion 2: every seed file passes
+// Validate() (no parse errors, no missing extends/skill references, no
+// cycles). The seed set is self-contained by design (PLAN §3.2: no extends
+// among the shipped seeds).
+func TestSkillsSeedsValidate(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	if problems := c.Validate(); len(problems) > 0 {
+		t.Fatalf("seeds do not validate: %s", strings.Join(problems, "; "))
+	}
+}
+
+// skillsSeedOrders maps each worker workflow to the ordered skill spans
+// that partition its builtin blob — the extraction map. The seven shared
+// spans are byte-identical in both blobs (one skill each); the four spans
+// that differ (the two adoption openings, the two session-end sections)
+// are separate skills: byte-identity first, DRY second.
+var skillsSeedOrders = map[string][]string{
+	"worker": {"board-workflow", "git-flow", "mcp-hygiene", "design-tool",
+		"docs-state", "operator-messages", "session-end-pull",
+		"blocked-parking", "mutation-suspension"},
+	"worker-resume": {"handoff", "git-flow", "mcp-hygiene", "design-tool",
+		"docs-state", "operator-messages", "session-end-resume",
+		"blocked-parking", "mutation-suspension"},
+}
+
+// TestSkillsSeedsPartitionBuiltins — the extraction is lossless: the
+// ordered skill spans of each workflow, joined with the single space that
+// separated them in the blob (the spans' trailing periods are kept; only
+// the separating spaces were trimmed), reproduce the builtin exactly. This
+// pins every seed skill file against the oracle — a dropped or mistyped
+// sentence fails here even though Validate() stays green.
+func TestSkillsSeedsPartitionBuiltins(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	want := map[string]string{
+		"worker":        builtinPullPrompt,
+		"worker-resume": builtinContinuePrompt,
+	}
+	for wf, skills := range skillsSeedOrders {
+		var parts []string
+		for _, sk := range skills {
+			doc, err := c.skillsResolve(skillKindSkill, sk)
+			if err != nil {
+				t.Fatalf("%s: skill %q: %v", wf, sk, err)
+			}
+			parts = append(parts, doc.Body)
+		}
+		got := strings.Join(parts, " ")
+		if got != want[wf] {
+			t.Fatalf("%s: skill spans do not partition the builtin — %s",
+				wf, skillsFirstDiff(got, want[wf]))
+		}
+	}
+}

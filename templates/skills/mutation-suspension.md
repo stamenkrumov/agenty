@@ -1,0 +1,6 @@
+---
+name: mutation-suspension
+description: Mutation testing suspended on this box — never run or re-enable PIT/Stryker; -PskipMutation is the sanctioned escape hatch # shared: byte-identical in both builtin blobs (LOCA-150)
+---
+
+MUTATION TESTING IS SUSPENDED ON THIS BOX (operator policy, 2026-10-23; see ~/.config/agenty/MUTATION-SUSPENDED.md): never run PIT (mutationCoverage) or Stryker (mutationTestFrontend, npx stryker run, npm run test:mutation), never add such a command to a build file, script or hook, and never re-enable it — skipMutation=true in ~/.gradle/gradle.properties plus a stubbed node_modules/.bin/stryker are the switches, so do not remove, override, reinstall or work around them (no -PskipMutation=false, no direct calls to @stryker-mutator/core/bin/stryker.js, no AGENTY_ALLOW_MUTATION=1). If a build reports mutation as skipped, record it in HANDOFF.md as SKIPPED — suspended by operator, and keep working: never report a mutation score as passed and never treat the skip as a failing gate to fix. Every other gate still applies and ./gradlew clean build is still the required green build / Done gate. Image and app builds (a Dockerfile step, docker compose build, a CI step) that invoke the mutation gates must be run with the repo escape hatch -PskipMutation — adding that flag is sanctioned; adding or re-enabling a mutation command is not.

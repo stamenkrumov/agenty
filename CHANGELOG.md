@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.1 — 2026-12-19
+
+- **Skills & workflows catalog — shipped seeds (LOCA-150).** The two
+  monolithic builtin prompts are split into the shipped catalog:
+  `templates/workflows/{single,worker,worker-resume,maintenance}.md` plus
+  `templates/skills/` — category skills extracted mechanically from the
+  prompt sections (spans byte-identical in both blobs become one shared
+  skill; spans that differ stay separate — byte-identity first, DRY
+  second). Core contract pinned by `TestSkillsSeeds*` and the
+  "skills catalog seeds" smoke section: `Compose("worker")` ==
+  `builtinPullPrompt` and `Compose("worker-resume")` ==
+  `builtinContinuePrompt` byte for byte (each worker ships its blob as one
+  section — the engine joins sections with a blank line and the blobs have
+  no newlines), every seed passes `Validate()`, `single`/`maintenance`
+  compose to the empty string, and the skill spans are pinned lossless
+  against the builtins. `prompts.go` stays untouched as the parity oracle;
+  nothing spawns from the seeds yet — install seeding is LOCA-151, the
+  watcher integration LOCA-152.
+
 ## 0.77.0 — 2026-12-19
 
 - **Skills & workflows catalog — engine (LOCA-149).** The catalog engine the

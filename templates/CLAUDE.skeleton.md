@@ -70,7 +70,9 @@ into every worker session's prompt from the **agenty skills** attached to the
 project's worker workflow — the board workflow and sprint model, task
 adoption and selection, the per-task loop and its Done gate, branch and
 version mechanics, handoff behavior, blocked parking, verification
-discipline, context economy. The skills ship with the framework (agenty repo
+discipline and the test-quality rules, context economy and context-window
+monitoring, the story procedure, the code-review workflow and dependency
+hygiene (LOCA-160). The skills ship with the framework (agenty repo
 `templates/skills/`, attached by `templates/workflows/worker*.md`) and are
 the single source of truth for process rules: a process change lands there,
 never in a project's CLAUDE.md.

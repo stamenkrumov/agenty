@@ -1570,6 +1570,64 @@ if [[ -n "$prev8" ]]; then
 else
   skip "catalog: stale-seed migration guard (no older seed version in history)"
 fi
+# E) LOCA-164 (2026-12-19): two install runs in the SAME second must never
+#    clobber each other's retirement backups. That day's gate run failed on
+#    exactly this: install.sh stamped backups with a second-precision TS, so
+#    two installs completing the retirement step within one wall-clock second
+#    produced the SAME backup name and the second `mv` silently overwrote the
+#    first — retirement data loss (scenario D's set-difference then found no
+#    new backup and went red by coincidence, not by design). This check makes
+#    the collision deterministic instead of accidental: a frozen-clock `date`
+#    shim (PANEL_SHIM precedent, but for the clock) forces every install here
+#    to stamp the same second, and BOTH probes' backups must survive with
+#    their own content. install.sh's fix is the single-point TS uniqueness
+#    (`<ts>.<pid>`) — red without it, green with it.
+E_SHIM="$TMPHOME8/e-shim"
+mkdir -p "$E_SHIM"
+E_FROZEN="$(date +%Y%m%d-%H%M%S)"
+cat > "$E_SHIM/date" <<EOF
+#!/bin/bash
+printf '%s' '$E_FROZEN'
+EOF
+chmod +x "$E_SHIM/date"
+# Same environment as sandbox8, plus the frozen clock on PATH.
+e_install() {
+  ( export HOME="$TMPHOME8" XDG_RUNTIME_DIR="$TMPHOME8/xdg"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    unset DBUS_SESSION_BUS_ADDRESS
+    unset AGENTY_CONFIG_HOME
+    export AGENTY_VLLM_URL="http://127.0.0.1:9"
+    if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+    export GOCACHE="$SMOKE_GOCACHE"
+    export PATH="$E_SHIM:$PATH"
+    "$ROOT/install.sh" --no-enable )
+}
+# Count retirement backups whose FIRST line is exactly the probe text.
+e_probe_backups() {
+  find "$TMPHOME8/.config/agenty" -maxdepth 1 \
+       -name 'prompt-pull.md.bak-pre-retire-*' \
+       -exec grep -lFx "$1" {} + 2>/dev/null | wc -l
+}
+printf 'LOCA164 FROZEN PROBE E1\n' > "$TMPHOME8/.config/agenty/prompt-pull.md"
+e_install >/dev/null 2>&1 \
+  && ok "catalog: frozen-clock install #1 exits 0" \
+  || bad "catalog: frozen-clock install #1 exited non-zero"
+[[ ! -e "$TMPHOME8/.config/agenty/prompt-pull.md" ]] \
+  && ok "catalog: frozen-clock probe E1 retired" \
+  || bad "catalog: frozen-clock probe E1 not retired"
+[[ "$(e_probe_backups 'LOCA164 FROZEN PROBE E1')" == "1" ]] \
+  && ok "catalog: frozen-clock backup carries probe E1" \
+  || bad "catalog: frozen-clock backup for probe E1 missing or wrong content"
+printf 'LOCA164 FROZEN PROBE E2\n' > "$TMPHOME8/.config/agenty/prompt-pull.md"
+e_install >/dev/null 2>&1 \
+  && ok "catalog: frozen-clock install #2 exits 0" \
+  || bad "catalog: frozen-clock install #2 exited non-zero"
+[[ "$(e_probe_backups 'LOCA164 FROZEN PROBE E2')" == "1" ]] \
+  && ok "catalog: frozen-clock backup carries probe E2" \
+  || bad "catalog: frozen-clock backup for probe E2 missing or wrong content"
+[[ "$(e_probe_backups 'LOCA164 FROZEN PROBE E1')" == "1" ]] \
+  && ok "catalog: same-second installs never clobber retirement backups (LOCA-164)" \
+  || bad "catalog: same-second install clobbered probe E1's backup — TS is not per-process unique"
 
 echo "== panel service packaging (LOCA-33, sandboxed HOME #4) =="
 # The panel's systemd unit is OPT-IN (default OFF): install.sh seeds and

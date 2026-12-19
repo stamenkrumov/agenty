@@ -8,6 +8,33 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.82.0 — 2026-12-19
+
+- **Skills & workflows catalog — story plan (LOCA-164).** The framework's two
+  recently built subsystems — the skills/workflows catalog (LOCA-148) and the
+  pluggable tools system (LOCA-39) — get aligned. Catalog entries will declare
+  their tool requirements with a new `tools:` frontmatter key (a category or
+  an adapter id, validated against the effective tools.json and the adapters
+  tree; catalog ids stay non-resolvable), `Compose` will inject resolved
+  **strict tool pointers** (category → resolved tool → MCP server) into the
+  composed text so the agent gets a concrete pointer instead of an
+  interpretation, and the spawn path will reflect declared tools' MCP servers
+  into the effective allowlist so `--strict-mcp-config` never blocks a tool
+  the prompt declares. The byte-identity contract and the parity harnesses stay
+  green — the alignment is Go-side only, the bash oracle untouched; the shipped
+  seeds adopt the metadata at zero byte cost (placeholder-aware skip). Plan:
+  `docs/PLAN-skills-tools-alignment.md`; outcome tasks LOCA-166–LOCA-168 plus
+  the final verification task LOCA-169, all in the Skills Catalog sprint.
+- **Install backups are per-process unique (LOCA-164, found by its gate run).**
+  `install.sh` stamped every backup with a second-precision timestamp, so two
+  install runs completing within the same wall-clock second produced identical
+  backup names — and the second run's `mv`/`cp` silently overwrote the first
+  run's backup (retirement data loss). The timestamp now carries the process
+  id (`<ts>.<pid>`) at its single point of definition, covering all six
+  backup paths (repo, rename, retire). A new deterministic smoke scenario
+  freezes the clock with a `date` shim so two same-second installs must both
+  keep their backups — red without the fix, green with it.
+
 ## 0.81.1 — 2026-12-19
 
 - **Builtin fallback prompts no longer name a retired CLAUDE.md section

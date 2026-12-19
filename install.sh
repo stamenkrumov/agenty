@@ -40,7 +40,7 @@
 #                                   `agenty tools refresh`)
 #   ~/.config/agenty/prompt-*.md          -> RETIRED (LOCA-158: the catalog is
 #                                   the prompt face; a leftover legacy prompt
-#                                   file is backed up as *.bak-pre-retire-<ts>
+#                                   file is backed up as *.bak-pre-retire-<ts>.<pid>
 #                                   and removed — a genuine customization is
 #                                   migrated into the user workflow catalog
 #                                   first; the templates/ originals stay in
@@ -101,7 +101,9 @@
 #     seeded only when missing.
 #   * Secret files (mcp-keep*.json with API keys) are never installed from the
 #     repo; on a fresh box, fill in config/mcp-keep.template.json by hand.
-#   * Replaced files are backed up next to themselves as *.bak-pre-repo-<ts>.
+#   * Replaced files are backed up next to themselves as *.bak-pre-repo-<ts>.<pid>
+#     (<ts> is second-precision; the <pid> suffix keeps two installs run in
+#     the same second from colliding on one backup name — LOCA-164).
 
 # LOCA-124: -E (errtrace) so the ERR trap below fires for failures INSIDE the
 # deploy functions too — without it the trap only covers top-level commands
@@ -116,7 +118,13 @@ SYSTEMD_DIR="$HOME/.config/systemd/user"
 SERVICE="agenty-watch.service"
 PANEL_SERVICE="agenty-panel.service"
 UI_SERVICE="agenty-ui.service"
-TS="$(date +%Y%m%d-%H%M%S)"
+# LOCA-164 (2026-12-19): TS carries the PID suffix. Root cause: two install
+# runs within the SAME second produced identical backup names, and the
+# retirement/backup `mv`/`cp` silently overwrote the earlier backup — actual
+# data loss. Reproduced deterministically with a frozen-clock `date` shim
+# (tests/smoke.sh scenario E). A per-process suffix makes every run's
+# backups uniquely named regardless of clock granularity.
+TS="$(date +%Y%m%d-%H%M%S).$$"
 VLLM_URL="${AGENTY_VLLM_URL:-http://localhost:8000}"
 
 LINK=0; DRY=0; ENABLE=1; WIZARD=0
@@ -440,7 +448,7 @@ migrate_old_layout() {
     # 4. Refresh the template-derived config files (they still carry the old
     #    name): back them up and remove them so the Config step re-seeds them
     #    from the renamed templates. The operator's previous copies survive as
-    #    *.bak-pre-rename-<ts> next to them.
+    #    *.bak-pre-rename-<ts>.<pid> next to them.
     if [[ $DRY -eq 1 ]]; then
       note "would refresh template-derived config files from the renamed templates"
     else
@@ -783,7 +791,7 @@ migrate_legacy_prompts
 # as the parity harness's frozen reference), so nothing reads
 # ~/.config/agenty/prompt-{pull,continue}.md anymore and a fresh install no
 # longer seeds them. Any leftover is backed up next to itself as
-# *.bak-pre-retire-<ts> and removed — migrate_legacy_prompts ran first, so a
+# *.bak-pre-retire-<ts>.<pid> and removed — migrate_legacy_prompts ran first, so a
 # genuine customization is already safe in the user workflow catalog. The
 # repo's templates/prompt-*.md originals are untouched: frozen lineage
 # anchors the seeds are pinned against (TestSkillsSeedsByteIdentity).

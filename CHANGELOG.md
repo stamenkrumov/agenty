@@ -8,6 +8,20 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.2 — 2026-12-20
+
+- **Smoke-suite sandbox leak fixed (LOCA-170).** `tests/smoke.sh` created
+  its throwaway installer sandboxes behind a hand-maintained chain of EXIT
+  traps — one per scenario — so a re-trap silently dropped the variables it
+  did not list (TMPHOME7, TMPHOME8) and a reassignment orphaned the old
+  directory (TMPHOME6, TMPHOME8), leaking one or more `/tmp/tmp.*`
+  directories per run. Every sandbox directory is now created through
+  `smoke_sandbox()`, which registers it in `SMOKE_SANDBOXES`; a single EXIT
+  trap removes the whole list, so reassignment is safe and no creation site
+  can be forgotten. A new suite hygiene check keeps the regression out:
+  every `mktemp -d` must go through the helper, and the suite must carry
+  exactly one EXIT trap.
+
 ## 0.85.1 — 2026-12-20
 
 - **Final verification of the skills/tools alignment story (LOCA-169,

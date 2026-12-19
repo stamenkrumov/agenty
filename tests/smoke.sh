@@ -4351,6 +4351,198 @@ else
   (( scw_fail == 0 )) && ok "skills catalog watcher integration pinned (LOCA-152)"
 fi
 
+echo "== skills catalog CLI (LOCA-153) =="
+# LOCA-153 (story LOCA-148, docs/PLAN-skills-catalog.md §3.5): the terminal
+# face of the catalog — `agenty workflows list|show|compose|new|delete|attach
+# |detach` and `agenty skills list|show|new|delete|validate`, the Go-only
+# subcommand precedent (the bash oracle and the parity harnesses never invoke
+# them; design reference: doop canvas MgQy45lKWS frame "49 · Skills catalog —
+# CLI"). Two halves, both hermetic:
+#   A) the named Go tests (skills_cli_test.go) through the suite-shared
+#      GOCACHE — the CLI cores (list rendering, compose, the copy-on-write
+#      attach/detach with the seed byte-identity pin, new/delete with a stub
+#      editor, validate) run against throwaway catalogs in t.TempDir();
+#      "no tests to run" must not count as green, so every test name needs
+#      a PASS line.
+#   B) the real binary end to end: a COPY of the tools-section fixture
+#      binary under its own sandbox dir (so the exe-relative seed lookup
+#      resolves to fixtures this section owns and no other section's runs
+#      can see a catalog directory appear), env -i with the user catalog
+#      dirs overridden — usage text, the list table, compose, the attach
+#      overlay with the seed pinned byte-identical by hash, the unknown-name
+#      config error and validate's missing-reference/cycle report.
+# Not behind the watcher-suite skip flag (same convention as the engine/
+# seeds/agents sections — one package, -run-filtered, warm GOCACHE: fast on
+# the commit path). Red until the CLI lands (TDD).
+if [[ -z "$SMOKE_GO" || "${TOOLS_BUILT:-0}" != 1 ]]; then
+  skip "skills catalog CLI" "no Go toolchain reachable"
+else
+  SCL_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestSkillsCli' -count=1 -v ) >"$SCL_LOG" 2>&1; then
+    scl_rc=0
+  else
+    scl_rc=1
+  fi
+  scl_fail=0
+  if (( scl_rc != 0 )); then
+    bad "skills catalog CLI: go test failed — $(tail -5 "$SCL_LOG" | tr '\n' ';')"
+    scl_fail=1
+  fi
+  for scl_tn in TestSkillsCliUsage \
+                TestSkillsCliListRenders \
+                TestSkillsCliShowCompose \
+                TestSkillsCliAttachOverlaySeedUntouched \
+                TestSkillsCliDetach \
+                TestSkillsCliNewDelete \
+                TestSkillsCliValidateText; do
+    if grep -q -- "--- PASS: $scl_tn" "$SCL_LOG"; then
+      ok "skills catalog CLI: $scl_tn"
+    else
+      bad "skills catalog CLI: $scl_tn missing or not passing (red until the CLI lands)"
+      scl_fail=1
+    fi
+  done
+  rm -f "$SCL_LOG"
+
+  # B) end-to-end against a copy of the fixture binary in its own sandbox
+  # dir: <exe>/../share/agenty resolves to the seeds laid down here.
+  CATCLI_HOME="$TMPHOME5/cat-cli"
+  CATSEEDS="$CATCLI_HOME/share/agenty"
+  CATUSERW="$CATCLI_HOME/user/workflows"
+  CATUSERS="$CATCLI_HOME/user/skills"
+  mkdir -p "$CATCLI_HOME/bin" "$CATSEEDS/workflows" "$CATSEEDS/skills" \
+           "$CATUSERW" "$CATUSERS"
+  cp "$TOOLS_BIN" "$CATCLI_HOME/bin/agenty"
+  printf -- '---\nname: worker\ndescription: Task-rotation worker\nskills:\n  - board-workflow\n  - git-flow\n---\n\nWORKER BASE BODY\n' \
+    > "$CATSEEDS/workflows/worker.md"
+  printf -- '---\nname: single\ndescription: Interactive single session\n---\n' \
+    > "$CATSEEDS/workflows/single.md"
+  printf -- '---\nname: board-workflow\ndescription: Board rules\n---\n\nBOARD RULES\n' \
+    > "$CATSEEDS/skills/board-workflow.md"
+  printf -- '---\nname: git-flow\ndescription: Git rules\n---\n\nGIT RULES\n' \
+    > "$CATSEEDS/skills/git-flow.md"
+  printf -- '---\nname: release-notes\ndescription: Release notes rules\n---\n\nRELEASE RULES\n' \
+    > "$CATSEEDS/skills/release-notes.md"
+  # A user workflow extending the shipped one — inherits its skill list.
+  printf -- '---\nname: review-session\nextends: worker\ndescription: Review session\n---\n\nREVIEW BASE BODY\n' \
+    > "$CATUSERW/review-session.md"
+  # Stub tmux (the agents-section pattern): has-session says "not alive",
+  # everything else succeeds — so the pre-implementation (red) fall-through
+  # into wrapperMain can never start a real tmux server in this sandbox.
+  printf '#!/bin/sh\ncase "$1" in has-session) exit 1;; *) exit 0;; esac\n' > "$CATCLI_HOME/bin/tmux"
+  chmod +x "$CATCLI_HOME/bin/tmux"
+  # ccrun: the CLI under env -i — the user catalog dirs are the section's
+  # own; stub tmux + MCP off + an unreachable URL keep the fall-through
+  # (into wrapperMain) inert in the red state, same as the agents section.
+  ccrun() { env -i HOME="$CATCLI_HOME" PATH="$CATCLI_HOME/bin:/usr/bin:/bin" \
+               AGENTY_WORKFLOWS_DIR="$CATUSERW" AGENTY_SKILLS_DIR="$CATUSERS" \
+               AGENTY_MCP=off AGENTY_VLLM_URL="http://127.0.0.1:1" \
+               "$CATCLI_HOME/bin/agenty" "$@" 2>&1; }
+
+  # 1) usage: both families list their verbs and point at the sibling.
+  out="$(ccrun workflows)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"<list|show|compose|new|delete|attach|detach>"* \
+                        && "$out" == *"agenty skills"* ]]; then
+    ok "skills catalog CLI: workflows usage lists every verb + the sibling"
+  else
+    bad "skills catalog CLI: workflows usage — got rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' ';')"
+  fi
+  out="$(ccrun skills)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"<list|show|new|delete|validate>"* \
+                        && "$out" == *"agenty workflows"* ]]; then
+    ok "skills catalog CLI: skills usage lists every verb + the sibling"
+  else
+    bad "skills catalog CLI: skills usage — got rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' ';')"
+  fi
+  out="$(ccrun workflows frobnicate)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"usage:"* ]]; then
+    ok "skills catalog CLI: an unknown verb is a usage error"
+  else
+    bad "skills catalog CLI: unknown verb — got rc=$rc: $(printf '%s' "$out" | head -2 | tr '\n' ';')"
+  fi
+
+  # 2) list: shipped and user rows, the extends chain and the skill counts.
+  out="$(ccrun workflows list)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"worker"* && "$out" == *"shipped"* \
+                        && "$out" == *"review-session"* && "$out" == *"user"* \
+                        && "$out" == *"single"* ]] \
+     && printf '%s' "$out" | grep -q "review-session.*user.*worker" \
+     && printf '%s' "$out" | grep -q "^worker .*shipped.* 2 " \
+     && printf '%s' "$out" | grep -q "^single .*shipped.* 0 "; then
+    ok "skills catalog CLI: workflows list shows source, extends chain and counts"
+  else
+    bad "skills catalog CLI: workflows list — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  out="$(ccrun skills list)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"board-workflow"* && "$out" == *"release-notes"* \
+                        && "$out" == *"shipped"* ]]; then
+    ok "skills catalog CLI: skills list shows the shipped catalog"
+  else
+    bad "skills catalog CLI: skills list — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 3) compose: the resolved prompt + the char count.
+  out="$(ccrun workflows compose worker)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"WORKER BASE BODY"* && "$out" == *"BOARD RULES"* \
+                        && "$out" == *"GIT RULES"* && "$out" == *"chars"* ]]; then
+    ok "skills catalog CLI: compose prints the resolved prompt + char count"
+  else
+    bad "skills catalog CLI: compose — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 4) an unknown name is a config error naming the file (the lookup paths).
+  out="$(ccrun workflows show nope)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"not found"* && "$out" == *"nope.md"* ]]; then
+    ok "skills catalog CLI: an unknown name errors naming the looked-in files"
+  else
+    bad "skills catalog CLI: unknown name — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 5) attach on a SHIPPED workflow: the user overlay appears, the seed stays
+  #    byte-identical (hashed before and after), the report says so.
+  seed_before="$(sha256sum "$CATSEEDS/workflows/worker.md" | cut -d' ' -f1)"
+  out="$(ccrun workflows attach worker release-notes)"; rc=$?
+  seed_after="$(sha256sum "$CATSEEDS/workflows/worker.md" | cut -d' ' -f1)"
+  if (( rc == 0 )) && [[ "$out" == *"user overlay"* && "$out" == *"shipped seed untouched"* ]] \
+     && [[ -f "$CATUSERW/worker.md" ]] && [[ "$seed_before" == "$seed_after" ]] \
+     && grep -q "release-notes" "$CATUSERW/worker.md" \
+     && grep -q "board-workflow" "$CATUSERW/worker.md"; then
+    ok "skills catalog CLI: attach creates the overlay, seed byte-identical"
+  else
+    bad "skills catalog CLI: attach — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  # attach an unknown skill: a config error naming it, nothing written.
+  out="$(ccrun workflows attach worker ghost-skill)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"not found"* ]]; then
+    ok "skills catalog CLI: attach refuses an unknown skill"
+  else
+    bad "skills catalog CLI: attach unknown skill — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  # 6) validate: missing references and cycles, each naming the offending
+  #    file; a clean catalog is an ok line with exit 0.
+  printf -- '---\nname: wf-miss\nextends: ghost\n---\n\nBROKEN\n' > "$CATUSERW/wf-miss.md"
+  printf -- '---\nname: loop-a\nextends: loop-b\n---\n\nA\n' > "$CATUSERS/loop-a.md"
+  printf -- '---\nname: loop-b\nextends: loop-a\n---\n\nB\n' > "$CATUSERS/loop-b.md"
+  out="$(ccrun skills validate)"; rc=$?
+  if (( rc == 1 )) && [[ "$out" == *"wf-miss.md"* && "$out" == *"not found"* \
+                        && "$out" == *"loop-a.md"* && "$out" == *"cycle"* ]]; then
+    ok "skills catalog CLI: validate reports missing refs + cycles, naming files"
+  else
+    bad "skills catalog CLI: validate broken — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+  rm -f "$CATUSERW/wf-miss.md" "$CATUSERS/loop-a.md" "$CATUSERS/loop-b.md"
+  out="$(ccrun skills validate)"; rc=$?
+  if (( rc == 0 )) && [[ "$out" == *"ok"* ]]; then
+    ok "skills catalog CLI: validate is ok on a clean catalog"
+  else
+    bad "skills catalog CLI: validate clean — got rc=$rc: $(printf '%s' "$out" | tr '\n' ';')"
+  fi
+
+  (( scl_fail == 0 )) && ok "skills catalog CLI pinned (LOCA-153)"
+fi
+
 echo "== setup wizard engine (LOCA-49) =="
 # LOCA-49: the `agenty setup` wizard core — step engine, resumable state
 # (~/.local/state/agenty/setup.json), flock guard, non-TTY never-prompts

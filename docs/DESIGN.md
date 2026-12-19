@@ -1188,3 +1188,48 @@ header-injection refusals) and transport against an in-process fake SMTP
 server. The `tests/smoke.sh` installer section proves the
 seeded `notify.conf` is template-identical at mode 0600 and survives a
 second install run.
+
+## 20. Skills & workflows catalog CLI (LOCA-153)
+
+The catalog engine (LOCA-149, `docs/PLAN-skills-catalog.md`) and the watcher's
+compose integration (LOCA-152) get their terminal face here: two Go-only
+subcommands (the panel/tools/agents precedent — the bash oracle and the parity
+harnesses never invoke them, and the wrapper's usage text stays
+oracle-verbatim).
+
+```
+agenty workflows list|show|compose|new|delete|attach|detach
+agenty skills    list|show|new|delete|validate
+```
+
+The rules the CLI lives by:
+
+- **Every read goes through the engine** — `list`/`show` render what
+  `skillsResolve` sees, `compose` prints the same bytes `Compose()` gives the
+  watcher, `validate` is the engine's `Validate()` one line per problem
+  (exit 1) or an ok line (exit 0). The CLI never re-implements resolution.
+- **Every write is copy-on-write into the user catalog** — `attach`/`detach`
+  on a shipped workflow first copy the seed into
+  `~/.config/agenty/workflows/` and edit the copy; the seed stays
+  byte-identical (the smoke suite pins it with a hash). `new` writes a
+  skeleton and runs `$EDITOR` (refused off a terminal — the `cwPromptText`
+  precedent); `delete` removes user entries only and says when a shipped seed
+  becomes visible again.
+- **Rule 2 is handled, not tripped over** — attaching to a workflow that
+  inherits its parent's skill list materializes the full effective list
+  (inherited + new) instead of a one-item list that would silently drop the
+  inherited skills; detaching the last inherited skill is refused with an
+  explanation (the format has no empty list — removing the declaration would
+  re-inherit everything); detaching to empty removes the `skills:` key and
+  says inheritance resumes.
+- **The list table shows the effective truth** — source badge
+  (shipped|user), the extends chain, the effective attachment count (an
+  inheriting entry shows what it composes with, not what it declares).
+
+Verification: the "skills catalog CLI" section of `tests/smoke.sh` — seven
+named Go tests (`TestSkillsCli*`, pinned individually so "no tests to run"
+is never green) plus an end-to-end run of the real binary under `env -i`
+against a fixture catalog: usage, list rendering, compose, the attach
+overlay with the seed hash-pinned, the unknown-name and unknown-skill
+refusals, and validate's missing-reference/cycle report against a clean
+catalog.

@@ -851,11 +851,25 @@ func wrapperMain(args []string) {
 		}
 	}
 
-	// ---- lean tool trim (bin/agenty:400–443)
+	// ---- lean tool trim (bin/agenty:400–443) + the LOCA-168 declared-server
+	// merge (plan §3.3): after the effective config is chosen and BEFORE the
+	// lean write, each tool server the rotation workflows declare but the
+	// allowlist lacks is copied from the agent's MCP-server registration file
+	// into the document the lean write consumes — the derived lean config
+	// carries the servers. A declared server registered nowhere warns once
+	// (wWarn — one line on stderr, never a log value); the spawn proceeds,
+	// the fail-safe invariant untouched. Modes carrying the merge: the
+	// default trim path with a resolved, readable config; AGENTY_NO_TRIM=1
+	// passes the source through (no derived file) and bare/normal/MCP-off
+	// pass no config — nothing to align in either. The merge forces a fresh
+	// write when it has adds: the lean file's content depends on the
+	// catalog, not only on the source's mtime; with no adds the freshness
+	// gate is today's.
 	disallowCSV := ""
 	if !bare && !normal && wEnvStrC("AGENTY_NO_TRIM", "0") != "1" {
 		if mcpConfig != "" {
 			lean := filepath.Join(wEnvStrC("AGENTY_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config", "agenty")), "mcp-keep.lean.json")
+			adds := mergeDeclaredServersForSpawn(mcpConfig, agentMcpServersFile(currentAgent()), wWarn)
 			srcNewer := true
 			if fi, err := os.Stat(lean); err == nil {
 				if si, err2 := os.Stat(mcpConfig); err2 == nil {
@@ -864,8 +878,8 @@ func wrapperMain(args []string) {
 			} else {
 				srcNewer = true
 			}
-			if srcNewer {
-				if err := writeLeanMCP(mcpConfig, lean); err != nil {
+			if srcNewer || len(adds) > 0 {
+				if err := writeLeanMCPMerged(mcpConfig, lean, adds); err != nil {
 					wDie("cannot write lean MCP config " + lean + ": " + err.Error())
 				}
 			}
@@ -1321,15 +1335,66 @@ func writeLeanMCP(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	return writeLeanFromRoot(root, dst, nil)
+}
+
+// mcpServerAdd is one server definition the LOCA-168 declared-server merge
+// copies into the effective config (plan §3.3): the server's name and its
+// ordered JSON definition, parsed from the agent's MCP-server registration
+// file. The definition may carry env secrets — it lands in the same derived
+// config location as the lean file always has, so permissions and the
+// exposure class are unchanged (no new file location, never a log line).
+type mcpServerAdd struct {
+	name string
+	val  *oValue
+}
+
+// writeLeanMCPMerged is the LOCA-168 variant of writeLeanMCP: the adds —
+// declared tool servers the effective config lacks, copied from the
+// registration file BEFORE the lean write — land in the server map first, so
+// the derived lean config carries them. An empty adds slice is byte-identical
+// to writeLeanMCP (the parity harnesses' frozen path).
+func writeLeanMCPMerged(src, dst string, adds []mcpServerAdd) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	root, err := parseOrderedJSON(b)
+	if err != nil {
+		return err
+	}
+	return writeLeanFromRoot(root, dst, adds)
+}
+
+// leanServerTarget returns the server map an MCP config document carries:
+// the "mcpServers" sub-object when it is a non-empty object, the top level
+// otherwise — the oracle's `(d.get("mcpServers") or d)` selection (python:
+// {} and null are falsy, so both fall through to d), which the lean write
+// pops from and the LOCA-168 merge checks "already present" against.
+func leanServerTarget(root *oValue) *oObject {
+	if root.kind != 0 {
+		return nil
+	}
+	if ms, ok := lookupKey(root.object, "mcpServers"); ok && ms.kind == 0 && len(ms.object.keys) > 0 {
+		return ms.object
+	}
+	return root.object
+}
+
+// writeLeanFromRoot is the shared tail of the two writers above: apply the
+// merge adds (when any), pop "penpot", serialize python-faithfully, write
+// via .tmp + rename.
+func writeLeanFromRoot(root *oValue, dst string, adds []mcpServerAdd) error {
 	if root.kind != 0 {
 		return fmt.Errorf("MCP config is not a JSON object")
 	}
-	// The oracle pops from `(d.get("mcpServers") or d)` — the mcpServers
-	// sub-object when it is a non-empty object, the top level otherwise
-	// (python: {} and null are falsy, so both fall through to d).
-	target := root.object
-	if ms, ok := lookupKey(root.object, "mcpServers"); ok && ms.kind == 0 && len(ms.object.keys) > 0 {
-		target = ms.object
+	target := leanServerTarget(root)
+	for _, add := range adds {
+		if _, exists := lookupKey(target, add.name); exists {
+			continue // the source already carries it — the merge never overwrites
+		}
+		target.keys = append(target.keys, add.name)
+		target.vals = append(target.vals, add.val)
 	}
 	filtered := filterKey(target, "penpot")
 	out := root
@@ -1351,6 +1416,127 @@ func writeLeanMCP(src, dst string) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// ---------------------------------------------------------------------------
+// Declared-server merge (LOCA-168, plan §3.3) — spawn alignment
+// ---------------------------------------------------------------------------
+
+// mergeDeclaredServersForSpawn computes the declared-server merge for the
+// effective MCP config at srcPath: for each tool server the rotation
+// workflows declare but the allowlist lacks, the server's definition is
+// copied from the agent's MCP-server registration file (regFile) when
+// present there. The result feeds writeLeanMCPMerged BEFORE the lean write,
+// so the derived lean config carries the servers.
+//
+// Scope: the union of the two rotation worker workflows ("worker" and
+// "worker-resume") — the wrapper spawns ONE session per project but cannot
+// know which prompt the watcher will send (interactive mode types it after
+// the launch), and the union covers either session. A declared server
+// registered nowhere produces exactly one warning line through warn and the
+// spawn proceeds — the fail-safe invariant is untouched; the tool is simply
+// unavailable, exactly the optional-category semantics the resolver already
+// has. A failed declaration walk (cycle, missing entry, parse error — the
+// same error family Compose carries) skips that workflow SILENTLY: every
+// such fault fails the compose too, and the compose side already warns and
+// falls back to the builtin — a second warning here would double-report one
+// fault, and a session on the builtin prompt declares nothing to align.
+//
+// Modes carrying the merge: the default trim path with a resolved, readable
+// MCP config (the wrapper's MCP-config step). AGENTY_NO_TRIM=1 passes the
+// source config through — no derived file, nothing to align; bare/normal
+// mode and AGENTY_MCP=off pass no MCP config at all — likewise nothing to
+// align. With no catalog deployed (the parity harnesses' sandbox HOME) the
+// merge is silent: nil adds, no warnings, no byte drift.
+func mergeDeclaredServersForSpawn(srcPath, regFile string, warn func(string)) []mcpServerAdd {
+	cat := skillsCatalogFromEnv()
+	if !catalogDeployed(cat) {
+		return nil // silent legacy — nothing is misconfigured
+	}
+	// 1) the declared references: the union of both rotation workflows, in
+	//    walk order (worker's tree first, then worker-resume's).
+	var refs []declaredToolRef
+	for _, wf := range []string{workflowPromptPull, workflowPromptResume} {
+		decls, err := cat.DeclaredTools(wf)
+		if err != nil {
+			continue // silent skip — the compose side owns the fault (see above)
+		}
+		refs = append(refs, decls...)
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	// 2) the servers the declarations need: a category contributes every
+	//    candidate tool's server (resolution may land on any of them — the
+	//    merge must make the whole category usable); a direct tool-id
+	//    declaration contributes its one server. Unknown ids are skipped
+	//    (compose-time validation owns those; the merge never errors).
+	cats := skillsEffectiveCategories(toolsConfDir())
+	reg := toolsServerRegistry()
+	var needed []string
+	seenServer := map[string]bool{}
+	for _, d := range refs {
+		ids := []string{d.Ref}
+		if tools, ok := cats[d.Ref]; ok {
+			ids = tools
+		}
+		for _, id := range ids {
+			server, known := reg[id]
+			if !known || seenServer[server] {
+				continue
+			}
+			seenServer[server] = true
+			needed = append(needed, server)
+		}
+	}
+	if len(needed) == 0 {
+		return nil
+	}
+	// 3) what the effective config already carries (the same target
+	//    selection the lean write pops from), and what the registration file
+	//    can supply.
+	srcBytes, err := os.ReadFile(srcPath)
+	if err != nil {
+		warn("declared-server merge skipped — effective MCP config unreadable: " + err.Error())
+		return nil
+	}
+	srcRoot, err := parseOrderedJSON(srcBytes)
+	if err != nil || leanServerTarget(srcRoot) == nil {
+		warn("declared-server merge skipped — effective MCP config is not a JSON object")
+		return nil
+	}
+	target := leanServerTarget(srcRoot)
+	var regServers *oObject
+	if regFile != "" {
+		if rb, rerr := os.ReadFile(regFile); rerr == nil {
+			if rv, perr := parseOrderedJSON(rb); perr == nil && rv.kind == 0 {
+				if ms, ok := lookupKey(rv.object, "mcpServers"); ok && ms.kind == 0 && len(ms.object.keys) > 0 {
+					regServers = ms.object
+				}
+			}
+		}
+	}
+	// 4) split: already allowed / registered (copy) / registered nowhere.
+	var adds []mcpServerAdd
+	var absent []string
+	for _, name := range needed {
+		if _, exists := lookupKey(target, name); exists {
+			continue
+		}
+		var def *oValue
+		if regServers != nil {
+			def, _ = lookupKey(regServers, name)
+		}
+		if def == nil {
+			absent = append(absent, name)
+			continue
+		}
+		adds = append(adds, mcpServerAdd{name: name, val: def})
+	}
+	for _, name := range absent {
+		warn(fmt.Sprintf("declared tool server %q is registered nowhere — the session still spawns, the tool is unavailable", name))
+	}
+	return adds
 }
 
 // ---- order-preserving JSON (python json.load/dump fidelity) ----

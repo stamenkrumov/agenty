@@ -4,7 +4,10 @@ Status: in progress — **O1 landed** (LOCA-166, `tools:` metadata: parse,
 validation, CLI show/validate, panel entry JSON); **O2 landed** (LOCA-167,
 strict pointer injection in Compose: pinned pointer shape, cross-entry
 dedupe, placeholder-aware skip, seed adoption at zero byte cost, walker
-mirror + panel/CLI labelling); O3–O4 pending. Story plan
+mirror + panel/CLI labelling); **O3 landed** (LOCA-168, spawn allowlist
+alignment: declared-server merge before the lean write so the derived lean
+config carries the servers, one-warning absent path, `tools check`
+declaring-entry annotation, Go-only — the oracle untouched); O4 pending. Story plan
 dated 2026-12-19. Story: LOCA-164 "Align workflows
 and skills with the tools catalog", Skills Catalog sprint. Procedure:
 `docs/STORY-PROCEDURE.md`. **No doop deliverable** — the story changes no

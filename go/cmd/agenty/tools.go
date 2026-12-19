@@ -360,7 +360,9 @@ func toolsUsage() {
   set    <category> <tool>[,<tool>…] — ordered list (first available tool wins);
          validates ids; --force may empty the required category
   check  availability report (exit 1 when the required category is unresolved
-         or the config is unreadable); --probe adds per-server depth (never launches)
+         or the config is unreadable); each resolved tool is annotated with
+         the catalog entries that declare it; --probe adds per-server depth
+         (never launches)
   catalog [category]   browse the committed tool catalog + local overlay
          (browsing data only — never affects tool resolution)
   refresh [--category <c>]  re-run the collector into the local overlay
@@ -472,6 +474,10 @@ func toolsCmdCheck(confDir string, probe bool) {
 		fmt.Println(red("RESULT: FAIL"))
 		os.Exit(1)
 	}
+	// LOCA-168 (plan §3.3): the alignment contract, visible from the tools
+	// side — each resolved tool is annotated with the catalog entries that
+	// declare it. No catalog deployed → the empty map → today's bytes.
+	declaredBy := skillsDeclaredBy()
 	for _, c := range res.Categories {
 		mark := ""
 		if c.Required {
@@ -481,7 +487,11 @@ func toolsCmdCheck(confDir string, probe bool) {
 		case len(c.Tools) == 0:
 			fmt.Printf("%s%s: (empty — optional)\n", c.Name, mark)
 		case c.Resolved != "":
-			fmt.Printf("%s%s: resolved %s\n", c.Name, mark, c.Resolved)
+			line := fmt.Sprintf("%s%s: resolved %s\n", c.Name, mark, c.Resolved)
+			if frags := toolsDeclaredFragments(declaredBy, c); len(frags) > 0 {
+				line += " — declared by " + strings.Join(frags, ", ") + "\n"
+			}
+			fmt.Print(line)
 		default:
 			fmt.Printf("%s%s: %s (%s)\n", c.Name, mark, red("UNRESOLVED"), toolsPairList(c))
 		}
@@ -497,6 +507,25 @@ func toolsCmdCheck(confDir string, probe bool) {
 		os.Exit(1)
 	}
 	fmt.Println("RESULT: ok")
+}
+
+// toolsDeclaredFragments is the LOCA-168 annotation data for one resolved
+// category: the entries declaring the resolved tool id directly, then the
+// entries declaring the category itself — deduped, first wins. The fragment
+// shape (`skill "name"` / `workflow "name"`) is skillsDeclaredBy's.
+func toolsDeclaredFragments(declaredBy map[string][]string, c categoryResolution) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ref := range []string{c.Resolved, c.Name} {
+		for _, frag := range declaredBy[ref] {
+			if seen[frag] {
+				continue
+			}
+			seen[frag] = true
+			out = append(out, frag)
+		}
+	}
+	return out
 }
 
 // toolsProbeLine is the --probe depth check: it inspects the server entry in

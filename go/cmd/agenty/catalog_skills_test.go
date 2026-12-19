@@ -589,3 +589,75 @@ func TestSkillsCatalogStrictPointers(t *testing.T) {
 		t.Fatalf("composition must be deterministic: %q vs %q (err %v)", pwText, got2, err)
 	}
 }
+
+// LOCA-168 (O3 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.3):
+// DeclaredTools — the engine exposes the workflow's declared tool set next
+// to Compose (Compose itself keeps its contract). Pinned here: the walk
+// order (extends chain outermost-ancestor first, then attachments in order,
+// each attached skill's own tree parent-first), the declaring entry on every
+// declaration, the (ref, kind, name) dedupe (a skill reached through two
+// paths — or declaring the same ref twice — contributes once), determinism,
+// and the error family (cycle, missing reference) the spawn merge degrades
+// on instead of failing.
+func TestSkillsCatalogDeclaredTools(t *testing.T) {
+	wf := t.TempDir()
+	sk := t.TempDir()
+	skillsWrite(t, wf, "w", "---\nextends: base\nskills:\n- s1\n- s3\n---\nW-BODY\n")
+	skillsWrite(t, wf, "base", "---\ntools:\n  - project-management\n---\nBASE\n")
+	skillsWrite(t, sk, "s1", "---\nextends: s2\nskills:\n- s3\n---\nS1\n")
+	skillsWrite(t, sk, "s2", "---\ntools:\n  - design\n---\nS2\n")
+	// s3 declares design twice and browser once — the same-ref-twice dedupe.
+	skillsWrite(t, sk, "s3", "---\ntools:\n  - design\n  - design\n  - browser\n---\nS3\n")
+	c := newSkillCatalog("", "", wf, sk)
+
+	got, err := c.DeclaredTools("w")
+	if err != nil {
+		t.Fatalf("DeclaredTools: %v", err)
+	}
+	// Composition order: base (the extends ancestor, outermost first) before
+	// the workflow's own (none) — then attachments in order: s1's tree
+	// (s2 parent-first, then s3), then s3 attached directly (already seen
+	// through s1 — deduped, so it contributes nothing a second time).
+	want := []declaredToolRef{
+		{Ref: "project-management", Kind: skillKindWorkflow, Name: "base"},
+		{Ref: "design", Kind: skillKindSkill, Name: "s2"},
+		{Ref: "design", Kind: skillKindSkill, Name: "s3"},
+		{Ref: "browser", Kind: skillKindSkill, Name: "s3"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("DeclaredTools = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("declaration %d = %+v, want %+v (full: %+v)", i, got[i], want[i], got)
+		}
+	}
+
+	// Determinism: the same catalog walks to the same bytes twice.
+	got2, err := c.DeclaredTools("w")
+	if err != nil || len(got2) != len(got) {
+		t.Fatalf("DeclaredTools must be deterministic: %v", err)
+	}
+	for i := range got {
+		if got[i] != got2[i] {
+			t.Fatalf("non-deterministic at %d: %+v vs %+v", i, got[i], got2[i])
+		}
+	}
+
+	// A cycle is an error, exactly like Compose's.
+	cycWf := t.TempDir()
+	skillsWrite(t, cycWf, "a", "---\nextends: b\n---\nA\n")
+	skillsWrite(t, cycWf, "b", "---\nextends: a\n---\nB\n")
+	if _, err := newSkillCatalog("", "", cycWf, "").DeclaredTools("a"); err == nil ||
+		!strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("cycle must error like Compose's, got %v", err)
+	}
+
+	// A missing attachment is an error (the missing-reference rule).
+	missWf := t.TempDir()
+	skillsWrite(t, missWf, "m", "---\nskills:\n- ghost\n---\nM\n")
+	if _, err := newSkillCatalog("", "", missWf, "").DeclaredTools("m"); err == nil ||
+		!strings.Contains(err.Error(), "not found") {
+		t.Fatalf("missing reference must error, got %v", err)
+	}
+}

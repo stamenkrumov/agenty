@@ -46,9 +46,12 @@ The declarations are validated against the effective categories
 ids: an unknown reference is a compose/`validate` error, and catalog ids
 (`docs/TOOL-CATALOG.md`) are refused — browsing never feeds resolution.
 `agenty skills show` / `agenty workflows show` render each declaration with
-its resolution status. The declarations are the input for the story LOCA-164
-alignment outcomes — strict tool pointers in the composed text (O2) and the
-spawn allowlist merge (O3) — landing per `docs/PLAN-skills-tools-alignment.md`.
+its resolution status. The declarations feed the story LOCA-164 alignment
+outcomes: strict tool pointers in the composed text (O2 — landed, LOCA-167:
+each resolved category anchors one pointer line at the end of the declaring
+entry's section; a section carrying the category's `{{TOOLS.<category>}}`
+placeholder gets no pointer) and the spawn allowlist merge (O3 — pending),
+per `docs/PLAN-skills-tools-alignment.md`.
 
 ## Where the prose renders — placeholders
 

@@ -773,3 +773,50 @@ func TestSkillsWebEntryTools(t *testing.T) {
 		t.Fatalf("an entry without declarations carries an empty tools list, got %v", worker["tools"])
 	}
 }
+
+// LOCA-167 (O2 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.2):
+// the panel compose preview labels the strict pointer block as its own
+// section — the same labelled-sections machinery the skill sections use,
+// over the engine's own bytes (the join invariant is pinned above; here the
+// preview's JSON face carries the label, the kind and the pointer line).
+func TestSkillsWebComposePointerSection(t *testing.T) {
+	// Hermetic vocabulary for the declaration check (no tools.json → the
+	// shipped default categories; "design" is one of them).
+	t.Setenv("AGENTY_CONFIG_DIR", t.TempDir())
+	cat := skillsWebFixture(t)
+	skillsWrite(t, cat.userWorkflows, "pw", "---\ntools:\n  - design\n---\nPW\n")
+	// The resolver seam: design resolves to doop on the doop server — the
+	// test never touches the live tools.json or the agent's registration file.
+	cat.toolResolver = func(category string) (string, string, bool) {
+		if category == "design" {
+			return "doop", "doop", true
+		}
+		return "", "", false
+	}
+	withSkillsCatalog(t, cat)
+	p := &panel{confDir: t.TempDir()}
+
+	rec := httptest.NewRecorder()
+	p.handleWorkflowCompose(rec, skillsWebReq(t, http.MethodGet, "/api/workflows/pw/compose", "pw", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/workflows/pw/compose: %d — %s", rec.Code, rec.Body.String())
+	}
+	doc := skillsWebDoc(t, rec)
+	const pointerLine = "- category \"design\" -> tool \"doop\" -> MCP server \"doop\" (declared by workflow \"pw\")"
+	if text, _ := doc["text"].(string); text != "PW\n\n"+pointerLine {
+		t.Fatalf("the preview text must be the base body plus the pointer block, got %q", text)
+	}
+	secs, _ := doc["sections"].([]any)
+	if len(secs) != 2 {
+		t.Fatalf("the preview must carry two sections (base + pointers), got %v", doc["sections"])
+	}
+	sec0, _ := secs[0].(map[string]any)
+	sec1, _ := secs[1].(map[string]any)
+	if sec0["label"] != "BASE — PW.MD" || sec0["kind"] != "base" {
+		t.Fatalf("the first section must stay the base body, got %v", sec0)
+	}
+	if sec1["label"] != "TOOL POINTERS — PW" || sec1["kind"] != "pointers" || sec1["name"] != "pw" ||
+		sec1["body"] != pointerLine {
+		t.Fatalf("the pointer block must be its own labelled section, got %v", sec1)
+	}
+}

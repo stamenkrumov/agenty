@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.84.0 — 2026-12-19
+
+- **Compose injects strict tool pointers for declared tools (LOCA-167,
+  outcome O2 of the skills/tools alignment story LOCA-164).** A catalog
+  entry that declares a tool category which resolves to an available tool
+  now contributes a strict pointer to the composed prompt: one pinned line
+  per category — category → resolved tool → MCP server, declared by entry —
+  anchored at the end of the declaring entry's section, so the agent
+  receives the pointer instead of interpreting the prose. Each category
+  appears at most once per composed text (cross-entry dedupe — first
+  declaration wins; a workflow's own declarations anchor after the base
+  body). A section that already carries the category's
+  `{{TOOLS.<category>}}` placeholder injects nothing — no double pointer —
+  which is what lets the shipped seeds adopt the metadata at zero byte
+  cost (`design-tool` declares `design`, the two work-process skills
+  declare `project-management`; all three stay byte-identical to the rich
+  production templates). Unresolved optional categories are omitted
+  silently (mirroring the render contract); a known-but-unavailable
+  required category warns once on stderr without ever failing the compose —
+  the spawn refusal gate still owns that failure. `agenty workflows compose
+  --sections` and the panel compose preview label the pointer block as its
+  own section (green-ruled in the web UI); the section walker now also
+  mirrors the engine's tool-reference check.
+
 ## 0.83.0 — 2026-12-19
 
 - **Catalog entries declare their tools — `tools:` frontmatter (LOCA-166,

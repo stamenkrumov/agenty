@@ -227,7 +227,10 @@ The **Workflows** and **Skills** screens (doop frames 47/48) are the browser
 face of the catalog the CLI already drives (`agenty workflows`,
 `agenty skills`). On the ui face they join the **Configure** group, under
 Settings; on the panel face they are nav entries of their own, the way
-Notifications is.
+Notifications is. The "Skills" in these screens are **agenty skills** — the
+catalog's prompt-composition units — not the agent CLIs' native skills
+concept (Claude Code skills): agent-native skills are a different thing, and
+the two are unrelated.
 
 - **Workflows** lists every session kind — shipped seeds and your own — with
   its source badge, the chain it extends, the skills attached to it, and a

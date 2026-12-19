@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.6 — 2026-12-19
+
+- **Skills-catalog docs consistency pass (LOCA-155, story LOCA-148).** The
+  final verification task for the skills-catalog story found the plan's
+  documentation promise only partly landed, and closed the gap on every
+  surface. The shared project skeleton — the ruleset every managed project
+  is built from — gains a "Skills & workflows catalog" section: the catalog
+  as the framework's prompt-composition surface, its terminal and browser
+  faces, copy-on-write writes that never edit a shipped seed in place, and
+  the next-spawn effect of an edit. The **naming note** lands with it and in
+  README and docs/WEB-UI.md: the catalog's units are **agenty skills**,
+  unrelated to the agent CLIs' native skills concept (Claude Code skills) —
+  agent-native skills are a different thing, and mapping one onto the other
+  is out of scope. DESIGN §7 marks its quoted prompt texts as the
+  pre-catalog snapshot and retires its own consistency-pass debt, including
+  a stale branch-rule bullet. The smoke suite pins the skeleton's
+  naming-note markers so the note cannot silently disappear. Live
+  verification of the deployed build found no behavior defect: the CLI
+  compose is byte-identical to the panel's preview, and the Workflows and
+  Skills screens match the doop design frames in layout and prose — the
+  frame's attached-skill and user entries are hypothetical mock data
+  against the seed-only catalog, which ships no attachments by design.
+
 ## 0.77.5 — 2026-12-19
 
 - **Skills catalog Web UI — Workflows + Skills screens and API (LOCA-154,

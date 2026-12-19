@@ -291,8 +291,14 @@ pane command.
 > quoted texts below are the historical snapshot of what shipped before the
 > catalog, and the shipped seeds compose byte-identically to them (pinned by
 > the LOCA-150 contract). Fallback chain: compose → legacy prompt file →
-> builtin, one warning line to watch.log on fallback. A full consistency
-> pass over this section belongs to LOCA-155.
+> builtin, one warning line to watch.log on fallback. **Consistency pass
+> (LOCA-155, 2026-12-19): completed** — the quoted texts and the rule
+> bullets below are the pre-catalog snapshot (the live prompts are whatever
+> the catalog composes; the seeds compose byte-identically to these
+> builtins, pinned by the suite), and the live prompts carry the project's
+> CLAUDE.md rules — a per-task Git Flow where one is defined, the
+> current-branch rule where none is. No other line of this section claims
+> live behavior.
 
 All specifics resolve at runtime from CLAUDE.md + board + handoff; the paca MCP
 is already pinned to the project via `~/.claude.json`.
@@ -1196,6 +1202,11 @@ compose integration (LOCA-152) get their terminal face here: two Go-only
 subcommands (the panel/tools/agents precedent — the bash oracle and the parity
 harnesses never invoke them, and the wrapper's usage text stays
 oracle-verbatim).
+
+Naming note (plan §2): the catalog's units are **agenty skills** —
+framework-level prompt composition — and are unrelated to the agent CLIs'
+native skills concept (Claude Code skills); agent-native skills are a
+different thing, and the docs say so explicitly to avoid confusion.
 
 ```
 agenty workflows list|show|compose|new|delete|attach|detach

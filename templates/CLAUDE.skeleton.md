@@ -279,6 +279,25 @@ Per-task loop, all MCP tools take `projectId`:
     delete `HANDOFF.md`, write the `.agenty-done` marker and **exit the
     session with `/exit`** (see "Closing a session with no work left" below).
 
+## Skills & workflows catalog (agenty skills)
+
+The framework composes every session's prompt from the **skills catalog**:
+plain-text workflow definitions (`worker`, `worker-resume`, …) with skills
+attached on top — no hardcoded prompt logic. The shipped seeds and your own
+entries are managed from the terminal (`agenty workflows` / `agenty skills`:
+list / show / compose / new / delete / attach / detach / validate) or in the
+browser (the Workflows + Skills screens of the web UI). Writes always land
+in the user catalog (`~/.config/agenty/{workflows,skills}/`) — attach and
+detach are copy-on-write, so a shipped seed is never edited in place, and
+editing a workflow changes the next spawn (no restart needed).
+
+**Naming note — agent-native skills are a different thing:** the agent CLIs
+have their own native "skills" concept (Claude Code skills). The catalog
+units are **agenty skills** — framework-level prompt composition — and the
+two are unrelated; every "skills" in this file and in the framework's docs
+means the catalog, never the agent's own skills. Mapping one onto the other
+is explicitly out of scope.
+
 ## Dependency maintenance
 
 The agenty framework runs a **dependency-maintenance watcher** on this machine

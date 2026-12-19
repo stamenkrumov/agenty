@@ -9,8 +9,11 @@ package main
 // tests/smoke.sh, which requires these named tests to pass.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -341,5 +344,124 @@ func TestSkillsCatalogEnvDirs(t *testing.T) {
 	c = skillsCatalogFromEnv()
 	if c.userWorkflows != "/tmp/fix/conf/workflows" || c.userSkills != "/tmp/fix/conf/skills" {
 		t.Fatalf("config-dir defaults, got %q / %q", c.userWorkflows, c.userSkills)
+	}
+}
+
+// skillsCatalogOnlyID returns the first id of the COMMITTED tool catalog
+// that the tool-reference vocabulary does not know — a catalog-only id, the
+// browse-only contract's test subject (docs/TOOL-CATALOG.md: the catalog
+// never feeds resolution). The catalog is located from this file's own path
+// (the seeds tests' runtime.Caller precedent), so the test is
+// working-directory independent.
+func skillsCatalogOnlyID(t *testing.T) string {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller(0) failed")
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile),
+		"..", "..", "..", "config", "tool-catalog.json"))
+	if err != nil {
+		t.Fatalf("read committed tool catalog: %v", err)
+	}
+	var doc struct {
+		Categories map[string][]struct {
+			ID string `json:"id"`
+		} `json:"categories"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse committed tool catalog: %v", err)
+	}
+	vocab := skillsLoadToolVocab()
+	cats := make([]string, 0, len(doc.Categories))
+	for name := range doc.Categories {
+		cats = append(cats, name)
+	}
+	sort.Strings(cats)
+	for _, name := range cats {
+		for _, e := range doc.Categories[name] {
+			if e.ID != "" && !vocab.known(e.ID) {
+				return e.ID
+			}
+		}
+	}
+	t.Fatal("the committed catalog carries no id outside the tool vocabulary — the test's premise broke")
+	return ""
+}
+
+// LOCA-166 (O1 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.1):
+// the `tools:` frontmatter — declared tool categories / adapter ids, the
+// vocabulary Validate() and compose-time validation check against. The
+// vocabulary is hermetic: a throwaway config dir (no tools.json → the
+// shipped default categories) and the test binary's unreachable adapters
+// tree (→ the shipped fallback registry: doop, paca, playwright).
+func TestSkillsCatalogToolsMetadata(t *testing.T) {
+	t.Setenv("AGENTY_CONFIG_DIR", t.TempDir())
+
+	wf := t.TempDir()
+	sk := t.TempDir()
+	skillsWrite(t, wf, "okwf", "---\ntools:\n  - design\n  - paca\n---\nW-BODY\n")
+	skillsWrite(t, sk, "oksk", "---\ntools:\n  - project-management\n---\nS-BODY\n")
+	skillsWrite(t, wf, "badcat", "---\ntools:\n  - bogus-category\n---\nB\n")
+	skillsWrite(t, wf, "badid", "---\ntools:\n  - not-a-tool\n---\nB\n")
+	catalogID := skillsCatalogOnlyID(t)
+	skillsWrite(t, wf, "badcatalog", "---\ntools:\n  - "+catalogID+"\n---\nB\n")
+	skillsWrite(t, wf, "inline", "---\ntools: design\n---\nB\n")
+	skillsWrite(t, sk, "badtool", "---\ntools:\n  - not-a-tool\n---\nB\n")
+	skillsWrite(t, wf, "attachbad", "---\nskills:\n  - badtool\n---\nA\n")
+	c := newSkillCatalog("", "", wf, sk)
+
+	// Parse: the block list lands on doc.Tools, both entry kinds.
+	doc, err := c.skillsResolve(skillKindWorkflow, "okwf")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if strings.Join(doc.Tools, ",") != "design,paca" {
+		t.Fatalf("tools list: %v", doc.Tools)
+	}
+	sdoc, err := c.skillsResolve(skillKindSkill, "oksk")
+	if err != nil || strings.Join(sdoc.Tools, ",") != "project-management" {
+		t.Fatalf("skill tools: %v err %v", sdoc, err)
+	}
+	// An inline value is the same error shape as skills:'s (block list only).
+	if _, err := skillsParseDoc(filepath.Join(wf, "inline.md"), skillSourceUser); err == nil ||
+		!strings.Contains(err.Error(), "'tools:'") {
+		t.Fatalf("inline tools must fail like skills:, got %v", err)
+	}
+
+	// Validate: valid declarations clean; unknown category / unknown id /
+	// catalog id each reported, naming the file.
+	joined := strings.Join(c.Validate(), "\n")
+	for _, want := range []string{
+		"badcat.md: unknown tool reference 'bogus-category'",
+		"badid.md: unknown tool reference 'not-a-tool'",
+		"badcatalog.md: unknown tool reference '" + catalogID + "'",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("validate must report %q, got:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "okwf.md") || strings.Contains(joined, "oksk.md") {
+		t.Fatalf("valid tool declarations must not be reported:\n%s", joined)
+	}
+
+	// Compose-time validation: an unknown reference fails compose naming the
+	// entry — the workflow's own, or an attached skill's; a valid declaration
+	// composes byte-exact (O1 injects nothing — pointer injection is O2).
+	if _, err := c.Compose("badcat"); err == nil || !strings.Contains(err.Error(), "bogus-category") {
+		t.Fatalf("compose must fail on the unknown category, got %v", err)
+	}
+	if _, err := c.Compose("badid"); err == nil || !strings.Contains(err.Error(), "not-a-tool") {
+		t.Fatalf("compose must fail on the unknown id, got %v", err)
+	}
+	if _, err := c.Compose("badcatalog"); err == nil || !strings.Contains(err.Error(), catalogID) {
+		t.Fatalf("compose must refuse the catalog id, got %v", err)
+	}
+	if _, err := c.Compose("attachbad"); err == nil || !strings.Contains(err.Error(), "not-a-tool") {
+		t.Fatalf("compose must fail on an attached skill's unknown ref, got %v", err)
+	}
+	got, err := c.Compose("okwf")
+	if err != nil || got != "W-BODY" {
+		t.Fatalf("valid declaration must compose byte-exact: got %q err %v", got, err)
 	}
 }

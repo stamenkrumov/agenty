@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.83.0 — 2026-12-19
+
+- **Catalog entries declare their tools — `tools:` frontmatter (LOCA-166,
+  outcome O1 of the skills/tools alignment story LOCA-164).** Skills and
+  workflows entries can now declare the tool categories or adapter ids they
+  need with a `tools:` block list in frontmatter, parsed with the same
+  strictness as `skills:` (an inline value is an error). Every declaration is
+  validated against the effective categories — `~/.config/agenty/tools.json`
+  when present and valid, else the shipped defaults — plus the adapters-tree
+  ids; browsing-catalog ids are refused (the browse-only contract of
+  `docs/TOOL-CATALOG.md` holds). An unknown reference is a compose error —
+  own or inherited through `extends` — and `agenty skills validate` reports
+  them one line per problem. `agenty skills show` / `agenty workflows show`
+  render each declaration with its resolution status (resolved tool,
+  unresolved category, missing server, unknown reference); the panel's entry
+  JSON carries the declared tools (the screens do not render it yet — a
+  recorded non-goal of the plan). Composed bytes are unchanged: the shipped
+  seeds declare no tools yet, so the byte-identity contract
+  (`Compose("worker") == templates/prompt-pull.md` and
+  `worker-resume == prompt-continue.md`) holds untouched. The declarations
+  are the input for the story's next outcomes — strict tool pointers in the
+  composed text (LOCA-167) and the spawn MCP-allowlist merge (LOCA-168) —
+  per `docs/PLAN-skills-tools-alignment.md`.
+
 ## 0.82.0 — 2026-12-19
 
 - **Skills & workflows catalog — story plan (LOCA-164).** The framework's two

@@ -83,7 +83,8 @@ See also: agenty skills <list|show|new|delete|validate>`
                    catalog
   delete <name>   removes a user entry (shipped seeds are never deleted)
   validate         consistency check — parse errors, missing extends/skill
-                   references, cycles; one line per problem, exit 1
+                   references, unknown tool references, cycles; one line per
+                   problem, exit 1
 
 Writes always land in ~/.config/agenty/{workflows,skills}/ — the share tree
 is refreshed by install.sh and never edited in place.
@@ -369,12 +370,74 @@ func skillsShowText(cat *skillCatalog, kind, name string) (string, error) {
 	fmt.Fprintf(&b, "source:      %s\n", doc.Source)
 	fmt.Fprintf(&b, "extends:     %s\n", ext)
 	fmt.Fprintf(&b, "skills:      %s\n", skl)
+	fmt.Fprintf(&b, "tools:       %s\n", skillsShowToolsText(doc))
 	fmt.Fprintf(&b, "description: %s\n", desc)
 	fmt.Fprintf(&b, "path:        %s\n", doc.Path)
 	if doc.Body != "" {
 		fmt.Fprintf(&b, "\n%s\n", doc.Body)
 	}
 	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+// skillsShowToolsText renders the entry's declared tools (LOCA-166) with
+// their resolution status — "—" when nothing is declared. Categories resolve
+// through the effective category list (tools.json, else the shipped
+// defaults); tool ids carry their registry status; anything else is reported
+// as an unknown reference — show states the entry's tool requirements
+// honestly, before validate runs.
+func skillsShowToolsText(doc *skillDoc) string {
+	if len(doc.Tools) == 0 {
+		return "—"
+	}
+	cats := skillsEffectiveCategories(toolsConfDir())
+	reg := toolsServerRegistry()
+	servers := toolsServers(agentMcpServersFile(currentAgent()))
+	parts := make([]string, 0, len(doc.Tools))
+	for _, ref := range doc.Tools {
+		parts = append(parts, skillsToolDeclText(ref, cats, reg, servers))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// skillsToolDeclText is the pure renderer behind skillsShowToolsText: one
+// declared reference → one "ref → status" fragment. A category resolves
+// through its ordered list (the first tool whose MCP server is registered
+// wins); a tool id reports its server's availability; anything else is
+// unknown (what Validate() then refuses).
+func skillsToolDeclText(ref string, cats map[string][]string, reg map[string]string, servers map[string]bool) string {
+	if tools, ok := cats[ref]; ok {
+		if len(tools) == 0 {
+			return ref + " → unresolved (empty list)"
+		}
+		parts := make([]string, 0, len(tools))
+		resolved := ""
+		for _, id := range tools {
+			server, known := reg[id]
+			status := "unknown id"
+			switch {
+			case !known:
+			case servers[server]:
+				status = "ok"
+			default:
+				status = "missing"
+			}
+			parts = append(parts, id+": "+status)
+			if status == "ok" && resolved == "" {
+				resolved = id
+			}
+		}
+		if resolved != "" {
+			return ref + " → " + resolved + " (ok)"
+		}
+		return ref + " → unresolved (" + strings.Join(parts, ", ") + ")"
+	}
+	if server, known := reg[ref]; known {
+		if servers[server] {
+			return ref + " → ok"
+		}
+		return ref + " → server missing"
+	}
+	return ref + " → unknown"
 }
 
 // ---------------------------------------------------------------------------

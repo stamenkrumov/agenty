@@ -109,6 +109,8 @@ description: Worker session spawned by the task-rotation watcher
 skills:                    # attachment order = render order
   - board-workflow
   - git-flow
+tools:                     # declared tool categories / adapter ids (LOCA-166)
+  - project-management
 ---
 
 Base prompt body — plain text for the agent.
@@ -119,7 +121,12 @@ Resolution rules (the engine contract):
 1. `extends:` chains resolve parent-first; a cycle is an error.
 2. A workflow without `skills:` inherits the parent's attachment list; a
    declared list replaces it (documented, deliberate — simplest semantics).
-3. A missing `extends`/skill reference is an error at compose time.
+3. A missing `extends`/skill reference — or an unknown `tools:` reference
+   (LOCA-166: every declared reference must be a known category — the
+   effective `tools.json`, else the shipped defaults — or a known adapter
+   id; catalog ids are refused, the browse-only contract of
+   `docs/TOOL-CATALOG.md`) — is an error at compose time and is reported by
+   `agenty skills validate`.
 4. Composition joins resolved bodies with a blank line, in order: base
    chain (outermost ancestor first) → attached skills in order.
 5. **Fail-safe:** a compose error never spawns an empty prompt — the watcher

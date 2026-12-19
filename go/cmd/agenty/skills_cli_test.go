@@ -440,3 +440,58 @@ func TestSkillsCliValidateText(t *testing.T) {
 		}
 	}
 }
+
+// LOCA-166 (O1 of story LOCA-164): `show` carries the declared tools with
+// their resolution status — "—" when nothing is declared, one rendered
+// reference per declaration. Hermetic: a throwaway config dir (no tools.json
+// → the shipped default categories); the wiring assertion is
+// machine-independent (the fixture declares a category the defaults always
+// carry), and the pure renderer pins every status shape exactly.
+func TestSkillsCliShowToolsLine(t *testing.T) {
+	skillsCliPlain(t)
+	t.Setenv("AGENTY_CONFIG_DIR", t.TempDir())
+	cat, uw, _, _, _ := skillsCliFixture(t)
+
+	// No declarations → the line says so.
+	show, err := skillsShowText(cat, skillKindWorkflow, "worker")
+	if err != nil {
+		t.Fatalf("show: %v", err)
+	}
+	toolsLine := ""
+	for _, l := range strings.Split(show, "\n") {
+		if strings.HasPrefix(l, "tools:") {
+			toolsLine = strings.TrimSpace(strings.TrimPrefix(l, "tools:"))
+		}
+	}
+	if toolsLine != "—" {
+		t.Fatalf("an entry without declarations must show tools: —, got %q\n%s", toolsLine, show)
+	}
+
+	// A declared category renders as a resolved reference.
+	skillsWrite(t, uw, "tk", "---\ntools:\n  - design\n---\nTK\n")
+	show, err = skillsShowText(cat, skillKindWorkflow, "tk")
+	if err != nil || !strings.Contains(show, "design →") {
+		t.Fatalf("show must render the declared tool: %q err %v", show, err)
+	}
+
+	// The pure renderer pins the exact shapes (category / tool id / unknown).
+	cats := skillsEffectiveCategories(t.TempDir())
+	reg := map[string]string{"paca": "paca", "doop": "doop"}
+	servers := map[string]bool{"doop": true}
+	for ref, want := range map[string]string{
+		"design":   "design → doop (ok)",
+		"browser":  "browser → unresolved (empty list)",
+		"paca":     "paca → server missing",
+		"doop":     "doop → ok",
+		"nonsense": "nonsense → unknown",
+	} {
+		if got := skillsToolDeclText(ref, cats, reg, servers); got != want {
+			t.Fatalf("decl text %q: got %q want %q", ref, got, want)
+		}
+	}
+	// A configured category with an unavailable tool reports the pair list.
+	cats2 := map[string][]string{"design": {"doop"}}
+	if got := skillsToolDeclText("design", cats2, reg, map[string]bool{}); got != "design → unresolved (doop: missing)" {
+		t.Fatalf("unresolved category: got %q", got)
+	}
+}

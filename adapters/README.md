@@ -37,6 +37,19 @@ Shipped ids: `paca`, `doop`, `playwright`. `taiga`/`unlimited_svg` are
 deliberately NOT adapters: their server entries carry machine-specific
 absolute paths, so "available" would be luck rather than configuration.
 
+## Catalog declarations — `tools:` frontmatter (LOCA-166)
+
+Skills and workflows catalog entries declare the tools they need with a
+`tools:` frontmatter block list — a category name or one of the ids above.
+The declarations are validated against the effective categories
+(`~/.config/agenty/tools.json`, else the shipped defaults) and this tree's
+ids: an unknown reference is a compose/`validate` error, and catalog ids
+(`docs/TOOL-CATALOG.md`) are refused — browsing never feeds resolution.
+`agenty skills show` / `agenty workflows show` render each declaration with
+its resolution status. The declarations are the input for the story LOCA-164
+alignment outcomes — strict tool pointers in the composed text (O2) and the
+spawn allowlist merge (O3) — landing per `docs/PLAN-skills-tools-alignment.md`.
+
 ## Where the prose renders — placeholders
 
 Templates carry `{{TOOLS.<category>}}` in two forms; both render at the two

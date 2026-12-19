@@ -724,3 +724,52 @@ func TestSkillsWebOverlayNote(t *testing.T) {
 		t.Fatalf("a user-only entry has no overlay note, got %q", entry["overlay_note"])
 	}
 }
+
+// LOCA-166 (O1 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.1):
+// the entry JSON carries the declared tools — forward-compatible metadata
+// (§6: the screens do not render it yet, the editor does not expose it).
+func TestSkillsWebEntryTools(t *testing.T) {
+	// Hermetic vocabulary for the list's problems scan (no tools.json → the
+	// shipped default categories; "design" is one of them).
+	t.Setenv("AGENTY_CONFIG_DIR", t.TempDir())
+	cat := skillsWebFixture(t)
+	withSkillsCatalog(t, cat)
+	p := &panel{confDir: t.TempDir()}
+	skillsWrite(t, cat.userWorkflows, "tk", "---\ntools:\n  - design\n---\nTK-BODY\n")
+
+	rec := httptest.NewRecorder()
+	p.handleWorkflowGet(rec, skillsWebReq(t, http.MethodGet, "/api/workflows/tk", "tk", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/workflows/tk: %d — %s", rec.Code, rec.Body.String())
+	}
+	entry := skillsWebDoc(t, rec)["entry"].(map[string]any)
+	if tools, _ := entry["tools"].([]any); len(tools) != 1 || tools[0] != "design" {
+		t.Fatalf("the entry JSON must carry the declared tools, got %v", entry["tools"])
+	}
+
+	// The list carries it too — and an entry without declarations carries an
+	// EMPTY list, never null (the view's nil-slice rule).
+	rec = httptest.NewRecorder()
+	p.handleWorkflowsGet(rec, skillsWebReq(t, http.MethodGet, "/api/workflows", "", nil))
+	doc := skillsWebDoc(t, rec)
+	wfs, _ := doc["workflows"].([]any)
+	var tk, worker map[string]any
+	for _, w := range wfs {
+		m := w.(map[string]any)
+		switch m["name"] {
+		case "tk":
+			tk = m
+		case "worker":
+			worker = m
+		}
+	}
+	if tk == nil || worker == nil {
+		t.Fatalf("list must carry tk and worker, got %v", doc["workflows"])
+	}
+	if tt, _ := tk["tools"].([]any); len(tt) != 1 || tt[0] != "design" {
+		t.Fatalf("the list entry must carry the declared tools, got %v", tk["tools"])
+	}
+	if wt, ok := worker["tools"].([]any); !ok || wt == nil || len(wt) != 0 {
+		t.Fatalf("an entry without declarations carries an empty tools list, got %v", worker["tools"])
+	}
+}

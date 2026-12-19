@@ -3,9 +3,10 @@ package main
 // LOCA-157 re-pins the shipped catalog seeds' byte-identity contract
 // (docs/PLAN-skills-catalog.md §3.2, story LOCA-148; reconciliation task
 // LOCA-157): the seeds split the RICH production prompt lineage —
-// templates/prompt-pull.md and templates/prompt-continue.md, the files
-// install.sh seeds to ~/.config/agenty/prompt-*.md and the text sessions
-// received before LOCA-152 — into templates/workflows/ + templates/skills/.
+// templates/prompt-pull.md and templates/prompt-continue.md, the text
+// sessions received before LOCA-152 (LOCA-158 keeps them in the repo as
+// frozen lineage anchors; install.sh no longer seeds their copies into
+// ~/.config/agenty/) — into templates/workflows/ + templates/skills/.
 // The core contract is byte-identity against the template files (the
 // untouched oracle):
 //
@@ -14,8 +15,8 @@ package main
 //
 // (modulo the single trailing newline the spawn path appends). The
 // condensed builtin fallbacks (prompts.go / watch.sh) stay what they were —
-// the degraded last resort when the legacy file is missing — but they are no
-// longer the seeds' oracle: LOCA-150/156 cut the seeds from the builtins, so
+// LOCA-158: the degraded tail of the compose → builtin chain — but they are
+// no longer the seeds' oracle: LOCA-150/156 cut the seeds from the builtins, so
 // LOCA-152's compose path silently swapped production spawns from the rich
 // ~17 KB lineage to the condensed ~7 KB builtins. LOCA-157 reconciles.
 //

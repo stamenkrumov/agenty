@@ -374,7 +374,7 @@ async function renderGeneral(v) {
     settingRow('Framework version', 'the agenty version (VERSION), stamped at build time', `<span class="mono dim">${esc(document.body.dataset.fwversion || '') || '—'}</span>`) +
     settingRow('Build', 'git revision stamped at build time', `<span class="mono dim">${esc(document.body.dataset.buildrev || '') || '—'}</span>`) +
     settingRow('Go runtime', 'the toolchain that built this binary', `<span class="mono dim">${esc(document.body.dataset.goversion || '') || '—'}</span>`) +
-    settingRow('Config dir', 'watch.conf, prompts, allowlist, panel.conf', `<span class="mono dim">${esc(document.body.dataset.confdir || '') || '—'}</span>`) +
+    settingRow('Config dir', 'watch.conf, allowlist, panel.conf, the catalog dirs', `<span class="mono dim">${esc(document.body.dataset.confdir || '') || '—'}</span>`) +
     settingRow('Panel uptime', 'since this process started', `<span class="mono dim">${fmtUptime(st.panel.uptime_s)}</span>`),
     { foot: 'Settings are stored under the config dir above; every panel write leaves a *.bak-pre-panel-* backup beside the file it changed.' }));
 
@@ -401,105 +401,6 @@ async function renderGeneral(v) {
     // reflect the new effective values in the header line
     const p = $('.card-head p', panelCard);
     if (p && r.body.listen) p.innerHTML = esc(`the settings server itself — currently listening on ${r.body.listen} (restart for changes to apply)`);
-  });
-}
-
-// ---------------------------------------------------------------- prompts
-async function renderPrompts(v) {
-  const [pr, wk] = await Promise.all([api('/api/config/prompts'), api('/api/config/watch')]);
-  if (!pr.ok) throw new Error((pr.body && pr.body.error) || 'prompts failed');
-  if (!wk.ok) throw new Error((wk.body && wk.body.error) || 'watch knobs failed');
-  const files = pr.body;
-
-  v.innerHTML = '';
-  v.appendChild(screenHeader('Agent & Prompts',
-    'the two legacy fallback prompt files and the rotation policy — fresh sessions are composed from the Workflows / Skills catalog', ''));
-
-  const promptCard = (name, title, desc) => {
-    const f = files[name] || {};
-    const c = card(title, desc,
-      `<label class="field"><span class="field-label">${esc(name)} prompt</span>
-         <textarea class="textarea mono" id="ta-${name}" spellcheck="false">${esc(f.content || '')}</textarea>
-         <span class="field-hint">${f.exists ? esc(f.path) : badge('danger', 'missing') + ' — saving creates it'}</span>
-       </label>
-       <div class="mcp-editor-actions">
-         <button class="btn btn-danger btn-sm" id="restore-${name}" type="button">Restore stock prompt</button>
-       </div>`,
-      { actions: `<button class="btn btn-primary btn-sm" id="save-${name}" type="button">Save ${esc(name)}</button>`,
-        foot: 'Restore replaces the file with the prompt built into this binary; the previous content is backed up first.' });
-    return c;
-  };
-  const pullCard = promptCard('pull', 'Pull prompt', 'fallback for pull spawns — sent only when the catalog cannot compose; the Workflows screen is the prompt face');
-  const contCard = promptCard('continue', 'Continue prompt', 'fallback for resume spawns — sent only when the catalog cannot compose; the Workflows screen is the prompt face');
-  const grid = h('<div class="card-grid"></div>');
-  grid.appendChild(pullCard);
-  grid.appendChild(contCard);
-  v.appendChild(grid);
-
-  // rotation policy — the two real knobs plus the always-on behaviors stated plainly
-  const keys = wk.body.keys || {};
-  const kv = (k, dflt) => (keys[k] && keys[k].value !== undefined ? keys[k].value : dflt);
-  const policyCard = card('Rotation policy', 'how the watcher moves sessions around',
-    toggleRow('t-attached', 'Rotate while attached',
-      'WATCH_ALLOW_ATTACHED_ROTATION — also rotate a session someone is looking at in tmux (off by default)',
-      kv('WATCH_ALLOW_ATTACHED_ROTATION', '0') === '1') +
-    toggleRow('t-dry', 'Headless mode',
-      'WATCH_DRY_RUN — compute every decision, act on nothing',
-      kv('WATCH_DRY_RUN', '0') === '1') +
-    '<div class="setting-row"><div><div class="setting-label">Rotate at task boundaries</div>' +
-    '<div class="setting-desc">always on — a session whose task reached Done hands over and is replaced</div></div>' +
-    '<div class="setting-control">' + badge('ok', 'always on') + '</div></div>' +
-    '<div class="setting-row"><div><div class="setting-label">Recover orphaned panes</div>' +
-    '<div class="setting-desc">always on — a live tmux session without a marker is adopted, never duplicated</div></div>' +
-    '<div class="setting-control">' + badge('ok', 'always on') + '</div></div>',
-    { actions: '<button class="btn btn-primary btn-sm" id="save-policy" type="button">Save</button>',
-      foot: 'These write straight to watch.conf — the running watcher picks them up on its next pass.' });
-  v.appendChild(policyCard);
-
-  // --- wiring
-  const savePrompt = async (name) => {
-    const btn = $(`#save-${name}`);
-    btn.disabled = true;
-    const body = {};
-    body[name] = $(`#ta-${name}`).value;
-    const r = await api('/api/config/prompts', { method: 'PUT', body });
-    btn.disabled = false;
-    const target = name === 'pull' ? pullCard : contCard;
-    statusLine(target, r.ok
-      ? (r.body.changed && r.body.changed.length ? `saved ${name}` : 'no changes — the file is untouched')
-      : (r.body.error || `save failed (${r.status})`), r.ok);
-  };
-  $('#save-pull').addEventListener('click', () => savePrompt('pull'));
-  $('#save-continue').addEventListener('click', () => savePrompt('continue'));
-
-  const restore = async (name) => {
-    if (!confirm(`Replace the ${name} prompt with the stock prompt built into this binary? The current file is backed up.`)) return;
-    const btn = $(`#restore-${name}`);
-    btn.disabled = true;
-    const r = await api('/api/prompts/restore', { method: 'POST', body: { file: name } });
-    btn.disabled = false;
-    const target = name === 'pull' ? pullCard : contCard;
-    if (!r.ok) { statusLine(target, r.body.error || `restore failed (${r.status})`, false); return; }
-    statusLine(target, r.body.changed ? 'restored the stock prompt' : 'already stock', true);
-    if (r.body.changed) go('prompts'); // re-render with the real restored content
-  };
-  $('#restore-pull').addEventListener('click', () => restore('pull'));
-  $('#restore-continue').addEventListener('click', () => restore('continue'));
-
-  $('#save-policy').addEventListener('click', async () => {
-    const btn = $('#save-policy');
-    btn.disabled = true;
-    const r = await api('/api/config/watch', {
-      method: 'PUT',
-      body: {
-        WATCH_ALLOW_ATTACHED_ROTATION: $('#t-attached').checked ? '1' : '0',
-        WATCH_DRY_RUN: $('#t-dry').checked ? '1' : '0',
-      },
-    });
-    btn.disabled = false;
-    statusLine(policyCard, r.ok
-      ? (r.body.changed && r.body.changed.length ? `saved: ${r.body.changed.join(', ')}` : 'no changes')
-      : (r.body.error || `save failed (${r.status})`), r.ok);
   });
 }
 
@@ -559,6 +460,27 @@ async function renderWatcher(v) {
     { actions: '<button class="btn btn-primary btn-sm" id="wa-save" type="button">Save</button>',
       foot: 'Saves are line-preserving edits of watch.conf — comments and quoting stay as they are; a *.bak-pre-panel-* backup is left beside the file.' });
   v.appendChild(thCard);
+
+  // --- rotation policy (LOCA-158, doop frame 52): the two real policy knobs
+  // plus the always-on behaviors stated plainly. They moved here from the
+  // retired Agent & Prompts screen — the watcher screen owns how sessions
+  // move around.
+  const policyCard = card('Rotation policy', 'how the watcher moves sessions around',
+    toggleRow('wp-attached', 'Rotate while attached',
+      'WATCH_ALLOW_ATTACHED_ROTATION — also rotate a session someone is looking at in tmux (off by default)',
+      kv('WATCH_ALLOW_ATTACHED_ROTATION', '0') === '1') +
+    toggleRow('wp-dry', 'Headless mode',
+      'WATCH_DRY_RUN — compute every decision, act on nothing',
+      kv('WATCH_DRY_RUN', '0') === '1') +
+    '<div class="setting-row"><div><div class="setting-label">Rotate at task boundaries</div>' +
+    '<div class="setting-desc">always on — a session whose task reached Done hands over and is replaced</div></div>' +
+    '<div class="setting-control">' + badge('ok', 'always on') + '</div></div>' +
+    '<div class="setting-row"><div><div class="setting-label">Recover orphaned panes</div>' +
+    '<div class="setting-desc">always on — a live tmux session without a marker is adopted, never duplicated</div></div>' +
+    '<div class="setting-control">' + badge('ok', 'always on') + '</div></div>',
+    { actions: '<button class="btn btn-primary btn-sm" id="wa-policy-save" type="button">Save</button>',
+      foot: 'These write straight to watch.conf — the running watcher picks them up on its next pass.' });
+  v.appendChild(policyCard);
 
   // --- pause valve summary + last pass
   const paused = st.projects.filter((p) => p.paused);
@@ -620,6 +542,22 @@ async function renderWatcher(v) {
     btn.disabled = false;
     statusLine(thCard, r.ok
       ? (r.body.changed && r.body.changed.length ? `saved: ${r.body.changed.join(', ')}` : 'no changes — the file is untouched')
+      : (r.body.error || `save failed (${r.status})`), r.ok);
+  });
+
+  $('#wa-policy-save').addEventListener('click', async () => {
+    const btn = $('#wa-policy-save');
+    btn.disabled = true;
+    const r = await api('/api/config/watch', {
+      method: 'PUT',
+      body: {
+        WATCH_ALLOW_ATTACHED_ROTATION: $('#wp-attached').checked ? '1' : '0',
+        WATCH_DRY_RUN: $('#wp-dry').checked ? '1' : '0',
+      },
+    });
+    btn.disabled = false;
+    statusLine(policyCard, r.ok
+      ? (r.body.changed && r.body.changed.length ? `saved: ${r.body.changed.join(', ')}` : 'no changes')
       : (r.body.error || `save failed (${r.status})`), r.ok);
   });
 }
@@ -2600,7 +2538,6 @@ async function renderDaemon(v) {
 // on the ui face.
 const SETTINGS_SCREENS = [
   ['general', 'General', 'framework + panel knobs'],
-  ['prompts', 'Agent & Prompts', 'legacy prompt fallbacks'],
   ['watcher', 'Watcher', 'cadence + valves'],
   ['custom-watchers', 'Custom watchers', 'watchers.d definitions'],
   ['mcp', 'MCP Servers', 'the allowlist + board creds'],
@@ -3186,10 +3123,14 @@ let catalogSel = { workflow: '', skill: '' };
 // colour (the badge() helper has no dot; the catalog screens' do).
 const catBadge = (tone, text) => `<span class="badge badge-${tone} badge-dot">${esc(text)}</span>`;
 
-const CAT_LEAD_WF = 'session kinds — each workflow is a plain-text prompt: a base body plus '
-  + 'the skills attached on top of it. A spawned session receives the composed text, nothing '
-  + 'else. Shipped seeds are read-only; a same-named entry in your catalog overrides one, '
-  + 'or extends it.';
+// LOCA-158 (doop frame 51): the Workflows screen IS the prompt face — the
+// lead says so, and the protection model (shipped rows never delete; an
+// override resets to factory) is stated where the operator reads it.
+const CAT_LEAD_WF = 'the prompt face — every fresh session’s prompt is composed from a '
+  + 'workflow and the skills attached to it, and this screen shows the exact bytes a spawn '
+  + 'receives, part by part. Shipped seeds are protected: they can never be deleted or '
+  + 'edited in place, and an entry you overrode can be reset to factory whenever you want '
+  + 'the shipped version back.';
 const CAT_LEAD_SK = 'behavior units — one self-contained rule set per markdown file. A skill '
   + 'attaches to workflows and renders on top of their base body; a skill may extend another '
   + 'skill instead of duplicating it.';
@@ -3272,12 +3213,21 @@ async function renderWorkflows(v) {
     catalogSel.workflow = list.length ? list[0].name : '';
   }
 
-  // Frame 47's row: name + source badge + extends chain + description on one
-  // line, the attached-skill chips right-aligned. Every chip stays visible —
-  // the frames' "+N" overflow would hide the detach control the task needs.
+  // Frame 47's row, LOCA-158 form (frame 51): name + source badge + extends
+  // chain + description on one line, the attached-skill chips right-aligned,
+  // and the row's own action last. The badge states the protection model —
+  // shipped rows are "shipped · protected", an override "overlay of <name>"
+  // with Reset to factory, your own entry "yours" with Delete. Every chip
+  // stays visible — the frames' "+N" overflow would hide the detach control.
   const rowHtml = (w) => {
-    const srcBadge = w.source === 'user' ? catBadge('info', w.overlay ? 'overlay' : 'user')
-      : catBadge('neutral', 'shipped');
+    const srcBadge = w.source === 'user'
+      ? catBadge('info', w.overlay ? 'overlay of ' + w.name : 'yours')
+      : catBadge('ok', 'shipped · protected');
+    const act = w.source === 'user'
+      ? `<span class="wact">${w.overlay
+          ? `<button class="btn btn-ghost btn-sm" data-reset="${esc(w.name)}" type="button">Reset to factory</button>`
+          : `<button class="btn btn-danger btn-sm" data-del="${esc(w.name)}" type="button">Delete</button>`}</span>`
+      : '';
     const chain = w.extends ? `<span class="faint mono">extends ${esc(w.extends_chain)}</span>` : '';
     const chips = (w.skills || []).length
       ? (w.skills || []).map((s) => `<span class="chip"><span class="wf-chip-dot"></span>${esc(s)}`
@@ -3289,11 +3239,12 @@ async function renderWorkflows(v) {
       ${srcBadge} ${chain}
       <span class="wf-desc">${esc(w.description || '—')}</span>
       <span class="wf-chips">${chips}</span>
+      ${act}
     </div>`;
   };
 
   const listCard = card('Workflow types',
-    'The kinds the framework runs today, plus your own. Compose order: base body first, then each attached skill in order.',
+    'The kinds the framework runs today, plus your own. Shipped rows are protected — no in-place edit, no delete; a row you overrode offers Reset to factory, a row of your own offers Delete.',
     (list.map(rowHtml).join('') || '<p class="empty">No workflows in the catalog.</p>')
       + `<div id="wf-new-host"></div>`,
     { actions: `<button class="btn btn-ghost btn-sm" id="wf-new-toggle" type="button">New workflow</button>`,
@@ -3321,13 +3272,23 @@ async function renderWorkflows(v) {
     }
     const c = t2.body;
     const secs = c.sections || [];
-    const SHOWN = 4;
-    const secHtml = secs.slice(0, SHOWN).map((s) => `<div class="comp-sec" data-kind="${esc(s.kind)}">
-        <div class="comp-label">${esc(s.label)}</div>
-        <pre class="comp-body">${esc(s.body)}</pre>
-      </div>`).join('');
-    const moreHtml = secs.length > SHOWN
-      ? `<p class="faint comp-more">… ${secs.length - SHOWN} more section${secs.length - SHOWN === 1 ? '' : 's'}</p>`
+    // Frame 51: the compose preview shows the STRONG separation — every
+    // piece gets its own boxed header (type, entry name, size) over the mono
+    // body; the base body sits behind an amber rule, skills behind a plain
+    // one. Only the first SHOWN sections draw; the rest collapse into the
+    // foot note beside the deterministic-bytes line.
+    const SHOWN = 3;
+    const fmtN = (n) => n.toLocaleString('en-US');
+    const secHtml = secs.slice(0, SHOWN).map((s) => {
+      const nm = s.kind === 'base' ? `${s.name}.md` : s.name;
+      return `<div class="csec ${esc(s.kind)}">
+        <div class="csec-h"><span class="csec-t">${esc(s.kind)}</span><span class="csec-n">${esc(nm)} · ${fmtN([...(s.body || '')].length)} chars</span></div>
+        <div class="csec-b">${esc(s.body)}</div>
+      </div>`;
+    }).join('');
+    const rest = secs.slice(SHOWN);
+    const moreNote = rest.length
+      ? `… ${rest.length} more ${rest.every((s) => s.kind === 'skill') ? 'skill ' : ''}section${rest.length === 1 ? '' : 's'} · `
       : '';
     const attached = new Set(wf.skills || []);
     const options = skillNames.filter((s) => !attached.has(s));
@@ -3340,10 +3301,10 @@ async function renderWorkflows(v) {
          </div>`
       : '<p class="faint wf-attach">every skill in the catalog is attached</p>';
     const pcard = card(`Compose preview — ${wf.name}`,
-      'What the watcher types into the session at spawn: the base body, then each attached skill’s resolved text.',
-      secHtml + moreHtml + attachHtml,
-      { foot: `<span class="faint">${(c.chars || 0).toLocaleString('en-US')} chars · deterministic — the same catalog always composes the same bytes</span>
-               <button class="btn btn-ghost btn-sm" id="wf-copy" type="button">Copy composed prompt</button>` });
+      'The exact bytes a spawn receives, cut into its parts — base body first, then each attached skill in order. The CLI prints the same cut: agenty workflows compose --sections.',
+      secHtml + attachHtml,
+      { foot: `<div class="cfoot"><span class="faint">${moreNote}${fmtN(c.chars || 0)} chars · deterministic — the same catalog always composes the same bytes</span>
+               <button class="btn btn-ghost btn-sm" id="wf-copy" type="button">Copy composed prompt</button></div>` });
     previewHost.innerHTML = '';
     previewHost.appendChild(pcard);
     const attachBtn = $('#wf-attach-btn', pcard);
@@ -3368,6 +3329,31 @@ async function renderWorkflows(v) {
   };
 
   listCard.addEventListener('click', async (ev) => {
+    // LOCA-158: the row's own action. An overlay's "Reset to factory" is the
+    // same DELETE that removes the user entry — the shipped seed underneath
+    // becomes visible again; a user entry's "Delete" removes it outright.
+    // The engine refuses shipped-only names, so the protection has teeth
+    // server-side too.
+    const actBtn = ev.target.closest('[data-reset], [data-del]');
+    if (actBtn) {
+      ev.stopPropagation();
+      const isReset = actBtn.hasAttribute('data-reset');
+      const name = (isReset ? actBtn.dataset.reset : actBtn.dataset.del);
+      const ask = isReset
+        ? `Reset ${name} to factory? Your overlay is deleted and the shipped seed takes its place.`
+        : `Delete ${name}? This cannot be undone.`;
+      if (!confirm(ask)) return;
+      actBtn.disabled = true;
+      const r = await api('/api/workflows/' + encodeURIComponent(name), { method: 'DELETE' });
+      if (!r.ok) {
+        actBtn.disabled = false;
+        statusLine(listCard, (r.body && r.body.error) || `action failed (${r.status})`, false);
+        return;
+      }
+      if (catalogSel.workflow === name) catalogSel.workflow = '';
+      go('workflows');
+      return;
+    }
     const detachBtn = ev.target.closest('[data-detach]');
     if (detachBtn) {
       ev.stopPropagation();
@@ -3407,9 +3393,11 @@ async function renderSkills(v) {
 
   // Frame 48's row stacks: name + source badge, then the description, then
   // the used-by line — the catalog list reads top to bottom, not sideways.
+  // LOCA-158: the badge states the protection model (frame 51's wording).
   const rowHtml = (s) => {
-    const srcBadge = s.source === 'user' ? catBadge('info', s.overlay ? 'overlay' : 'user')
-      : catBadge('neutral', 'shipped');
+    const srcBadge = s.source === 'user'
+      ? catBadge('info', s.overlay ? 'overlay of ' + s.name : 'yours')
+      : catBadge('ok', 'shipped · protected');
     const used = (s.used_by || []).length
       ? `used by ${s.used_by.map(esc).join(' · ')}` : 'used by —';
     return `<div class="wf-row sk-row" data-skill="${esc(s.name)}" data-selected="${s.name === catalogSel.skill}">
@@ -3505,10 +3493,37 @@ async function renderSkills(v) {
          <div><span class="faint">file:</span> <span class="mono">${esc(e.path)}</span></div>
        </div>
        ${e.overlay_note ? `<p class="note skill-note">${esc(e.overlay_note)}</p>` : ''}`,
-      { actions: '<button class="btn btn-ghost btn-sm" id="skill-edit-btn" type="button">Edit</button>' });
+      { actions: '<button class="btn btn-ghost btn-sm" id="skill-edit-btn" type="button">Edit</button>'
+          + (e.source === 'user'
+              ? (e.overlay
+                  ? '<button class="btn btn-ghost btn-sm" id="skill-reset-btn" type="button">Reset to factory</button>'
+                  : '<button class="btn btn-danger btn-sm" id="skill-del-btn" type="button">Delete</button>')
+              : '') });
     detailHost.innerHTML = '';
     detailHost.appendChild(dcard);
     $('#skill-edit-btn', dcard).addEventListener('click', () => selectSkill(name, true));
+    // LOCA-158: an overlay's "Reset to factory" and a user entry's "Delete"
+    // are the same DELETE — the engine refuses shipped-only names, and an
+    // overlay delete is the reset (the seed becomes visible again).
+    const skActBtn = $('#skill-reset-btn', dcard) || $('#skill-del-btn', dcard);
+    if (skActBtn) {
+      const isReset = skActBtn.id === 'skill-reset-btn';
+      skActBtn.addEventListener('click', async () => {
+        const ask = isReset
+          ? `Reset ${name} to factory? Your overlay is deleted and the shipped seed takes its place.`
+          : `Delete ${name}? This cannot be undone.`;
+        if (!confirm(ask)) return;
+        skActBtn.disabled = true;
+        const r = await api('/api/skills/' + encodeURIComponent(name), { method: 'DELETE' });
+        if (!r.ok) {
+          skActBtn.disabled = false;
+          statusLine(dcard, (r.body && r.body.error) || `action failed (${r.status})`, false);
+          return;
+        }
+        if (catalogSel.skill === name) catalogSel.skill = '';
+        go('skills');
+      });
+    }
   };
 
   listCard.addEventListener('click', (ev) => {
@@ -3528,7 +3543,6 @@ const renderers = {
   overview: renderOverview,
   general: renderGeneral,
   setup: renderSetup,
-  prompts: renderPrompts,
   watcher: renderWatcher,
   'custom-watchers': renderCustomWatchers,
   mcp: renderMcp,

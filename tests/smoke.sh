@@ -121,7 +121,9 @@ echo "== design-tool prompts (LOCA-38) =="
 # LOCA-13). LOCA-38: EVERY system-prompt source must state that and carry
 # the design-before-implementation rule — whenever a task involves design
 # work the agent must use doop before implementing. Sources guarded here:
-# the two worker prompt templates, the shared engineering ruleset skeleton,
+# the design-tool skill seed (the placeholder carrier since the LOCA-157
+# re-cut; the monolithic templates/prompt-*.md are frozen lineage anchors,
+# no longer seeded — LOCA-158), the shared engineering ruleset skeleton,
 # this repo's own CLAUDE.md, and both builtin-prompt fallback copies (the
 # bash oracle in watch.sh and the Go verbatim copies in prompts.go, which
 # its header says must never diverge: "change watch.sh and re-extract").
@@ -138,12 +140,14 @@ for f in templates/CLAUDE.skeleton.md CLAUDE.md \
     dt_fail=1
   fi
 done
-# LOCA-41: the two worker templates no longer inline the doop prose — they
-# carry the {{TOOLS.design}} placeholder, which the runners render from
-# adapters/doop/rules.md at spawn time. The rule must still exist in the
-# prompt chain, so the check follows the prose: placeholder in the template
-# + doop-before-implementing wording in the registry fragment.
-for f in templates/prompt-pull.md templates/prompt-continue.md; do
+# LOCA-41: the tool-category prose is not inlined — the prompt chain carries
+# the {{TOOLS.design}} placeholder, which the runners render from
+# adapters/doop/rules.md at spawn time. Since LOCA-157 the placeholder lives
+# in the design-tool skill seed (the monolithic templates/prompt-*.md are
+# frozen lineage anchors — no longer seeded, LOCA-158). The rule must still
+# exist in the prompt chain, so the check follows the prose: placeholder in
+# the seed + doop-before-implementing wording in the registry fragment.
+for f in templates/skills/design-tool.md; do
   if grep -qxF '{{TOOLS.design}}' "$f" \
      && grep -qiE 'doop' "$ROOT/adapters/doop/rules.md" \
      && grep -qF 'before implementing' "$ROOT/adapters/doop/rules.md"; then
@@ -195,8 +199,9 @@ echo "== task-selection priority rule (LOCA-63) =="
 # side is checked here too. Red until the rule lands (TDD, written first).
 sel_fail=0
 sel_marker="then oldest by date"
-for f in CLAUDE.md templates/CLAUDE.skeleton.md templates/prompt-pull.md \
-         templates/prompt-continue.md go/cmd/agenty/prompts.go; do
+for f in CLAUDE.md templates/CLAUDE.skeleton.md \
+         templates/skills/work-process-pull.md templates/skills/work-process-resume.md \
+         go/cmd/agenty/prompts.go; do
   if grep -qF "$sel_marker" "$f"; then
     ok "task-pick priority rule present: $f"
   else
@@ -225,17 +230,19 @@ echo "== documentation-state rule (LOCA-95) =="
 # that changes behavior updates the affected docs in the same task, and a
 # doc that contradicts the running system is a defect, not a note to leave
 # behind. The rule is stated in every system-prompt source, exactly like the
-# design-tool (LOCA-38) and task-pick (LOCA-63) rules: the two worker prompt
-# templates, the shared engineering-ruleset skeleton, this repo's CLAUDE.md,
-# and both builtin-prompt fallback copies (the bash oracle in watch.sh and
+# design-tool (LOCA-38) and task-pick (LOCA-63) rules: the docs-state skill
+# seed (the lineage carrier since LOCA-157; the monolithic templates are
+# frozen anchors, LOCA-158), the shared engineering-ruleset skeleton, this
+# repo's CLAUDE.md, and both builtin-prompt fallback copies (the bash oracle
+# in watch.sh and
 # the Go verbatim copies in prompts.go — the byte-parity check above ties
 # them together, so each side is guarded here individually). Each source is
 # checked on its own: a rule landing in only some sources must still fail.
 # Red until the rule lands (TDD, written before the fix).
 doc_fail=0
 doc_marker="must reflect the current project state"
-for f in CLAUDE.md templates/CLAUDE.skeleton.md templates/prompt-pull.md \
-         templates/prompt-continue.md go/cmd/agenty/prompts.go \
+for f in CLAUDE.md templates/CLAUDE.skeleton.md \
+         templates/skills/docs-state.md go/cmd/agenty/prompts.go \
          watchers/task-rotation/watch.sh; do
   if grep -qF "$doc_marker" "$f"; then
     ok "documentation-state rule present: $f"
@@ -261,10 +268,11 @@ rm -f "$doc_bc" "$doc_bp"
 
 echo "== operator-message inbox sentence (LOCA-133) =="
 # The prompt-level backstop of the mid-turn injection pipeline (plan
-# docs/PLAN-session-chat-ui.md §2.4): both worker prompt templates and both
-# builtin-prompt fallback copies (the bash oracle in watch.sh, the Go
-# verbatim copies in prompts.go — the byte-parity check above ties them
-# together) tell the session to check the operator-message inbox before
+# docs/PLAN-session-chat-ui.md §2.4): the operator-messages skill seed (the
+# lineage carrier since LOCA-157) and both builtin-prompt fallback copies
+# (the bash oracle in watch.sh, the Go verbatim copies in prompts.go — the
+# byte-parity check above ties them together) tell the session to check the
+# operator-message inbox before
 # adopting work and to treat text injected inside the marker protocol
 # `[operator message — read and keep in mind] … [/operator message]` as
 # standing guidance for the task, not a one-off question. Guarded per source
@@ -274,7 +282,7 @@ echo "== operator-message inbox sentence (LOCA-133) =="
 # sentence lands (TDD, written first).
 inbox_fail=0
 inbox_marker="read and keep in mind"
-for f in templates/prompt-pull.md templates/prompt-continue.md \
+for f in templates/skills/operator-messages.md \
          go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
   if grep -qF "$inbox_marker" "$f"; then
     ok "operator-message inbox sentence present: $f"
@@ -297,6 +305,131 @@ for v in "$inbox_bc" "$inbox_bp"; do
 done
 rm -f "$inbox_bc" "$inbox_bp"
 [[ $inbox_fail -eq 0 ]] && ok "all prompt sources carry the operator-message inbox sentence (LOCA-133)"
+
+echo "== legacy prompt screen retired (LOCA-158) =="
+# The operator's final shape for the catalog screens (task comment
+# 2026-12-19): the legacy Agent & Prompts screen is retired — the Workflows
+# screen is the prompt face, showing each workflow's full composed prompt
+# with its sections separated; shipped seeds are protected from removal and
+# can be reset to factory; the rotation knobs live on the Watcher screen.
+# The product spawn chain is compose → builtin: the Go binary no longer
+# reads the legacy prompt files (the bash oracle keeps its pre-retirement
+# file hop as the parity harness's frozen reference — a fresh install does
+# not seed the files, so the hop never fires on a new machine). Red until
+# the retirement lands (TDD, written before the fix).
+ret_fail=0
+# 1. The screen is gone from the web UI: no nav entry, no renderer, no hub
+#    deep link.
+if grep -qF 'data-nav="prompts"' go/cmd/agenty/webui/index.html; then
+  bad "LOCA-158: the panel nav still carries the Agent & Prompts entry"
+  ret_fail=1
+else
+  ok "LOCA-158: nav entry retired (index.html)"
+fi
+if grep -q 'renderPrompts' go/cmd/agenty/webui/app.js; then
+  bad "LOCA-158: app.js still carries the prompts screen renderer"
+  ret_fail=1
+else
+  ok "LOCA-158: screen renderer retired (app.js)"
+fi
+if grep -qE "\['prompts'," go/cmd/agenty/webui/app.js; then
+  bad "LOCA-158: the settings hub still deep-links the prompts screen"
+  ret_fail=1
+else
+  ok "LOCA-158: hub deep link retired (app.js)"
+fi
+# 2. The API routes and handlers are gone from both faces.
+if grep -qE 'api/config/prompts|api/prompts/restore|handlePrompts' \
+     go/cmd/agenty/ui.go go/cmd/agenty/panel.go go/cmd/agenty/panel_status.go; then
+  bad "LOCA-158: prompts API routes/handlers still registered"
+  ret_fail=1
+else
+  ok "LOCA-158: prompts API retired (ui.go, panel.go, panel_status.go)"
+fi
+# 3. The Go spawn chain is compose → builtin: the legacy-file resolver is
+#    gone from catalog_prompt.go.
+if grep -qF 'resolveLegacyPromptFile' go/cmd/agenty/catalog_prompt.go; then
+  bad "LOCA-158: the legacy prompt-file hop is still in the Go chain"
+  ret_fail=1
+else
+  ok "LOCA-158: Go chain is compose → builtin (catalog_prompt.go)"
+fi
+# 4. install.sh no longer seeds the legacy prompt files, keeps the
+#    customization migration (existing machines keep their edits), and
+#    retires the copies a previous install left behind.
+if grep -qE 'seed_config .*templates/prompt-(pull|continue)\.md' install.sh; then
+  bad "LOCA-158: install.sh still seeds the legacy prompt files"
+  ret_fail=1
+else
+  ok "LOCA-158: legacy prompt files no longer seeded (install.sh)"
+fi
+if ! grep -qF 'migrate_legacy_prompts' install.sh; then
+  bad "LOCA-158: the customization migration must stay (existing edits survive)"
+  ret_fail=1
+else
+  ok "LOCA-158: customization migration kept (install.sh)"
+fi
+if ! grep -qF 'bak-pre-retire' install.sh; then
+  bad "LOCA-158: install.sh does not retire leftover legacy prompt files"
+  ret_fail=1
+else
+  ok "LOCA-158: leftover legacy prompt files retired with a backup (install.sh)"
+fi
+# 5. The Workflows screen is the prompt face: protected shipped seeds with
+#    a Reset to factory, and a compose preview that separates its sections.
+if ! grep -qF 'Reset to factory' go/cmd/agenty/webui/app.js; then
+  bad "LOCA-158: the catalog screens lack the Reset to factory affordance"
+  ret_fail=1
+else
+  ok "LOCA-158: Reset to factory affordance present (app.js)"
+fi
+if ! grep -qF 'shipped · protected' go/cmd/agenty/webui/app.js; then
+  bad "LOCA-158: shipped seeds lack the protected badge"
+  ret_fail=1
+else
+  ok "LOCA-158: shipped · protected badge present (app.js)"
+fi
+if ! grep -qF 'csec-h' go/cmd/agenty/webui/app.js; then
+  bad "LOCA-158: the compose preview does not separate its sections"
+  ret_fail=1
+else
+  ok "LOCA-158: compose preview sections separated (app.js)"
+fi
+# 6. The rotation knobs moved to the Watcher screen (renderWatcher), and
+#    the CLI grew the opt-in sectioned compose view.
+if ! sed -n '/^async function renderWatcher/,/^}/p' go/cmd/agenty/webui/app.js \
+     | grep -qF 'WATCH_ALLOW_ATTACHED_ROTATION'; then
+  bad "LOCA-158: the rotation knobs are not on the Watcher screen"
+  ret_fail=1
+else
+  ok "LOCA-158: rotation knobs live on the Watcher screen (app.js)"
+fi
+if ! grep -qF -- '--sections' go/cmd/agenty/workflows_cli.go; then
+  bad "LOCA-158: the CLI compose lacks the opt-in --sections view"
+  ret_fail=1
+else
+  ok "LOCA-158: CLI compose --sections present (workflows_cli.go)"
+fi
+# 7. The ui face's Configure group reads Workflows → Skills → Settings (the
+#    catalog pair leads; the settings hub follows).
+ui_nav="$(sed -n '/{{if eq .Face "ui"}}/,/{{else}}/p' go/cmd/agenty/webui/index.html)"
+w_ln="$(printf '%s\n' "$ui_nav" | grep -n 'data-nav="workflows"' | head -1 | cut -d: -f1)"
+s_ln="$(printf '%s\n' "$ui_nav" | grep -n 'data-nav="skills"' | head -1 | cut -d: -f1)"
+g_ln="$(printf '%s\n' "$ui_nav" | grep -n 'data-nav="settings"' | head -1 | cut -d: -f1)"
+if [[ -n $w_ln && -n $s_ln && -n $g_ln && $w_ln -lt $s_ln && $s_ln -lt $g_ln ]]; then
+  ok "LOCA-158: Configure group order is Workflows → Skills → Settings (index.html)"
+else
+  bad "LOCA-158: Configure group order is not Workflows → Skills → Settings"
+  ret_fail=1
+fi
+# 8. The docs name the new shape.
+if ! grep -qF 'prompt face' docs/WEB-UI.md; then
+  bad "LOCA-158: WEB-UI.md does not describe the Workflows screen as the prompt face"
+  ret_fail=1
+else
+  ok "LOCA-158: WEB-UI.md describes the prompt face"
+fi
+[[ $ret_fail -eq 0 ]] && ok "legacy prompt screen fully retired (LOCA-158)"
 
 echo "== maintenance autonomy boundary (LOCA-144) =="
 # The operator-approved boundary between what a maintenance worker lands
@@ -887,12 +1020,17 @@ fi
   && ok "copy mode: maintenance watcher installed" || bad "copy mode: maintenance.sh missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
   && ok "copy mode: maintenance.conf seeded" || bad "copy mode: maintenance.conf not seeded"
-[[ -f "$TMPHOME/.config/agenty/prompt-pull.md" ]] \
-  && ok "copy mode: prompts seeded"      || bad "copy mode: prompts not seeded"
-# LOCA-41: the adapters registry deploys with the framework code, and the
-# seeded prompts keep their {{TOOLS.<category>}} placeholders — rendering
+# LOCA-158: the legacy prompt files are no longer seeded — the Workflows
+# screen is the prompt face and the spawn chain is compose → builtin, so a
+# fresh install leaves no prompt-*.md in the config dir.
+[[ ! -e "$TMPHOME/.config/agenty/prompt-pull.md" && ! -e "$TMPHOME/.config/agenty/prompt-continue.md" ]] \
+  && ok "copy mode: legacy prompt files NOT seeded" || bad "copy mode: legacy prompt files still seeded"
+# LOCA-41: the adapters registry deploys with the framework code — rendering
 # happens per spawn (watcher/Go runner), never at seed time, so a config
-# change reaches the next session without a redeploy.
+# change reaches the next session without a redeploy. (LOCA-158: the
+# {{TOOLS.*}} placeholder now lives in the catalog seeds — pinned in the
+# design-tool rule section above; the spawn-time render is pinned by the
+# parity harness's fixture K.)
 [[ -f "$TMPHOME/.local/share/agenty/adapters/paca/meta.json" ]] \
   && ok "copy mode: adapters registry deployed" || bad "copy mode: adapters registry missing"
 [[ -s "$TMPHOME/.local/share/agenty/adapters/doop/rules.md" ]] \
@@ -906,9 +1044,6 @@ fi
   || bad "copy mode: tool catalog missing or differs from the repo"
 [[ -x "$TMPHOME/.local/bin/collect-tool-catalog" ]] \
   && ok "copy mode: tool-catalog collector installed" || bad "copy mode: collector missing/not executable"
-grep -qxF '{{TOOLS.design}}' "$TMPHOME/.config/agenty/prompt-pull.md" 2>/dev/null \
-  && ok "copy mode: seeded prompt keeps its placeholder (render per spawn)" \
-  || bad "copy mode: seeded prompt lost its {{TOOLS.design}} placeholder"
 [[ ! -e "$TMPHOME/.config/agenty/mcp-keep.json" ]] \
   && ok "copy mode: secret file NOT seeded" || bad "copy mode: installer seeded mcp-keep.json"
 # LOCA-40: the pluggable-tools config template is seeded like the other
@@ -1186,7 +1321,13 @@ mkdir -p "$TMPHOME3/.config/$OLDFW" "$TMPHOME3/.local/state/$OLDFW" \
 # migration must expand $HOME itself (LOCA-14 cut-over incident: a verbatim
 # parse matched no directory and renamed no marker).
 printf 'WATCH_SCAN_DIRS="$HOME/proj"\n' > "$TMPHOME3/.config/$OLDFW/watch.conf"
-printf 'old prompt body\n'  > "$TMPHOME3/.config/$OLDFW/prompt-pull.md"
+# A stale-but-unedited legacy prompt: the OLDEST version of the shipped seed
+# from git history — the migration's history test (LOCA-160) must recognise
+# it as a stale seed, not a customization, and the retirement step (LOCA-158)
+# must back it up and remove it instead of refreshing it.
+git -C "$ROOT" log --format=%H -- templates/prompt-pull.md | tail -1 \
+  | xargs -I{} git -C "$ROOT" show {}:templates/prompt-pull.md \
+  > "$TMPHOME3/.config/$OLDFW/prompt-pull.md"
 printf '{"server":1}\n'     > "$TMPHOME3/.config/$OLDFW/mcp-keep.json"
 printf 'session=lc-x\n'     > "$TMPHOME3/proj/.$OLDFW-session"
 printf 'done=1\n'           > "$TMPHOME3/proj/.$OLDFW-done"
@@ -1213,8 +1354,15 @@ sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "migration: state-dir marker renamed" || bad "migration: state-dir marker not renamed"
 cmp -s <(printf '{"server":1}\n') "$TMPHOME3/.config/agenty/mcp-keep.json" \
   && ok "migration: secret file preserved byte-for-byte" || bad "migration: secret file was touched"
-cmp -s "$ROOT/templates/prompt-pull.md" "$TMPHOME3/.config/agenty/prompt-pull.md" \
-  && ok "migration: stale prompt refreshed from the renamed template" || bad "migration: prompt not refreshed"
+# LOCA-158: the stale legacy prompt is retired (backed up), not refreshed —
+# and a stale seed must never become a user overlay (the migration's
+# history test keeps it out of the catalog).
+[[ ! -e "$TMPHOME3/.config/agenty/prompt-pull.md" ]] \
+  && ok "migration: legacy prompt retired" || bad "migration: legacy prompt still in place"
+find "$TMPHOME3" -name 'prompt-pull.md.bak-pre-retire-*' | grep -q . \
+  && ok "migration: retired legacy prompt backed up" || bad "migration: retired prompt not backed up"
+[[ ! -e "$TMPHOME3/.config/agenty/workflows/worker.md" ]] \
+  && ok "migration: stale seed did not become an overlay" || bad "migration: stale seed migrated as a customization"
 [[ ! -e "$TMPHOME3/.config/systemd/user/$OLDFW-watch.service" ]] \
   && ok "migration: old unit retired" || bad "migration: old unit still present"
 find "$TMPHOME3" -name '*.bak-pre-rename-*' | grep -q . \
@@ -1290,7 +1438,10 @@ cmp -s "$ROOT/templates/skills/communication-style.md" \
 #    customization the plan must preserve): the next install copies it into
 #    the user workflow catalog as that workflow's base body — the user entry
 #    then overrides the shipped seed by identity, so the customization keeps
-#    working through the new mechanism. The legacy file itself is kept.
+#    working through the new mechanism. LOCA-158: the legacy file itself is
+#    then RETIRED — backed up next to itself as *.bak-pre-retire-* and
+#    removed, because nothing reads it anymore and a fresh install no longer
+#    seeds it; the customization is safe in the user catalog by then.
 printf 'MY CUSTOMIZED PULL PROMPT v1\n' > "$TMPHOME8/.config/agenty/prompt-pull.md"
 sandbox8 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "catalog: migration-run install exits 0" || bad "catalog: migration-run install exited non-zero"
@@ -1298,10 +1449,17 @@ cmp -s <(printf 'MY CUSTOMIZED PULL PROMPT v1\n') \
        "$TMPHOME8/.config/agenty/workflows/worker.md" \
   && ok "catalog: customized legacy prompt migrated into the user catalog" \
   || bad "catalog: customized legacy prompt was not migrated (or migrated wrong)"
-cmp -s <(printf 'MY CUSTOMIZED PULL PROMPT v1\n') \
-       "$TMPHOME8/.config/agenty/prompt-pull.md" \
-  && ok "catalog: legacy file kept in place (migration copies, never moves)" \
-  || bad "catalog: migration touched the legacy file itself"
+# LOCA-158: after the migration the leftover is retired — original path gone,
+# backup present and carrying the customization (the only pull retirement
+# backup at this point: this was the first install that saw a legacy file).
+[[ ! -e "$TMPHOME8/.config/agenty/prompt-pull.md" ]] \
+  && ok "catalog: legacy file retired after migration (LOCA-158)" \
+  || bad "catalog: legacy prompt file not retired"
+retire_b="$(find "$TMPHOME8/.config/agenty" -maxdepth 1 -name 'prompt-pull.md.bak-pre-retire-*' | head -1)"
+[[ -n "$retire_b" ]] \
+  && cmp -s <(printf 'MY CUSTOMIZED PULL PROMPT v1\n') "$retire_b" \
+  && ok "catalog: retirement backup carries the customization" \
+  || bad "catalog: retirement backup missing or not the customized content"
 # C) one-shot + never-overwrite gates, in one re-run:
 #    * the legacy pull prompt is edited AGAIN after the migration — the
 #      migrated entry must NOT be re-copied over (fires exactly once);
@@ -1336,8 +1494,14 @@ bk8_after="$(find "$TMPHOME8" -name '*.bak-pre-repo-*' 2>/dev/null | wc -l)"
 #    created and the share tree keeps the current seeds. Without the guard
 #    the first template evolution after seeding fired the false positive and
 #    the stale overlay shadowed the new seeds by identity (the LOCA-160
-#    deploy defect this check pins).
+#    deploy defect this check pins). LOCA-158 adds the retirement face: the
+#    stale file is still never migrated AND it is not left in place either —
+#    it is backed up and removed like any other leftover.
 rm -f "$TMPHOME8/.config/agenty/workflows/worker.md"
+# Snapshot the retire backups that already exist (from scenarios B/C) so the
+# stale seed's backup — the new one this install creates — is identified by
+# set difference, not by mtime ordering.
+bk8_pull_before="$(find "$TMPHOME8/.config/agenty" -maxdepth 1 -name 'prompt-pull.md.bak-pre-retire-*' 2>/dev/null | sort)"
 prev8="$(git -C "$ROOT" log --format=%H -2 -- templates/prompt-pull.md | tail -1)"
 if [[ -n "$prev8" ]]; then
   git -C "$ROOT" show "$prev8:templates/prompt-pull.md" \
@@ -1347,10 +1511,15 @@ if [[ -n "$prev8" ]]; then
   [[ ! -e "$TMPHOME8/.config/agenty/workflows/worker.md" ]] \
     && ok "catalog: stale (unmodified) legacy prompt not migrated — matches an older seed version" \
     || bad "catalog: stale legacy prompt misread as a customization — the overlay shadows the new seeds"
-  cmp -s <(git -C "$ROOT" show "$prev8:templates/prompt-pull.md") \
-         "$TMPHOME8/.config/agenty/prompt-pull.md" \
-    && ok "catalog: stale legacy file kept in place (not migrated, not touched)" \
-    || bad "catalog: migration touched the stale legacy file itself"
+  [[ ! -e "$TMPHOME8/.config/agenty/prompt-pull.md" ]] \
+    && ok "catalog: stale legacy file retired (LOCA-158), never migrated" \
+    || bad "catalog: stale legacy prompt file not retired"
+  bk8_pull_after="$(find "$TMPHOME8/.config/agenty" -maxdepth 1 -name 'prompt-pull.md.bak-pre-retire-*' 2>/dev/null | sort)"
+  retire_d="$(comm -13 <(printf '%s\n' "$bk8_pull_before") <(printf '%s\n' "$bk8_pull_after") | head -1)"
+  [[ -n "$retire_d" ]] \
+    && cmp -s <(git -C "$ROOT" show "$prev8:templates/prompt-pull.md") "$retire_d" \
+    && ok "catalog: stale-seed retirement backup carries the stale seed" \
+    || bad "catalog: stale-seed retirement backup missing or wrong content"
 else
   skip "catalog: stale-seed migration guard (no older seed version in history)"
 fi
@@ -4328,9 +4497,9 @@ echo "== skills catalog seeds (LOCA-150/157) =="
 # catalog. LOCA-157 re-pinned the core contract (acceptance criterion 1)
 # onto the RICH production lineage: Compose("worker") == the content of
 # templates/prompt-pull.md and Compose("worker-resume") == the content of
-# templates/prompt-continue.md, byte for byte — the files install.sh seeds
-# to ~/.config/agenty/prompt-*.md and the text sessions received before
-# LOCA-152. (LOCA-150/156 had cut the seeds from the CONDENSED builtin
+# templates/prompt-continue.md, byte for byte — the files sessions received
+# before LOCA-152. (LOCA-158 stopped seeding them to ~/.config/agenty/; the
+# files stay in the repo as the frozen lineage anchors the contract pins.) (LOCA-150/156 had cut the seeds from the CONDENSED builtin
 # fallbacks instead, so the compose path silently downgraded production
 # spawns; the builtins stay the degraded last resort, not the oracle.) The
 # worker workflows carry the session-intent paragraph as their base body and
@@ -4377,13 +4546,14 @@ echo "== skills catalog watcher integration (LOCA-152) =="
 # `worker` / `worker-resume` workflows at spawn (and the panel's steering
 # reuses the same resolution), the composed text lands in the prompt file
 # the spawn path already consumes, and the fallback chain is explicit:
-# compose → legacy prompt file → builtin, one warning line to watch.log on
-# fallback, an empty prompt never sent. Custom watchers resolve
+# compose → builtin, one warning line to watch.log on fallback, an empty
+# prompt never sent (LOCA-158: the legacy prompt-file hop is retired — the
+# builtin is the only fallback). Custom watchers resolve
 # PROMPT=workflow:<name> alongside PROMPT=<path>. The bash oracle is NOT
 # touched, and the parity harnesses stay green because they never deploy the
 # catalog — the Go runs there have no catalog directory reachable (test
-# binary in a temp sandbox), so they stay in the silent legacy mode and
-# their byte-compared watch.logs cannot drift. On a real machine the
+# binary in a temp sandbox), so they go straight to the builtin prompt
+# SILENT and their byte-compared watch.logs cannot drift. On a real machine the
 # composed bytes equal the rich production templates (the legacy prompt
 # files' content, LOCA-157), so the spawn is byte-faithful to what it sent
 # before the catalog existed. Pinned
@@ -4409,7 +4579,7 @@ else
   for scw_tn in TestCatalogPromptComposeHit \
                 TestCatalogPromptComposeErrorFallback \
                 TestCatalogPromptEmptyComposeFallback \
-                TestCatalogPromptLegacyMode \
+                TestCatalogPromptNoCatalogSilent \
                 TestCatalogPromptNeverEmpty \
                 TestCWWorkflowPromptValidate \
                 TestCWWorkflowPromptBytes; do
@@ -5493,9 +5663,29 @@ else
   ok "no mechanism name in the screen copy (wording audit)"
 fi
 # Code comments may cite LOCA references (the repo's convention for why a
-# line exists); the audit targets screen copy, so app.js is stripped of its
-# full-line `//` comments before the grep.
-if grep -q "(LOCA-" "$UIWEB/index.html" \
+# line exists); the audit targets screen copy, so both faces are stripped
+# of their comment syntax before the grep: app.js loses its full-line `//`
+# comments, index.html loses its <!-- ... --> spans. The HTML strip is
+# stateful (multi-line AND inline comments) — a one-line sed range would
+# eat real copy that shares a line with a comment (line 208's <main> does).
+# LOCA-158 hit the asymmetry: the Configure nav's HTML comment cites
+# "(LOCA-91: ...)" as prose inside a comment, which is convention, not copy.
+idx_copy="$(awk '
+  BEGIN { in_c = 0 }
+  {
+    s = $0; out = ""
+    if (in_c) {
+      if ((j = index(s, "-->")) > 0) { s = substr(s, j + 3); in_c = 0 } else next
+    }
+    while ((i = index(s, "<!--")) > 0) {
+      out = out substr(s, 1, i - 1)
+      s = substr(s, i + 4)
+      if ((j = index(s, "-->")) > 0) { s = substr(s, j + 3) }
+      else { in_c = 1; s = ""; break }
+    }
+    print out s
+  }' "$UIWEB/index.html")"
+if printf '%s\n' "$idx_copy" | grep -q "(LOCA-" \
    || grep -vE '^[[:space:]]*//' "$UIWEB/app.js" | grep -q "(LOCA-"; then
   bad "a screen copy still carries a LOCA story reference (LOCA-102 wording audit)"
 else

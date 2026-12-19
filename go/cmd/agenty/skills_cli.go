@@ -58,6 +58,9 @@ func skillsUsageText(family string) string {
   show <name>               the parsed entry: frontmatter and body
   compose <name>           the resolved prompt — base chain plus attached
                             skills — with its character count
+  compose <name> --sections  the same prompt cut into its labelled pieces
+                            (base chain, then each skill) — a reading aid;
+                            the plain form is the exact spawn bytes
   new <name>                opens $EDITOR with a skeleton and saves it to
                             the user catalog
   delete <name>             removes a user entry (shipped seeds are never

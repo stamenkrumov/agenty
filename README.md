@@ -216,8 +216,9 @@ adapters/                  tool registry — one dir per tool id: meta.json
                            (the prompt-rendered tool prose)
 agents/                    agent adapter registry (pluggable agents)
 templates/
-  prompt-continue.md       worker prompt: resume from HANDOFF.md
-  prompt-pull.md           worker prompt: pull the next board task
+  prompt-continue.md       frozen lineage anchors — the historical worker
+  prompt-pull.md           prompts; retired from the config in LOCA-158
+                           (spawns compose from the catalog seeds below)
   workflows/               shipped workflow catalog seeds (install deploys
   skills/                  them to the share tree; the user catalog lives
                            in ~/.config/agenty and is never overwritten)
@@ -256,7 +257,7 @@ install.sh / uninstall.sh
 |---|---|
 | The command (wrapper + watcher in one binary) | `~/.local/bin/agenty` |
 | Watcher design doc, adapters, agents, tool catalog, workflow + skill catalog seeds | `~/.local/share/agenty/` |
-| Machine config (knobs, prompts, board map, registries, MCP allowlist, workflow + skill user catalog) | `~/.config/agenty/` |
+| Machine config (knobs, board map, registries, MCP allowlist, workflow + skill user catalog) | `~/.config/agenty/` |
 | Watcher state + log | `~/.local/state/agenty/` |
 | Per-project markers (`HANDOFF.md`, `.agenty-done`, session marker) | inside each project repo, git-ignored there |
 

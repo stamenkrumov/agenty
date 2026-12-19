@@ -121,7 +121,9 @@ contending for the single local model.
         spawn =  cd <project> && agenty -p "$(cat <prompt file>)"
                  (model detection, tmux mgmt, marker rewrite — all inherited)
 
-        config:  ~/.config/agenty/watch.conf, prompt-continue.md, prompt-pull.md
+        config:  ~/.config/agenty/watch.conf; spawn prompts compose from
+                 the catalog (~/.config/agenty/{workflows,skills}/) — the
+                 legacy prompt-*.md files were retired in LOCA-158
         state:   ~/.local/state/agenty/watch/<sha8>.json (+ watch.log)
         unit:    ~/.config/systemd/user/agenty-watch.service
 ```
@@ -325,7 +327,9 @@ Both prompts carry, beyond the texts below:
   renamed mid-session), re-derive the live repo root from the .agenty-
   session marker's project= field or from git, and use the live path.
 
-`~/.config/agenty/prompt-continue.md` (R3 — "continue with the handoff"):
+`~/.config/agenty/prompt-continue.md` (R3 — "continue with the handoff";
+retired in LOCA-158 — the text lives on in the catalog's `worker-resume`
+seed, and the historical file is kept as the parity harness's reference):
 
 ```
 A previous session left a HANDOFF.md at the repository root. Follow the "session
@@ -359,7 +363,9 @@ handoff protocol (reader)" in this project's CLAUDE.md exactly:
 Never start several tasks at once. Never mark a task Done before its Done gate.
 ```
 
-`~/.config/agenty/prompt-pull.md` (R5 — "check the board, pick up work"):
+`~/.config/agenty/prompt-pull.md` (R5 — "check the board, pick up work";
+retired in LOCA-158 — the text lives on in the catalog's `worker` seed,
+and the historical file is kept as the parity harness's reference):
 
 ```
 Check this project's Paca board (per the "Paca Board Workflow" in this project's
@@ -507,7 +513,9 @@ reference, migrated 2026-12-19).
                                               same style/flags conventions as the wrapper)
 ~/.config/agenty/
   watch.conf                                  sourced if present (all WATCH_* knobs)
-  prompt-continue.md / prompt-pull.md         the static prompts (optional; built-ins as fallback)
+  prompt-continue.md / prompt-pull.md         retired in LOCA-158 — spawns compose from
+                                              the catalog; the parity fixtures keep the
+                                              legacy hop as a frozen reference
 ~/.local/state/agenty/                  (wrapper's existing state dir)
   watch/<sha8(project)>.json                  per-project state machine
   watch.log                                   single append-only log
@@ -877,7 +885,9 @@ hardened and covered by the gate suite.
 `agenty panel` starts an HTTP server with everything embedded in the binary —
 the shell document, the css/js design system and the API — so it renders on a
 machine with no internet at all (zero network fetches; system font stacks).
-Screens: Login, Overview, General, Agent & Prompts, Watcher, MCP Servers.
+Screens: Login, Overview, General, Watcher, MCP Servers (the Agent &
+Prompts screen was retired in LOCA-158 — the catalog screens are the
+prompt face now).
 The API behind them:
 
 - `GET /api/health` — liveness, unauthenticated.
@@ -888,7 +898,6 @@ The API behind them:
   configuration, machine facts, log tail. Serialized, panic-guarded, one
   pass at a time, no artifact left on disk.
 - `GET|PUT /api/config/watch` — the watch.conf knobs (line-preserving edits).
-- `GET|PUT /api/config/prompts` — the two prompt files.
 - `GET|PUT /api/config/mcp` — the MCP allowlist, secrets masked.
 - `GET|PUT /api/config/panel` — the panel's own knobs (a PORT/BIND change
   answers `restart_required`).
@@ -969,7 +978,7 @@ systemctl --user start agenty-panel       # or just: enable --now
   production only PATH differs) and skips cleanly when no Go toolchain is
   reachable.
 - The design source is the Doop canvas `MgQy45lKWS` (Login, Overview,
-  General, Agent & Prompts, Watcher, MCP Servers frames).
+  General, Watcher, MCP Servers frames).
 
 ## 17. Web UI — the whole experience over the network (added 2026-12-15, LOCA-87…92)
 

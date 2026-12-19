@@ -218,33 +218,43 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | **Sessions** | the per-project list; the selected session's chat-style transcript (the raw pane tail one toggle away), markers and decision trace | pause / resume / rotate / stop |
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
-| **Workflows** | the session kinds — shipped seeds and yours — with source badge, extends chain, attached skills and a compose preview section by section | attach / detach a skill, create a workflow (your catalog; shipped names get an overlay) |
-| **Skills** | the skill catalog with descriptions and the workflows each skill is used by; detail pane with body, extends line and overlay note | edit a skill (your catalog; shipped names get an overlay) |
+| **Workflows** | the **prompt face** — every session kind with its protection badge (`shipped · protected`, `overlay of …`, `yours`), extends chain, attached skills, and the compose preview: the exact bytes a spawn receives, cut into its parts | attach / detach a skill, create a workflow, reset an overlay to factory, delete your own entries |
+| **Skills** | the skill catalog with the same protection badges, descriptions and the workflows each skill is used by; detail pane with body, extends line and overlay note | edit a skill (your catalog; shipped names get an overlay), reset an overlay, delete your own entries |
 
 ## The skills catalog screens (LOCA-153 CLI, LOCA-154 Web UI)
 
-The **Workflows** and **Skills** screens (doop frames 47/48) are the browser
-face of the catalog the CLI already drives (`agenty workflows`,
-`agenty skills`). On the ui face they join the **Configure** group, under
-Settings; on the panel face they are nav entries of their own, the way
-Notifications is. The "Skills" in these screens are **agenty skills** — the
-catalog's prompt-composition units — not the agent CLIs' native skills
-concept (Claude Code skills): agent-native skills are a different thing, and
-the two are unrelated.
+The **Workflows** and **Skills** screens (doop frames 47/48; the final form
+in frame 51) are the browser face of the catalog the CLI already drives
+(`agenty workflows`, `agenty skills`). On the ui face they lead the
+**Configure** group, ahead of Settings; on the panel face they are nav
+entries of their own, the way Notifications is. The "Skills" in these screens
+are **agenty skills** — the catalog's prompt-composition units — not the
+agent CLIs' native skills concept (Claude Code skills): agent-native skills
+are a different thing, and the two are unrelated.
+
+Since LOCA-158 the Workflows screen is the **prompt face**: the legacy Agent
+& Prompts screen is retired, and every fresh session's prompt is composed
+from a workflow and the skills attached to it — so this screen shows the
+exact bytes a spawn receives, part by part.
 
 - **Workflows** lists every session kind — shipped seeds and your own — with
-  its source badge, the chain it extends, the skills attached to it, and a
-  compose preview: the exact text a spawned session receives, section by
-  section (base body first, then each attached skill), under the engine's own
-  labels. From there you attach or detach a skill, or create a new workflow.
+  its protection badge (`shipped · protected`, `overlay of <name>`, or
+  `yours`), the chain it extends, and the skills attached to it. The compose
+  preview cuts the composed bytes into boxed sections — the base body first,
+  then each attached skill, each header naming the entry and its size — and
+  the CLI prints the same cut: `agenty workflows compose <name> --sections`.
+  From there you attach or detach a skill, or create a new workflow.
 - **Skills** lists the catalog with one-line descriptions and the workflows
   each skill is attached to; the detail pane shows the body, the extends
   line, the file the entry lives in, and — for a shipped seed — where your
-  overlay would land.
+  overlay would land. An overlay's detail offers **Reset to factory**; an
+  entry of your own offers **Delete**.
 
-Shipped seeds are read-only here exactly as they are in the CLI: a write to a
-shipped name creates your overlay and leaves the seed byte-identical, and
-deleting your overlay reveals the seed again. Writes land only in
+Shipped seeds are protected here exactly as they are in the CLI: a write to a
+shipped name creates your overlay and leaves the seed byte-identical; a
+shipped row can never be deleted — the engine refuses it and the UI never
+offers it. An overlay's **Reset to factory** (or deleting it) removes your
+overlay and reveals the seed again. Writes land only in
 `~/.config/agenty/{workflows,skills}/`, never in the shipped seeds.
 
 The routes follow the panel's pattern — every one authenticates (401 without
@@ -349,9 +359,11 @@ Two steering capabilities live on the API but not on a screen yet:
 from the design (doop frame 27) is the separate outcome task **LOCA-94**
 and is not implemented yet; until it lands, those actions are reachable
 only from the CLI and the API. The nav's **Watcher** entry opens the
-panel's Watcher settings screen (cadence knobs and valves), not that
-screen. Nothing on the UI re-decides: the watcher's decision logic is
-untouched; the UI reads state and writes the same markers the CLI writes.
+panel's Watcher settings screen (cadence knobs, valves, and — since
+LOCA-158 — the rotation-policy knobs `WATCH_ALLOW_ATTACHED_ROTATION` and
+`WATCH_DRY_RUN`, doop frame 52), not that screen. Nothing on the UI
+re-decides: the watcher's decision logic is untouched; the UI reads state
+and writes the same markers the CLI writes.
 
 The **session chat API** (LOCA-131) is API-first in the same way: `GET
 /api/ui/transcript/<project>` serves the session's conversation log as an

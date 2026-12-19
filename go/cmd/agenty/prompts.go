@@ -7,21 +7,23 @@ package main
 // both blobs become blank-line-separated paragraphs at the skill-span
 // boundaries so the catalog seeds attach the category skills byte-identically
 // — and cross-checked byte-for-byte against the bash oracle by extracting
-// the same assignments). main() writes these to a temp file when
-// $PROMPT_DIR/prompt-continue.md / prompt-pull.md is missing, exactly as the
-// oracle's mktemp fallback does — a spawn must never send an empty prompt.
+// the same assignments). LOCA-158: these builtins are the chain's TAIL —
+// compose → builtin. A spawn must never send an empty prompt, so whichever
+// path fails to produce one (no catalog deployed, compose error) lands here
+// in a temp file, exactly as the oracle's mktemp fallback does.
 // Do not edit by hand: change watch.sh and re-extract.
 //
 // LOCA-157 (2026-12-19): these builtins are the degraded fallback, not the
 // prompt-content oracle. The catalog seeds (templates/workflows/ +
 // templates/skills/) are cut from the rich production lineage —
-// templates/prompt-pull.md / prompt-continue.md, the files install.sh seeds
-// to ~/.config/agenty/prompt-*.md — and compose byte-identically to them
-// (pinned by TestSkillsSeedsByteIdentity). The LOCA-150/156 seeds were cut
-// from these builtins instead, so LOCA-152's compose path silently
-// downgraded production spawns; LOCA-157 reconciled. Editing these builtins
-// affects only the degraded fallback path (and the bash oracle's parity),
-// not what a catalog-deployed machine sends.
+// templates/prompt-pull.md / prompt-continue.md (LOCA-158 keeps them in the
+// repo as frozen lineage anchors; install.sh no longer seeds their copies
+// into ~/.config/agenty/ and retires the seeded ones) — and compose
+// byte-identically to them (pinned by TestSkillsSeedsByteIdentity). The
+// LOCA-150/156 seeds were cut from these builtins instead, so LOCA-152's
+// compose path silently downgraded production spawns; LOCA-157 reconciled.
+// Editing these builtins affects only the degraded fallback path (and the
+// bash oracle's parity), not what a catalog-deployed machine sends.
 
 const builtinContinuePrompt = `A previous session left HANDOFF.md at the repo root. Follow the session handoff protocol (reader) and the Paca Board Workflow in this project's CLAUDE.md: read and verify HANDOFF.md, then — scoping to the CURRENT ACTIVE SPRINT only (list_sprints → the newest sprint whose status is not completed; a fresh sprint is planned; NEVER the product backlog, which is the preparation area where new tasks are drafted before being moved into the active sprint) — adopt the In Progress task of that sprint or the next open task from its Todo lane (working only concrete work items — a Task, Story or Bug — and never an Epic, which is a container that does not render on the board; a lane whose only candidate is an Epic counts as empty) per CLAUDE.md board rules (highest importance (priority) first, then oldest by date), work it strictly to the Done gate.
 

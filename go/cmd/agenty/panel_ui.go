@@ -61,7 +61,6 @@ var uiScreens = map[string]bool{
 	"overview": true,
 	"general":  true,
 	"setup":    true, // LOCA-51: the setup wizard's browser face
-	"prompts":  true,
 	"watcher":  true,
 	// LOCA-56: custom watchers — the browser face over the watchers.d
 	// engine (doop canvas MgQy45lKWS, frame 13)

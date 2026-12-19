@@ -1509,7 +1509,7 @@ if ! wait_ready "$p91pid" "http://127.0.0.1:$PPORT"; then
 fi
 
 # --- (1) every /ui/<screen> route works under BOTH commands
-SCREENS91="dashboard sessions activity daemon overview general setup prompts watcher \
+SCREENS91="dashboard sessions activity daemon overview general setup watcher \
 custom-watchers mcp tools agents endpoints settings notifications"
 s91_fail=""
 for s in $SCREENS91; do
@@ -1597,7 +1597,7 @@ fi
 
 # --- the settings screens' APIs ride the ui server under the ui sign-in
 api91_fail=""
-for route in /api/status /api/config/watch /api/config/panel /api/config/prompts \
+for route in /api/status /api/config/watch /api/config/panel \
              /api/config/mcp /api/tools /api/agents /api/endpoints /api/setup /api/watchers; do
   if [[ "$(http_code GET "http://127.0.0.1:$U91PORT$route" \
             -H "Authorization: Bearer $U91TOK")" != "200" ]]; then

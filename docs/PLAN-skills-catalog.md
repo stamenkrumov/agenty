@@ -36,6 +36,15 @@ piece.
 > stay as they were — the last-resort fallback — and are no longer the
 > seeds' oracle.
 
+> **LOCA-158 retirement (2026-12-19).** `install.sh` no longer seeds the
+> templates to `~/.config/agenty/prompt-{pull,continue}.md` — copies a
+> previous install left behind are retired with a backup — and the product
+> spawn chain is **compose → builtin**: the legacy prompt-file hop is gone
+> from the Go binary. The bash oracle keeps its hop as the parity harness's
+> frozen reference (bash cannot compose; the fixture premise predates the
+> catalog). The templates stay in `templates/` as the frozen lineage
+> anchors of the §3.2 byte-identity contract, which still holds.
+
 Consequences:
 
 - **No granular configuration.** Changing one behavior rule means editing the
@@ -114,16 +123,17 @@ Resolution rules (the engine contract):
 4. Composition joins resolved bodies with a blank line, in order: base
    chain (outermost ancestor first) → attached skills in order.
 5. **Fail-safe:** a compose error never spawns an empty prompt — the watcher
-   falls back to the legacy prompt file / builtin and logs a warning
-   (the existing spawn contract is preserved).
+   falls back to the builtin and logs a warning (LOCA-158 removed the
+   legacy prompt-file hop from the product chain; the spawn contract —
+   never an empty prompt — is preserved).
 
 ### Shipped workflow types (pre-added on install)
 
 | Workflow | Kind | Today's equivalent |
 |---|---|---|
 | `single` | interactive session (user runs `agenty …` by hand) | no prompt sent today; the workflow exists so skills can be attached and injected opt-in — default behavior unchanged |
-| `worker` | task-rotation watcher, pull spawn | `prompt-pull.md` (the rich template; the condensed `builtinPullPrompt` is the degraded fallback) |
-| `worker-resume` | task-rotation watcher, continue spawn (HANDOFF.md present) | `prompt-continue.md` (the rich template; the condensed `builtinContinuePrompt` is the degraded fallback) |
+| `worker` | task-rotation watcher, pull spawn | composes byte-identically to `prompt-pull.md` — the frozen lineage anchor (LOCA-158); the condensed `builtinPullPrompt` is the degraded fallback tail |
+| `worker-resume` | task-rotation watcher, continue spawn (HANDOFF.md present) | composes byte-identically to `prompt-continue.md` — the frozen lineage anchor (LOCA-158); the condensed `builtinContinuePrompt` is the degraded fallback tail |
 | `maintenance` | maintenance worker session | the headless maintenance watcher spawns no sessions today; the type ships as the named extension point for maintenance-lane work (e.g. stack-migration skills) |
 
 The shipped seeds are **self-contained** — no `extends` among them (each

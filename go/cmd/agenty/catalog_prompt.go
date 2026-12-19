@@ -1,7 +1,10 @@
 package main
 
 // LOCA-152 — watcher integration: the catalog-backed prompt resolution
-// (docs/PLAN-skills-catalog.md §3.4, story LOCA-148).
+// (docs/PLAN-skills-catalog.md §3.4, story LOCA-148). LOCA-158 final form:
+// the legacy prompt-file hop is retired — the operator's decision (LOCA-158
+// task comment, 2026-12-19) is that a file-based framework like this one
+// needs no fallback to legacy prompts: the catalog IS the prompt face.
 //
 // The rotation watcher's spawn machinery keeps its transport untouched —
 // tmux send-keys, markers, settle waits, the prompt FILE the spawn path
@@ -10,25 +13,28 @@ package main
 // composed text is written to the prompt file resolvePromptFile used to
 // fill with a builtin. The fallback chain is explicit and stays so:
 //
-//	compose  →  legacy prompt file ($PROMPT_DIR/prompt-<kind>.md)  →  builtin
+//	compose  →  builtin
 //
 // A compose error (corrupted or missing workflow file, unresolvable
 // reference, cycle) or an empty compose result warns — one line to the
 // watch log, once per process, since resolution is once per process — and
-// falls through. An empty prompt never reaches a session: that invariant
-// covers the whole chain, down to a legacy file that exists but is empty
-// (which today's resolvePromptFile would hand to the spawn as-is).
+// falls through to the builtin. An empty prompt never reaches a session:
+// that invariant covers the whole chain.
 //
 // The chain's first hop is gated on the catalog actually being deployed
 // (catalogDeployed): a machine with no catalog directory at all — a
-// pre-LOCA-151 install, or the parity harnesses' sandbox HOME — is legacy
-// mode and stays SILENT (nothing is misconfigured; the oracle behaves the
-// same way), so no warning can leak into a byte-compared watch.log.
+// pre-LOCA-151 install, or the parity harnesses' sandbox HOME — falls
+// straight to the builtin, SILENT (nothing is misconfigured; the oracle
+// behaves the same way on a fresh install, where install.sh no longer seeds
+// legacy prompt files), so no warning can leak into a byte-compared
+// watch.log.
 //
-// The bash oracle (watchers/task-rotation/watch.sh) is not touched: it
-// keeps its builtins as the legacy fallback, and the parity harnesses stay
-// green because the composed bytes equal the oracle's builtins (the
-// LOCA-150 byte-identity contract, pinned by catalog_seeds_test.go).
+// The bash oracle (watchers/task-rotation/watch.sh) keeps its pre-retirement
+// file hop as the parity harness's frozen reference: the oracle is the test
+// reference, not the product (the product is this binary since LOCA-24), and
+// a fresh install seeds no legacy files, so the hop never fires on a new
+// machine. The parity harnesses seed the catalog on the Go side (or the
+// legacy file on the oracle side) so both runners type the same bytes.
 
 import (
 	"fmt"
@@ -49,38 +55,38 @@ const (
 // engine: on a compose hit the composed text lands in a temp prompt file
 // (the spawn path reads a file — runAgenty and spawnInteractive both
 // consume it, trailing newlines stripped/flattened exactly as they always
-// did); on any failure the chain falls through to resolveLegacyPromptFile.
+// did); on any failure the chain falls through to the builtin temp file.
 // warn receives one line per fallback (the caller routes it to the watch
 // log — "*" base for the daemon, the first steer request for the UI).
-func resolveCatalogPromptFile(cat *skillCatalog, workflow, legacyPath, builtin string, warn func(string)) string {
+func resolveCatalogPromptFile(cat *skillCatalog, workflow, builtin string, warn func(string)) string {
 	if catalogDeployed(cat) {
 		if path, ok := composePromptFile(cat, workflow, warn); ok {
 			return path
 		}
 	}
-	return resolveLegacyPromptFile(legacyPath, builtin, warn)
+	return builtinPromptTempFile(builtin, "")
 }
 
 // composePromptFile composes the workflow and writes the result to a temp
 // prompt file — the same "tmp." basename the oracle's mktemp fallback
 // produces (the parity harnesses normalize it). ok=false means the caller
-// must fall back; the warning is already recorded through warn.
+// falls through to the builtin; the warning is already recorded through warn.
 func composePromptFile(cat *skillCatalog, workflow string, warn func(string)) (string, bool) {
 	text, err := cat.Compose(workflow)
 	if err != nil {
-		warn(fmt.Sprintf("prompt compose failed for workflow %q: %v — falling back to legacy prompt file / builtin", workflow, err))
+		warn(fmt.Sprintf("prompt compose failed for workflow %q: %v — falling back to builtin", workflow, err))
 		return "", false
 	}
 	if strings.TrimSpace(text) == "" {
 		// The engine composes an empty string for a bodyless, skill-less
 		// workflow (the `single` shape) — for a SPAWN prompt that is a
 		// failure, never a sendable prompt.
-		warn(fmt.Sprintf("workflow %q composes to empty text — falling back to legacy prompt file / builtin", workflow))
+		warn(fmt.Sprintf("workflow %q composes to empty text — falling back to builtin", workflow))
 		return "", false
 	}
 	f, err := os.CreateTemp("", "tmp.")
 	if err != nil {
-		warn(fmt.Sprintf("cannot write composed prompt for workflow %q: %v — falling back to legacy prompt file / builtin", workflow, err))
+		warn(fmt.Sprintf("cannot write composed prompt for workflow %q: %v — falling back to builtin", workflow, err))
 		return "", false
 	}
 	f.WriteString(text + "\n")
@@ -88,27 +94,12 @@ func composePromptFile(cat *skillCatalog, workflow string, warn func(string)) (s
 	return f.Name(), true
 }
 
-// resolveLegacyPromptFile is the chain's tail: the legacy prompt file when
-// it is usable, else the builtin temp file (resolvePromptFile's mirror).
-// A legacy file that exists but is EMPTY is not usable — handing it to the
-// spawn would send an empty prompt — so it warns and takes the builtin.
-func resolveLegacyPromptFile(legacyPath, builtin string, warn func(string)) string {
-	if isRegularFile(legacyPath) {
-		if b, err := os.ReadFile(legacyPath); err == nil && strings.TrimSpace(string(b)) != "" {
-			return legacyPath
-		}
-		warn(fmt.Sprintf("legacy prompt file %s is empty — using builtin", legacyPath))
-		return builtinPromptTempFile(builtin, legacyPath)
-	}
-	return resolvePromptFile(legacyPath, builtin)
-}
-
 // catalogDeployed reports whether ANY catalog directory exists on disk —
 // the "the catalog is installed" signal (install.sh deploys the share-tree
 // seeds and creates the user dirs together, LOCA-151). A machine without
-// one is in legacy mode (silent fallback — see the file header); a
-// deployed catalog that fails to compose is a real fault worth the
-// warning. nil is legacy mode.
+// one takes the builtin hop silently (see the file header); a deployed
+// catalog that fails to compose is a real fault worth the warning. nil is
+// the no-catalog case.
 func catalogDeployed(cat *skillCatalog) bool {
 	if cat == nil {
 		return false
@@ -124,22 +115,12 @@ func catalogDeployed(cat *skillCatalog) bool {
 	return false
 }
 
-// resolvePromptFile mirrors the oracle's mktemp fallback: a missing (or
-// non-regular) prompt file is replaced by a temp file holding the builtin
-// prompt + newline, so the spawn still sends real text and `basename` shows
-// a tmp.* name. (Moved here from main.go by LOCA-152 — the prompt
-// resolution now lives in one place, catalog_prompt.go; behavior unchanged.)
-func resolvePromptFile(path, builtin string) string {
-	if isRegularFile(path) {
-		return path
-	}
-	return builtinPromptTempFile(builtin, path)
-}
-
-// builtinPromptTempFile is resolvePromptFile's temp write, extracted so the
-// chain's tail can reuse it verbatim: the builtin + newline in a "tmp."
-// file; failPath when the temp file cannot be created (the spawn then fails
-// on the missing file — same as the oracle).
+// builtinPromptTempFile is the chain's tail: the builtin + newline in a
+// "tmp." file, so the spawn still sends real text and `basename` shows a
+// tmp.* name (the parity harnesses normalize it). failPath when the temp
+// file cannot be created (the spawn then fails on the missing file — same
+// as the oracle's mktemp failure); "" since LOCA-158 dropped the legacy
+// path that used to stand in for it.
 func builtinPromptTempFile(builtin, failPath string) string {
 	f, err := os.CreateTemp("", "tmp.")
 	if err != nil {

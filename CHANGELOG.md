@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.0 — 2026-12-19
+
+- **Spawn merges declared tool servers into the MCP allowlist (LOCA-168,
+  outcome O3 of the skills/tools alignment story LOCA-164).** A session
+  that spawns with an MCP config now actually reaches the tools its
+  workflow declares: after the effective config is chosen, each tool
+  server the rotation workflows declare but the allowlist lacks is copied
+  from the agent's MCP-server registration file — before the lean write —
+  so the derived lean config carries the servers. A declared server
+  registered nowhere produces exactly one warning line and the session
+  still spawns (the fail-safe invariant untouched; the tool is simply
+  unavailable — the optional-category semantics the resolver already
+  has). `agenty tools check` annotates each resolved tool with the
+  workflows / skills that declare it, making the alignment contract
+  visible from the tools side. The alignment is Go-only: the bash oracle
+  is untouched (LOCA-152 precedent), and a machine with no catalog
+  deployed merges nothing silently — byte-identical lean output — so the
+  parity harnesses stay green. The merged document lands in the same
+  derived config location as the existing lean file: no new file location,
+  no secret values in any log line.
+
 ## 0.84.0 — 2026-12-19
 
 - **Compose injects strict tool pointers for declared tools (LOCA-167,

@@ -487,11 +487,7 @@ func toolsCmdCheck(confDir string, probe bool) {
 		case len(c.Tools) == 0:
 			fmt.Printf("%s%s: (empty — optional)\n", c.Name, mark)
 		case c.Resolved != "":
-			line := fmt.Sprintf("%s%s: resolved %s\n", c.Name, mark, c.Resolved)
-			if frags := toolsDeclaredFragments(declaredBy, c); len(frags) > 0 {
-				line += " — declared by " + strings.Join(frags, ", ") + "\n"
-			}
-			fmt.Print(line)
+			fmt.Println(toolsCheckResolvedLine(c, toolsDeclaredFragments(declaredBy, c)))
 		default:
 			fmt.Printf("%s%s: %s (%s)\n", c.Name, mark, red("UNRESOLVED"), toolsPairList(c))
 		}
@@ -507,6 +503,23 @@ func toolsCmdCheck(confDir string, probe bool) {
 		os.Exit(1)
 	}
 	fmt.Println("RESULT: ok")
+}
+
+// toolsCheckResolvedLine renders one resolved category's `tools check` line:
+// the verdict plus, when catalog entries declare it, the declaring entries
+// on the SAME line (the live-machine check caught the first cut of the
+// annotation splitting onto its own line — the renderer keeps the shape in
+// one place so a test can pin it).
+func toolsCheckResolvedLine(c categoryResolution, frags []string) string {
+	mark := ""
+	if c.Required {
+		mark = " (required)"
+	}
+	line := fmt.Sprintf("%s%s: resolved %s", c.Name, mark, c.Resolved)
+	if len(frags) > 0 {
+		line += " — declared by " + strings.Join(frags, ", ")
+	}
+	return line
 }
 
 // toolsDeclaredFragments is the LOCA-168 annotation data for one resolved

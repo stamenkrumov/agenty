@@ -254,4 +254,16 @@ func TestToolsCheckDeclaredAnnotations(t *testing.T) {
 	if frags := toolsDeclaredFragments(by, categoryResolution{Name: "paca", Tools: []string{"paca"}, Resolved: "paca"}); len(frags) != 0 {
 		t.Fatalf("an undeclared resolved tool carries no annotation: %v", frags)
 	}
+
+	// The rendered line: the annotation rides the SAME line as the verdict
+	// (the first cut split it onto its own line — the live check caught it).
+	line := toolsCheckResolvedLine(categoryResolution{Name: "design", Tools: []string{"doop"}, Resolved: "doop"},
+		[]string{`skill "ws"`})
+	if line != `design: resolved doop — declared by skill "ws"` {
+		t.Fatalf("resolved line with annotation: %q", line)
+	}
+	line = toolsCheckResolvedLine(categoryResolution{Name: "project-management", Required: true, Tools: []string{"paca"}, Resolved: "paca"}, nil)
+	if line != `project-management (required): resolved paca` {
+		t.Fatalf("resolved line without annotation: %q", line)
+	}
 }

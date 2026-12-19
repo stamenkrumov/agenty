@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.80.0 — 2026-12-19
+
+- **Catalog skills for the five process areas the LOCA-159 re-cut left
+  uncovered (LOCA-160).** The skeleton re-cut dropped the common process
+  prose that had no skill home, so five areas reached sessions only while a
+  project still carried its pre-LOCA-159 CLAUDE.md. Five new skill seeds now
+  carry them for the whole fleet, attached to both worker workflows and
+  composed into every worker session's prompt at spawn: **context-window**
+  (milestone measurements, the 150k/300k bands, compact-or-fresh hygiene),
+  **test-quality** (a check must fail when the behavior it guards is broken,
+  TDD red-first, hermetic and fast suites), **story-procedure** (plan doc
+  first, design before implementation, outcome tasks in dependency order,
+  final verification task last), **code-review-workflow** (review pass
+  first, one board task per finding, dated review doc, no double-tracking)
+  and **dependency-hygiene** (stable-only targets, security priority,
+  breaking-change planning, deployability, the auto-class/ask-and-block
+  boundary). The sections are mirrored byte-for-byte into
+  `templates/prompt-pull.md` / `prompt-continue.md`, so the LOCA-157
+  byte-identity contract holds, and the Go catalog seed test is re-pinned
+  red-first onto the twelve-skill split. The skeleton's "Process rules live
+  in the skills" enumeration lists the new areas.
+
 ## 0.79.0 — 2026-12-19
 
 - **Project skeleton re-cut: the process rules live in the skills

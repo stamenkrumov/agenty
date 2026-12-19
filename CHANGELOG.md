@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.79.0 — 2026-12-19
+
+- **Project skeleton re-cut: the process rules live in the skills
+  (LOCA-159).** `templates/CLAUDE.skeleton.md` dropped from 794 to 327
+  lines. The common development process — board workflow, sprint model, task
+  adoption, the per-task loop and its Done gate, handoff behavior, branch
+  mechanics, verification discipline — is no longer duplicated into every
+  project's CLAUDE.md; the agenty skills attached to the worker workflows
+  remain the single source of truth for process rules, composed into every
+  worker session's prompt at spawn (the byte-identity contract with the rich
+  production templates is untouched — no skill or prompt re-cut). The
+  skeleton keeps only the project-specific half the skills read: board pins
+  (project ID, lane status IDs, selection order, MCP-first board access and
+  the screenshot-upload flow), per-task loop values, the HANDOFF writer
+  structure, commands, conventions, the project gate, git-flow values, deploy
+  mechanics and the release procedure. The smoke checks were re-cut red-first
+  (LOCA-7 markers plus negative guards for the retired sections; the
+  maintenance checks now target the filed-task template that carries the
+  policy). Docs follow the new shape (README, ROADMAP §2, DESIGN §7.5,
+  PLAN-skills-catalog §3.7), and vodoravno's CLAUDE.md was migrated as the
+  worked example — project specifics kept, three stale references fixed —
+  with the remaining projects re-aligning on their next touch.
+
 ## 0.78.0 — 2026-12-19
 
 - **Rich production prompt lineage reconciled into the catalog

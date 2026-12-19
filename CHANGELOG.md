@@ -8,6 +8,31 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.4 — 2026-12-19
+
+- **Skills catalog CLI — `agenty workflows` / `agenty skills` (LOCA-153,
+  story LOCA-148).** The skills & workflows catalog gets its terminal face:
+  `agenty workflows` (list / show / compose / new / delete / attach / detach)
+  and `agenty skills` (list / show / new / delete / validate). Every read goes
+  through the LOCA-149 engine — `compose` prints the exact bytes the watcher
+  sends a spawn (LOCA-152), `list` shows the effective skill count per
+  workflow with its inherit chain, `validate` is the engine's consistency
+  report (missing references, cycles), one line per problem and exit 1 on any
+  problem. Every write is copy-on-write into the user catalog
+  (`~/.config/agenty/{workflows,skills}/`): attach and detach first copy a
+  shipped seed into the user catalog and edit the copy, so the seeds stay
+  byte-identical (hash-pinned in the suite) and an upgrade can never eat a
+  user's change. The format's inherit rule (no `skills:` list = inherit the
+  parent's) is handled, not tripped: attaching to an inheriting workflow
+  materializes the full effective list instead of silently dropping the
+  inherited skills, detaching the last inherited skill is refused with an
+  explanation, and detaching to empty removes the `skills:` key and says
+  inheritance resumes. `new` writes a skeleton and runs `$EDITOR` (refused
+  off a terminal); `delete` removes user entries only. Verified by seven
+  pinned Go tests plus a smoke.sh section that runs the real binary under
+  `env -i` against a fixture catalog; README and DESIGN.md §20 document the
+  commands and the rules.
+
 ## 0.77.3 — 2026-12-19
 
 - **Skills catalog — watcher integration: prompts composed at spawn, with a

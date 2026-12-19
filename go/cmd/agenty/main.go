@@ -134,6 +134,20 @@ func main() {
 		notifyMain(args[1:])
 		return
 	}
+	// LOCA-153: same Go-only precedent — the skills & workflows catalog CLI
+	// (PLAN-skills-catalog.md §3.5, story LOCA-148) is the terminal face of
+	// the catalog engine (LOCA-149) the watcher composes through (LOCA-152);
+	// the bash oracle and the parity harnesses keep ignoring `agenty
+	// workflows` / `agenty skills`, and the usage text above stays
+	// oracle-verbatim (each family has its own help, never a usageText line).
+	if len(args) > 0 && args[0] == "workflows" {
+		workflowsMain(args[1:])
+		return
+	}
+	if len(args) > 0 && args[0] == "skills" {
+		skillsMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

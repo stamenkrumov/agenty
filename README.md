@@ -103,6 +103,11 @@ agenty tools           # pluggable-tools registry; `tools refresh` rebuilds the 
 agenty agents          # agent adapter registry
 agenty endpoints       # LLM endpoint registry + instance source
 agenty watchers        # custom watcher definitions (watchers.d/)
+
+agenty workflows list   # the prompt catalog: workflows and their attached skills
+agenty workflows compose worker   # what a spawn would actually send
+agenty skills list      # the skill catalog
+agenty skills validate  # consistency check — missing refs, cycles
 ```
 
 Everything the wrapper does not recognize is forwarded verbatim to the
@@ -175,6 +180,11 @@ session. Custom watchers can reference the catalog with `PROMPT=
 workflow:<name>` in their `.conf` alongside plain `PROMPT=<path>`; a failed
 compose there refuses the spawn (logged, retried) rather than sending
 nothing. Editing a workflow file changes the next spawn — no restart needed.
+Both catalogs are browsable and curatable from the terminal (LOCA-153):
+`agenty workflows` (list / show / compose / new / delete / attach / detach)
+and `agenty skills` (list / show / new / delete / validate). Writes always
+land in the user catalog (`~/.config/agenty/{workflows,skills}/`) — attach
+and detach are copy-on-write, so a shipped seed is never edited in place.
 
 ## Repository layout
 

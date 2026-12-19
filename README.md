@@ -185,6 +185,15 @@ Both catalogs are browsable and curatable from the terminal (LOCA-153):
 and `agenty skills` (list / show / new / delete / validate). Writes always
 land in the user catalog (`~/.config/agenty/{workflows,skills}/`) — attach
 and detach are copy-on-write, so a shipped seed is never edited in place.
+The same catalogs are curatable in the browser (LOCA-154): the **Workflows**
+and **Skills** screens join the Configure group of the web UI (doop frames
+47/48), with a compose preview showing the exact text a spawned session
+receives — see `docs/WEB-UI.md`.
+
+**Naming note:** these are **agenty skills** — the framework's own
+prompt-composition units — and are unrelated to the agent CLIs' native
+"skills" concept (Claude Code skills): agent-native skills are a different
+thing, and mapping one onto the other is explicitly out of scope.
 
 ## Repository layout
 

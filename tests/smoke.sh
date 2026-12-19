@@ -353,6 +353,29 @@ for marker in 'WAITING ON the main task' 'one approval per migration' \
 done
 [[ $chk146_fail -eq 0 ]] && ok "stack-migration choreography markers present (LOCA-146)"
 
+echo "== skills catalog naming note (LOCA-155) =="
+# The skills catalog (story LOCA-148, plan docs/PLAN-skills-catalog.md —
+# §2's "Naming note") is framework-level prompt composition: its units are
+# "agenty skills" attached to "workflows". The agent CLIs have their own
+# native "skills" concept (Claude Code skills; the no-skills flag and
+# AGENTY_NO_SKILLS) and the two are unrelated — the plan requires the docs
+# to say so explicitly, so neither a human nor a session confuses the
+# catalog with the agent's own skills. The shared engineering-ruleset
+# skeleton carries the note: every managed project's ruleset is built from
+# it, so the distinction reaches every session's CLAUDE.md (LOCA-155's
+# docs pass is where it lands). Red until the section lands (TDD, written
+# first).
+cat_note_fail=0
+for marker in 'agenty skills' 'agent-native skills are a different thing'; do
+  if grep -qF "$marker" templates/CLAUDE.skeleton.md; then
+    ok "skills catalog naming-note marker present: '$marker'"
+  else
+    bad "skills catalog naming-note marker missing in templates/CLAUDE.skeleton.md: '$marker'"
+    cat_note_fail=1
+  fi
+done
+[[ $cat_note_fail -eq 0 ]] && ok "the skeleton carries the agenty-skills naming note (LOCA-155)"
+
 echo "== watch help text is agent-neutral (LOCA-79) =="
 # The `agenty watch --help` text is extracted verbatim from watch.sh's header
 # comment block (lines 2-26) into go/cmd/agenty/usage.go — that file's header

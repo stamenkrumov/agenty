@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.5 — 2026-12-19
+
+- **Skills catalog Web UI — Workflows + Skills screens and API (LOCA-154,
+  story LOCA-148).** The catalog gets its browser face (doop frames 47/48):
+  the **Workflows** screen lists every session kind with its source badge,
+  extends chain and attached skills, and previews the composed prompt
+  section by section under the engine's own labels — attach, detach and
+  new-workflow from the same card; the **Skills** screen pairs the catalog
+  (description, used-by workflows) with a detail pane showing the body, the
+  extends line, the file and where an overlay would land. On the ui face the
+  pair joins the Configure group; on the panel face they are nav entries of
+  their own. Behind them, eight API routes follow the panel's pattern —
+  every one authenticates and JSON-guards: list / read / write / delete for
+  both kinds, the compose preview (byte-identical to `agenty workflows
+  compose`), and copy-on-write attach / detach. Shipped seeds stay
+  read-only through the API exactly as in the CLI: a write to a shipped
+  name creates the user overlay and leaves the seed byte-identical;
+  deleting the overlay reveals the seed again.
+
 ## 0.77.4 — 2026-12-19
 
 - **Skills catalog CLI — `agenty workflows` / `agenty skills` (LOCA-153,

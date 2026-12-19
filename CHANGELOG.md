@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.78.0 — 2026-12-19
+
+- **Rich production prompt lineage reconciled into the catalog
+  (LOCA-157).** The shipped catalog seeds had been cut from the *condensed*
+  builtin fallbacks, so the compose path LOCA-152 introduced silently
+  downgraded production worker spawns from the rich ~17 KB prompt lineage
+  (`templates/prompt-pull.md` / `prompt-continue.md` — the files
+  install.sh seeds as the legacy prompt files, and what sessions received
+  before the catalog) to the ~7 KB builtins. This release re-cuts the seeds
+  onto the rich lineage: the worker and worker-resume workflows now carry
+  the session-intent paragraph as their base body plus seven ordered
+  category skills (communication style, context economy, documentation
+  state, operator messages, the design-tool placeholder, the mutation
+  suspension, and the whole numbered-rules block per variant), and
+  `agenty workflows compose worker` / `worker-resume` reproduce the rich
+  templates byte-for-byte — the `{{TOOLS.*}}` placeholders render at spawn
+  exactly as they did before the catalog existed. The byte-identity
+  contract is re-pinned against the template files (red before, green
+  after), the seven superseded condensed skills are deleted, and the plan
+  and design docs drop the false premise that install.sh seeds the
+  builtins. The builtins themselves are unchanged — they remain the
+  degraded fallback for when the legacy prompt files are missing.
+
 ## 0.77.7 — 2026-12-19
 
 - **Worker catalog seeds attach their category skills (LOCA-156).** An

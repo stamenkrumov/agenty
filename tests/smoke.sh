@@ -224,6 +224,53 @@ done
 rm -f "$sel_bc" "$sel_bp"
 [[ $sel_fail -eq 0 ]] && ok "all task-pick sources carry the priority-then-date rule (LOCA-63)"
 
+echo "== builtin fallback board-reference wording (LOCA-161) =="
+# The builtin fallback prompts must point at the project's CLAUDE.md board
+# rules WITHOUT naming a section: pre-LOCA-159 every managed project carried
+# a "Paca Board Workflow" section, but a re-aligned project now carries a
+# "Board pins" section instead (vodoravno is the reference, migrated
+# 2026-12-19), so the named-section reference dangled in degraded spawns of
+# re-aligned projects. The re-word drops the section name entirely ("the
+# board rules in this project's CLAUDE.md") and resolves in both shapes.
+# Guarded per lineage: the watch.sh oracle (eval-extracted, like the checks
+# above — the raw file escapes apostrophes as \') and the verbatim Go copies
+# in prompts.go. The byte-parity check above ties the two together, but each
+# side is checked individually: a stale name landing in only one lineage must
+# still fail. Red until the re-word lands (TDD, written first).
+bref_fail=0
+bref_marker="board rules in this project's CLAUDE.md"
+bref_gone="Paca Board Workflow"
+for f in go/cmd/agenty/prompts.go; do
+  if grep -qF "$bref_gone" "$f"; then
+    bad "stale board-workflow section name still referenced in $f (LOCA-161)"
+    bref_fail=1
+  fi
+  if grep -qF "$bref_marker" "$f"; then
+    ok "builtin board-reference re-word present: $f"
+  else
+    bad "builtin board-reference re-word missing in $f (expect: $bref_marker)"
+    bref_fail=1
+  fi
+done
+bref_bc="$(mktemp)"; bref_bp="$(mktemp)"
+bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
+printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
+printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$bref_bc" "$bref_bp"
+for v in "$bref_bc" "$bref_bp"; do
+  if [[ -s "$v" ]] && grep -qF "$bref_gone" "$v"; then
+    bad "stale board-workflow section name still referenced in a watch.sh builtin ($(basename "$v")) (LOCA-161)"
+    bref_fail=1
+  fi
+  if [[ -s "$v" ]] && grep -qF "$bref_marker" "$v"; then
+    ok "builtin board-reference re-word present in a watch.sh builtin ($(basename "$v"))"
+  else
+    bad "builtin board-reference re-word missing in a watch.sh builtin (or failed to extract) (LOCA-161)"
+    bref_fail=1
+  fi
+done
+rm -f "$bref_bc" "$bref_bp"
+[[ $bref_fail -eq 0 ]] && ok "builtins reference the live board rules without a section name (LOCA-161)"
+
 echo "== documentation-state rule (LOCA-95) =="
 # General framework behavior (LOCA-95): the project documentation of every
 # agenty-managed project must reflect the current project state — a task

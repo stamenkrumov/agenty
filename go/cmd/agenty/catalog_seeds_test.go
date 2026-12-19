@@ -1,25 +1,39 @@
 package main
 
-// LOCA-150 unit tests for the shipped catalog seeds
-// (docs/PLAN-skills-catalog.md §3.2, story LOCA-148): the seeds split the
-// two monolithic builtin prompts into templates/workflows/ +
-// templates/skills/. The core contract is byte-identity —
-// Compose("worker") == builtinPullPrompt and
-// Compose("worker-resume") == builtinContinuePrompt, byte for byte. LOCA-156
-// re-cut both oracle blobs into blank-line-separated paragraphs at the
-// skill-span boundaries (watch.sh + prompts.go, re-extracted together), so
-// the worker workflows attach the category skills — empty base body, the
-// PLAN §3.2 intent — and the engine's blank-line join reproduces the
-// builtins exactly. The category skills carry the mechanical extraction
-// (7 spans shared byte-identically by both blobs, 4 spans that differ kept
-// separate — byte-identity first, DRY second) and are pinned lossless by
-// TestSkillsSeedsPartitionBuiltins; the attachment list itself is pinned
-// by TestSkillsSeedsWorkerAttachesSkills. The suite-level contract is
-// pinned by the "skills catalog seeds" section of tests/smoke.sh, which
-// requires these named tests to pass.
+// LOCA-157 re-pins the shipped catalog seeds' byte-identity contract
+// (docs/PLAN-skills-catalog.md §3.2, story LOCA-148; reconciliation task
+// LOCA-157): the seeds split the RICH production prompt lineage —
+// templates/prompt-pull.md and templates/prompt-continue.md, the files
+// install.sh seeds to ~/.config/agenty/prompt-*.md and the text sessions
+// received before LOCA-152 — into templates/workflows/ + templates/skills/.
+// The core contract is byte-identity against the template files (the
+// untouched oracle):
+//
+//	Compose("worker")         == templates/prompt-pull.md
+//	Compose("worker-resume")  == templates/prompt-continue.md
+//
+// (modulo the single trailing newline the spawn path appends). The
+// condensed builtin fallbacks (prompts.go / watch.sh) stay what they were —
+// the degraded last resort when the legacy file is missing — but they are no
+// longer the seeds' oracle: LOCA-150/156 cut the seeds from the builtins, so
+// LOCA-152's compose path silently swapped production spawns from the rich
+// ~17 KB lineage to the condensed ~7 KB builtins. LOCA-157 reconciles.
+//
+// The workflow base body carries the session-intent paragraph; the attached
+// skills carry the remaining sections in template order. The numbered-rules
+// block (steps 1–7 + BLOCKED + PATHS) stays whole per variant — the engine
+// joins parts with a blank line and the block has no internal blank lines to
+// split on, so splitting it would change the bytes (PLAN §3.2: byte-identity
+// first, DRY second): work-process-pull and work-process-resume are
+// near-duplicates by design. TestSkillsSeedsPartitionTemplates pins the
+// extraction losslessly; the attachment list itself is pinned by
+// TestSkillsSeedsWorkerAttachesSkills. The suite-level contract is pinned by
+// the "skills catalog seeds" section of tests/smoke.sh, which requires these
+// named tests to pass.
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -43,9 +57,27 @@ func skillsSeedsCatalog(t *testing.T) *skillCatalog {
 		filepath.Join(templates, "skills"))
 }
 
+// skillsSeedsTemplate reads one rich template file — the LOCA-157 oracle —
+// and returns its content without the single trailing newline the file ends
+// with: Compose never emits a trailing newline, and the spawn path appends
+// one when it writes the prompt file.
+func skillsSeedsTemplate(t *testing.T, name string) string {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller(0) failed")
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile),
+		"..", "..", "..", "templates", name))
+	if err != nil {
+		t.Fatalf("read template %s: %v", name, err)
+	}
+	return strings.TrimRight(string(b), "\n")
+}
+
 // skillsFirstDiff reports the first byte where got and want diverge (with
 // context), or the length difference when the prefixes agree — so a
-// byte-identity failure is debuggable without dumping 7 KB of prompt.
+// byte-identity failure is debuggable without dumping 17 KB of prompt.
 func skillsFirstDiff(got, want string) string {
 	n := min(len(got), len(want))
 	for i := 0; i < n; i++ {
@@ -64,21 +96,21 @@ func skillsFirstDiff(got, want string) string {
 }
 
 // TestSkillsSeedsByteIdentity — the story's core contract (LOCA-150
-// acceptance criterion 1): the composed worker workflows are byte-identical
-// to the builtin prompts in prompts.go (the parity oracle, untouched).
+// acceptance criterion 1, re-pinned by LOCA-157): the composed worker
+// workflows are byte-identical to the rich production prompt templates — the
+// lineage sessions actually receive through the legacy prompt files, the
+// untouched oracle.
 func TestSkillsSeedsByteIdentity(t *testing.T) {
 	c := skillsSeedsCatalog(t)
-	for _, tc := range []struct{ workflow, want string }{
-		{"worker", builtinPullPrompt},
-		{"worker-resume", builtinContinuePrompt},
-	} {
-		got, err := c.Compose(tc.workflow)
+	for wf, tmpl := range skillsSeedTemplates {
+		want := skillsSeedsTemplate(t, tmpl)
+		got, err := c.Compose(wf)
 		if err != nil {
-			t.Fatalf("Compose(%q): %v", tc.workflow, err)
+			t.Fatalf("Compose(%q): %v", wf, err)
 		}
-		if got != tc.want {
-			t.Fatalf("Compose(%q) not byte-identical to the builtin — %s",
-				tc.workflow, skillsFirstDiff(got, tc.want))
+		if got != want {
+			t.Fatalf("Compose(%q) not byte-identical to templates/%s — %s",
+				wf, tmpl, skillsFirstDiff(got, want))
 		}
 	}
 }
@@ -111,73 +143,80 @@ func TestSkillsSeedsValidate(t *testing.T) {
 	}
 }
 
-// skillsSeedOrders maps each worker workflow to the ordered skill spans
-// that partition its builtin blob — the extraction map. The seven shared
-// spans are byte-identical in both blobs (one skill each); the four spans
-// that differ (the two adoption openings, the two session-end sections)
-// are separate skills: byte-identity first, DRY second.
+// skillsSeedOrders maps each worker workflow to its ordered attached skills —
+// the LOCA-157 extraction map: the workflow's base body is the template's
+// session-intent paragraph, and these skills carry the remaining sections in
+// template order. The seven sections shared by both templates are one skill
+// each; the numbered-rules block differs between pull and resume (steps 1,
+// 2 and 6) and stays a separate, whole skill per variant — byte-identity
+// first, DRY second.
 var skillsSeedOrders = map[string][]string{
-	"worker": {"board-workflow", "git-flow", "mcp-hygiene", "design-tool",
-		"docs-state", "operator-messages", "session-end-pull",
-		"blocked-parking", "mutation-suspension"},
-	"worker-resume": {"handoff", "git-flow", "mcp-hygiene", "design-tool",
-		"docs-state", "operator-messages", "session-end-resume",
-		"blocked-parking", "mutation-suspension"},
+	"worker": {"communication-style", "context-economy", "docs-state",
+		"operator-messages", "design-tool", "mutation-suspension",
+		"work-process-pull"},
+	"worker-resume": {"communication-style", "context-economy", "docs-state",
+		"operator-messages", "design-tool", "mutation-suspension",
+		"work-process-resume"},
 }
 
-// TestSkillsSeedsPartitionBuiltins — the extraction is lossless: the
-// ordered skill spans of each workflow, joined with the blank line that
-// separates the re-cut oracle's paragraphs (LOCA-156; before the re-cut the
-// spans were separated by a single space), reproduce the builtin exactly.
-// This pins every seed skill file against the oracle — a dropped or
-// mistyped sentence fails here even though Validate() stays green.
-func TestSkillsSeedsPartitionBuiltins(t *testing.T) {
+// skillsSeedTemplates maps each worker workflow to its oracle template file
+// — the rich production lineage the seeds must reproduce byte-for-byte.
+var skillsSeedTemplates = map[string]string{
+	"worker":        "prompt-pull.md",
+	"worker-resume": "prompt-continue.md",
+}
+
+// TestSkillsSeedsPartitionTemplates — the extraction is lossless: the
+// workflow's base body (the session-intent paragraph) followed by the
+// ordered skill bodies, joined with the blank line that separates the
+// template's sections, reproduce the template exactly. This pins every seed
+// file against the oracle — a dropped or mistyped sentence fails here even
+// though Validate() stays green.
+func TestSkillsSeedsPartitionTemplates(t *testing.T) {
 	c := skillsSeedsCatalog(t)
-	want := map[string]string{
-		"worker":        builtinPullPrompt,
-		"worker-resume": builtinContinuePrompt,
-	}
 	for wf, skills := range skillsSeedOrders {
-		var parts []string
+		doc, err := c.skillsResolve(skillKindWorkflow, wf)
+		if err != nil {
+			t.Fatalf("%s: workflow: %v", wf, err)
+		}
+		parts := []string{doc.Body}
 		for _, sk := range skills {
-			doc, err := c.skillsResolve(skillKindSkill, sk)
+			sdoc, err := c.skillsResolve(skillKindSkill, sk)
 			if err != nil {
 				t.Fatalf("%s: skill %q: %v", wf, sk, err)
 			}
-			parts = append(parts, doc.Body)
+			parts = append(parts, sdoc.Body)
 		}
 		got := strings.Join(parts, "\n\n")
-		if got != want[wf] {
-			t.Fatalf("%s: skill spans do not partition the builtin — %s",
-				wf, skillsFirstDiff(got, want[wf]))
+		want := skillsSeedsTemplate(t, skillsSeedTemplates[wf])
+		if got != want {
+			t.Fatalf("%s: base body + skill spans do not partition templates/%s — %s",
+				wf, skillsSeedTemplates[wf], skillsFirstDiff(got, want))
 		}
 	}
 }
 
-// TestSkillsSeedsWorkerAttachesSkills — LOCA-156: the worker workflows
-// attach their category skills, the PLAN §3.2 intent ("each section today =
-// one skill ... attached to both workflows"). Before LOCA-156 the seeds
-// shipped each blob as ONE section with no skills: the engine joins sections
-// with a blank line and the oracle blobs contained no newlines, so attaching
-// would have broken byte-identity — and the Workflows screen honestly read
-// "no skills attached". The oracle re-cut (LOCA-156: the builtin blobs become
-// blank-line-separated paragraphs at the span boundaries) makes the
-// attachment possible: each worker workflow's base body is empty and the
-// ordered skills carry the whole prompt, still byte-identical to the builtins.
+// TestSkillsSeedsWorkerAttachesSkills — LOCA-157: the worker workflows carry
+// the session-intent paragraph as their base body and attach the category
+// skills in template order. (Before LOCA-157 the seeds were cut from the
+// condensed builtins with an empty base body; the rich lineage's session
+// intent — the paragraph that tells the session what kind of run this is —
+// is the workflow's own body again.)
 func TestSkillsSeedsWorkerAttachesSkills(t *testing.T) {
 	c := skillsSeedsCatalog(t)
-	for _, wf := range []string{"worker", "worker-resume"} {
-		want := skillsSeedOrders[wf]
+	for wf, skills := range skillsSeedOrders {
 		doc, err := c.skillsResolve(skillKindWorkflow, wf)
 		if err != nil {
 			t.Fatalf("resolve workflow %q: %v", wf, err)
 		}
-		if doc.Body != "" {
-			t.Fatalf("%s: the base body must be empty — the attached skills "+
-				"carry the whole prompt (byte-identity with the re-cut builtin)", wf)
+		wantBody := strings.SplitN(skillsSeedsTemplate(t, skillsSeedTemplates[wf]),
+			"\n\n", 2)[0]
+		if doc.Body != wantBody {
+			t.Fatalf("%s: the base body must be the template's session-intent "+
+				"paragraph — %s", wf, skillsFirstDiff(doc.Body, wantBody))
 		}
-		if strings.Join(doc.Skills, ",") != strings.Join(want, ",") {
-			t.Fatalf("%s: attached skills = %v, want %v", wf, doc.Skills, want)
+		if strings.Join(doc.Skills, ",") != strings.Join(skills, ",") {
+			t.Fatalf("%s: attached skills = %v, want %v", wf, doc.Skills, skills)
 		}
 	}
 }

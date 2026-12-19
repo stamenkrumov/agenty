@@ -103,11 +103,12 @@ echo "== penpot hygiene (LOCA-21) =="
 # penpot. Red until the docs are purged (TDD, written before the fix).
 # The catalog seeds (templates/workflows/, templates/skills/, LOCA-150) are
 # out of scope for the same reason code files are: they carry the framework's
-# prompt rules byte-exactly as the code oracles do (prompts.go / watch.sh —
-# the design-tool rule there says "never present or use penpot as a live
-# tool", a prohibition, not a claim), and their bodies must stay
-# byte-identical to those oracles (the LOCA-150 byte-identity contract), so
-# a line-level tag is not available to them.
+# prompt rules byte-exactly as the production lineage does (the rich
+# templates they are cut from — the design-tool rule there is rendered from
+# the adapters tree and says "never present or use penpot as a live tool", a
+# prohibition, not a claim), and their bodies must stay byte-identical to
+# those templates (the LOCA-157 byte-identity contract), so a line-level tag
+# is not available to them.
 penpot_docs="$(git ls-files | grep '\.md$' | tr '\n' '\0' | xargs -0 -r grep -niIE 'penpot' 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -vE '^templates/(workflows|skills)/' | grep -vE 'LOCA-(13|21)' || true)"
 if [[ -z "$penpot_docs" ]]; then
   ok "no doc presents penpot as live (historical lines tagged LOCA-13/21)"
@@ -1253,8 +1254,8 @@ cmp -s "$ROOT/templates/workflows/worker.md" \
        "$TMPHOME8/.local/share/agenty/workflows/worker.md" \
   && ok "catalog: workflow seeds deployed to the share tree" \
   || bad "catalog: share-tree workflow seeds missing or differ from the repo"
-cmp -s "$ROOT/templates/skills/board-workflow.md" \
-       "$TMPHOME8/.local/share/agenty/skills/board-workflow.md" \
+cmp -s "$ROOT/templates/skills/communication-style.md" \
+       "$TMPHOME8/.local/share/agenty/skills/communication-style.md" \
   && ok "catalog: skill seeds deployed to the share tree" \
   || bad "catalog: share-tree skill seeds missing or differ from the repo"
 [[ -d "$TMPHOME8/.config/agenty/workflows" && -d "$TMPHOME8/.config/agenty/skills" ]] \
@@ -4282,21 +4283,25 @@ else
   (( skg_fail == 0 )) && ok "skills catalog engine contract pinned (LOCA-149)"
 fi
 
-echo "== skills catalog seeds (LOCA-150) =="
+echo "== skills catalog seeds (LOCA-150/157) =="
 # LOCA-150 (story LOCA-148, docs/PLAN-skills-catalog.md §3.2): the shipped
 # seeds — templates/workflows/{single,worker,worker-resume,maintenance}.md
-# and templates/skills/*.md — split the two monolithic builtin prompts into
-# the catalog. Core contract (acceptance criterion 1): Compose("worker") ==
-# builtinPullPrompt and Compose("worker-resume") == builtinContinuePrompt,
-# byte for byte. LOCA-156 re-cut both oracle blobs into blank-line-separated
-# paragraphs at the skill-span boundaries, so the worker workflows attach
-# their category skills (empty base body — PLAN §3.2's "each section = one
-# skill") and the spans partition each blob losslessly, pinned by the Go
-# tests; the Workflows screen now shows the attachments. Pinned through the
+# and templates/skills/*.md — split the monolithic worker prompts into the
+# catalog. LOCA-157 re-pinned the core contract (acceptance criterion 1)
+# onto the RICH production lineage: Compose("worker") == the content of
+# templates/prompt-pull.md and Compose("worker-resume") == the content of
+# templates/prompt-continue.md, byte for byte — the files install.sh seeds
+# to ~/.config/agenty/prompt-*.md and the text sessions received before
+# LOCA-152. (LOCA-150/156 had cut the seeds from the CONDENSED builtin
+# fallbacks instead, so the compose path silently downgraded production
+# spawns; the builtins stay the degraded last resort, not the oracle.) The
+# worker workflows carry the session-intent paragraph as their base body and
+# attach the category skills in template order; the spans partition each
+# template losslessly, pinned by the Go tests. Pinned through the
 # suite-shared GOCACHE like the engine section above; "no tests to run"
 # must not count as green, so every test name needs a PASS line. Not behind
 # the watcher-suite skip flag (one package, -run-filtered — fast on the
-# commit path). Red until the seeds land (TDD).
+# commit path).
 if [[ -z "$SMOKE_GO" ]]; then
   skip "skills catalog seeds" "no Go toolchain reachable"
 else
@@ -4315,7 +4320,7 @@ else
   for scs_tn in TestSkillsSeedsByteIdentity \
                 TestSkillsSeedsSingleEmpty \
                 TestSkillsSeedsValidate \
-                TestSkillsSeedsPartitionBuiltins \
+                TestSkillsSeedsPartitionTemplates \
                 TestSkillsSeedsWorkerAttachesSkills; do
     if grep -q -- "--- PASS: $scs_tn" "$SCS_LOG"; then
       ok "skills catalog seeds: $scs_tn"
@@ -4325,7 +4330,7 @@ else
     fi
   done
   rm -f "$SCS_LOG"
-  (( scs_fail == 0 )) && ok "skills catalog seeds byte-identity + attachment contract pinned (LOCA-150/156)"
+  (( scs_fail == 0 )) && ok "skills catalog seeds byte-identity + attachment contract pinned (LOCA-150/156/157)"
 fi
 
 echo "== skills catalog watcher integration (LOCA-152) =="
@@ -4337,10 +4342,13 @@ echo "== skills catalog watcher integration (LOCA-152) =="
 # compose → legacy prompt file → builtin, one warning line to watch.log on
 # fallback, an empty prompt never sent. Custom watchers resolve
 # PROMPT=workflow:<name> alongside PROMPT=<path>. The bash oracle is NOT
-# touched, and the parity harnesses stay green because the composed bytes
-# equal the oracle's builtins — the Go runs there have no catalog directory
-# reachable (test binary in a temp sandbox), so they stay in the silent
-# legacy mode and their byte-compared watch.logs cannot drift. Pinned
+# touched, and the parity harnesses stay green because they never deploy the
+# catalog — the Go runs there have no catalog directory reachable (test
+# binary in a temp sandbox), so they stay in the silent legacy mode and
+# their byte-compared watch.logs cannot drift. On a real machine the
+# composed bytes equal the rich production templates (the legacy prompt
+# files' content, LOCA-157), so the spawn is byte-faithful to what it sent
+# before the catalog existed. Pinned
 # through the suite-shared GOCACHE like the engine/seeds sections; "no
 # tests to run" must not count as green. Not behind the watcher-suite skip
 # flag (one package, -run-filtered — fast on the commit path). Red until

@@ -288,17 +288,22 @@ pane command.
 > `worker` / `worker-resume` workflows (`templates/workflows/`, seeded to the
 > share tree; user edits live in `~/.config/agenty/workflows/`) and writes
 > the composed text to the prompt file the spawn machinery consumes — the
-> quoted texts below are the historical snapshot of what shipped before the
-> catalog, and the shipped seeds compose byte-identically to them (pinned by
-> the LOCA-150 contract). Fallback chain: compose → legacy prompt file →
-> builtin, one warning line to watch.log on fallback. **Consistency pass
+> quoted texts below are a historical snapshot of what shipped before the
+> catalog (and before the rich production templates that `install.sh` seeds
+> to `~/.config/agenty/prompt-*.md` today). Fallback chain: compose → legacy
+> prompt file → builtin, one warning line to watch.log on fallback.
+> **LOCA-157 reconciliation (2026-12-19):** the shipped seeds compose
+> byte-identically to the rich production templates
+> (`templates/prompt-{pull,continue}.md` — what sessions actually receive;
+> pinned by the suite). The original LOCA-150/156 seeds were cut from the
+> *condensed* builtin fallbacks instead, which had silently downgraded
+> production spawns from the rich ~17 KB lineage to the ~7 KB builtins;
+> LOCA-157 re-cut them onto the rich lineage. **Consistency pass
 > (LOCA-155, 2026-12-19): completed** — the quoted texts and the rule
 > bullets below are the pre-catalog snapshot (the live prompts are whatever
-> the catalog composes; the seeds compose byte-identically to these
-> builtins, pinned by the suite), and the live prompts carry the project's
-> CLAUDE.md rules — a per-task Git Flow where one is defined, the
-> current-branch rule where none is. No other line of this section claims
-> live behavior.
+> the catalog composes), and the live prompts carry the project's CLAUDE.md
+> rules — a per-task Git Flow where one is defined, the current-branch rule
+> where none is. No other line of this section claims live behavior.
 
 All specifics resolve at runtime from CLAUDE.md + board + handoff; the paca MCP
 is already pinned to the project via `~/.claude.json`.

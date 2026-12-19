@@ -1,14 +1,14 @@
 ---
 name: worker
-description: Task-rotation worker, pull spawn — empty base body: the attached skills carry the whole prompt, byte-identical to the re-cut builtinPullPrompt # LOCA-156 re-cut the oracle blobs into blank-line-separated paragraphs at the skill-span boundaries, so the category skills attach exactly as PLAN-skills-catalog.md §3.2 intends
+description: Task-rotation worker, pull spawn — the session-intent paragraph is the base body; the attached skills carry the rest of the rich production prompt, byte-identical to templates/prompt-pull.md # LOCA-157 re-cut the seeds onto the RICH production lineage (what sessions received before LOCA-152); the condensed builtins are the degraded fallback, no longer the oracle
 skills:
-- board-workflow
-- git-flow
-- mcp-hygiene
-- design-tool
+- communication-style
+- context-economy
 - docs-state
 - operator-messages
-- session-end-pull
-- blocked-parking
+- design-tool
 - mutation-suspension
+- work-process-pull
 ---
+
+Session intent: you are an automated worker session for this project, started by the agenty watcher because this project currently has no live session. Your job: check the project's Paca task queue and pick up work if there is any, taking exactly one task to completion. The watcher rotates sessions at task boundaries; a human may attach to this session at any time and take over — always leave the board and the working tree accurate.

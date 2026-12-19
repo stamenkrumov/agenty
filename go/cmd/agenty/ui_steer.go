@@ -66,14 +66,29 @@ func uiDaemonActionOK(a string) bool {
 func (s *uiServer) uiWatcher() *watcher {
 	cfg := loadCfg()
 	s.promptOnce.Do(func() {
-		s.promptContinue = resolvePromptFile(filepath.Join(cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt)
-		s.promptPull = resolvePromptFile(filepath.Join(cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt)
+		// LOCA-152: the same catalog-first resolution the daemon runs at
+		// startup (catalog_prompt.go, PLAN-skills-catalog §3.4) — a steer
+		// spawn sends exactly the prompt a daemon spawn would. Fallback
+		// warnings are buffered here and logged once, by the first request
+		// that triggers the resolve (the daemon logs its at startup).
+		cat := skillsCatalogFromEnv()
+		s.promptContinue = resolveCatalogPromptFile(cat, workflowPromptResume, filepath.Join(cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
+		s.promptPull = resolveCatalogPromptFile(cat, workflowPromptPull, filepath.Join(cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
 	})
 	cfg.PromptContinueFile = s.promptContinue
 	cfg.PromptPullFile = s.promptPull
 	w := newWatcher(cfg)
 	w.resolveEngine()
 	w.simState = 1
+	// The warnings land exactly once — on the first request (the Once's
+	// fill happens under it, and every caller holds steerMu, so the
+	// read-and-clear below is serialized against the fill).
+	if len(s.promptWarn) > 0 {
+		for _, m := range s.promptWarn {
+			w.log("*", m)
+		}
+		s.promptWarn = nil
+	}
 	return w
 }
 

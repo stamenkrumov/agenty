@@ -4301,6 +4301,56 @@ else
   (( scs_fail == 0 )) && ok "skills catalog seeds byte-identity contract pinned (LOCA-150)"
 fi
 
+echo "== skills catalog watcher integration (LOCA-152) =="
+# LOCA-152 (story LOCA-148, docs/PLAN-skills-catalog.md §3.4): the spawn
+# machinery points at the catalog — the rotation watcher composes the
+# `worker` / `worker-resume` workflows at spawn (and the panel's steering
+# reuses the same resolution), the composed text lands in the prompt file
+# the spawn path already consumes, and the fallback chain is explicit:
+# compose → legacy prompt file → builtin, one warning line to watch.log on
+# fallback, an empty prompt never sent. Custom watchers resolve
+# PROMPT=workflow:<name> alongside PROMPT=<path>. The bash oracle is NOT
+# touched, and the parity harnesses stay green because the composed bytes
+# equal the oracle's builtins — the Go runs there have no catalog directory
+# reachable (test binary in a temp sandbox), so they stay in the silent
+# legacy mode and their byte-compared watch.logs cannot drift. Pinned
+# through the suite-shared GOCACHE like the engine/seeds sections; "no
+# tests to run" must not count as green. Not behind the watcher-suite skip
+# flag (one package, -run-filtered — fast on the commit path). Red until
+# the integration lands (TDD).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "skills catalog watcher integration" "no Go toolchain reachable"
+else
+  SCW_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestCatalogPrompt|TestCWWorkflowPrompt' -count=1 -v ) >"$SCW_LOG" 2>&1; then
+    scw_rc=0
+  else
+    scw_rc=1
+  fi
+  scw_fail=0
+  if (( scw_rc != 0 )); then
+    bad "skills catalog watcher integration: go test failed — $(tail -5 "$SCW_LOG" | tr '\n' ';')"
+    scw_fail=1
+  fi
+  for scw_tn in TestCatalogPromptComposeHit \
+                TestCatalogPromptComposeErrorFallback \
+                TestCatalogPromptEmptyComposeFallback \
+                TestCatalogPromptLegacyMode \
+                TestCatalogPromptNeverEmpty \
+                TestCWWorkflowPromptValidate \
+                TestCWWorkflowPromptBytes; do
+    if grep -q -- "--- PASS: $scw_tn" "$SCW_LOG"; then
+      ok "skills catalog watcher integration: $scw_tn"
+    else
+      bad "skills catalog watcher integration: $scw_tn missing or not passing (red until the integration lands)"
+      scw_fail=1
+    fi
+  done
+  rm -f "$SCW_LOG"
+  (( scw_fail == 0 )) && ok "skills catalog watcher integration pinned (LOCA-152)"
+fi
+
 echo "== setup wizard engine (LOCA-49) =="
 # LOCA-49: the `agenty setup` wizard core — step engine, resumable state
 # (~/.local/state/agenty/setup.json), flock guard, non-TTY never-prompts

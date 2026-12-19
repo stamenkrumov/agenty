@@ -451,8 +451,10 @@ func cwRemove(c cfg, args []string) int {
 		p := strings.TrimSpace(vals["PROMPT"])
 		if p == "" {
 			p = name + ".prompt.md"
+		} else if strings.HasPrefix(p, cwWorkflowPromptPrefix) {
+			p = "" // a catalog reference (LOCA-152) — no prompt file to delete
 		}
-		if !filepath.IsAbs(p) {
+		if p != "" && !filepath.IsAbs(p) {
 			p = filepath.Join(wdir, p)
 		}
 		promptPath = p

@@ -164,6 +164,18 @@ task and survives session rotation. A task that cannot progress without an
 external input is parked in **Blocked** with the question posted once — never
 left spinning in In Progress.
 
+**Where the prompt comes from** (LOCA-152): the watcher composes a session's
+prompt from the skills catalog at spawn time — the `worker` and
+`worker-resume` workflows are the pull and resume prompts. Composed text is
+written to the prompt file the spawn machinery already consumes, so the
+transport is untouched; the fallback chain is explicit — compose → the legacy
+prompt file (`~/.config/agenty/prompt-*.md`) → the builtin — and any fallback
+lands one warning line in the watch log. An empty prompt never reaches a
+session. Custom watchers can reference the catalog with `PROMPT=
+workflow:<name>` in their `.conf` alongside plain `PROMPT=<path>`; a failed
+compose there refuses the spawn (logged, retried) rather than sending
+nothing. Editing a workflow file changes the next spawn — no restart needed.
+
 ## Repository layout
 
 ```

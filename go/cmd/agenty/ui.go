@@ -119,6 +119,7 @@ type uiServer struct {
 	promptOnce     sync.Once
 	promptContinue string
 	promptPull     string
+	promptWarn     []string // LOCA-152: resolve-time fallback warnings, logged once by the first steer request
 
 	// LOCA-131: the session chat API's per-server state (ui_message.go).
 	// The transcript reader carries the per-project cursors across polls

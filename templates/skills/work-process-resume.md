@@ -1,6 +1,8 @@
 ---
 name: work-process-resume
 description: The resume worker's numbered process — handoff read, board adoption, branch, work-the-task loop, project management, hand-off, blocked parking, paths # verbatim from the rich production prompt-continue.md (LOCA-157); the pull twin is work-process-pull
+tools:
+- project-management
 ---
 
 1. READ THE HANDOFF: read HANDOFF.md at the repository root in full. Verify its claims against ground truth: git status, git log --oneline -5, and the Paca board (via MCP). If they disagree, ground truth wins; note the discrepancy.

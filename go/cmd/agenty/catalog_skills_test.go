@@ -410,6 +410,13 @@ func TestSkillsCatalogToolsMetadata(t *testing.T) {
 	skillsWrite(t, sk, "badtool", "---\ntools:\n  - not-a-tool\n---\nB\n")
 	skillsWrite(t, wf, "attachbad", "---\nskills:\n  - badtool\n---\nA\n")
 	c := newSkillCatalog("", "", wf, sk)
+	// LOCA-167 (O2 of story LOCA-164): Compose now injects strict pointers
+	// for declared, resolved categories — neuter the resolver here so the
+	// byte-exact assertion below stays environment-independent and this test
+	// keeps pinning O1's validation layer (unknown references are still
+	// compose errors, valid declarations still compose). The injection
+	// contract itself is pinned by TestSkillsCatalogStrictPointers.
+	c.toolResolver = func(string) (string, string, bool) { return "", "", false }
 
 	// Parse: the block list lands on doc.Tools, both entry kinds.
 	doc, err := c.skillsResolve(skillKindWorkflow, "okwf")
@@ -447,7 +454,8 @@ func TestSkillsCatalogToolsMetadata(t *testing.T) {
 
 	// Compose-time validation: an unknown reference fails compose naming the
 	// entry — the workflow's own, or an attached skill's; a valid declaration
-	// composes byte-exact (O1 injects nothing — pointer injection is O2).
+	// composes byte-exact under the neutered resolver (O2's injection is
+	// pinned by TestSkillsCatalogStrictPointers).
 	if _, err := c.Compose("badcat"); err == nil || !strings.Contains(err.Error(), "bogus-category") {
 		t.Fatalf("compose must fail on the unknown category, got %v", err)
 	}
@@ -463,5 +471,121 @@ func TestSkillsCatalogToolsMetadata(t *testing.T) {
 	got, err := c.Compose("okwf")
 	if err != nil || got != "W-BODY" {
 		t.Fatalf("valid declaration must compose byte-exact: got %q err %v", got, err)
+	}
+}
+
+// LOCA-167 (O2 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.2):
+// strict tool pointer injection — Compose appends a resolved pointer block
+// for each declared category that resolves to an available tool, anchored at
+// the end of the declaring entry's section. Pinned here: the exact text shape
+// (deterministic — no map iteration feeds it), cross-entry dedupe (first
+// declaration wins, the workflow's own declarations anchor after the base
+// body), the placeholder-aware skip, the unresolved-optional omission, the
+// required-category warning (one line, never an error), the direct-id
+// non-injection, the section walker's labelled mirror (join invariant), the
+// CLI --sections face, and determinism. The resolver and the warning channel
+// are the catalog's own seams — the test never touches the live tools.json
+// or the agent's registration file.
+func TestSkillsCatalogStrictPointers(t *testing.T) {
+	// Hermetic vocabulary: no tools.json → the shipped default categories
+	// (design, project-management, browser) — the same hermetic pattern the
+	// O1 metadata test uses.
+	t.Setenv("AGENTY_CONFIG_DIR", t.TempDir())
+
+	wf, sk := t.TempDir(), t.TempDir()
+	skillsWrite(t, wf, "pw", "---\ntools:\n  - design\n  - browser\n---\nPW-BODY\n")
+	skillsWrite(t, wf, "own", "---\ntools:\n  - design\nskills:\n  - dcls\n---\nOWN-BODY\n")
+	skillsWrite(t, sk, "dcls", "---\ntools:\n  - design\n---\nSK-BODY\n")
+	skillsWrite(t, sk, "ph", "---\ntools:\n  - design\n---\nPRE {{TOOLS.design}} POST\n")
+	skillsWrite(t, wf, "phw", "---\nskills:\n  - ph\n---\nPHW-BODY\n")
+	skillsWrite(t, wf, "reqw", "---\ntools:\n  - project-management\n---\nREQ-BODY\n")
+	skillsWrite(t, wf, "idw", "---\ntools:\n  - paca\n---\nIDW-BODY\n")
+	c := newSkillCatalog("", "", wf, sk)
+	// design resolves (doop on the doop server); everything else does not —
+	// browser is optional (silent omission), project-management is required
+	// (the warning path), paca is a direct id (no injection).
+	c.toolResolver = func(category string) (string, string, bool) {
+		if category == "design" {
+			return "doop", "doop", true
+		}
+		return "", "", false
+	}
+	var warns []string
+	c.warn = func(m string) { warns = append(warns, m) }
+
+	const designLine = "- category \"design\" -> tool \"doop\" -> MCP server \"doop\" (declared by"
+
+	// 1) The exact shape: one pointer line per resolved declared category,
+	//    anchored after the entry's body; the unresolved OPTIONAL category
+	//    (browser) is omitted silently.
+	wantPW := "PW-BODY\n\n" + designLine + " workflow \"pw\")"
+	pwText, err := c.Compose("pw")
+	if err != nil || pwText != wantPW {
+		t.Fatalf("pw compose:\n got %q\nwant %q (err %v)", pwText, wantPW, err)
+	}
+
+	// 2) Cross-entry dedupe: the workflow's own declaration anchors first —
+	//    after the base body, before the first skill section — and the
+	//    attached skill's same-category declaration injects nothing.
+	wantOwn := "OWN-BODY\n\n" + designLine + " workflow \"own\")\n\nSK-BODY"
+	got, err := c.Compose("own")
+	if err != nil || got != wantOwn {
+		t.Fatalf("own compose:\n got %q\nwant %q (err %v)", got, wantOwn, err)
+	}
+
+	// 3) Placeholder-aware skip: a section already carrying the category's
+	//    placeholder injects no pointer for it — no double pointer.
+	got, err = c.Compose("phw")
+	if err != nil || got != "PHW-BODY\n\nPRE {{TOOLS.design}} POST" {
+		t.Fatalf("placeholder section must skip injection: got %q err %v", got, err)
+	}
+
+	// 4) Required category, known but unavailable: ONE warning line, no
+	//    pointer, no error — the spawn refusal gate owns the failure.
+	got, err = c.Compose("reqw")
+	if err != nil || got != "REQ-BODY" {
+		t.Fatalf("unavailable required category must compose without a pointer and without erroring: got %q err %v", got, err)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0],
+		`workflow "reqw" declares tool category "project-management"`) {
+		t.Fatalf("exactly one warning naming the entry and category, got %v", warns)
+	}
+
+	// 5) A direct tool-id declaration injects nothing — the plan §3.2 covers
+	//    categories; ids stay validation-only (O1's contract).
+	got, err = c.Compose("idw")
+	if err != nil || got != "IDW-BODY" {
+		t.Fatalf("a direct id declaration must inject nothing: got %q err %v", got, err)
+	}
+
+	// 6) The section walker mirrors the injection: the pointer block is its
+	//    own labelled section, and the sections join to Compose byte-exact.
+	secs, err := skillsComposeSections(c, "pw")
+	if err != nil || len(secs) != 2 {
+		t.Fatalf("pw sections: %+v (err %v)", secs, err)
+	}
+	if secs[0].Label != "BASE — PW.MD" || secs[0].Kind != "base" {
+		t.Fatalf("first section must stay the base body, got %+v", secs[0])
+	}
+	if secs[1].Label != "TOOL POINTERS — PW" || secs[1].Kind != "pointers" || secs[1].Name != "pw" {
+		t.Fatalf("the pointer block must be its own labelled section, got %+v", secs[1])
+	}
+	joined := strings.Join([]string{secs[0].Body, secs[1].Body}, "\n\n")
+	if joined != pwText {
+		t.Fatalf("the sections must join to Compose byte-exact:\njoined %q\ncompose %q", joined, pwText)
+	}
+
+	// 7) The CLI face labels it too: `compose --sections` carries the same
+	//    label and the same pointer line.
+	secText, err := workflowsComposeText(c, "pw", true)
+	if err != nil || !strings.Contains(secText, "TOOL POINTERS — PW") ||
+		!strings.Contains(secText, designLine+" workflow \"pw\")") {
+		t.Fatalf("compose --sections must label the pointer block:\n%s (err %v)", secText, err)
+	}
+
+	// 8) Determinism: the same catalog composes the same bytes.
+	got2, err := c.Compose("pw")
+	if err != nil || got2 != pwText {
+		t.Fatalf("composition must be deterministic: %q vs %q (err %v)", pwText, got2, err)
 	}
 }

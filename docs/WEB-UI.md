@@ -243,7 +243,10 @@ exact bytes a spawn receives, part by part.
   preview cuts the composed bytes into boxed sections — the base body first,
   then each attached skill, each header naming the entry and its size — and
   the CLI prints the same cut: `agenty workflows compose <name> --sections`.
-  From there you attach or detach a skill, or create a new workflow.
+  A declared tool category that resolves adds its own green-ruled pointer
+  section (category → resolved tool → MCP server) where the declaring entry
+  ends (LOCA-167). From there you attach or detach a skill, or create a new
+  workflow.
 - **Skills** lists the catalog with one-line descriptions and the workflows
   each skill is attached to; the detail pane shows the body, the extends
   line, the file the entry lives in, and — for a shipped seed — where your

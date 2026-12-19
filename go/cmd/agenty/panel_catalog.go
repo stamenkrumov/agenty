@@ -207,7 +207,7 @@ func renderCatalogFile(name, extends, description string, skills []string, body 
 // Compose() string byte for byte (pinned in panel_skills_test.go).
 type catalogSection struct {
 	Label string `json:"label"`
-	Kind  string `json:"kind"` // "base" (workflow chain) or "skill"
+	Kind  string `json:"kind"` // "base" (workflow chain), "skill", or "pointers" (LOCA-167)
 	Name  string `json:"name"` // the entry the body came from
 	Body  string `json:"body"`
 }
@@ -217,10 +217,15 @@ type catalogSection struct {
 // each effective attachment resolved in order, empty bodies contributing
 // nothing — and records each body with its label instead of joining them.
 // Any error the engine would return (missing reference, cycle, parse) is
-// returned here too: the preview never shows a half-resolved prompt.
+// returned here too: the preview never shows a half-resolved prompt. The
+// strict pointer injection (LOCA-167) runs over the same context the engine
+// builds, so the pointer blocks land as labelled sections in the same
+// positions Compose puts them.
 func skillsComposeSections(cat *skillCatalog, name string) ([]catalogSection, error) {
+	vocab := skillsLoadToolVocab()
+	ptrs := cat.skillsPointers(vocab)
 	var secs []catalogSection
-	if err := cat.skillsAppendSections(skillKindWorkflow, name, &secs, nil); err != nil {
+	if err := cat.skillsAppendSections(skillKindWorkflow, name, &secs, nil, vocab, ptrs); err != nil {
 		return nil, err
 	}
 	return secs, nil
@@ -228,11 +233,13 @@ func skillsComposeSections(cat *skillCatalog, name string) ([]catalogSection, er
 
 // skillsAppendSections mirrors skillsAppend (catalog_skills.go) line for
 // line — same chain walk, same cycle rule, same effective-attachment rule
-// (the first DECLARED list walking child → parent), same recursion — with
-// one addition: each body is recorded as a catalogSection. A workflow-kind
-// body labels "BASE — <NAME>.MD"; a skill-kind body (including the chain
-// ancestors of an attached skill) labels "SKILL — <NAME>".
-func (c *skillCatalog) skillsAppendSections(kind, name string, secs *[]catalogSection, stack []string) error {
+// (the first DECLARED list walking child → parent), same tool-reference
+// check (LOCA-166), same pointer injection (LOCA-167), same recursion —
+// with one addition: each piece is recorded as a catalogSection. A
+// workflow-kind body labels "BASE — <NAME>.MD"; a skill-kind body
+// (including the chain ancestors of an attached skill) labels "SKILL —
+// <NAME>"; a pointer block labels "TOOL POINTERS — <NAME>".
+func (c *skillCatalog) skillsAppendSections(kind, name string, secs *[]catalogSection, stack []string, vocab skillsToolVocab, ptrs *skillsPointers) error {
 	key := kind + "/" + name
 	for _, s := range stack {
 		if s == key {
@@ -243,6 +250,11 @@ func (c *skillCatalog) skillsAppendSections(kind, name string, secs *[]catalogSe
 	doc, err := c.skillsResolve(kind, name)
 	if err != nil {
 		return err
+	}
+	// Tool references (LOCA-166): the engine's check, mirrored — the
+	// preview never shows a half-resolved prompt.
+	if bad := skillsCheckToolRefs(vocab, doc); bad != "" {
+		return fmt.Errorf("%s: unknown tool reference '%s' (not a known category or tool id)", key, bad)
 	}
 	stack = append(append([]string{}, stack...), key)
 
@@ -267,28 +279,43 @@ func (c *skillCatalog) skillsAppendSections(kind, name string, secs *[]catalogSe
 		if err != nil {
 			return fmt.Errorf("%s: extends '%s': %w", key, cur.Extends, err)
 		}
+		// The parent's body composes into this entry, so its declarations
+		// are checked too (LOCA-166, mirrored from the engine).
+		if bad := skillsCheckToolRefs(vocab, parent); bad != "" {
+			return fmt.Errorf("%s: extends '%s': unknown tool reference '%s' (not a known category or tool id)",
+				key, cur.Extends, bad)
+		}
 		chain = append(chain, parent)
 		chainKeys = append(chainKeys, pk)
 		cur = parent
 	}
 
-	// 2) base bodies: outermost ancestor first, empty bodies skipped.
+	// 2) base bodies: outermost ancestor first, empty bodies skipped — with
+	//    each entry's declared tool categories anchored at the end of its
+	//    own section (LOCA-167), mirroring skillsAppend line for line.
 	for i := len(chain) - 1; i >= 0; i-- {
-		if chain[i].Body == "" {
-			continue
+		if chain[i].Body != "" {
+			kindName := "skill"
+			label := "SKILL — " + strings.ToUpper(chain[i].Name)
+			if kind == skillKindWorkflow {
+				kindName = "base"
+				label = "BASE — " + strings.ToUpper(chain[i].Name) + ".MD"
+			}
+			*secs = append(*secs, catalogSection{
+				Label: label,
+				Kind:  kindName,
+				Name:  chain[i].Name,
+				Body:  chain[i].Body,
+			})
 		}
-		kindName := "skill"
-		label := "SKILL — " + strings.ToUpper(chain[i].Name)
-		if kind == skillKindWorkflow {
-			kindName = "base"
-			label = "BASE — " + strings.ToUpper(chain[i].Name) + ".MD"
+		if block := ptrs.anchor(chain[i], kind, chain[i].Name); block != "" {
+			*secs = append(*secs, catalogSection{
+				Label: "TOOL POINTERS — " + strings.ToUpper(chain[i].Name),
+				Kind:  "pointers",
+				Name:  chain[i].Name,
+				Body:  block,
+			})
 		}
-		*secs = append(*secs, catalogSection{
-			Label: label,
-			Kind:  kindName,
-			Name:  chain[i].Name,
-			Body:  chain[i].Body,
-		})
 	}
 
 	// 3) effective attachments: the first declared list walking child →
@@ -301,7 +328,7 @@ func (c *skillCatalog) skillsAppendSections(kind, name string, secs *[]catalogSe
 		}
 	}
 	for _, sk := range attachments {
-		if err := c.skillsAppendSections(skillKindSkill, sk, secs, stack); err != nil {
+		if err := c.skillsAppendSections(skillKindSkill, sk, secs, stack, vocab, ptrs); err != nil {
 			return err
 		}
 	}

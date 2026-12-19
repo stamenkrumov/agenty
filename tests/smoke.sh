@@ -4563,6 +4563,10 @@ echo "== skills catalog engine (LOCA-149) =="
 # LOCA-166 (O1 of story LOCA-164) added TestSkillsCatalogToolsMetadata: the
 # `tools:` frontmatter — parse, Validate() and compose-time validation
 # against the effective categories + adapters ids, catalog ids refused.
+# LOCA-167 (O2 of story LOCA-164) added TestSkillsCatalogStrictPointers:
+# strict tool pointer injection — the pinned pointer shape, cross-entry
+# dedupe, the placeholder-aware skip, the required-category warning path,
+# and the section walker's labelled mirror (join invariant).
 if [[ -z "$SMOKE_GO" ]]; then
   skip "skills catalog engine" "no Go toolchain reachable"
 else
@@ -4587,7 +4591,8 @@ else
                 TestSkillsCatalogDeterminism \
                 TestSkillsCatalogValidate \
                 TestSkillsCatalogEnvDirs \
-                TestSkillsCatalogToolsMetadata; do
+                TestSkillsCatalogToolsMetadata \
+                TestSkillsCatalogStrictPointers; do
     if grep -q -- "--- PASS: $skg_tn" "$SKG_LOG"; then
       ok "skills catalog engine: $skg_tn"
     else
@@ -5669,9 +5674,11 @@ echo "== skills catalog web UI (LOCA-154) =="
 # (bad names, unknown references, extends cycles) without writing anything.
 # The ui-mux mount and the live-binary end-to-end (overlay hash, compose
 # byte-compare against `agenty workflows compose`) ride tests/panel.sh, the
-# suite below. Same gate block as the engine/CLI sections — one package,
-# -run-filtered, warm GOCACHE: fast on the commit path. Red until the web UI
-# lands (TDD).
+# suite below. LOCA-167 (O2 of story LOCA-164) added
+# TestSkillsWebComposePointerSection: the compose preview labels the strict
+# pointer block as its own section over the engine's bytes. Same gate block
+# as the engine/CLI sections — one package, -run-filtered, warm GOCACHE: fast
+# on the commit path. Red until the web UI lands (TDD).
 if [[ -z "$SMOKE_GO" || "${TOOLS_BUILT:-0}" != 1 ]]; then
   skip "skills catalog web UI" "no Go toolchain reachable"
 else
@@ -5695,7 +5702,8 @@ else
                 TestSkillsWebUiMount \
                 TestSkillsWebHandlerShapes \
                 TestSkillsWebOverlayNote \
-                TestSkillsWebEntryTools; do
+                TestSkillsWebEntryTools \
+                TestSkillsWebComposePointerSection; do
     if grep -q -- "--- PASS: $swu_tn" "$SWU_LOG"; then
       ok "skills catalog web UI: $swu_tn"
     else

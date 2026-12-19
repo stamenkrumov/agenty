@@ -1,6 +1,8 @@
 ---
 name: work-process-pull
 description: The pull worker's numbered process — handoff check, board adoption, branch, work-the-task loop, project management, hand-off, blocked parking, paths # verbatim from the rich production prompt-pull.md (LOCA-157); the resume twin is work-process-resume
+tools:
+- project-management
 ---
 
 1. HANDOFF: if HANDOFF.md exists at the repository root, read it in full first and verify its claims against ground truth (git status, git log --oneline -5, board via MCP) — ground truth wins.

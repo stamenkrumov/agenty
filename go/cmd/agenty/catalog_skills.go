@@ -106,6 +106,14 @@ type skillCatalog struct {
 	userSkills    string // "" = no user skills dir configured
 	seedWorkflows string // "" = no shipped workflow seeds at these paths
 	seedSkills    string // "" = no shipped skill seeds at these paths
+	// Injection seams (LOCA-167, O2 of story LOCA-164): toolResolver
+	// resolves a declared tool category to (tool, mcp-server, ok) for the
+	// strict pointer injection; warn carries the warning channel. Both nil
+	// = production behaviour — a lazy resolver built from the effective
+	// config (tools.json / adapters tree / the agent's registration file)
+	// and warnings on stderr. Tests set both explicitly to stay hermetic.
+	toolResolver func(category string) (tool, server string, ok bool)
+	warn         func(message string)
 }
 
 func newSkillCatalog(userWorkflows, userSkills, seedWorkflows, seedSkills string) *skillCatalog {
@@ -302,6 +310,132 @@ func skillsCheckToolRefs(vocab skillsToolVocab, doc *skillDoc) string {
 }
 
 // ---------------------------------------------------------------------------
+// Strict tool pointer injection (LOCA-167, O2 of story LOCA-164,
+// docs/PLAN-skills-tools-alignment.md §3.2)
+// ---------------------------------------------------------------------------
+
+// skillsPointers is the per-compose injection context, threaded through the
+// section walk (skillsAppend and the panel's mirror share one instance per
+// walk): resolve decides availability, seen dedupes categories across the
+// WHOLE composed text (first declaration wins), warn carries the warning
+// channel.
+type skillsPointers struct {
+	resolve func(category string) (tool, server string, ok bool)
+	cats    map[string]bool // known categories — a direct tool-id declaration injects nothing
+	seen    map[string]bool
+	warn    func(message string)
+}
+
+// skillsPointerLine renders one resolved pointer line — the exact text shape
+// pinned by TestSkillsCatalogStrictPointers (deterministic: the declaration
+// order feeds it, never a map iteration).
+func skillsPointerLine(category, tool, server, kind, name string) string {
+	return fmt.Sprintf("- category %q -> tool %q -> MCP server %q (declared by %s %q)",
+		category, tool, server, kind, name)
+}
+
+// anchor returns the pointer block for one entry's declarations: the lines
+// for the categories this entry FIRST declared that resolve to an available
+// tool, or "" when nothing anchors. Placement (plan §3.2): the caller
+// appends the block at the end of the entry's own section, so a workflow's
+// own declarations land after the base body, before the first skill section.
+//
+// A category the entry's section text already carries as a
+// {{TOOLS.<category>}} placeholder (block or inline) is marked handled and
+// skipped — no double pointer; this is what lets the shipped seeds adopt the
+// metadata at zero byte cost. An unresolved OPTIONAL category is omitted
+// silently (mirrors the render contract); a known-but-unavailable REQUIRED
+// category warns once — never an error, the spawn refusal gate owns that
+// failure and the fail-safe chain stays intact.
+func (p *skillsPointers) anchor(doc *skillDoc, kind, name string) string {
+	var lines []string
+	for _, ref := range doc.Tools {
+		if !p.cats[ref] {
+			continue // a direct tool-id declaration injects nothing — §3.2 covers categories; ids stay validation-only (O1)
+		}
+		if p.seen[ref] {
+			continue // cross-entry dedupe: the first declaration anchors the only pointer
+		}
+		p.seen[ref] = true
+		if strings.Contains(doc.Body, "{{TOOLS."+ref+"}}") {
+			continue // the section already carries the placeholder — no double pointer
+		}
+		tool, server, ok := p.resolve(ref)
+		if !ok {
+			if ref == toolsRequiredCategory {
+				p.warn(fmt.Sprintf("%s %q declares tool category %q but no tool is available — pointer omitted; the spawn refusal gate owns the failure",
+					kind, name, ref))
+			}
+			continue // optional → silent; required → warned, never an error
+		}
+		lines = append(lines, skillsPointerLine(ref, tool, server, kind, name))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
+}
+
+// skillsDefaultWarn is the production warning channel: one line on stderr
+// (the watcher's stderr rides watch.log, the CLI shows it in the terminal,
+// the panel's rides the server log). The composed bytes never carry it —
+// what is reviewed is what is received.
+func skillsDefaultWarn(message string) {
+	fmt.Fprintf(os.Stderr, "agenty: warning: %s\n", message)
+}
+
+// skillsEnvToolResolver builds the production category resolver LAZILY: the
+// effective categories (tools.json, else the shipped defaults — the same
+// fallback toolsRenderPrompt uses), the adapters registry and the MCP
+// servers registered in the agent's registration file are read on the FIRST
+// category declaration, so a compose without declarations never touches the
+// agent's file (the seed tests and the silent legacy mode stay untouched).
+// The resolution verdict mirrors toolsScan's: the first tool whose server
+// is registered wins; availability is the file check, never a launch.
+func skillsEnvToolResolver() func(string) (string, string, bool) {
+	var (
+		cats    map[string][]string
+		reg     map[string]string
+		servers map[string]bool
+		loaded  bool
+	)
+	return func(category string) (string, string, bool) {
+		if !loaded {
+			cats = skillsEffectiveCategories(toolsConfDir())
+			reg = toolsServerRegistry()
+			servers = toolsServers(agentMcpServersFile(currentAgent()))
+			loaded = true
+		}
+		ids, ok := cats[category]
+		if !ok {
+			return "", "", false
+		}
+		for _, id := range ids {
+			if server, known := reg[id]; known && servers[server] {
+				return id, server, true
+			}
+		}
+		return "", "", false
+	}
+}
+
+// skillsPointers builds the per-compose injection context: the resolver
+// from the catalog's seam or the lazy production one, the known categories
+// from the vocabulary, the warning channel from the catalog's seam or
+// stderr.
+func (c *skillCatalog) skillsPointers(vocab skillsToolVocab) *skillsPointers {
+	resolve := c.toolResolver
+	if resolve == nil {
+		resolve = skillsEnvToolResolver()
+	}
+	warn := c.warn
+	if warn == nil {
+		warn = skillsDefaultWarn
+	}
+	return &skillsPointers{resolve: resolve, cats: vocab.cats, seen: map[string]bool{}, warn: warn}
+}
+
+// ---------------------------------------------------------------------------
 // Lookup — user catalog first, shipped seeds second
 // ---------------------------------------------------------------------------
 
@@ -359,8 +493,9 @@ func (c *skillCatalog) skillsResolve(kind, name string) (*skillDoc, error) {
 // must fall back to the legacy prompt, never spawn with an empty prompt.
 func (c *skillCatalog) Compose(name string) (string, error) {
 	vocab := skillsLoadToolVocab()
+	ptrs := c.skillsPointers(vocab)
 	var sections []string
-	if err := c.skillsAppend(skillKindWorkflow, name, &sections, nil, vocab); err != nil {
+	if err := c.skillsAppend(skillKindWorkflow, name, &sections, nil, vocab, ptrs); err != nil {
 		return "", err
 	}
 	return strings.Join(sections, "\n\n"), nil
@@ -370,8 +505,10 @@ func (c *skillCatalog) Compose(name string) (string, error) {
 // extends chain (ancestor bodies first), then its effective attached
 // skills' resolved text in order. stack is the resolution path (kind/name
 // pairs) for cycle detection; it is copied per level, so sibling attachments
-// never see each other — only true cycles on one path do.
-func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack []string, vocab skillsToolVocab) error {
+// never see each other — only true cycles on one path do. ptrs is the
+// per-compose pointer-injection context (LOCA-167) — one instance shared by
+// the whole walk, so the cross-entry category dedupe spans every section.
+func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack []string, vocab skillsToolVocab, ptrs *skillsPointers) error {
 	key := kind + "/" + name
 	for _, s := range stack {
 		if s == key {
@@ -425,10 +562,16 @@ func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack
 	}
 
 	// 2) base bodies: outermost ancestor first (rule 4). Empty bodies are
-	//    skipped — a section with nothing to say contributes nothing.
+	//    skipped — a section with nothing to say contributes nothing. Each
+	//    entry's declared tool categories anchor at the end of its own
+	//    section (LOCA-167): the workflow leaf's declarations land after
+	//    the whole base body, before the first skill section (plan §3.2).
 	for i := len(chain) - 1; i >= 0; i-- {
 		if chain[i].Body != "" {
 			*sections = append(*sections, chain[i].Body)
+		}
+		if block := ptrs.anchor(chain[i], kind, chain[i].Name); block != "" {
+			*sections = append(*sections, block)
 		}
 	}
 
@@ -443,7 +586,7 @@ func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack
 		}
 	}
 	for _, sk := range attachments {
-		if err := c.skillsAppend(skillKindSkill, sk, sections, stack, vocab); err != nil {
+		if err := c.skillsAppend(skillKindSkill, sk, sections, stack, vocab, ptrs); err != nil {
 			return err
 		}
 	}

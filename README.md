@@ -186,7 +186,15 @@ compose there refuses the spawn (logged, retried) rather than sending
 nothing. Editing a workflow file changes the next spawn — no restart needed.
 Entries declare the tools they need with a `tools:` frontmatter key (a
 category or an adapter id, LOCA-166): `show` renders each declaration with
-its resolution status and `validate` refuses unknown references.
+its resolution status and `validate` refuses unknown references. Compose
+then injects a strict tool pointer for each declared category that resolves
+— one line naming category → resolved tool → MCP server, anchored to the
+declaring entry, each category at most once per composed text (LOCA-167):
+the agent receives the pointer instead of interpreting the prose. A section
+that already carries the category's `{{TOOLS.<category>}}` placeholder
+keeps its rendered prose and gets no pointer; an unresolved optional
+category is omitted silently, and an unavailable required category warns
+without ever failing the compose.
 Both catalogs are browsable and curatable from the terminal (LOCA-153):
 `agenty workflows` (list / show / compose / new / delete / attach / detach)
 and `agenty skills` (list / show / new / delete / validate). Writes always

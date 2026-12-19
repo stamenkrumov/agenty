@@ -303,9 +303,16 @@ func watchMain(args []string) {
 
 	// Prompt files (watch.sh main() 2341–2349): the configured dir wins; a
 	// missing file falls back to a temp file holding the builtin prompt — a
-	// spawn must never send an empty prompt.
-	w.cfg.PromptContinueFile = resolvePromptFile(filepath.Join(w.cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt)
-	w.cfg.PromptPullFile = resolvePromptFile(filepath.Join(w.cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt)
+	// spawn must never send an empty prompt. LOCA-152: the catalog engine is
+	// the resolution source now — compose → legacy file → builtin
+	// (catalog_prompt.go, PLAN-skills-catalog §3.4); the composed text lands
+	// in the prompt file the spawn path already consumes, the transport is
+	// untouched. Resolution is once per process (the daemon's startup);
+	// fallback warnings go to the watch log under the "*" base.
+	promptCat := skillsCatalogFromEnv()
+	promptWarn := func(msg string) { w.log("*", msg) }
+	w.cfg.PromptContinueFile = resolveCatalogPromptFile(promptCat, workflowPromptResume, filepath.Join(w.cfg.PromptDir, "prompt-continue.md"), builtinContinuePrompt, promptWarn)
+	w.cfg.PromptPullFile = resolveCatalogPromptFile(promptCat, workflowPromptPull, filepath.Join(w.cfg.PromptDir, "prompt-pull.md"), builtinPullPrompt, promptWarn)
 
 	if pauseTarget != "" {
 		if st, err := os.Stat(pauseTarget); err != nil || !st.IsDir() {
@@ -509,23 +516,6 @@ func registerFolders(folders []string) {
 			die("cannot write conf: " + err.Error())
 		}
 	}
-}
-
-// resolvePromptFile mirrors the oracle's mktemp fallback: a missing (or
-// non-regular) prompt file is replaced by a temp file holding the builtin
-// prompt + newline, so the spawn still sends real text and `basename` shows
-// a tmp.* name.
-func resolvePromptFile(path, builtin string) string {
-	if isRegularFile(path) {
-		return path
-	}
-	f, err := os.CreateTemp("", "tmp.")
-	if err != nil {
-		return path // the spawn fails on the missing file — same as the oracle
-	}
-	f.WriteString(builtin + "\n")
-	f.Close()
-	return f.Name()
 }
 
 // runDaemon is the oracle's daemon tail (watch.sh 2383–2408): flock the lock

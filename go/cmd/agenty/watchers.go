@@ -63,7 +63,7 @@ type cwDef struct {
 	Path       string // the .conf path
 	Dir        string // working directory of the spawned session (absolute)
 	Schedule   string // the raw schedule spec, as written
-	Prompt     string // absolute prompt file path
+	Prompt     string // absolute prompt file path, or "workflow:<name>" (LOCA-152)
 	Model      string // engine model override ("" = wrapper default)
 	Enabled    bool
 	TimeoutMin int // wall-clock cap per session; 0 = uncapped
@@ -338,7 +338,10 @@ func cwValidateVals(name string, vals map[string]string, defDir string) (cwDef, 
 	if p == "" {
 		p = name + ".prompt.md"
 	}
-	if !filepath.IsAbs(p) {
+	// LOCA-152: PROMPT=workflow:<name> is a catalog reference resolved at
+	// spawn time (cwPromptBytes, PLAN-skills-catalog §3.4) — not a file
+	// path, so the defDir-relative conversion below must not touch it.
+	if !strings.HasPrefix(p, cwWorkflowPromptPrefix) && !filepath.IsAbs(p) {
 		p = filepath.Join(defDir, p)
 	}
 	d.Prompt = p
@@ -681,6 +684,37 @@ func cwDecide(c cfg, d cwDef, ep engineProbe) (string, string) {
 // spawn — the rotation watcher's session path, custom namespace
 // ---------------------------------------------------------------------------
 
+// cwWorkflowPromptPrefix marks a PROMPT= value as a catalog reference
+// (LOCA-152, PLAN-skills-catalog §3.4): PROMPT=workflow:<name> composes the
+// named workflow through the catalog engine at spawn time, alongside today's
+// PROMPT=<path>. cwValidateVals preserves the value verbatim (it is not a
+// path); cwPromptBytes resolves it.
+const cwWorkflowPromptPrefix = "workflow:"
+
+// cwPromptBytes resolves a definition's prompt source to the bytes the spawn
+// sends: a "workflow:<name>" reference composes through the catalog engine
+// (fresh per spawn — a catalog edit takes effect on the next spawn, no
+// restart), a path reads the file exactly as before. A failed or empty
+// compose is an ERROR: the caller refuses the spawn (logged as "spawn
+// FAILED", retried per RETRY_MIN) — an empty prompt never reaches a session.
+func cwPromptBytes(d cwDef) ([]byte, error) {
+	if name, ok := strings.CutPrefix(d.Prompt, cwWorkflowPromptPrefix); ok {
+		text, err := skillsCatalogFromEnv().Compose(name)
+		if err != nil {
+			return nil, fmt.Errorf("prompt compose failed for workflow %q: %w", name, err)
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, fmt.Errorf("workflow %q composes to empty text", name)
+		}
+		return []byte(text), nil
+	}
+	b, err := os.ReadFile(d.Prompt)
+	if err != nil {
+		return nil, fmt.Errorf("prompt unreadable: %s", d.Prompt)
+	}
+	return b, nil
+}
+
 // cwSpawn launches the wrapper in the definition's DIR with the prompt, per
 // the WATCH_NEW_SESSION_MODE semantics: headless (-p) passes the prompt as
 // an argument; interactive gets the prompt typed into the REPL after the
@@ -694,9 +728,13 @@ func cwSpawn(c cfg, d cwDef, now int64) (string, string) {
 	if st, err := os.Stat(d.Dir); err != nil || !st.IsDir() {
 		return "", fmt.Sprintf("DIR does not exist: %s", d.Dir)
 	}
-	pb, err := os.ReadFile(d.Prompt)
+	// LOCA-152: the prompt source is a file path or a catalog reference
+	// (PROMPT=workflow:<name>) — cwPromptBytes resolves both, and a failed
+	// or empty compose is an error, so the spawn is refused (logged, retried
+	// per RETRY_MIN) instead of sending an empty prompt.
+	pb, err := cwPromptBytes(d)
 	if err != nil {
-		return "", fmt.Sprintf("prompt unreadable: %s", d.Prompt)
+		return "", err.Error()
 	}
 	args := []string{"--new", "--session", sess}
 	mode := c.NewSessionMode

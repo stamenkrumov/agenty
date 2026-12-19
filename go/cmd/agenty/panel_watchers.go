@@ -511,8 +511,10 @@ func (p *panel) handleCwDelete(w http.ResponseWriter, r *http.Request) {
 		pr := strings.TrimSpace(vals["PROMPT"])
 		if pr == "" {
 			pr = name + ".prompt.md"
+		} else if strings.HasPrefix(pr, cwWorkflowPromptPrefix) {
+			pr = "" // a catalog reference (LOCA-152) — no prompt file to delete
 		}
-		if !filepath.IsAbs(pr) {
+		if pr != "" && !filepath.IsAbs(pr) {
 			pr = filepath.Join(wdir, pr)
 		}
 		promptPath = pr

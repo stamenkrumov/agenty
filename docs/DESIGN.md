@@ -283,6 +283,17 @@ pane command.
 
 ## 7. The two static prompts (generic — no project name, no task number, no date)
 
+> **LOCA-152 note (2026-12-19):** the live resolution source is the skills
+> catalog, not this section's texts. At spawn the watcher composes the
+> `worker` / `worker-resume` workflows (`templates/workflows/`, seeded to the
+> share tree; user edits live in `~/.config/agenty/workflows/`) and writes
+> the composed text to the prompt file the spawn machinery consumes — the
+> quoted texts below are the historical snapshot of what shipped before the
+> catalog, and the shipped seeds compose byte-identically to them (pinned by
+> the LOCA-150 contract). Fallback chain: compose → legacy prompt file →
+> builtin, one warning line to watch.log on fallback. A full consistency
+> pass over this section belongs to LOCA-155.
+
 All specifics resolve at runtime from CLAUDE.md + board + handoff; the paca MCP
 is already pinned to the project via `~/.claude.json`.
 

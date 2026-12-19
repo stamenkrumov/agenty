@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.1 — 2026-12-20
+
+- **Final verification of the skills/tools alignment story (LOCA-169,
+  outcome O4 of LOCA-164).** Verified end to end on the machine: a user
+  workflow + skill declaring `tools:` compose with the strict pointer
+  block (category → resolved tool → MCP server), labelled as `TOOL
+  POINTERS` sections in `compose --sections`; swapping a category's tool
+  in `tools.json` changes the next compose's resolution; the derived
+  lean config carries the declared servers (stub-agent spawn argv under
+  `--strict-mcp-config` points at it); a declared server registered
+  nowhere warns exactly one line and the spawn proceeds; `tools check`
+  annotates each resolved tool with its declaring entries. Docs state
+  brought current: the README gains the spawn-alignment paragraph,
+  `adapters/README.md`'s O3 note says landed, and the alignment plan's
+  status line is complete. No code changes — the verification is the
+  deliverable.
+
 ## 0.85.0 — 2026-12-19
 
 - **Spawn merges declared tool servers into the MCP allowlist (LOCA-168,

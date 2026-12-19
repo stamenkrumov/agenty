@@ -191,6 +191,12 @@ body[data-screen="endpoints"] .nav-item[data-nav="endpoints"],
 /* LOCA-125: the notifications screen has its own entry on the panel's flat
    nav (the ui face reaches it from the settings hub instead). */
 body[data-screen="notifications"] .nav-item[data-nav="notifications"],
+/* LOCA-154 (doop frames 47/48): the catalog screens carry their own entries
+   on BOTH faces — the ui face's Configure group and the panel's flat nav —
+   so the main highlight group covers them; they are not panel screens and do
+   not hang off Settings. */
+body[data-screen="workflows"] .nav-item[data-nav="workflows"],
+body[data-screen="skills"]    .nav-item[data-nav="skills"],
 /* LOCA-91: on the ui face the ten panel screens hang off the single
    Configure → Settings entry — highlight it while one of them is open
    (the panel face has no such entry and is untouched). */
@@ -915,3 +921,72 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
 .ep-idle { opacity: 0.45; }
 .honest-list { margin: var(--space-2) 0 0; padding-left: var(--space-4); color: var(--color-muted); font-size: var(--text-sm); }
 .honest-list li { margin-bottom: var(--space-1); }
+
+/* --- catalog screens (LOCA-154, design frames 47/48) ---
+   Workflows and Skills: list rows with source badges and skill chips, the
+   compose preview's labelled sections, the skill detail pane's meta lines
+   and the shared create form. Tokens only — no palette of its own. */
+.cat-cols {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-4); align-items: start;
+}
+@media (max-width: 1100px) { .cat-cols { grid-template-columns: 1fr; } }
+
+/* The frames (47/48) draw catalog rows as divider list rows, not boxes —
+   the .filter-row idiom. The selection the frames never draw (a static
+   catalog) gets the nav's own active treatment: an accent inset bar. */
+.wf-row {
+  display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+  padding: 10px 4px; border-bottom: 1px solid var(--color-line); cursor: pointer;
+}
+.wf-row:last-of-type { border-bottom: none; }
+.wf-row:hover { background: rgba(232, 163, 61, 0.04); }
+.wf-row[data-selected="true"] {
+  box-shadow: inset 2px 0 0 var(--color-accent);
+  background: rgba(232, 163, 61, 0.05);
+}
+/* The skills row stacks (frame 48): name + badge, description, used-by. */
+.sk-row { display: block; }
+.sk-head { display: flex; align-items: center; gap: var(--space-2); }
+.sk-desc { margin-top: 4px; color: var(--color-muted); font-size: var(--text-sm); }
+.wf-name { font: 600 var(--text-sm)/1.3 var(--font-mono); color: var(--color-ink); white-space: nowrap; }
+.wf-desc { flex: 1 1 200px; min-width: 0; color: var(--color-muted); font-size: var(--text-sm); }
+.wf-chips {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  justify-content: flex-end; margin-left: auto;
+}
+.wf-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); flex: none; }
+.wf-used { margin-top: 4px; font: var(--text-xs)/1.5 var(--font-mono); color: var(--color-faint); }
+/* The frames' source badges carry a dot in the pill's own colour. */
+.badge-dot::before {
+  content: ""; display: inline-block; width: 6px; height: 6px;
+  border-radius: 50%; background: currentColor; margin-right: 6px;
+  vertical-align: middle;
+}
+
+.comp-sec { margin-bottom: var(--space-3); }
+.comp-label {
+  font: 600 var(--text-xs)/1.4 var(--font-mono); letter-spacing: var(--tracking-label);
+  margin-bottom: var(--space-1);
+}
+.comp-sec[data-kind="base"] .comp-label { color: var(--color-accent); }
+.comp-sec[data-kind="skill"] .comp-label { color: var(--color-faint); }
+/* The frames draw each composed section as plain mono text behind a single
+   coloured rule — no box. The rule is amber for the base body and faint for
+   the skill sections (frame 47); the skill detail's body carries the amber
+   rule too (frame 48). */
+.comp-body {
+  margin: 0; padding: 2px 0 2px var(--space-3); overflow-y: auto;
+  border-left: 2px solid var(--color-line);
+  color: var(--color-ink); font: var(--text-xs)/1.7 var(--font-mono);
+  white-space: pre-wrap; word-break: break-word;
+}
+.comp-sec[data-kind="base"] .comp-body { border-left-color: var(--color-accent); }
+.comp-more { margin: 0 0 var(--space-3); }
+.skill-body { max-height: 420px; border-left-color: var(--color-accent); }
+
+.skill-meta { margin-top: var(--space-3); display: grid; gap: var(--space-1); font-size: var(--text-xs); }
+.skill-meta .mono { color: var(--color-ink); }
+.skill-note { margin-top: var(--space-3); }
+.wf-attach { margin-top: var(--space-3); }
+.cat-form { margin-bottom: var(--space-3); }

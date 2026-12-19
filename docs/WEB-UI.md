@@ -1,4 +1,4 @@
-# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126, LOCA-127 and LOCA-139)
+# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126, LOCA-127, LOCA-139 and LOCA-154)
 
 How to turn on, reach and safely operate the web UI (`agenty ui`) — the
 browser face over the whole framework: what is running, what the daemon
@@ -218,6 +218,43 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | **Sessions** | the per-project list; the selected session's chat-style transcript (the raw pane tail one toggle away), markers and decision trace | pause / resume / rotate / stop |
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
+| **Workflows** | the session kinds — shipped seeds and yours — with source badge, extends chain, attached skills and a compose preview section by section | attach / detach a skill, create a workflow (your catalog; shipped names get an overlay) |
+| **Skills** | the skill catalog with descriptions and the workflows each skill is used by; detail pane with body, extends line and overlay note | edit a skill (your catalog; shipped names get an overlay) |
+
+## The skills catalog screens (LOCA-153 CLI, LOCA-154 Web UI)
+
+The **Workflows** and **Skills** screens (doop frames 47/48) are the browser
+face of the catalog the CLI already drives (`agenty workflows`,
+`agenty skills`). On the ui face they join the **Configure** group, under
+Settings; on the panel face they are nav entries of their own, the way
+Notifications is.
+
+- **Workflows** lists every session kind — shipped seeds and your own — with
+  its source badge, the chain it extends, the skills attached to it, and a
+  compose preview: the exact text a spawned session receives, section by
+  section (base body first, then each attached skill), under the engine's own
+  labels. From there you attach or detach a skill, or create a new workflow.
+- **Skills** lists the catalog with one-line descriptions and the workflows
+  each skill is attached to; the detail pane shows the body, the extends
+  line, the file the entry lives in, and — for a shipped seed — where your
+  overlay would land.
+
+Shipped seeds are read-only here exactly as they are in the CLI: a write to a
+shipped name creates your overlay and leaves the seed byte-identical, and
+deleting your overlay reveals the seed again. Writes land only in
+`~/.config/agenty/{workflows,skills}/`, never in the shipped seeds.
+
+The routes follow the panel's pattern — every one authenticates (401 without
+a session) and JSON-guards its body (415 without `Content-Type:
+application/json`):
+
+| Route | Does |
+|---|---|
+| `GET /api/workflows` · `GET /api/skills` | the list: source, extends chain, attached skills, and (for skills) the workflows using each |
+| `GET /api/workflows/{name}` · `GET /api/skills/{name}` | one entry in full, body included |
+| `PUT` / `DELETE /api/workflows/{name}` · `…/skills/{name}` | write or delete — a write to a shipped name creates the user overlay, never touches the seed |
+| `GET /api/workflows/{name}/compose` | the composed text section by section — byte-identical to `agenty workflows compose <name>` |
+| `POST /api/workflows/{name}/attach` · `…/detach` | copy-on-write: the overlay gains or loses the skill, the seed untouched |
 
 ## Notifications settings (LOCA-125, browser channel LOCA-126, email channel LOCA-127)
 

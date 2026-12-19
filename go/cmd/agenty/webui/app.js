@@ -3173,6 +3173,352 @@ function notifyStartDelivery() {
 }
 
 // --------------------------------------------------------------- renderers
+// --------------------------------------------------------------- workflows
+// LOCA-154 (doop frames 47/48): the catalog screens — Workflows and Skills.
+// Both render from the server's document only: the list is the engine's own
+// resolution (source, extends chain, effective skill list), and the compose
+// preview is the engine's own Compose() bytes cut into labelled sections —
+// the screen never re-joins or re-orders them. The selection lives in a
+// module variable so a re-render after a write lands on the same entry.
+let catalogSel = { workflow: '', skill: '' };
+
+// catBadge is the source badge with the frames' dot, in the pill's own
+// colour (the badge() helper has no dot; the catalog screens' do).
+const catBadge = (tone, text) => `<span class="badge badge-${tone} badge-dot">${esc(text)}</span>`;
+
+const CAT_LEAD_WF = 'session kinds — each workflow is a plain-text prompt: a base body plus '
+  + 'the skills attached on top of it. A spawned session receives the composed text, nothing '
+  + 'else. Shipped seeds are read-only; a same-named entry in your catalog overrides one, '
+  + 'or extends it.';
+const CAT_LEAD_SK = 'behavior units — one self-contained rule set per markdown file. A skill '
+  + 'attaches to workflows and renders on top of their base body; a skill may extend another '
+  + 'skill instead of duplicating it.';
+
+// catProblemsCard surfaces the engine's own consistency report (parse
+// errors, missing references, cycles) above the list — a catalog that
+// validates is a catalog the screens can trust.
+function catProblemsCard(b) {
+  const problems = b.problems || [];
+  if (!problems.length) return null;
+  return card('Catalog problems', 'the engine’s own validate report — fix these before trusting a compose',
+    problems.map((p) => `<p class="warn-text">${esc(p)}</p>`).join(''), { cls: 'info-card' });
+}
+
+// catNewForm is the shared create form (name + description + body) the
+// "New workflow"/"New skill" action toggles.
+function catNewForm(prefix, kind) {
+  return `<div class="cat-form" id="${prefix}-new-form" hidden>
+    ${fieldInput(prefix + '-new-name', 'name', '', 'the file stem — lowercase, no path separators')}
+    ${fieldInput(prefix + '-new-desc', 'description', '', 'one line — shown in the list')}
+    <label class="field" for="${prefix}-new-body">
+      <span class="field-label">body</span>
+      <textarea class="textarea" id="${prefix}-new-body" spellcheck="false"
+                placeholder="plain text — this is what the agent receives"></textarea>
+    </label>
+    <div class="chip-add">
+      <button class="btn btn-primary btn-sm" id="${prefix}-new-create" type="button">Create ${kind}</button>
+      <button class="btn btn-ghost btn-sm" id="${prefix}-new-cancel" type="button">Cancel</button>
+    </div>
+  </div>`;
+}
+
+// formStatus writes one error/success note under a form area. statusLine
+// needs a whole card (it looks for .card-body inside it); the create forms
+// sit in a bare host div, so they get their own note they can replace.
+function formStatus(host, msg, good) {
+  host.querySelectorAll('.save-note').forEach((n) => n.remove());
+  const note = h(`<p class="save-note ${good ? 'ok-text' : 'err-text'}"></p>`);
+  note.textContent = msg;
+  host.appendChild(note);
+}
+
+// wireCatNewForm toggles + submits the create form through the one write
+// path (PUT — an unknown name creates the user entry).
+function wireCatNewForm(v, prefix, screen) {
+  const btn = $(`#${prefix}-new-toggle`, v);
+  const form = $(`#${prefix}-new-form`, v);
+  const host = $(`#${prefix}-new-host`, v);
+  btn.addEventListener('click', () => { form.hidden = !form.hidden; });
+  $(`#${prefix}-new-cancel`, v).addEventListener('click', () => { form.hidden = true; });
+  $(`#${prefix}-new-create`, v).addEventListener('click', async () => {
+    const name = $(`#${prefix}-new-name`, v).value.trim();
+    if (!name) { formStatus(host, 'a name is required', false); return; }
+    const body = {
+      description: $(`#${prefix}-new-desc`, v).value.trim(),
+      body: $(`#${prefix}-new-body`, v).value,
+    };
+    const r = await api('/api/' + screen + '/' + encodeURIComponent(name), { method: 'PUT', body });
+    if (!r.ok) { formStatus(host, (r.body && r.body.error) || `create failed (${r.status})`, false); return; }
+    catalogSel[screen === 'workflows' ? 'workflow' : 'skill'] = name;
+    go(screen);
+  });
+}
+
+async function renderWorkflows(v) {
+  const t = await api('/api/workflows');
+  if (!t.ok) throw new Error((t.body && t.body.error) || 'workflows failed');
+  const b = t.body;
+  const list = b.workflows || [];
+  const sk = await api('/api/skills');
+  const skillNames = sk.ok ? (sk.body.skills || []).map((s) => s.name) : [];
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Workflows', CAT_LEAD_WF));
+  const prob = catProblemsCard(b);
+  if (prob) v.appendChild(prob);
+
+  // The selection defaults to the first entry; a stale one (deleted entry)
+  // falls back the same way.
+  if (!list.some((w) => w.name === catalogSel.workflow)) {
+    catalogSel.workflow = list.length ? list[0].name : '';
+  }
+
+  // Frame 47's row: name + source badge + extends chain + description on one
+  // line, the attached-skill chips right-aligned. Every chip stays visible —
+  // the frames' "+N" overflow would hide the detach control the task needs.
+  const rowHtml = (w) => {
+    const srcBadge = w.source === 'user' ? catBadge('info', w.overlay ? 'overlay' : 'user')
+      : catBadge('neutral', 'shipped');
+    const chain = w.extends ? `<span class="faint mono">extends ${esc(w.extends_chain)}</span>` : '';
+    const chips = (w.skills || []).length
+      ? (w.skills || []).map((s) => `<span class="chip"><span class="wf-chip-dot"></span>${esc(s)}`
+          + `<button class="chip-x" type="button" data-detach="${esc(w.name)}|${esc(s)}" `
+          + `title="detach ${esc(s)} from ${esc(w.name)}">×</button></span>`).join('')
+      : '<span class="faint">no skills attached</span>';
+    return `<div class="wf-row" data-wf="${esc(w.name)}" data-selected="${w.name === catalogSel.workflow}">
+      <span class="wf-name">${esc(w.name)}</span>
+      ${srcBadge} ${chain}
+      <span class="wf-desc">${esc(w.description || '—')}</span>
+      <span class="wf-chips">${chips}</span>
+    </div>`;
+  };
+
+  const listCard = card('Workflow types',
+    'The kinds the framework runs today, plus your own. Compose order: base body first, then each attached skill in order.',
+    (list.map(rowHtml).join('') || '<p class="empty">No workflows in the catalog.</p>')
+      + `<div id="wf-new-host"></div>`,
+    { actions: `<button class="btn btn-ghost btn-sm" id="wf-new-toggle" type="button">New workflow</button>`,
+      foot: 'Shipped seeds are read-only — editing one writes your overlay in '
+          + '<code>~/.config/agenty/workflows/</code>, and the seed stays untouched.' });
+  v.appendChild(listCard);
+  const newHost = $('#wf-new-host', listCard);
+  newHost.innerHTML = catNewForm('wf', 'workflow');
+  wireCatNewForm(v, 'wf', 'workflows');
+
+  // The compose preview: one container, filled by the selection.
+  const previewHost = h('<div id="wf-preview"></div>');
+  v.appendChild(previewHost);
+
+  const selectWorkflow = async (wf) => {
+    catalogSel.workflow = wf.name;
+    v.querySelectorAll('.wf-row').forEach((r) => {
+      r.dataset.selected = r.dataset.wf === wf.name ? 'true' : 'false';
+    });
+    previewHost.innerHTML = '<div class="loading">composing…</div>';
+    const t2 = await api('/api/workflows/' + encodeURIComponent(wf.name) + '/compose');
+    if (!t2.ok) {
+      previewHost.innerHTML = `<p class="err-text">${esc((t2.body && t2.body.error) || 'compose failed')}</p>`;
+      return;
+    }
+    const c = t2.body;
+    const secs = c.sections || [];
+    const SHOWN = 4;
+    const secHtml = secs.slice(0, SHOWN).map((s) => `<div class="comp-sec" data-kind="${esc(s.kind)}">
+        <div class="comp-label">${esc(s.label)}</div>
+        <pre class="comp-body">${esc(s.body)}</pre>
+      </div>`).join('');
+    const moreHtml = secs.length > SHOWN
+      ? `<p class="faint comp-more">… ${secs.length - SHOWN} more section${secs.length - SHOWN === 1 ? '' : 's'}</p>`
+      : '';
+    const attached = new Set(wf.skills || []);
+    const options = skillNames.filter((s) => !attached.has(s));
+    const attachHtml = options.length
+      ? `<div class="chip-add wf-attach">
+           <select class="input" id="wf-attach-sel">
+             ${options.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}
+           </select>
+           <button class="btn btn-ghost btn-sm" id="wf-attach-btn" type="button">Attach</button>
+         </div>`
+      : '<p class="faint wf-attach">every skill in the catalog is attached</p>';
+    const pcard = card(`Compose preview — ${wf.name}`,
+      'What the watcher types into the session at spawn: the base body, then each attached skill’s resolved text.',
+      secHtml + moreHtml + attachHtml,
+      { foot: `<span class="faint">${(c.chars || 0).toLocaleString('en-US')} chars · deterministic — the same catalog always composes the same bytes</span>
+               <button class="btn btn-ghost btn-sm" id="wf-copy" type="button">Copy composed prompt</button>` });
+    previewHost.innerHTML = '';
+    previewHost.appendChild(pcard);
+    const attachBtn = $('#wf-attach-btn', pcard);
+    if (attachBtn) {
+      attachBtn.addEventListener('click', async () => {
+        const skill = $('#wf-attach-sel', pcard).value;
+        attachBtn.disabled = true;
+        const r = await api(`/api/workflows/${encodeURIComponent(wf.name)}/attach`,
+          { method: 'POST', body: { skill } });
+        if (!r.ok) { attachBtn.disabled = false; statusLine(pcard, (r.body && r.body.error) || `attach failed (${r.status})`, false); return; }
+        go('workflows');
+      });
+    }
+    $('#wf-copy', pcard).addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(c.text || '');
+        statusLine(pcard, 'composed prompt copied', true);
+      } catch (e) {
+        statusLine(pcard, 'clipboard unavailable — select the sections above and copy', false);
+      }
+    });
+  };
+
+  listCard.addEventListener('click', async (ev) => {
+    const detachBtn = ev.target.closest('[data-detach]');
+    if (detachBtn) {
+      ev.stopPropagation();
+      const [wfName, skill] = detachBtn.dataset.detach.split('|');
+      detachBtn.disabled = true;
+      const r = await api(`/api/workflows/${encodeURIComponent(wfName)}/detach`,
+        { method: 'POST', body: { skill } });
+      if (!r.ok) { detachBtn.disabled = false; statusLine(listCard, (r.body && r.body.error) || `detach failed (${r.status})`, false); return; }
+      go('workflows');
+      return;
+    }
+    const row = ev.target.closest('.wf-row');
+    if (row && row.dataset.wf !== catalogSel.workflow) {
+      const wf = list.find((w) => w.name === row.dataset.wf);
+      if (wf) await selectWorkflow(wf);
+    }
+  });
+
+  const sel = list.find((w) => w.name === catalogSel.workflow);
+  if (sel) await selectWorkflow(sel);
+}
+
+// ------------------------------------------------------------------- skills
+async function renderSkills(v) {
+  const t = await api('/api/skills');
+  if (!t.ok) throw new Error((t.body && t.body.error) || 'skills failed');
+  const b = t.body;
+  const list = b.skills || [];
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Skills', CAT_LEAD_SK));
+  const prob = catProblemsCard(b);
+  if (prob) v.appendChild(prob);
+
+  if (!list.some((s) => s.name === catalogSel.skill)) {
+    catalogSel.skill = list.length ? list[0].name : '';
+  }
+
+  // Frame 48's row stacks: name + source badge, then the description, then
+  // the used-by line — the catalog list reads top to bottom, not sideways.
+  const rowHtml = (s) => {
+    const srcBadge = s.source === 'user' ? catBadge('info', s.overlay ? 'overlay' : 'user')
+      : catBadge('neutral', 'shipped');
+    const used = (s.used_by || []).length
+      ? `used by ${s.used_by.map(esc).join(' · ')}` : 'used by —';
+    return `<div class="wf-row sk-row" data-skill="${esc(s.name)}" data-selected="${s.name === catalogSel.skill}">
+      <div class="sk-head">
+        <span class="wf-name">${esc(s.name)}</span>
+        ${srcBadge}
+      </div>
+      <div class="sk-desc">${esc(s.description || '—')}</div>
+      <div class="wf-used">${used}</div>
+    </div>`;
+  };
+
+  const cols = h('<div class="cat-cols"></div>');
+  const listCol = h('<div></div>');
+  const detailCol = h('<div id="skill-detail-host"></div>');
+  cols.appendChild(listCol);
+  cols.appendChild(detailCol);
+  v.appendChild(cols);
+
+  const listCard = card('Skill catalog',
+    'Shipped seeds are read-only; your entries override by name, or extend.',
+    (list.map(rowHtml).join('') || '<p class="empty">No skills in the catalog.</p>')
+      + '<div id="sk-new-host"></div>',
+    { actions: `<button class="btn btn-ghost btn-sm" id="sk-new-toggle" type="button">New skill</button>`,
+      tight: true });
+  listCol.appendChild(listCard);
+  $('#sk-new-host', listCard).innerHTML = catNewForm('sk', 'skill');
+  wireCatNewForm(v, 'sk', 'skills');
+
+  const detailHost = $('#skill-detail-host', v);
+
+  const selectSkill = async (name, edit) => {
+    catalogSel.skill = name;
+    v.querySelectorAll('.wf-row[data-skill]').forEach((r) => {
+      r.dataset.selected = r.dataset.skill === name ? 'true' : 'false';
+    });
+    detailHost.innerHTML = '<div class="loading">loading…</div>';
+    const t2 = await api('/api/skills/' + encodeURIComponent(name));
+    if (!t2.ok) {
+      detailHost.innerHTML = `<p class="err-text">${esc((t2.body && t2.body.error) || 'load failed')}</p>`;
+      return;
+    }
+    const e = t2.body.entry;
+    const used = e.used_by || [];
+    const srcLine = e.source === 'shipped' ? 'shipped seed'
+      : e.overlay ? 'your overlay on the shipped seed' : 'your entry';
+    const usedLine = used.length
+      ? `attached to ${used.length} workflow${used.length === 1 ? '' : 's'}`
+      : 'not attached to any workflow';
+    if (edit) {
+      const ecard = card(`Skill detail — ${e.name}`, '',
+        `<label class="field" for="skill-edit-desc">
+           <span class="field-label">description</span>
+           <input class="input" id="skill-edit-desc" type="text" value="${esc(e.description || '')}" spellcheck="false">
+         </label>
+         <label class="field" for="skill-edit-body">
+           <span class="field-label">body</span>
+           <textarea class="textarea" id="skill-edit-body" spellcheck="false">${esc(e.body || '')}</textarea>
+         </label>
+         <div class="chip-add">
+           <button class="btn btn-primary btn-sm" id="skill-edit-save" type="button">Save</button>
+           <button class="btn btn-ghost btn-sm" id="skill-edit-cancel" type="button">Cancel</button>
+         </div>
+         ${e.source === 'shipped'
+           ? '<p class="note">Saving a shipped skill writes your overlay — the seed stays untouched.</p>'
+           : ''}`,
+        { actions: '<span class="faint">editing</span>' });
+      detailHost.innerHTML = '';
+      detailHost.appendChild(ecard);
+      $('#skill-edit-cancel', ecard).addEventListener('click', () => selectSkill(name, false));
+      $('#skill-edit-save', ecard).addEventListener('click', async () => {
+        const saveBtn = $('#skill-edit-save', ecard);
+        saveBtn.disabled = true;
+        const r = await api('/api/skills/' + encodeURIComponent(name), {
+          method: 'PUT',
+          body: {
+            description: $('#skill-edit-desc', ecard).value,
+            body: $('#skill-edit-body', ecard).value,
+          },
+        });
+        if (!r.ok) { saveBtn.disabled = false; statusLine(ecard, (r.body && r.body.error) || `save failed (${r.status})`, false); return; }
+        go('skills');
+      });
+      return;
+    }
+    // Frame 48: the provenance line sits in the card head under the title;
+    // the body preview carries the amber rule behind it.
+    const dcard = card(`Skill detail — ${e.name}`, `${esc(srcLine)} · ${esc(usedLine)}`,
+      `<pre class="comp-body skill-body">${esc(e.body || '(no body)')}</pre>
+       <div class="skill-meta">
+         <div><span class="faint">extends:</span> <span class="mono">${e.extends ? esc(e.extends_chain) : '— (base skill)'}</span></div>
+         <div><span class="faint">used by:</span> <span class="mono">${used.length ? used.map(esc).join(', ') : '—'}</span></div>
+         <div><span class="faint">file:</span> <span class="mono">${esc(e.path)}</span></div>
+       </div>
+       ${e.overlay_note ? `<p class="note skill-note">${esc(e.overlay_note)}</p>` : ''}`,
+      { actions: '<button class="btn btn-ghost btn-sm" id="skill-edit-btn" type="button">Edit</button>' });
+    detailHost.innerHTML = '';
+    detailHost.appendChild(dcard);
+    $('#skill-edit-btn', dcard).addEventListener('click', () => selectSkill(name, true));
+  };
+
+  listCard.addEventListener('click', (ev) => {
+    const row = ev.target.closest('.wf-row[data-skill]');
+    if (row && row.dataset.skill !== catalogSel.skill) selectSkill(row.dataset.skill, false);
+  });
+
+  if (catalogSel.skill) await selectSkill(catalogSel.skill, false);
+}
+
 const renderers = {
   dashboard: renderDashboard,
   sessions: renderSessions,
@@ -3190,6 +3536,8 @@ const renderers = {
   agents: renderAgents,
   endpoints: renderEndpoints,
   notifications: renderNotifications,
+  workflows: renderWorkflows,
+  skills: renderSkills,
 };
 
 // ------------------------------------------------------------------- boot

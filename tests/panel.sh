@@ -226,9 +226,52 @@ echo "collected browser (1 entry) into $out"
 SH
 chmod +x "$SUITE/bin/collect-tool-catalog"
 
+# --------------------------------------- LOCA-154: catalog seed fixtures
+# The suite binary is built INTO $SUITE/bin (below), so the engine's
+# exe-relative seed resolution (<exe>/../share/agenty) lands here — the same
+# layout the installed binary has under ~/.local/{bin,share}. These are the
+# read-only shipped seeds the catalog screens and the API resolve against;
+# the user catalog is $CONF_DIR/{workflows,skills} (HOME is the sandbox).
+mkdir -p "$SUITE/share/agenty/workflows" "$SUITE/share/agenty/skills"
+cat > "$SUITE/share/agenty/workflows/worker.md" <<'MD'
+---
+name: worker
+description: general worker
+skills:
+  - git-flow
+---
+
+Base body of the worker workflow.
+MD
+cat > "$SUITE/share/agenty/workflows/review.md" <<'MD'
+---
+name: review
+extends: worker
+description: review pass
+---
+
+Review base body.
+MD
+cat > "$SUITE/share/agenty/skills/git-flow.md" <<'MD'
+---
+name: git-flow
+description: git rules
+---
+
+Follow the git flow branching model.
+MD
+cat > "$SUITE/share/agenty/skills/release.md" <<'MD'
+---
+name: release
+description: release rules
+---
+
+Cut releases from main only.
+MD
+
 # --------------------------------------------------------- build the binary
 if ! (cd "$GO_MOD" && PATH="$(dirname "$GO"):$PATH" GOPROXY=off CGO_ENABLED=0 \
-      "$GO" build -trimpath -o "$SUITE/agenty" ./cmd/agenty) > "$SUITE/build.log" 2>&1; then
+      "$GO" build -trimpath -o "$SUITE/bin/agenty" ./cmd/agenty) > "$SUITE/build.log" 2>&1; then
   bad "go build failed:$(sed -n '1,5p' "$SUITE/build.log" | sed 's/^/ | /' | tr '\n' ';')"
   result; exit 1
 fi
@@ -258,7 +301,7 @@ launch_panel() { # $1 = port (always the same here; a second launch must FAIL)
     AGENTY_AGENTS_DIR="$SUITE/agents" \
     AGENTY_TOOL_CATALOG="$SUITE/tool-catalog.json" \
     AGENTY_COLLECT_TOOL_CATALOG="$SUITE/bin/collect-tool-catalog" \
-    "$SUITE/agenty" panel > "$SUITE/panel.log" 2>&1 &
+    "$SUITE/bin/agenty" panel > "$SUITE/panel.log" 2>&1 &
   PANEL_PID=$!
 }
 
@@ -825,7 +868,7 @@ code="$(http_code GET "$BASE/api/session" -H "$AUTH")"
 # ------------------------------------------------------ port-bind conflict
 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$PORT" \
   PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
-  "$SUITE/agenty" panel > "$SUITE/panel2.log" 2>&1 &
+  "$SUITE/bin/agenty" panel > "$SUITE/panel2.log" 2>&1 &
 SECOND_PID=$!
 conflict=0
 for i in $(seq 1 30); do
@@ -851,7 +894,7 @@ print(s.getsockname()[1])
 s.close()')"
 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$GUARD_PORT" \
   PANEL_BIND=0.0.0.0 SMOKE_SUDO_PW="$SMOKE_PW" \
-  "$SUITE/agenty" panel > "$SUITE/panel3.log" 2>&1 &
+  "$SUITE/bin/agenty" panel > "$SUITE/panel3.log" 2>&1 &
 GUARD_PID=$!
 guard_exited=0
 for i in $(seq 1 30); do
@@ -885,7 +928,7 @@ fi
 # The same helper serves every panel fatal — an unknown option refuses the
 # same way (no server needed, so this is a cheap second pin of the voice).
 opt_err="$(env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
-  "$SUITE/agenty" panel --bogus 2>&1)"
+  "$SUITE/bin/agenty" panel --bogus 2>&1)"
 if [[ "$opt_err" == 'agenty panel: error: unknown option'* ]]; then
   ok "an unknown panel option dies with the panel prefix"
 else
@@ -894,7 +937,7 @@ fi
 
 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$GUARD_PORT" \
   PANEL_BIND=0.0.0.0 PANEL_ALLOW_NON_LOOPBACK=1 SMOKE_SUDO_PW="$SMOKE_PW" \
-  "$SUITE/agenty" panel > "$SUITE/panel4.log" 2>&1 &
+  "$SUITE/bin/agenty" panel > "$SUITE/panel4.log" 2>&1 &
 OPTIN_PID=$!
 optin_ready=0
 for i in $(seq 1 50); do
@@ -916,7 +959,7 @@ kill "$OPTIN_PID" 2>/dev/null; wait "$OPTIN_PID" 2>/dev/null
 # that a second loopback launch is refused for PORT reasons, not the guard).
 env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" PANEL_PORT="$GUARD_PORT" \
   PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
-  "$SUITE/agenty" panel > "$SUITE/panel5.log" 2>&1 &
+  "$SUITE/bin/agenty" panel > "$SUITE/panel5.log" 2>&1 &
 LOOP_PID=$!
 loop_ready=0
 for i in $(seq 1 50); do
@@ -940,7 +983,7 @@ kill "$LOOP_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null
 # observation; value-level parse equality is pinned by the go test above).
 mkdir -p "$SUITE/tmux"
 if env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" TMUX_TMPDIR="$SUITE/tmux" \
-     "$SUITE/agenty" watch --status > "$SUITE/status.log" 2>&1; then
+     "$SUITE/bin/agenty" watch --status > "$SUITE/status.log" 2>&1; then
   ok "agenty watch --status parses the panel-edited watch.conf (exit 0)"
 else
   bad "agenty watch --status failed on the panel-edited conf: $(sed -n '1,4p' "$SUITE/status.log" | tr '\n' ';')"
@@ -1021,7 +1064,7 @@ print(s.getsockname()[1])
 s.close()')"
   env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
     PANEL_PORT="$port" PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
-    "$SUITE/agenty" panel > "$log" 2>&1 &
+    "$SUITE/bin/agenty" panel > "$log" 2>&1 &
   pid=$!
   for i in $(seq 1 50); do
     kill -0 "$pid" 2>/dev/null || break
@@ -1127,7 +1170,7 @@ fi
 # AGENTY_VLLM_URL points at a dead port on purpose: the suite is hermetic and
 # the host really does run an engine — the step must refuse against a dead URL.
 WIZ_CLI_ENV=(env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" AGENTY_VLLM_URL="http://127.0.0.1:1" AGENTY_AGENTS_DIR="$SUITE/agents")
-cli_out="$("${WIZ_CLI_ENV[@]}" "$SUITE/agenty" setup --yes 2>&1)"; cli_rc=$?
+cli_out="$("${WIZ_CLI_ENV[@]}" "$SUITE/bin/agenty" setup --yes 2>&1)"; cli_rc=$?
 setup_get="$(curl -s --max-time 5 -H "$AUTH_WIZ" "$BASE/api/setup")"
 if (( cli_rc == 1 )) && [[ "$cli_out" == *"refused"* || "$cli_out" == *"unreachable"* ]]; then
   ok "terminal run refuses at the unreachable engine (state keeps welcome done)"
@@ -1145,7 +1188,7 @@ fi
 # read-only status render.
 skip_resp="$(curl -s --max-time 5 -X POST -H "$AUTH_WIZ" -H 'Content-Type: application/json' \
   --data '{"step":"engine"}' "$BASE/api/setup/skip")"
-setup_status="$("${WIZ_CLI_ENV[@]}" "$SUITE/agenty" setup --status 2>&1)"
+setup_status="$("${WIZ_CLI_ENV[@]}" "$SUITE/bin/agenty" setup --status 2>&1)"
 if [[ "$skip_resp" == *'"ok":true'* && "$setup_status" == *"skipped"* ]]; then
   ok "a browser skip is visible in the terminal status (GUI->CLI handoff)"
 else
@@ -1672,6 +1715,202 @@ else
 fi
 kill "$EP_STUB_PID" 2>/dev/null || true
 
+# -------------------------------------- LOCA-154: catalog screens e2e
+# The screens drive the panel API the way the CLI does; these checks pin the
+# HTTP face end to end: the screen routes + nav entries, the auth gate and
+# the JSON guard on the new routes, the copy-on-write overlay (seed byte-
+# identical), the compose preview's byte-for-byte agreement with
+# `agenty workflows compose`, attach/detach, delete-reveals-seed and the
+# shipped-only refusal. The user catalog is $CONF_DIR/{workflows,skills};
+# the seeds are the fixtures under $SUITE/share/agenty (exe-relative — the
+# installed layout). A fresh sign-in drives the section: the wizard section
+# above re-ran setup, and a token issued now is the honest one to use.
+cat_login="$(curl -s --max-time 5 -X POST "$BASE/api/login" \
+  -H 'Content-Type: application/json' \
+  --data "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}")"
+CAT_AUTH="Authorization: Bearer $(json_get "$cat_login" token)"
+if [[ -z "$CAT_AUTH" ]]; then
+  bad "catalog e2e could not sign in: $(printf '%s' "$cat_login" | head -c 160)"
+fi
+
+# the two screens: route 200 + marked shell + nav entry, and the active-state
+# CSS row the LOCA-43 lesson demands (a nav item without its row never
+# highlights)
+cat_css="$(curl -s --max-time 5 "$BASE/ui/app.css")"
+for cs in workflows skills; do
+  cs_shell="$(curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/ui/$cs")"
+  if [[ "$(http_code GET "$BASE/ui/$cs" -H "$CAT_AUTH")" == "200" \
+        && "$cs_shell" == *"data-screen=\"$cs\""* \
+        && "$cs_shell" == *"data-nav=\"$cs\""* ]]; then
+    ok "GET /ui/$cs serves the shell with the $cs nav entry"
+  else
+    bad "GET /ui/$cs did not serve the $cs screen (LOCA-154 route missing?)"
+  fi
+  # the pattern lives in a variable: an inline =~ pattern would have its
+  # quotes stripped by bash (the same trap the tools check at the top notes)
+  cat_navpat="body\\[data-screen=\"$cs\"\\][[:space:]]+\\.nav-item\\[data-nav=\"$cs\"\\]"
+  if [[ "$cat_css" =~ $cat_navpat ]]; then
+    ok "the nav active-state CSS highlights the $cs screen"
+  else
+    bad "the nav active-state CSS misses the $cs screen (its nav item never highlights)"
+  fi
+done
+
+# auth gate on representative faces of every route group (the Go suite pins
+# all eleven; the e2e pins the gate through the real mux) + the JSON guard
+code="$(http_code GET "$BASE/api/workflows")"
+[[ "$code" == "401" ]] && ok "unauthenticated GET /api/workflows gets 401" \
+                      || bad "unauthenticated GET /api/workflows returned $code (want 401)"
+code="$(http_code PUT "$BASE/api/workflows/worker" -H 'Content-Type: application/json' --data '{"description":"x"}')"
+[[ "$code" == "401" ]] && ok "unauthenticated PUT /api/workflows gets 401" \
+                      || bad "unauthenticated PUT /api/workflows returned $code (want 401)"
+code="$(http_code DELETE "$BASE/api/skills/git-flow")"
+[[ "$code" == "401" ]] && ok "unauthenticated DELETE /api/skills gets 401" \
+                      || bad "unauthenticated DELETE /api/skills returned $code (want 401)"
+code="$(http_code POST "$BASE/api/workflows/worker/attach" -H 'Content-Type: application/json' --data '{"skill":"release"}')"
+[[ "$code" == "401" ]] && ok "unauthenticated attach gets 401" \
+                      || bad "unauthenticated attach returned $code (want 401)"
+code="$(http_code PUT "$BASE/api/workflows/worker" -H "$CAT_AUTH" -H 'Content-Type: text/plain' --data 'name: worker')"
+[[ "$code" == "415" ]] && ok "PUT /api/workflows without a JSON body gets 415" \
+                      || bad "non-JSON catalog PUT returned $code (want 415)"
+code="$(http_code POST "$BASE/api/workflows/worker/attach" -H "$CAT_AUTH" -H 'Content-Type: text/plain' --data 'skill=release')"
+[[ "$code" == "415" ]] && ok "attach without a JSON body gets 415" \
+                      || bad "non-JSON attach returned $code (want 415)"
+
+# the lists: shipped seeds with their extends chains, and the skills'
+# used-by chains (review inherits git-flow through worker)
+wf_list="$(curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/workflows")"
+if [[ "$wf_list" == *'"ok":true'* && "$wf_list" == *'"name":"worker"'* \
+      && "$wf_list" == *'"source":"shipped"'* && "$wf_list" == *'"extends_chain":"worker"'* \
+      && "$wf_list" == *'"name":"review"'* ]]; then
+  ok "GET /api/workflows lists the shipped seeds with extends chains"
+else
+  bad "GET /api/workflows wrong: $(printf '%s' "$wf_list" | head -c 240)"
+fi
+sk_list="$(curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/skills")"
+if [[ "$sk_list" == *'"ok":true'* && "$sk_list" == *'"name":"git-flow"'* \
+      && "$sk_list" == *'"used_by":["review","worker"]'* ]]; then
+  ok "GET /api/skills lists the seeds with the inheriting used-by chain"
+else
+  bad "GET /api/skills wrong: $(printf '%s' "$sk_list" | head -c 240)"
+fi
+sk_one="$(curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/skills/git-flow")"
+[[ "$sk_one" == *'copies it into'* ]] \
+  && ok "GET /api/skills/git-flow carries the shipped-seed overlay note" \
+  || bad "shipped skill detail lacks the overlay note: $(printf '%s' "$sk_one" | head -c 200)"
+
+# the copy-on-write overlay (acceptance criterion 3, end to end): a PUT on a
+# shipped name writes the user catalog with the seed's fields merged in, and
+# the seed file stays byte-identical
+seed_w="$SUITE/share/agenty/workflows/worker.md"
+seed_hash_before="$(sha256sum "$seed_w" | cut -d' ' -f1)"
+ov_resp="$(curl -s --max-time 5 -X PUT -H "$CAT_AUTH" -H 'Content-Type: application/json' \
+  --data '{"description":"changed worker"}' -w '\n%{http_code}' "$BASE/api/workflows/worker")"
+ov_code="${ov_resp##*$'\n'}"
+ov_body="${ov_resp%$'\n'*}"
+if [[ "$ov_code" == "200" && "$ov_body" == *'"ok":true'* && "$ov_body" == *'"where":"user overlay"'* ]] \
+   && grep -q 'description: changed worker' "$CONF_DIR/workflows/worker.md" \
+   && grep -q 'Base body of the worker workflow.' "$CONF_DIR/workflows/worker.md" \
+   && grep -q -- '- git-flow' "$CONF_DIR/workflows/worker.md"; then
+  ok "PUT on a shipped name writes the user overlay, the seed's fields merged in"
+else
+  bad "overlay PUT wrong (code=$ov_code): $(printf '%s' "$ov_body" | head -c 240)"
+fi
+seed_hash_after="$(sha256sum "$seed_w" | cut -d' ' -f1)"
+[[ "$seed_hash_before" == "$seed_hash_after" ]] \
+  && ok "the shipped seed stays byte-identical through the overlay write" \
+  || bad "the overlay write touched the seed file"
+
+# the compose preview IS the CLI's compose, byte for byte (acceptance
+# criterion 4): the API's text + the CLI's count/source footer agree, and
+# the sections carry the engine's own labels
+comp_file="$SUITE/cat-compose.json"
+cli_file="$SUITE/cat-compose.cli"
+curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/workflows/worker/compose" > "$comp_file"
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
+  "$SUITE/bin/agenty" workflows compose worker > "$cli_file" 2>&1
+if python3 - "$comp_file" "$cli_file" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+text = doc["text"]
+footer = f"{len(text)} chars · workflow worker ({doc['source']})"
+expected = text + "\n\n" + footer + "\n"
+actual = open(sys.argv[2], encoding="utf-8").read()
+sys.exit(0 if actual == expected else 1)
+PY
+then
+  ok "GET /api/workflows/worker/compose matches 'agenty workflows compose worker' byte for byte"
+else
+  bad "compose preview diverges from the CLI output: $(printf '%s' "$cli_file" | head -c 200)"
+fi
+if grep -q 'BASE — WORKER.MD' "$comp_file" && grep -q 'SKILL — GIT-FLOW' "$comp_file"; then
+  ok "the compose sections carry the engine's own labels"
+else
+  bad "compose sections lack the labelled walk: $(printf '%s' "$comp_file" | head -c 200)"
+fi
+
+# attach through the API grows the compose; detach reverses it exactly
+att_resp="$(curl -s --max-time 5 -X POST -H "$CAT_AUTH" -H 'Content-Type: application/json' \
+  --data '{"skill":"release"}' -w '\n%{http_code}' "$BASE/api/workflows/worker/attach")"
+att_code="${att_resp##*$'\n'}"
+att_body="${att_resp%$'\n'*}"
+curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/workflows/worker/compose" > "$SUITE/cat-compose2.json"
+if [[ "$att_code" == "200" && "$att_body" == *"attached 'release' to 'worker'"* ]] \
+   && grep -q 'Cut releases from main only.' "$SUITE/cat-compose2.json"; then
+  ok "attach writes the overlay and the compose grows by the skill"
+else
+  bad "attach wrong (code=$att_code): $(printf '%s' "$att_body" | head -c 240)"
+fi
+det_resp="$(curl -s --max-time 5 -X POST -H "$CAT_AUTH" -H 'Content-Type: application/json' \
+  --data '{"skill":"release"}' -w '\n%{http_code}' "$BASE/api/workflows/worker/detach")"
+det_code="${det_resp##*$'\n'}"
+det_body="${det_resp%$'\n'*}"
+curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/workflows/worker/compose" > "$SUITE/cat-compose3.json"
+if [[ "$det_code" == "200" && "$det_body" == *"detached 'release' from 'worker'"* ]] \
+   && cmp -s "$comp_file" "$SUITE/cat-compose3.json"; then
+  ok "detach reverses the attach exactly (the compose returns to its bytes)"
+else
+  bad "detach wrong (code=$det_code): $(printf '%s' "$det_body" | head -c 240)"
+fi
+
+# delete through the API removes the overlay and reveals the untouched seed;
+# a shipped-only entry is never deleted (the CLI's own wording)
+del_resp="$(curl -s --max-time 5 -X DELETE -H "$CAT_AUTH" -w '\n%{http_code}' "$BASE/api/workflows/worker")"
+del_code="${del_resp##*$'\n'}"
+del_body="${del_resp%$'\n'*}"
+wf_after="$(curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/workflows/worker")"
+seed_hash_final="$(sha256sum "$seed_w" | cut -d' ' -f1)"
+if [[ "$del_code" == "200" && "$del_body" == *'"ok":true'* ]] \
+   && [[ ! -e "$CONF_DIR/workflows/worker.md" ]] \
+   && [[ "$wf_after" == *'"source":"shipped"'* ]] \
+   && [[ "$seed_hash_final" == "$seed_hash_before" ]]; then
+  ok "delete removes the overlay and reveals the untouched seed"
+else
+  bad "delete wrong (code=$del_code): $(printf '%s' "$del_body" | head -c 240)"
+fi
+ref_resp="$(curl -s --max-time 5 -X DELETE -H "$CAT_AUTH" -w '\n%{http_code}' "$BASE/api/workflows/review")"
+ref_code="${ref_resp##*$'\n'}"
+ref_body="${ref_resp%$'\n'*}"
+[[ "$ref_code" == "400" && "$ref_body" == *'shipped seeds are never deleted'* ]] \
+  && ok "deleting a shipped-only workflow is refused with the CLI's wording" \
+  || bad "shipped-only delete returned $ref_code: $(printf '%s' "$ref_body" | head -c 200)"
+
+# create through the API: an unknown name PUT lands in the user catalog;
+# an unknown name on a read face is the engine's own 404
+new_resp="$(curl -s --max-time 5 -X PUT -H "$CAT_AUTH" -H 'Content-Type: application/json' \
+  --data '{"description":"my own","body":"My body."}' -w '\n%{http_code}' "$BASE/api/workflows/mine")"
+new_code="${new_resp##*$'\n'}"
+new_body="${new_resp%$'\n'*}"
+if [[ "$new_code" == "200" && "$new_body" == *'"ok":true'* && "$new_body" == *'"where":"user catalog"'* ]] \
+   && grep -q 'My body.' "$CONF_DIR/workflows/mine.md"; then
+  ok "PUT on a new name creates the user entry"
+else
+  bad "create wrong (code=$new_code): $(printf '%s' "$new_body" | head -c 240)"
+fi
+code="$(http_code GET "$BASE/api/workflows/nope" -H "$CAT_AUTH")"
+[[ "$code" == "404" ]] && ok "an unknown workflow name is 404" \
+                      || bad "unknown workflow name returned $code (want 404)"
+
 # ------------------------------------- start-up card on a terminal (LOCA-100)
 # docs/PLAN-cli-ux-guidance.md §3.5 (frame 29's treatment on the panel's
 # localhost face): on a TERMINAL the start is the brand banner + the guidance
@@ -1694,7 +1933,7 @@ if command -v script >/dev/null 2>&1 && command -v setsid >/dev/null 2>&1; then
     # (script → sh → agenty) dies together on the group kill below; the
     # timeout is the backstop if a kill ever misses.
     setsid timeout 25 script -qec \
-      "env -i HOME='$PTY_HOME' PATH='$SUITE/bin:/usr/bin:/bin' SMOKE_SUDO_PW='$SMOKE_PW' $penvs '$SUITE/agenty' panel $pflags" \
+      "env -i HOME='$PTY_HOME' PATH='$SUITE/bin:/usr/bin:/bin' SMOKE_SUDO_PW='$SMOKE_PW' $penvs '$SUITE/bin/agenty' panel $pflags" \
       /dev/null >"$plog" 2>&1 &
     echo $!
   }

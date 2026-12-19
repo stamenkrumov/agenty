@@ -5304,6 +5304,53 @@ else
   fi
 fi
 
+echo "== skills catalog web UI (LOCA-154) =="
+# LOCA-154 (story LOCA-148, docs/PLAN-skills-catalog.md §3.6): the browser
+# faces of the catalog — the Workflows and Skills screens' API
+# (GET/PUT/DELETE /api/workflows[/{name}], the same for /api/skills, the
+# compose preview and attach/detach), pinned here at the Go level against
+# throwaway catalogs: the routes authenticate (401 unauthenticated) and
+# JSON-guard (415), a PUT on a shipped name writes the user overlay with the
+# seed byte-identical, the compose preview's sections join to exactly the
+# engine's Compose() bytes, and the write side refuses what the CLI refuses
+# (bad names, unknown references, extends cycles) without writing anything.
+# The ui-mux mount and the live-binary end-to-end (overlay hash, compose
+# byte-compare against `agenty workflows compose`) ride tests/panel.sh, the
+# suite below. Same gate block as the engine/CLI sections — one package,
+# -run-filtered, warm GOCACHE: fast on the commit path. Red until the web UI
+# lands (TDD).
+if [[ -z "$SMOKE_GO" || "${TOOLS_BUILT:-0}" != 1 ]]; then
+  skip "skills catalog web UI" "no Go toolchain reachable"
+else
+  SWU_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestSkillsWeb' -count=1 -v ) >"$SWU_LOG" 2>&1; then
+    swu_rc=0
+  else
+    swu_rc=1
+  fi
+  if (( swu_rc != 0 )); then
+    bad "skills catalog web UI: go test failed — $(tail -5 "$SWU_LOG" | tr '\n' ';')"
+  fi
+  for swu_tn in TestSkillsWebPutOverlaySeedUntouched \
+                TestSkillsWebPutCreateUser \
+                TestSkillsWebPutRefusals \
+                TestSkillsWebComposeSectionsByteIdentity \
+                TestSkillsWebUsedBy \
+                TestSkillsWebRoutes401 \
+                TestSkillsWebJsonGuard \
+                TestSkillsWebUiMount \
+                TestSkillsWebHandlerShapes \
+                TestSkillsWebOverlayNote; do
+    if grep -q -- "--- PASS: $swu_tn" "$SWU_LOG"; then
+      ok "skills catalog web UI: $swu_tn"
+    else
+      bad "skills catalog web UI: $swu_tn missing or not passing (red until the web UI lands)"
+    fi
+  done
+  rm -f "$SWU_LOG"
+fi
+
 echo "== panel behavior suite (tests/panel.sh) =="
 # LOCA-30: hermetic behavior suite for the `agenty panel` settings-panel
 # backend (sandboxed HOME, fake sudo on PATH, throwaway port — never the live

@@ -704,15 +704,40 @@ else
   mkdir -p "$CONF_DIR/workflows" "$CONF_DIR/skills"
   note "ready $CONF_DIR/workflows/ + $CONF_DIR/skills/ (user catalog — never overwritten)"
 fi
+# legacy_matches_seed_history LEGACY GITPATH — true when the legacy file's
+# content equals ANY version of GITPATH in this repo's git history. The repo
+# install.sh runs from is the seeds' source of truth, so "matches a historical
+# seed version" is exactly "an unedited file that simply lags the seed"
+# (seed_config seeds the legacy file once and never refreshes it). Without a
+# git checkout the answer is false — the pre-LOCA-160 behavior.
+legacy_matches_seed_history() {
+  local legacy="$1" gitpath="$2" sha
+  command -v git >/dev/null 2>&1 || return 1
+  git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  while IFS= read -r sha; do
+    [[ -n "$sha" ]] || continue
+    if git -C "$REPO" show "$sha:$gitpath" 2>/dev/null | cmp -s - "$legacy"; then
+      return 0
+    fi
+  done < <(git -C "$REPO" log --format=%H -- "$gitpath")
+  return 1
+}
 # LOCA-151: one-shot legacy migration (PLAN-skills-catalog.md §3.3). A
-# legacy prompt-{pull,continue}.md that DIFFERS from the shipped seed is a
-# user customization; its content is copied into the user workflow catalog
-# as that workflow's base body (the user entry then overrides the shipped
-# seed by identity), so existing customizations keep working through the
-# new mechanism. The copy happens exactly once — it is gated on "the legacy
-# file differs from the seed AND no user workflow entry exists yet": a
+# legacy prompt-{pull,continue}.md that DIFFERS from the shipped seed AND
+# matches no version of it in git history is a user customization (LOCA-160
+# added the history test: "differs from the seed" alone is not a
+# customization signal — a stale-but-unedited legacy file differs from the
+# seed too once the template evolves, and this machine's 2026-12-19 deploy
+# proved it: LOCA-160's template growth fired the false positive, and the
+# stale overlay it created then shadowed the new seeds by identity); its
+# content is copied into the user workflow catalog as that workflow's base
+# body (the user entry then overrides the shipped seed by identity), so
+# existing customizations keep working through the new mechanism. The copy
+# happens exactly once — it is gated on "the legacy file differs from the
+# seed, matches no seed version, AND no user workflow entry exists yet": a
 # pristine legacy file (identical to the seed — the common case) is left
-# alone, and a later user edit of the migrated entry (or a user entry
+# alone, a stale seed is left alone (the share tree carries the current
+# seeds), and a later user edit of the migrated entry (or a user entry
 # created by hand) is never copied over. Runs AFTER the prompt seeding
 # above, so a fresh machine compares the freshly seeded (pristine) files.
 migrate_legacy_prompts() {
@@ -729,6 +754,12 @@ migrate_legacy_prompts() {
     # a user workflow entry already exists: never repeat the copy over a
     # later user edit (the entry belongs to the user now)
     if [[ -e "$target" ]]; then continue; fi
+    # stale seed, not a customization: the file matches an older version of
+    # the shipped seed — leave it alone (LOCA-160)
+    if legacy_matches_seed_history "$legacy" "templates/${pair%%:*}"; then
+      note "legacy $(basename "$legacy") matches an older seed version — stale seed, not a customization (not migrated)"
+      continue
+    fi
     if [[ $DRY -eq 1 ]]; then
       note "would migrate customized $(basename "$legacy") -> user workflow '$wf'"
       continue

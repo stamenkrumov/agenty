@@ -1249,7 +1249,10 @@ echo "== skills catalog deploy + legacy migration (LOCA-151, sandboxed HOME #8) 
 # catalog as that workflow's base body, exactly once. This sandbox pins both
 # paths end to end: a pristine legacy file is left alone (no user entry
 # appears), a customized one migrates once (a later legacy edit and a
-# pre-existing user entry never trigger a re-copy), and a re-run is a no-op.
+# pre-existing user entry never trigger a re-copy), a re-run is a no-op, and
+# (LOCA-160) a stale-but-unedited file — an older seed version — is left
+# alone too: differing from the CURRENT seed is not by itself a
+# customization signal.
 TMPHOME8="$(mktemp -d)"
 trap 'rm -rf "$TMPHOME" "$TMPHOME2" "$TMPHOME3" "$TMPHOME8" "$SMOKE_GOCACHE"' EXIT
 sandbox8() {
@@ -1325,6 +1328,32 @@ bk8_after="$(find "$TMPHOME8" -name '*.bak-pre-repo-*' 2>/dev/null | wc -l)"
 [[ "$bk8_before" == "$bk8_after" ]] \
   && ok "catalog: re-run idempotent (no new backups)" \
   || bad "catalog: re-run created backups — not idempotent"
+# D) LOCA-160: a stale-but-unedited legacy prompt — an upgraded machine's
+#    config file is an OLDER version of the seed (seeding never refreshes an
+#    existing file), so it differs from the current template too. The
+#    migration must not misread that as a customization: a legacy file
+#    matching ANY git version of the seed is a stale seed — no user entry is
+#    created and the share tree keeps the current seeds. Without the guard
+#    the first template evolution after seeding fired the false positive and
+#    the stale overlay shadowed the new seeds by identity (the LOCA-160
+#    deploy defect this check pins).
+rm -f "$TMPHOME8/.config/agenty/workflows/worker.md"
+prev8="$(git -C "$ROOT" log --format=%H -2 -- templates/prompt-pull.md | tail -1)"
+if [[ -n "$prev8" ]]; then
+  git -C "$ROOT" show "$prev8:templates/prompt-pull.md" \
+    > "$TMPHOME8/.config/agenty/prompt-pull.md"
+  sandbox8 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+    && ok "catalog: stale-seed install exits 0" || bad "catalog: stale-seed install exited non-zero"
+  [[ ! -e "$TMPHOME8/.config/agenty/workflows/worker.md" ]] \
+    && ok "catalog: stale (unmodified) legacy prompt not migrated — matches an older seed version" \
+    || bad "catalog: stale legacy prompt misread as a customization — the overlay shadows the new seeds"
+  cmp -s <(git -C "$ROOT" show "$prev8:templates/prompt-pull.md") \
+         "$TMPHOME8/.config/agenty/prompt-pull.md" \
+    && ok "catalog: stale legacy file kept in place (not migrated, not touched)" \
+    || bad "catalog: migration touched the stale legacy file itself"
+else
+  skip "catalog: stale-seed migration guard (no older seed version in history)"
+fi
 
 echo "== panel service packaging (LOCA-33, sandboxed HOME #4) =="
 # The panel's systemd unit is OPT-IN (default OFF): install.sh seeds and

@@ -47,6 +47,17 @@ Implementation (LOCA-4) awaits operator activation.
   status" workaround retired — the board's Blocked status exists since
   2026-10-03). Future projects get the standard from day one via the
   skeleton.
+  **Re-cut (LOCA-159, 2026-12-19):** the skeleton's common process prose
+  (board workflow, sprint model, per-task loop, handoff behavior, branch
+  mechanics, verification discipline) moved out to the skills catalog, which
+  is now the single source of truth for process rules; the skeleton keeps
+  only the project-specific half the skills read (board pins, commands,
+  conventions, gate, git-flow values, deploy mechanics, release procedure),
+  so every skill reference into a project's CLAUDE.md still resolves without
+  a skill or prompt re-cut. vodoravno's CLAUDE.md was migrated as the worked
+  example (develop `af3e4d70`); projects still carrying the pre-LOCA-159
+  process sections re-align on their next touch — the duplicated prose only
+  drifts.
 
 ## 3. Tool-agnostic adapters — future
 

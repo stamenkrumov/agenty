@@ -209,7 +209,9 @@ skills is a possible future step, **not** in scope.
    `go/cmd/agenty/webui/app.css`).
 7. **Docs** — `README.md`, `docs/WEB-UI.md` (screens table + API),
    `docs/DESIGN.md`, and the shared project skeleton get the catalog section;
-   each outcome task updates the docs it touches (framework rule).
+   each outcome task updates the docs it touches (framework rule). (The
+   skeleton's catalog pointer section — "Process rules live in the skills" —
+   landed with LOCA-159, 2026-12-19.)
 
 ## 4. Behavior-preservation contract
 

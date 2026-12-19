@@ -4,10 +4,15 @@ description: Task-rotation worker, pull spawn — the session-intent paragraph i
 skills:
 - communication-style
 - context-economy
+- context-window
 - docs-state
 - operator-messages
 - design-tool
 - mutation-suspension
+- test-quality
+- story-procedure
+- code-review-workflow
+- dependency-hygiene
 - work-process-pull
 ---
 

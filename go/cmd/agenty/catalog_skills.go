@@ -594,6 +594,143 @@ func (c *skillCatalog) skillsAppend(kind, name string, sections *[]string, stack
 }
 
 // ---------------------------------------------------------------------------
+// Declared tool sets — the engine face for spawn alignment (LOCA-168,
+// docs/PLAN-skills-tools-alignment.md §3.3)
+// ---------------------------------------------------------------------------
+
+// declaredToolRef is one `tools:` declaration found in a workflow's
+// resolution tree: the declared reference (a category name or an adapter
+// tool id) and the entry that declared it.
+type declaredToolRef struct {
+	Ref  string
+	Kind string // skillKindWorkflow / skillKindSkill
+	Name string
+}
+
+// DeclaredTools returns the workflow's declared tool set — every `tools:`
+// reference of the workflow, its extends ancestors and each attached skill's
+// tree (LOCA-168, plan §3.3: the engine exposes the workflow's declared tool
+// set next to Compose; Compose itself keeps its contract). The walk mirrors
+// skillsAppend's resolution order — the extends chain outermost-ancestor
+// first, then the effective attachments in order, each attached skill's own
+// tree parent-first — so the result is deterministic. Declarations are
+// deduped per (ref, kind, name): a skill reached through two paths, or an
+// entry declaring the same reference twice, contributes once. Cycles and
+// missing references are errors exactly like Compose's — the spawn merge
+// degrades on them (silent skip; the compose side owns the fault reporting),
+// never fails.
+func (c *skillCatalog) DeclaredTools(name string) ([]declaredToolRef, error) {
+	var out []declaredToolRef
+	seen := map[string]bool{}
+	if err := c.skillsDeclaredWalk(skillKindWorkflow, name, nil, &out, seen); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// skillsDeclaredWalk is the declaration-collecting mirror of skillsAppend:
+// same resolution order, same cycle detection, no body/section work.
+func (c *skillCatalog) skillsDeclaredWalk(kind, name string, stack []string, out *[]declaredToolRef, seen map[string]bool) error {
+	key := kind + "/" + name
+	for _, s := range stack {
+		if s == key {
+			return fmt.Errorf("%s cycle detected: %s", kind,
+				strings.Join(append(append([]string{}, stack...), key), " -> "))
+		}
+	}
+	doc, err := c.skillsResolve(kind, name)
+	if err != nil {
+		return err
+	}
+	stack = append(append([]string{}, stack...), key)
+
+	// 1) the extends chain, resolved parent-first (rule 1) — declarations in
+	//    composition order: outermost ancestor first (mirrors skillsAppend
+	//    step 2's reversed chain walk).
+	chain := []*skillDoc{doc}
+	chainKeys := []string{key}
+	cur := doc
+	for cur.Extends != "" {
+		pk := kind + "/" + cur.Extends
+		onChain := false
+		for _, ck := range chainKeys {
+			if ck == pk {
+				onChain = true
+				break
+			}
+		}
+		if onChain {
+			return fmt.Errorf("%s cycle detected: %s", kind,
+				strings.Join(append(append([]string{}, chainKeys...), pk), " -> "))
+		}
+		parent, err := c.skillsResolve(kind, cur.Extends)
+		if err != nil {
+			return fmt.Errorf("%s: extends '%s': %w", key, cur.Extends, err)
+		}
+		chain = append(chain, parent)
+		chainKeys = append(chainKeys, pk)
+		cur = parent
+	}
+	add := func(d *skillDoc) {
+		for _, ref := range d.Tools {
+			dedupe := ref + "\x00" + kind + "\x00" + d.Name
+			if seen[dedupe] {
+				continue
+			}
+			seen[dedupe] = true
+			*out = append(*out, declaredToolRef{Ref: ref, Kind: kind, Name: d.Name})
+		}
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		add(chain[i])
+	}
+
+	// 2) effective attachments (rule 2: the first declared list walking
+	//    child → parent) — each skill's own tree, in order.
+	var attachments []string
+	for _, d := range chain {
+		if len(d.Skills) > 0 {
+			attachments = d.Skills
+			break
+		}
+	}
+	for _, sk := range attachments {
+		if err := c.skillsDeclaredWalk(skillKindSkill, sk, stack, out, seen); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// skillsDeclaredBy maps each declared reference to the catalog entries that
+// declare it — one fragment per entry (`skill "name"` / `workflow "name"`) in
+// deterministic order (workflows first, then skills; names sorted). This is
+// the alignment contract made visible from the tools side (plan §3.3:
+// `agenty tools check` annotates each resolved tool with the workflows /
+// skills that declare it). Direct declarations only — a workflow that
+// attaches a declaring skill does not itself declare. A machine with no
+// catalog deployed gets the empty map: today's bytes exactly (the parity
+// harnesses' silent-legacy invariant).
+func skillsDeclaredBy() map[string][]string {
+	out := map[string][]string{}
+	cat := skillsCatalogFromEnv()
+	if !catalogDeployed(cat) {
+		return out
+	}
+	for _, kind := range []string{skillKindWorkflow, skillKindSkill} {
+		var problems []string
+		entries := cat.skillsListEntries(kind, &problems)
+		for _, name := range skillsSortedNames(entries) {
+			frag := kind + " \"" + name + "\""
+			for _, ref := range entries[name].Tools {
+				out[ref] = append(out[ref], frag)
+			}
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
 // Validate — the CLI / web UI consistency check (LOCA-153/154 consume this)
 // ---------------------------------------------------------------------------
 

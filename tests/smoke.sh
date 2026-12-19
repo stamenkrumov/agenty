@@ -4567,6 +4567,10 @@ echo "== skills catalog engine (LOCA-149) =="
 # strict tool pointer injection — the pinned pointer shape, cross-entry
 # dedupe, the placeholder-aware skip, the required-category warning path,
 # and the section walker's labelled mirror (join invariant).
+# LOCA-168 (O3 of story LOCA-164) added TestSkillsCatalogDeclaredTools:
+# the engine's declared-tool-set face for spawn alignment (walk order,
+# declaring entry, dedupe, the Compose error family) — the merge side is
+# pinned in the "spawn MCP allowlist merge" section below.
 if [[ -z "$SMOKE_GO" ]]; then
   skip "skills catalog engine" "no Go toolchain reachable"
 else
@@ -4592,7 +4596,8 @@ else
                 TestSkillsCatalogValidate \
                 TestSkillsCatalogEnvDirs \
                 TestSkillsCatalogToolsMetadata \
-                TestSkillsCatalogStrictPointers; do
+                TestSkillsCatalogStrictPointers \
+                TestSkillsCatalogDeclaredTools; do
     if grep -q -- "--- PASS: $skg_tn" "$SKG_LOG"; then
       ok "skills catalog engine: $skg_tn"
     else
@@ -4899,6 +4904,63 @@ else
   fi
 
   (( scl_fail == 0 )) && ok "skills catalog CLI pinned (LOCA-153)"
+fi
+
+echo "== spawn MCP allowlist merge (LOCA-168) =="
+# LOCA-168 (O3 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.3):
+# spawn alignment — the declared servers merge into the effective MCP config
+# BEFORE the lean write, so the derived lean config carries the servers the
+# rotation workflows declare but the allowlist lacks (definitions copied from
+# the agent's MCP-server registration file); a declared server registered
+# nowhere warns exactly once and the spawn proceeds; `agenty tools check`
+# annotates each resolved tool with the declaring entries. Pinned here on
+# fixture configs only (throwaway HOME, fixture allowlist, fixture catalog):
+# the merge / warning / lean paths, the no-adds lean write's byte identity
+# (the parity harnesses' frozen path), the top-level (no mcpServers wrapper)
+# target selection, the silent-legacy skip with no catalog deployed, and the
+# tools-check annotation data. Plus the oracle-side invariant: the
+# alignment is Go-only (the LOCA-152 precedent) — the bash oracle files carry
+# no merge code. Red until the merge lands (TDD). Same gate block as the
+# engine section — one package, -run-filtered, warm GOCACHE: fast on the
+# commit path.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "spawn MCP allowlist merge" "no Go toolchain reachable"
+else
+  SCM_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestSpawnMcpMerge|TestToolsCheckDeclared' -count=1 -v ) >"$SCM_LOG" 2>&1; then
+    scm_rc=0
+  else
+    scm_rc=1
+  fi
+  scm_fail=0
+  if (( scm_rc != 0 )); then
+    bad "spawn MCP allowlist merge: go test failed — $(tail -5 "$SCM_LOG" | tr '\n' ';')"
+    scm_fail=1
+  fi
+  for scm_tn in TestSpawnMcpMergeCarriesDeclaredServers \
+                TestSpawnMcpMergeWarnsAbsentServer \
+                TestSpawnMcpMergeSkippedWithoutCatalog \
+                TestSpawnMcpMergeNoDeclarations \
+                TestSpawnMcpMergeLeanByteIdentity \
+                TestSpawnMcpMergeTopLevelServers \
+                TestToolsCheckDeclaredAnnotations; do
+    if grep -q -- "--- PASS: $scm_tn" "$SCM_LOG"; then
+      ok "spawn MCP allowlist merge: $scm_tn"
+    else
+      bad "spawn MCP allowlist merge: $scm_tn missing or not passing (red until the merge lands)"
+      scm_fail=1
+    fi
+  done
+  rm -f "$SCM_LOG"
+  # The oracle-side invariant: the bash oracle is the parity harness's frozen
+  # reference, not the product — alignment code must not leak into it.
+  if grep -q "mergeDeclaredServers\|DeclaredTools\|declared tool server" \
+       bin/agenty watchers/task-rotation/watch.sh; then
+    bad "spawn MCP allowlist merge: alignment code leaked into the bash oracle"
+    scm_fail=1
+  fi
+  (( scm_fail == 0 )) && ok "spawn MCP allowlist merge pinned (LOCA-168)"
 fi
 
 echo "== setup wizard engine (LOCA-49) =="

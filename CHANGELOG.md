@@ -8,6 +8,30 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.77.3 — 2026-12-19
+
+- **Skills catalog — watcher integration: prompts composed at spawn, with a
+  fail-safe fallback chain (LOCA-152, story LOCA-148).** The rotation
+  watcher and the panel's steering face now resolve the worker /
+  worker-resume prompts from the skills catalog: at startup (and on the
+  first steer) each workflow is composed and the text written into the
+  prompt file the spawn machinery already consumes — the transport is
+  untouched, and the shipped seeds compose byte-identically to the builtins
+  (LOCA-150 contract), so both parity harnesses stay green. The fallback is
+  explicit — compose → the legacy prompt file (`~/.config/agenty/
+  prompt-*.md`) → the builtin — and every fallback drops one warning line
+  into the watch log; an empty prompt never reaches a session on any branch
+  (pinned by a hermetic matrix test). Warning lines are gated on a catalog
+  directory existing on disk, so sandboxes without one (the parity
+  harnesses) stay in silent legacy mode and their byte-compared watch.logs
+  cannot drift. Custom watchers gain `PROMPT=workflow:<name>` alongside
+  `PROMPT=<path>`: the reference survives validation verbatim, composes at
+  spawn (fresh per spawn — catalog edits take effect without a restart),
+  and a failed or empty compose refuses the spawn (logged, retried on the
+  existing pacing) rather than sending nothing. The bash oracle is not
+  touched. Seven pinned tests plus a new smoke.sh section guard the chain;
+  README "How the work flows" and DESIGN.md §7 carry a dated note.
+
 ## 0.77.2 — 2026-12-19
 
 - **Skills & workflows catalog — install seeding + one-shot legacy prompt

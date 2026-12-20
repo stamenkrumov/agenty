@@ -113,6 +113,30 @@ func decodeBoard(body string) (boardResp, bool) {
 	return r, r.Success
 }
 
+// unmappedSkip reports whether a PULL spawn must be skipped because the
+// project has NO board mapping (LOCA-176, 2026-12-20): the map file exists
+// (the operator opted into board-driven work) but the project is not in it,
+// so a spawned worker could never adopt or read a task — the pmaports
+// 47-spawns-in-24h waste LOCA-174 surfaced. Fail-open stays for the OTHER
+// unknowns: REST disabled (legacy mode) or the map file missing/corrupt —
+// those are config errors, not a per-dir verdict (the vodoravno 2026-10-23
+// incident: an API failure must never read as "no work"). Mirror:
+// watchers/task-rotation/watch.sh (unmapped_skip — same rule, same values).
+func (w *watcher) unmappedSkip(proj string) bool {
+	if w.cfg.BoardREST != 1 {
+		return false
+	}
+	b, err := os.ReadFile(w.cfg.BoardMap)
+	if err != nil {
+		return false // no map file — config error, fail open (existing unknown behavior)
+	}
+	var m map[string]string
+	if json.Unmarshal(b, &m) != nil {
+		return false // corrupt map — config error, fail open like a missing file
+	}
+	return m[proj] == "" // key absent OR empty value — there is no board to work from
+}
+
 // boardMapPID mirrors the jq lookup `.[$p] // empty` in WATCH_BOARD_MAP.
 func (w *watcher) boardMapPID(proj string) string {
 	b, err := os.ReadFile(w.cfg.BoardMap)

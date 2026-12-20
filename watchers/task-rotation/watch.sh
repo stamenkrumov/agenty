@@ -942,6 +942,25 @@ paca_api_m() { # $1=method $2=path [$3=json-body]
 # Todo items, the check answered "empty", and PULL never spawned. The worker
 # prompt (prompt-pull.md, multisprint update 2026-10-16) never had that
 # restriction — this check must stay in lockstep with it.
+# unmapped_skip $proj → rc 0 when a PULL spawn must be SKIPPED (LOCA-176,
+# 2026-12-20): the board map exists (the operator opted into board-driven
+# work) but the project is not in it — a spawned worker could never adopt or
+# read a task (the pmaports 47-spawns-in-24h waste LOCA-174 surfaced).
+# Fail-open stays for the OTHER unknowns: REST disabled (legacy mode) or the
+# map file missing/corrupt — those are config errors, not a per-dir verdict
+# (the vodoravno 2026-10-23 incident: an API failure must never read as "no
+# work"). Mirror: go/cmd/agenty (unmappedSkip — same rule, same values).
+unmapped_skip() { # $1=proj
+  [[ "$WATCH_BOARD_REST" == "1" ]] || return 1
+  [[ -f "$WATCH_BOARD_MAP" ]] || return 1
+  # A corrupt (non-object) map is a config error — fail open like a missing file.
+  jq -e 'type == "object"' "$WATCH_BOARD_MAP" >/dev/null 2>&1 || return 1
+  local pid
+  pid=$(jq -r --arg p "$1" '.[$p] // empty' "$WATCH_BOARD_MAP" 2>/dev/null)
+  [[ -n "$pid" ]] && return 1   # mapped — normal flow
+  return 0                     # unmapped (key absent or empty) — skip the PULL spawn
+}
+
 board_work() { # $1=proj
   local proj="$1" pid sp sps body n st epic ids tried=0
   [[ "$WATCH_BOARD_REST" == "1" ]] || { echo "unknown:disabled"; return 2; }
@@ -2421,8 +2440,17 @@ pass_project() {
         log "$base" "reclaimed stuck session $sess (RUNNING but no prompt submitted for >${WATCH_STUCK_MIN}m)"
         st_set "$sf" rotated_at "$now"
         if (( gate_ok )); then
-          do_spawn "$proj" "$PROMPT_PULL_FILE" "stuck-reclaim" "$sf"
-          NEXT_ACTION["$proj"]="reclaimed stuck session → respawn PULL"
+          # LOCA-176: the reclaim (kill) still happens — the stuck session is
+          # dead weight either way — but an unmapped dir must not get a PULL
+          # respawn: it could never do board work, and the
+          # reclaim→respawn→stuck loop is the waste itself.
+          if unmapped_skip "$proj"; then
+            log "$base" "PULL respawn SKIPPED (no board mapping) — session reclaimed, nothing to respawn into"
+            NEXT_ACTION["$proj"]="reclaimed stuck session — PULL skipped (no board mapping)"
+          else
+            do_spawn "$proj" "$PROMPT_PULL_FILE" "stuck-reclaim" "$sf"
+            NEXT_ACTION["$proj"]="reclaimed stuck session → respawn PULL"
+          fi
         else
           NEXT_ACTION["$proj"]="reclaimed stuck session — PULL pending (${gate_why})"
         fi
@@ -2561,22 +2589,32 @@ pass_project() {
         # runs with SIM_STATE=0 and never touches the real file)
         (( SIM_STATE )) && rm -f "$DONE_PATH"
         if (( gate_ok )); then
-          # REST board pre-check: the just-killed session declared the queue
-          # exhausted — cheaply CONFIRM that via the API before spending a
-          # fresh PULL session. empty → defer recheck; unknown → spawn
-          # unverified (old behavior; a false "done" deserves the benefit of
-          # the doubt).
-          local bv brc
-          bv=$(board_work "$proj"); brc=$?
-          if (( brc == 1 )); then
-            st_set "$sf" backoff_until "$(( now + WATCH_BOARD_EMPTY_COOLDOWN ))"
-            st_set "$sf" backoff_kind "board-empty" # LOCA-116: a recheck wait, not a queued spawn
-            NEXT_ACTION["$proj"]="done marker consumed — board empty (REST ${bv#empty:}), PULL deferred ${WATCH_BOARD_EMPTY_COOLDOWN}s"
-            log "$base" "done marker consumed; PULL deferred (REST board check: ${bv#empty:})"
+          # LOCA-176: the marker is consumed and the session rotated either way
+          # (that part is the session lifecycle) — only the follow-up PULL is
+          # skipped for an unmapped dir: a respawn there could never do board
+          # work (the pmaports waste). One honest line; this path fires once per
+          # done marker, so no episode note is needed.
+          if unmapped_skip "$proj"; then
+            log "$base" "done marker consumed; PULL SKIPPED (no board mapping) — no session spawned"
+            NEXT_ACTION["$proj"]="done marker consumed — PULL skipped (no board mapping)"
           else
-            (( brc == 2 )) && log "$base" "done-pull: REST board check unavailable (${bv#unknown:}) — spawning unverified"
-            do_spawn "$proj" "$PROMPT_PULL_FILE" "done-pull" "$sf"
-            NEXT_ACTION["$proj"]="done marker consumed → PULL (${bv})"
+            # REST board pre-check: the just-killed session declared the queue
+            # exhausted — cheaply CONFIRM that via the API before spending a
+            # fresh PULL session. empty → defer recheck; unknown → spawn
+            # unverified (old behavior; a false "done" deserves the benefit of
+            # the doubt).
+            local bv brc
+            bv=$(board_work "$proj"); brc=$?
+            if (( brc == 1 )); then
+              st_set "$sf" backoff_until "$(( now + WATCH_BOARD_EMPTY_COOLDOWN ))"
+              st_set "$sf" backoff_kind "board-empty" # LOCA-116: a recheck wait, not a queued spawn
+              NEXT_ACTION["$proj"]="done marker consumed — board empty (REST ${bv#empty:}), PULL deferred ${WATCH_BOARD_EMPTY_COOLDOWN}s"
+              log "$base" "done marker consumed; PULL deferred (REST board check: ${bv#empty:})"
+            else
+              (( brc == 2 )) && log "$base" "done-pull: REST board check unavailable (${bv#unknown:}) — spawning unverified"
+              do_spawn "$proj" "$PROMPT_PULL_FILE" "done-pull" "$sf"
+              NEXT_ACTION["$proj"]="done marker consumed → PULL (${bv})"
+            fi
           fi
         else
           NEXT_ACTION["$proj"]="done marker consumed — PULL pending (${gate_why})"
@@ -2651,8 +2689,16 @@ pass_project() {
           log "$base" "reclaimed stalled session $sess (RUNNING, no markers, no conversation activity for >${WATCH_STALL_MIN}m)"
           st_set "$sf" rotated_at "$now"
           if (( gate_ok )); then
-            do_spawn "$proj" "$PROMPT_PULL_FILE" "stall-reclaim" "$sf"
-            NEXT_ACTION["$proj"]="reclaimed stalled session → respawn PULL"
+            # LOCA-176: as in the stuck guard — the reclaim stands, but an
+            # unmapped dir gets no PULL respawn (it could never do board work;
+            # reclaim→respawn→stall is the waste loop itself).
+            if unmapped_skip "$proj"; then
+              log "$base" "PULL respawn SKIPPED (no board mapping) — session reclaimed, nothing to respawn into"
+              NEXT_ACTION["$proj"]="reclaimed stalled session — PULL skipped (no board mapping)"
+            else
+              do_spawn "$proj" "$PROMPT_PULL_FILE" "stall-reclaim" "$sf"
+              NEXT_ACTION["$proj"]="reclaimed stalled session → respawn PULL"
+            fi
           else
             NEXT_ACTION["$proj"]="reclaimed stalled session — PULL pending (${gate_why})"
           fi
@@ -2769,23 +2815,36 @@ pass_project() {
         fi
       fi
     elif (( gate_ok )) && (( spawn_ok == 1 )); then
-      # REST board pre-check (see board_work): no LLM session unless the API
-      # says the active sprint has work. empty → skip + recheck cooldown;
-      # unknown → spawn unverified (old behavior).
-      local bv brc
-      bv=$(board_work "$proj"); brc=$?
-      if (( brc == 1 )); then
-        st_set "$sf" backoff_until "$(( now + WATCH_BOARD_EMPTY_COOLDOWN ))"
-        st_set "$sf" backoff_kind "board-empty" # LOCA-116: a recheck wait, not a queued spawn
-        NEXT_ACTION["$proj"]="board empty (REST ${bv#empty:}) — PULL skipped, recheck ${WATCH_BOARD_EMPTY_COOLDOWN}s"
-        log "$base" "PULL SKIPPED (REST board check: ${bv#empty:}) — no session spawned"
-      elif (( brc == 2 )); then
-        log "$base" "PULL: REST board check unavailable (${bv#unknown:}) — spawning unverified"
-        do_spawn "$proj" "$PROMPT_PULL_FILE" "pull" "$sf"
-        NEXT_ACTION["$proj"]="spawned PULL unverified (busy ${VLLM_BUSY:-?}/${SESS_CAP:-?})"
+      # LOCA-176 (2026-12-20): a scanned dir with NO board mapping can never
+      # do board-driven work — skip with one honest log line, noted once per
+      # mapping episode (the LOCA-84 pattern) so a fast poll does not spam
+      # watch.log. Fail-open stays for the other unknowns (see unmapped_skip).
+      if unmapped_skip "$proj"; then
+        if (( ! DRY )) && [[ "$(st_get "$sf" unmapped_skip_noted)" != "1" ]]; then
+          log "$base" "PULL SKIPPED (no board mapping) — $proj is not in WATCH_BOARD_MAP; no session spawned"
+          st_set "$sf" unmapped_skip_noted "1"
+        fi
+        NEXT_ACTION["$proj"]="no board mapping — PULL skipped (add to WATCH_BOARD_MAP to enable)"
       else
-        do_spawn "$proj" "$PROMPT_PULL_FILE" "pull" "$sf"
-        NEXT_ACTION["$proj"]="spawned PULL (REST ${bv}, busy ${VLLM_BUSY:-?}/${SESS_CAP:-?})"
+        [[ "$(st_get "$sf" unmapped_skip_noted)" == "1" ]] && st_set "$sf" unmapped_skip_noted "0"
+        # REST board pre-check (see board_work): no LLM session unless the API
+        # says the active sprint has work. empty → skip + recheck cooldown;
+        # unknown → spawn unverified (old behavior).
+        local bv brc
+        bv=$(board_work "$proj"); brc=$?
+        if (( brc == 1 )); then
+          st_set "$sf" backoff_until "$(( now + WATCH_BOARD_EMPTY_COOLDOWN ))"
+          st_set "$sf" backoff_kind "board-empty" # LOCA-116: a recheck wait, not a queued spawn
+          NEXT_ACTION["$proj"]="board empty (REST ${bv#empty:}) — PULL skipped, recheck ${WATCH_BOARD_EMPTY_COOLDOWN}s"
+          log "$base" "PULL SKIPPED (REST board check: ${bv#empty:}) — no session spawned"
+        elif (( brc == 2 )); then
+          log "$base" "PULL: REST board check unavailable (${bv#unknown:}) — spawning unverified"
+          do_spawn "$proj" "$PROMPT_PULL_FILE" "pull" "$sf"
+          NEXT_ACTION["$proj"]="spawned PULL unverified (busy ${VLLM_BUSY:-?}/${SESS_CAP:-?})"
+        else
+          do_spawn "$proj" "$PROMPT_PULL_FILE" "pull" "$sf"
+          NEXT_ACTION["$proj"]="spawned PULL (REST ${bv}, busy ${VLLM_BUSY:-?}/${SESS_CAP:-?})"
+        fi
       fi
     else
       local why=""

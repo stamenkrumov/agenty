@@ -28,7 +28,8 @@
 # Coverage: discovery + decision table, PULL spawn on a board with work,
 # board-empty skip + recheck backoff, Blocked-lane exclusion, Epic-only lane
 # exclusion, no-active-sprint, fail-open "unknown" spawn when the board API
-# is down or the project is unmapped, busy-engine gate (no free slot),
+# is down (an unmapped project instead SKIPS the spawn — LOCA-176),
+# busy-engine gate (no free slot),
 # external-session exemption, handoff rotation (C-c → kill → CONTINUE),
 # done-marker rotation (board with work AND board empty), zombie (EXITED)
 # reclaim, stuck-session reclaim, stall reclaim, pause file, --status
@@ -1525,18 +1526,29 @@ s06_api_down_fail_open() {
   assert_spawn_prompt pull "fail-open spawn carried the PULL prompt"
 }
 
-s07_unmapped_project_fail_open() {
-  echo "== S07 project not in the board map → spawn unverified =="
+s07_unmapped_project_skipped() {
+  echo "== S07 project not in the board map → PULL skipped (LOCA-176) =="
   new_sandbox s07
-  local proj now
+  local proj now lf n
   proj=$(new_project alpha); now=$(date +%s)
   write_marker "$proj" $((now - 600))
   write_metrics 0 0
   board_fixtures empty
-  # boardmap stays {} — the project is unmapped.
+  # boardmap stays {} — the project is unmapped (new_sandbox seeds it).
   run_watch "$SB/out.txt"
-  assert_out "$SB/out.txt" "spawned PULL unverified" "unmapped project spawns unverified, not skipped"
-  assert_spawn_count 1 "unmapped spawn happened"
+  assert_out "$SB/out.txt" "no board mapping — PULL skipped" "the status table says why"
+  assert_log "PULL SKIPPED (no board mapping)" "the honest skip line is logged to watch.log"
+  assert_spawn_count 0 "an unmapped project never spawns — no board to adopt from (LOCA-176)"
+  # Pass 2: a fast re-poll — the skip stays logged exactly once.
+  run_watch "$SB/out2.txt"
+  assert_spawn_count 0 "pass 2 spawns nothing either"
+  lf="$SB/home/.local/state/agenty/watch.log"
+  n=$(grep -cF "PULL SKIPPED (no board mapping)" "$lf" 2>/dev/null || true); n=${n:-0}
+  if [[ "$n" == "1" ]]; then
+    ok "the skip is logged exactly once per mapping episode (no watch.log spam)"
+  else
+    bad "the skip was logged $n times — expected 1 (once per episode)"
+  fi
 }
 
 s08_busy_engine_no_slot() {
@@ -3456,6 +3468,64 @@ s55_prompt_file_sweep_on_restart() {
   stop_daemon "$pid"
 }
 
+# S56 (LOCA-176): the GO runner — the production binary — closes the pmaports
+# waste: a scanned dir with no board mapping never PULL-spawns, and the skip
+# says so once (the bash-side twin is S07).
+s56_unmapped_project_skipped_go() {
+  echo "== S56 GO runner: an unmapped project never PULL-spawns (LOCA-176) =="
+  if ! ensure_go_bin; then skipnote "s56_unmapped_project_skipped_go" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s56
+  local proj now lf n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures empty
+  # boardmap stays {} — the project is unmapped (new_sandbox seeds it).
+  # AGENTY_BIN → the headless recording stub: a spawn WOULD record (the count
+  # assertions below are then meaningful, not vacuous).
+  run_watch_go "$SB/out.txt" AGENTY_BIN="$SUITE/bin-agenty-stub"
+  assert_out "$SB/out.txt" "no board mapping — PULL skipped" "the status table says why"
+  assert_log "PULL SKIPPED (no board mapping)" "the honest skip line is logged to watch.log"
+  assert_spawn_count 0 "an unmapped project never spawns — no board to adopt from"
+  run_watch_go "$SB/out2.txt" AGENTY_BIN="$SUITE/bin-agenty-stub"
+  assert_spawn_count 0 "pass 2 spawns nothing either"
+  lf="$SB/home/.local/state/agenty/watch.log"
+  n=$(grep -cF "PULL SKIPPED (no board mapping)" "$lf" 2>/dev/null || true); n=${n:-0}
+  if [[ "$n" == "1" ]]; then
+    ok "the skip is logged exactly once per mapping episode (no watch.log spam)"
+  else
+    bad "the skip was logged $n times — expected 1 (once per episode)"
+  fi
+}
+
+# S57 (LOCA-176): the done-pull twin of S07 — a leftover unmapped session
+# that declares done is still rotated (the marker is consumed, the session
+# killed), but the follow-up PULL is skipped: a respawn there could never do
+# board work. The mapped twin is S12.
+s57_done_pull_skipped_when_unmapped() {
+  echo "== S57 done-marker rotation, project unmapped → rotate, PULL skipped (LOCA-176) =="
+  new_sandbox s57
+  local proj now sess
+  proj=$(new_project alpha); now=$(date +%s)
+  sess=$(make_running_session "$proj" $((now - 3600)))
+  printf 'done=%s\nlast_task=none\nreason=queue exhausted\n' "$(date '+%F %T')" > "$proj/.agenty-done"
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 3600))" +%s)"
+  state_set "$proj" prev_done_hash "$(sha256sum "$proj/.agenty-done" | cut -d' ' -f1)"
+  write_metrics 0 0
+  board_fixtures empty
+  # boardmap stays {} — the project is unmapped (new_sandbox seeds it).
+  run_watch "$SB/out1.txt"
+  assert_out "$SB/out1.txt" "C-c sent [done]" "pass 1: gentle stop staged"
+  run_watch "$SB/out2.txt"
+  assert_out "$SB/out2.txt" "done marker consumed — PULL skipped (no board mapping)" "pass 2: rotated, PULL skipped"
+  assert_log "done marker consumed; PULL SKIPPED (no board mapping)" "the honest skip line is logged to watch.log"
+  assert_sess_gone "$sess" "session killed"
+  [[ ! -e "$proj/.agenty-done" ]] && ok "consumed done-marker deleted" \
+    || bad "consumed done-marker still present"
+  assert_spawn_count 0 "no PULL respawn for an unmapped project"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -4960,7 +5030,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s04_epic_only_lane_is_empty
   s05_no_active_sprint
   s06_api_down_fail_open
-  s07_unmapped_project_fail_open
+  s07_unmapped_project_skipped
   s08_busy_engine_no_slot
   s09_external_session_never_rotated
   s10_handoff_rotation
@@ -5009,6 +5079,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s53_go_trust_menu_selects_trust
   s54_go_agent_exit_self_diagnosis
   s55_prompt_file_sweep_on_restart
+  s56_unmapped_project_skipped_go
+  s57_done_pull_skipped_when_unmapped
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.4 — 2026-12-20
+
+- **This repo's own CLAUDE.md re-cut to the fleet skeleton shape (LOCA-163,
+  operator option a).** The framework's home guide still carried the full
+  pre-LOCA-159 ruleset while the same process prose now reaches every worker
+  session from `templates/skills/` at spawn — the duplication was drift
+  waiting to happen. The file now carries only project-specifics in the
+  skeleton's shape: board pins (now pinning all four task types), commands,
+  code conventions, the verification gate, the deploy mechanics, git-flow
+  values and ground rules; the process prose (board workflow, per-task loop
+  mechanics, handoff behavior, generic test-quality rules) is no longer
+  restated here — it lives in the skills. Two stale facts fixed in passing:
+  the "merges stay local until LOCA-5" push rule (the Bitbucket remote
+  exists) and the "Sprint 1 is the first active sprint" sprint-model note.
+
 ## 0.85.3 — 2026-12-20
 
 - **Sessions now read a task's comment thread before judging or parking it

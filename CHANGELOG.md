@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.8 — 2026-12-20
+
+- **The spawn decision skips scanned dirs with no board mapping
+  (LOCA-176).** A project dir that is not in `paca-projects.json` can
+  never do board-driven work — a spawned worker has no board to adopt
+  from — yet the watcher PULL-spawned it routinely (pmaports: 47 spawns
+  in ~24 h, surfaced by LOCA-174). Every PULL spawn decision now skips
+  an unmapped dir with one honest log line (noted once per mapping
+  episode, so a fast poll cannot spam watch.log) and an explicit
+  status-table reason: the idle spawner, the done-pull follow-up (the
+  marker is still consumed and the session rotated — only the respawn is
+  skipped), and the stuck/stall reclaim respawns (the reclaim kill
+  stands; the respawn is what the waste loop is made of). Fail-open
+  stays for the other unknowns — REST disabled or a missing/corrupt map
+  file are config errors, not a per-dir verdict (the vodoravno
+  2026-10-23 incident). The pmaports mapping itself (linux-phone's board
+  or its own) is the operator's call; until then the watcher stays quiet
+  about it. Mirrored in the bash oracle and the Go port; coverage: S07
+  rewritten (skip + once-per-episode log), new S56 (Go runner) and S57
+  (done-pull skip), red-first.
+
 ## 0.85.7 — 2026-12-20
 
 - **The watcher daemon heals the per-restart prompt temp-file residue

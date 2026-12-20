@@ -92,7 +92,11 @@ if (( FAIL > 0 )); then
 fi
 
 SUITE="$(mktemp -d "${TMPDIR:-/tmp}/lc-watcher-tests.XXXXXX")"
-mkdir -p "$SUITE/live" "$SUITE/tmux"
+# LOCA-172: TMPDIR is redirected into the suite for every fixture run — the
+# watcher's prompt temp files (Go os.CreateTemp / oracle mktemp) and any
+# fixture mktemp then land here and die with the SUITE cleanup trap instead
+# of accumulating in the real /tmp.
+mkdir -p "$SUITE/live" "$SUITE/tmux" "$SUITE/tmp"
 KEEP_LOG="$SUITE/stub-spawn.log"; : > "$KEEP_LOG"
 # The stub adapter's binary for S33–S35 (LOCA-67): the registry's availability
 # check (agentsAvailable) is a PATH lookup and nothing else — the binary itself
@@ -1021,7 +1025,7 @@ state_get() { # proj field
 run_watch() { # $1=out-file, rest = env overrides
   local out="$1" rc=0
   shift
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -1043,7 +1047,7 @@ run_watch() { # $1=out-file, rest = env overrides
 run_status() { # $1=out-file — same env, --status (read-only) mode
   local out="$1" rc=0
   shift
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -1063,7 +1067,7 @@ run_status() { # $1=out-file — same env, --status (read-only) mode
 run_watch_args() { # $1=out-file, rest = watcher args
   local out="$1" rc=0
   shift
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -1109,7 +1113,7 @@ ensure_go_bin() {
 run_watch_go() { # $1=out-file, rest = env overrides
   local out="$1" rc=0
   shift
-  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-stub-repl" \
     AGENTY_AGENTS_DIR="$SB/home/.agents-shipped" \
     AGENTY_VLLM_URL="$BASE_URL" \
@@ -1138,7 +1142,7 @@ run_watch_go() { # $1=out-file, rest = env overrides
 run_watch_registry() { # $1=out-file, rest = env overrides
   local out="$1" rc=0
   shift
-  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     WATCH_BOARD_API="$BASE_URL" \
     WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
@@ -1165,7 +1169,7 @@ run_watch_registry() { # $1=out-file, rest = env overrides
 run_cw_check_due() { # $1=out-file, rest = env overrides
   local out="$1" rc=0
   shift
-  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     WATCH_MIN_FREE_MEM_KB=0 WATCH_NEW_SESSION_MODE=-p \
     "$@" "$GO_BIN" watchers check-due > "$out" 2>&1 || rc=$?
@@ -1183,7 +1187,7 @@ run_cw_check_due() { # $1=out-file, rest = env overrides
 run_maint() { # $1=out-file $2=mode-flag, rest = env overrides
   local out="$1" flag="$2" rc=0
   shift 2
-  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" \
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMPDIR="$SUITE/tmp" \
     AGENTY_MAINT_CONF="$SB/home/.config/agenty/maintenance.conf" \
     AGENTY_MAINT_STATE="$SB/home/.local/state/agenty/maintenance" \
     AGENTY_WATCH_STATE="$SB/home/.local/state/agenty/watch" \
@@ -1208,7 +1212,7 @@ run_maint() { # $1=out-file $2=mode-flag, rest = env overrides
 run_maint_registry() { # $1=out-file $2=mode-flag, rest = env overrides
   local out="$1" flag="$2" rc=0
   shift 2
-  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" \
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMPDIR="$SUITE/tmp" \
     AGENTY_MAINT_CONF="$SB/home/.config/agenty/maintenance.conf" \
     AGENTY_MAINT_STATE="$SB/home/.local/state/agenty/maintenance" \
     AGENTY_WATCH_STATE="$SB/home/.local/state/agenty/watch" \

@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.5 — 2026-12-20
+
+- **The /tmp prompt temp-file leak is fixed (LOCA-172).** Every `agenty
+  watch` invocation resolved the spawn prompt into two temp files that
+  nothing ever removed, and the parity harnesses' sandboxed runs carried
+  no TMPDIR — so the files piled up in the host's real /tmp (roughly
+  24,000 orphans in days, two writers: the Go binary for every
+  invocation including read-only `--status`, and the bash watcher's
+  mktemp fallback). Now only the modes that can spawn (`--once`, the
+  daemon) resolve the prompt; `--status`, `--pause`/`--resume` and
+  folder registration create nothing. The bash watcher removes its
+  mktemp'd prompt files on exit. Harness fixture runs redirect TMPDIR
+  into their suite, so they can no longer leak onto the host.
+  Regression check: the parity harness asserts one `--status` per side
+  leaves zero `tmp.*` files (red before this fix, green after).
+
 ## 0.85.4 — 2026-12-20
 
 - **This repo's own CLAUDE.md re-cut to the fleet skeleton shape (LOCA-163,

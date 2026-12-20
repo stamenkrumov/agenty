@@ -2844,11 +2844,27 @@ main() {
   PROMPT_CONTINUE_FILE="$PROMPT_DIR/prompt-continue.md"
   PROMPT_PULL_FILE="$PROMPT_DIR/prompt-pull.md"
   local tmpf
+  # LOCA-172 (2026-12-20, the /tmp leak): the mktemp fallback files below used
+  # to outlive the process — every oracle invocation without seeded prompt
+  # files (every parity-harness --status comparison, every fresh-install run)
+  # left two orphans in /tmp, and thousands piled up on the host in days. They
+  # are recorded here and removed by an EXIT trap (which also covers the
+  # TERM/INT handler's `exit 0` and every die() path). The seeded legacy files
+  # are never touched — only mktemp output is listed.
+  ORACLE_PROMPT_TMP=""
   if [[ ! -f "$PROMPT_CONTINUE_FILE" ]]; then
     tmpf=$(mktemp); printf '%s\n' "$BUILTIN_CONTINUE_PROMPT" > "$tmpf"; PROMPT_CONTINUE_FILE="$tmpf"
+    ORACLE_PROMPT_TMP="$ORACLE_PROMPT_TMP $tmpf"
   fi
   if [[ ! -f "$PROMPT_PULL_FILE" ]]; then
     tmpf=$(mktemp); printf '%s\n' "$BUILTIN_PULL_PROMPT" > "$tmpf"; PROMPT_PULL_FILE="$tmpf"
+    ORACLE_PROMPT_TMP="$ORACLE_PROMPT_TMP $tmpf"
+  fi
+  if [[ -n "$ORACLE_PROMPT_TMP" ]]; then
+    # Unquoted on purpose: the recorded paths are mktemp output (no spaces),
+    # so word-splitting is how both files reach one rm -f.
+    # shellcheck disable=SC2086
+    trap 'rm -f $ORACLE_PROMPT_TMP 2>/dev/null || true' EXIT
   fi
 
   if [[ -n "$PAUSE_TARGET" ]]; then

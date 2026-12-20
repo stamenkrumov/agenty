@@ -88,6 +88,10 @@ fi
 BASH_BIN="$(command -v bash)"
 
 SUITE="$(mktemp -d "${TMPDIR:-/tmp}/agenty-go-wrap-parity.XXXXXX")"
+# LOCA-172: fixture runs get TMPDIR inside the suite — any temp file a run
+# makes (mktemp, Go os.CreateTemp) lands here and dies with the cleanup
+# trap, never in the real /tmp.
+mkdir -p "$SUITE/tmp"
 cleanup() {
   [[ -n "${SERVER_PID:-}" ]] && kill "$SERVER_PID" 2>/dev/null
   TMUX_TMPDIR="$SUITE/tmux" timeout 10 tmux kill-server 2>/dev/null
@@ -260,7 +264,7 @@ run_side() {  # $1=oracle|go; rest=wrapper args
   # LANG from the login environment; the sandbox must match or the fixture
   # tests tmux behaviour production never sees.
   ( cd "$CWD_DIR" && env -i PATH="$SUITE/bin:$PATH" HOME="$SB/home" SHELL="$BASH_BIN" \
-      LANG=C.UTF-8 TMUX_TMPDIR="$SUITE/tmux" AGENTY_VLLM_URL="$BASE_URL" \
+      LANG=C.UTF-8 TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" AGENTY_VLLM_URL="$BASE_URL" \
       "${ENV_EXTRA[@]}" "${cmd[@]}" "$@" ) \
       >"$SUITE/$side.out" 2>"$SUITE/$side.err" || rc=$?
   printf '%s\n' "$rc" >"$SUITE/$side.rc"
@@ -612,7 +616,7 @@ pane_pick() {  # $1=oracle|go; $2=pane name; $3=extra env assignment (may be emp
   # unaffected: an interactive shell runs the wrapper in its own foreground
   # pgrp, and watcher starts never prompt (LC_WORKER=1).
   new_iso new-session -d -s "$name" \
-    "cd '$CWD_DIR' && env -i PATH='$SUITE/bin:$PATH' HOME='$SB/home' SHELL='$BASH_BIN' LANG=C.UTF-8 TMUX_TMPDIR='$SUITE/tmux' AGENTY_VLLM_URL='$BASE_URL' $extra timeout --foreground 60 $runner --in-session; printf 'RC=%s\n' \$?; sleep 300"
+    "cd '$CWD_DIR' && env -i PATH='$SUITE/bin:$PATH' HOME='$SB/home' SHELL='$BASH_BIN' LANG=C.UTF-8 TMUX_TMPDIR='$SUITE/tmux' TMPDIR='$SUITE/tmp' AGENTY_VLLM_URL='$BASE_URL' $extra timeout --foreground 60 $runner --in-session; printf 'RC=%s\n' \$?; sleep 300"
   # phase 1: the prompt appears (or RC — the no-prompt cases skip straight there)
   i=0 cap=""
   while (( i < 150 )); do

@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.86.0 — 2026-12-21
+
+- **Workflow builder — the flow-canvas editor (LOCA-181).** The builder's
+  screen stopped being read-only and became the editor: blocks drag in from
+  the palette onto a snap grid, connect into directed edges (a condition
+  exposes one labelled handle per declared branch — the first carries the
+  failure-target tint), and the inspector edits the selected block (title,
+  body, criteria, branch labels, max iterations, skill attachments from the
+  catalog). The keyboard carries the whole core loop — Tab to a block, Enter
+  selects, C starts a connect (number keys pick the branch, Enter completes
+  it, Escape cancels), arrows move, Delete removes, Ctrl+S saves — and a
+  live region announces each step, so create → connect → save never needs a
+  mouse. The toolbar carries new/open over the project⇄global scope switch,
+  validate with its findings banner, export (the flow document as JSON — the
+  bundle format lands with LOCA-183) and save, with an unsaved indicator;
+  pan and ctrl+wheel zoom move the canvas. A read-only `GET /api/skills`
+  feeds the inspector's attachments from the catalog. The web UI's Builder
+  section (LOCA-182) mounts these same assets, so both faces render one
+  editor.
+
 ## 0.85.12 — 2026-12-21
 
 - **Workflow builder — the standalone builder face (LOCA-180).** `agenty

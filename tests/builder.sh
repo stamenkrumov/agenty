@@ -16,6 +16,8 @@
 #   3. SIGTERM and SIGINT stop the server cleanly (the panel's stop_case
 #      precedent: exit 0, one stop line, nothing after it)
 #   4. the background session (-d / stop) and the bind refusals behave
+#   5. (LOCA-181) the editor screen's structure, the no-external-dependency
+#      rule and the skills catalog route the step inspector reads
 #
 # SKIPs cleanly (exit 0) when the Go toolchain or the required tools are
 # missing. Wired into tests/smoke.sh behind AGENTY_SKIP_WATCHER_SUITE — the
@@ -77,16 +79,29 @@ trap cleanup EXIT
 FLOWS_PROJ="$SUITE/flows-proj"
 FLOWS_GLOBAL="$SUITE/flows-global"
 WORKFLOWS="$SUITE/workflows"
-mkdir -p "$SUITE/bin" "$HOME_DIR/.config/agenty" "$FLOWS_PROJ" "$FLOWS_GLOBAL" "$WORKFLOWS"
+SKILLS="$SUITE/skills"
+mkdir -p "$SUITE/bin" "$HOME_DIR/.config/agenty" "$FLOWS_PROJ" "$FLOWS_GLOBAL" "$WORKFLOWS" "$SKILLS"
+# One catalog skill for the step inspector's attachment list (LOCA-181):
+# the same frontmatter shape the panel suite's fixtures use.
+cat > "$SKILLS/suite-skill.md" <<'MD'
+---
+name: suite-skill
+description: builder suite skill
+---
+
+Do the suite thing with the skill attached.
+MD
 
 # The hermetic environment every launch carries: the builder's two flow
-# scopes and the compiled-workflow target, all inside the throwaway tree.
+# scopes, the compiled-workflow target and the skills catalog, all inside
+# the throwaway tree.
 BUILDER_ENV=(
   "HOME=$HOME_DIR"
   "PATH=$SUITE/bin:/usr/bin:/bin"
   "AGENTY_FLOWS_DIR=$FLOWS_PROJ"
   "AGENTY_FLOWS_GLOBAL_DIR=$FLOWS_GLOBAL"
   "AGENTY_WORKFLOWS_DIR=$WORKFLOWS"
+  "AGENTY_SKILLS_DIR=$SKILLS"
 )
 
 free_port() {
@@ -196,6 +211,44 @@ fi
 code="$(http_code GET "$BASE/nope")"
 [[ "$code" == "404" ]] && ok "an unknown route is a 404" || bad "GET /nope = $code (want 404)"
 
+# ------------------------------------- the editor screen (LOCA-181, AC 1/2)
+# The editor lives on the same three assets the standalone face serves, so
+# the web UI section (LOCA-182) mounts the identical files. The checks pin
+# the editor's structure the way the panel suite pins its app.js: the screen
+# carries the toolbar, the inspector, the zoom readout and the a11y status
+# line; the script carries the drag, the keyboard loop, the zoom wrapper and
+# the per-branch condition handles; the save goes out as a guarded PUT.
+for want in 'id="toolbar"' 'id="inspector"' 'id="zoomPct"' 'aria-live' 'id="boardInner"'; do
+  if [[ "$body" == *"$want"* ]]; then
+    ok "the screen carries the editor marker $want"
+  else
+    bad "the screen is missing the editor marker $want"
+  fi
+done
+js="$(curl -s --max-time 5 "$BASE/builder/app.js")"
+css="$(curl -s --max-time 5 "$BASE/builder/app.css")"
+for want in 'pointerdown' 'keydown' 'boardInner' 'data-branch' 'method: "PUT"' 'snap'; do
+  if [[ "$js" == *"$want"* ]]; then
+    ok "app.js carries the editor marker $want"
+  else
+    bad "app.js is missing the editor marker $want"
+  fi
+done
+[[ "$css" == *'.fb.sel'* && "$css" == *'.handle'* ]] \
+  && ok "app.css carries the selected-block ring and the connect handles" \
+  || bad "app.css is missing the editor's selection/handle styles"
+# AC 4 — no external JS/CSS dependencies are fetched at runtime: not one
+# served byte of the three assets may carry a remote URL (fonts fall back to
+# system faces; the builder must render with no internet at all).
+ext=0
+for src in "$body" "$js" "$css"; do
+  # the SVG namespace URI is an identifier, never a fetch — strip it, then
+  # any remaining remote URL is an external dependency.
+  if printf '%s' "$src" | sed 's|http://www.w3.org/2000/svg||g' | grep -q 'https\?://'; then ext=1; fi
+done
+[[ "$ext" == "0" ]] && ok "the three assets carry no external URLs (no runtime fetches)" \
+                    || bad "an asset carries a remote URL (external dependency?)"
+
 # ------------------------------------------------- the API round-trip (AC 4)
 cat > "$SUITE/flow-suite.json" <<'JSON'
 {"schema":"agenty.flow/v1","name":"suite","description":"suite round trip",
@@ -242,6 +295,16 @@ if [[ "$body" == *'"name":"suite"'* && "$body" == *'"blocks":3'* && "$body" == *
   ok "the list shows the flow with its block count"
 else
   bad "list missing the flow summary: $(printf '%s' "$body" | head -c 200)"
+fi
+
+# ------------------------------- the skills catalog (LOCA-181, inspector)
+# The step inspector's skill attachments come from the catalog over a
+# read-only route on this face — the same engine lookup the panel uses.
+body="$(curl -s --max-time 5 "$BASE/api/skills")"
+if [[ "$body" == *'"name":"suite-skill"'* && "$body" == *'builder suite skill'* ]]; then
+  ok "GET /api/skills lists the sandbox catalog for the inspector"
+else
+  bad "GET /api/skills missing the sandbox skill: $(printf '%s' "$body" | head -c 200)"
 fi
 
 # ------------------------------------------------------- the refusals

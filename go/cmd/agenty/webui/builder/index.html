@@ -6,7 +6,7 @@
 <title>agenty builder</title>
 <link rel="stylesheet" href="/builder/app.css">
 </head>
-<body>
+<body data-editor="1">
   <!-- The command bar: the mark, the face's name, the server state (LED +
        the serving URL, from /api/health), then the open flow and its scope
        (Doop canvas ZAHruZdqj0, frame McdMbtEv49). -->
@@ -20,25 +20,70 @@
     <span class="scopechip" id="flowScope" hidden></span>
   </header>
 
+  <!-- The toolbar (Doop frame Qp3gy0u8rv): new/open over the project⇄global
+       scope switch, validate (the findings banner opens below), export,
+       save — and the unsaved-change indicator. LOCA-181. -->
+  <div class="toolbar" id="toolbar" role="toolbar" aria-label="Flow tools">
+    <button class="tb-btn" id="newBtn" type="button">New</button>
+    <button class="tb-btn" id="openBtn" type="button">Open</button>
+    <span class="tsep" aria-hidden="true"></span>
+    <div class="scope-toggle" role="group" aria-label="Flow scope for new and open">
+      <button class="scope-seg" id="scopeProject" type="button" aria-pressed="true">Project</button>
+      <button class="scope-seg" id="scopeGlobal" type="button" aria-pressed="false">Global</button>
+    </div>
+    <span class="spacer"></span>
+    <button class="tb-btn" id="validateBtn" type="button" disabled>Validate</button>
+    <button class="tb-btn" id="exportBtn" type="button" disabled>Export</button>
+    <button class="tb-btn primary" id="saveBtn" type="button" disabled>Save</button>
+    <span class="unsaved" id="unsaved" hidden><i aria-hidden="true"></i>unsaved</span>
+  </div>
+
+  <!-- The findings banner Validate opens: one line per finding (code,
+       path, reason) or the clean verdict (plan §3.6). -->
+  <div class="banner" id="banner" role="status" hidden></div>
+
   <main class="main">
-    <!-- The palette: the five block types. Drag-in lands with the editor
-         (LOCA-181); on this face the palette is the block vocabulary. -->
+    <!-- The palette: the five block types. Drag one onto the canvas, or
+         focus it and press Enter to place it on the first free grid slot.
+         start/end are singletons — the palette disables them once used. -->
     <aside class="palette" aria-label="Block palette">
       <div class="p-label">Blocks</div>
-      <div class="p-item" data-kind="start"><span class="p-chip"></span><span class="p-hint">Where the flow begins</span></div>
-      <div class="p-item" data-kind="step"><span class="p-chip"></span><span class="p-hint">Prompt body + skills</span></div>
-      <div class="p-item" data-kind="condition"><span class="p-chip"></span><span class="p-hint">LLM verdict picks the branch</span></div>
-      <div class="p-item" data-kind="loop"><span class="p-chip"></span><span class="p-hint">Repeat until stop or cap</span></div>
-      <div class="p-item" data-kind="end"><span class="p-chip"></span><span class="p-hint">Terminal — flow completes</span></div>
+      <div class="p-item" data-kind="start" draggable="true" tabindex="0" role="button" aria-label="Add a start block — where the flow begins"><span class="p-chip"></span><span class="p-hint">Where the flow begins</span></div>
+      <div class="p-item" data-kind="step" draggable="true" tabindex="0" role="button" aria-label="Add a step block — prompt body and skills"><span class="p-chip"></span><span class="p-hint">Prompt body + skills</span></div>
+      <div class="p-item" data-kind="condition" draggable="true" tabindex="0" role="button" aria-label="Add a condition block — the LLM verdict picks the branch"><span class="p-chip"></span><span class="p-hint">LLM verdict picks the branch</span></div>
+      <div class="p-item" data-kind="loop" draggable="true" tabindex="0" role="button" aria-label="Add a loop block — repeat until stop or cap"><span class="p-chip"></span><span class="p-hint">Repeat until stop or cap</span></div>
+      <div class="p-item" data-kind="end" draggable="true" tabindex="0" role="button" aria-label="Add an end block — the flow completes"><span class="p-chip"></span><span class="p-hint">Terminal — flow completes</span></div>
+      <div class="p-note">Conditions and loops judge <b>free text</b> and emit <b>one verdict line</b> — the flow follows the verdict, not the model's mood.</div>
     </aside>
 
     <section class="canvas-wrap" aria-label="Flow canvas">
+      <!-- The board scrolls; the sizer carries the zoomed extent so the
+           scrollbars cover the scaled content; board-inner is the scaled
+           coordinate space the blocks and edges live in. -->
       <div class="board" id="board">
-        <svg class="edges" id="edges" fill="none" aria-hidden="true"></svg>
-        <div id="blocks"></div>
-        <div class="canvas-note" id="canvasNote" hidden></div>
+        <div class="board-sizer" id="boardSizer">
+          <div class="board-inner" id="boardInner">
+            <svg class="edges" id="edges" fill="none" aria-hidden="true"></svg>
+            <div id="blocks"></div>
+          </div>
+        </div>
       </div>
+      <div class="zoom" aria-label="Zoom">
+        <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
+        <span class="zpct" id="zoomPct">100%</span>
+        <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
+      </div>
+      <!-- The connect-mode prompt: what the keyboard loop announces while an
+           edge is being drawn (also mirrored into the live region). -->
+      <div class="connect-hint" id="connectHint" hidden></div>
+      <div class="canvas-note" id="canvasNote" hidden></div>
     </section>
+
+    <!-- The inspector (Doop frames Qp3gy0u8rv + 2Gf_Mc1tmq): the selected
+         block's fields — title, body, criteria, branch labels, max
+         iterations, skill attachments — with duplicate/delete. Built by
+         app.js; the empty state names the core loop. -->
+    <aside class="inspector" id="inspector" aria-label="Block inspector"></aside>
 
     <!-- The compile preview: what `agenty flows compile <name>` writes — a
          normal catalog workflow (frontmatter, ordered step bodies, the
@@ -46,12 +91,16 @@
     <aside class="compile" aria-label="Compile preview">
       <div class="c-head">
         <div class="c-label">Compile preview</div>
-        <button class="c-btn" id="compileBtn" type="button">Compile</button>
+        <button class="c-btn" id="compileBtn" type="button" disabled>Compile</button>
       </div>
       <pre class="code" id="code" tabindex="0">Open a flow to compile it — the compiled file is a normal catalog workflow.</pre>
       <p class="c-note" id="cNote">Compile validates the graph, writes the workflow to ~/.config/agenty/workflows/ and shows it here; compose, attach/detach and the workflows screen keep working on it.</p>
     </aside>
   </main>
+
+  <!-- The status line the keyboard loop announces through (selection,
+       connect mode, save, findings) — polite, so it never interrupts. -->
+  <div class="live sr-only" id="live" role="status" aria-live="polite"></div>
 
   <script src="/builder/app.js"></script>
 </body>

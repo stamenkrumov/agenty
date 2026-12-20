@@ -1079,8 +1079,17 @@ func (w *watcher) passProject(proj string) {
 					fmt.Sprintf("%s: RUNNING but no prompt submitted for >%dm — killed; PULL respawn follows the gate", sess, w.cfg.StuckMin))
 				w.stSet(sf, "rotated_at", strconv.FormatInt(now, 10))
 				if gateOK == 1 {
-					w.doSpawn(proj, "stuck-reclaim", sf, w.cfg.PromptPullFile, hHash)
-					nextAction = "reclaimed stuck session → respawn PULL"
+					// LOCA-176: the reclaim (kill) still happens — the stuck
+					// session is dead weight either way — but an unmapped dir
+					// must not get a PULL respawn: it could never do board work,
+					// and the reclaim→respawn→stuck loop is the waste itself.
+					if w.unmappedSkip(proj) {
+						w.log(base, "PULL respawn SKIPPED (no board mapping) — session reclaimed, nothing to respawn into")
+						nextAction = "reclaimed stuck session — PULL skipped (no board mapping)"
+					} else {
+						w.doSpawn(proj, "stuck-reclaim", sf, w.cfg.PromptPullFile, hHash)
+						nextAction = "reclaimed stuck session → respawn PULL"
+					}
 				} else {
 					nextAction = fmt.Sprintf("reclaimed stuck session — PULL pending (%s)", gateWhy)
 				}
@@ -1299,25 +1308,42 @@ func (w *watcher) passProject(proj string) {
 				}
 			}
 		} else if gateOK == 1 && spawnOK == 1 {
-			// REST board pre-check: no LLM session unless the API says the
-			// active sprint has work.
-			bv, brc := w.boardWork(proj)
-			if brc == 1 {
-				w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
-				w.stSet(sf, "backoff_kind", "board-empty") // LOCA-116: a recheck wait, not a queued spawn
-				nextAction = fmt.Sprintf("board empty (REST %s) — PULL skipped, recheck %ds",
-					strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown)
-				w.log(base, fmt.Sprintf("PULL SKIPPED (REST board check: %s) — no session spawned", strings.TrimPrefix(bv, "empty:")))
-				// LOCA-124: queue.exhausted — nothing workable to pull.
-				w.notifyEv("queue.exhausted", base, "", "board empty — nothing to pull",
-					fmt.Sprintf("REST board check: %s — no workable task in the active sprints; recheck in %ds", strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown))
-			} else if brc == 2 {
-				w.log(base, fmt.Sprintf("PULL: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
-				w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
-				nextAction = fmt.Sprintf("spawned PULL unverified (%s)", w.loadNote())
+			// LOCA-176 (2026-12-20): a scanned dir with NO board mapping can
+			// never do board-driven work — a spawned worker would have no
+			// board to adopt from (the pmaports 47-spawns-in-24h waste LOCA-174
+			// surfaced). Skip with one honest log line, noted once per mapping
+			// episode (the LOCA-84 pattern) so a fast poll does not spam
+			// watch.log. Fail-open stays for the other unknowns (unmappedSkip).
+			if w.unmappedSkip(proj) {
+				if w.dry != 1 && w.stGet(sf, "unmapped_skip_noted", "0") != "1" {
+					w.log(base, fmt.Sprintf("PULL SKIPPED (no board mapping) — %s is not in WATCH_BOARD_MAP; no session spawned", proj))
+					w.stSet(sf, "unmapped_skip_noted", "1")
+				}
+				nextAction = "no board mapping — PULL skipped (add to WATCH_BOARD_MAP to enable)"
 			} else {
-				w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
-				nextAction = fmt.Sprintf("spawned PULL (REST %s, %s)", bv, w.loadNote())
+				if w.stGet(sf, "unmapped_skip_noted", "0") == "1" {
+					w.stSet(sf, "unmapped_skip_noted", "0") // the mapping appeared — the episode is over
+				}
+				// REST board pre-check: no LLM session unless the API says the
+				// active sprint has work.
+				bv, brc := w.boardWork(proj)
+				if brc == 1 {
+					w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
+					w.stSet(sf, "backoff_kind", "board-empty") // LOCA-116: a recheck wait, not a queued spawn
+					nextAction = fmt.Sprintf("board empty (REST %s) — PULL skipped, recheck %ds",
+						strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown)
+					w.log(base, fmt.Sprintf("PULL SKIPPED (REST board check: %s) — no session spawned", strings.TrimPrefix(bv, "empty:")))
+					// LOCA-124: queue.exhausted — nothing workable to pull.
+					w.notifyEv("queue.exhausted", base, "", "board empty — nothing to pull",
+						fmt.Sprintf("REST board check: %s — no workable task in the active sprints; recheck in %ds", strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown))
+				} else if brc == 2 {
+					w.log(base, fmt.Sprintf("PULL: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
+					w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
+					nextAction = fmt.Sprintf("spawned PULL unverified (%s)", w.loadNote())
+				} else {
+					w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
+					nextAction = fmt.Sprintf("spawned PULL (REST %s, %s)", bv, w.loadNote())
+				}
 			}
 		} else {
 			why := ""
@@ -1505,6 +1531,15 @@ func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64,
 		os.Remove(donePath)
 	}
 	if gateOK == 1 {
+		// LOCA-176: the marker is consumed and the session rotated either way
+		// (that part is the session lifecycle) — only the follow-up PULL is
+		// skipped for an unmapped dir: a respawn there could never do board
+		// work (the pmaports waste). One honest line; this path fires once per
+		// done marker, so no episode note is needed.
+		if w.unmappedSkip(proj) {
+			w.log(base, "done marker consumed; PULL SKIPPED (no board mapping) — no session spawned")
+			return "done marker consumed — PULL skipped (no board mapping)", fdNote
+		}
 		bv, brc := w.boardWork(proj)
 		if brc == 1 {
 			w.stSet(sf, "backoff_until", strconv.FormatInt(now+int64(w.cfg.BoardEmptyCooldown), 10))
@@ -1600,6 +1635,13 @@ func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int,
 			fmt.Sprintf("%s: killed after >%dm of inactivity; PULL respawn follows the gate", sess, w.cfg.StallMin))
 		w.stSet(sf, "rotated_at", strconv.FormatInt(now, 10))
 		if gateOK == 1 {
+			// LOCA-176: as in the stuck guard — the reclaim stands, but an
+			// unmapped dir gets no PULL respawn (it could never do board work;
+			// reclaim→respawn→stall is the waste loop itself).
+			if w.unmappedSkip(proj) {
+				w.log(filepath.Base(proj), "PULL respawn SKIPPED (no board mapping) — session reclaimed, nothing to respawn into")
+				return "reclaimed stalled session — PULL skipped (no board mapping)"
+			}
 			w.doSpawn(proj, "stall-reclaim", sf, w.cfg.PromptPullFile, hHash)
 			return "reclaimed stalled session → respawn PULL"
 		}

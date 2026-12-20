@@ -6141,6 +6141,54 @@ else
   (( bsc_fail == 0 )) && ok "workflow builder schema contract pinned (LOCA-178)"
 fi
 
+echo "== workflow builder core (LOCA-179) =="
+# LOCA-179 (story LOCA-177, docs/PLAN-workflow-builder.md §3.2–§3.3): the
+# builder core every face shares — the two storage scopes (project
+# <repo>/.agenty/flows, global ~/.config/agenty/flows, env overrides) with
+# their origin markers, list/show/new/delete under the seed-never-edited rule,
+# the verdict-line parser (strict JSON, exactly one line — happy path,
+# unparseable, off-label), the compiler pinned byte-for-byte by a golden file
+# AND proven to compose through the catalog engine unchanged (the compiled
+# file is a normal workflow), the compile refusal on an invalid graph, and the
+# reference walker's loop cap (the cap ends the loop even when the verdict
+# never flips). Not behind the watcher-suite skip flag (one package,
+# -run-filtered — fast on the commit path); "no tests to run" must not count
+# as green, so every test name gets a PASS line.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "workflow builder core" "no Go toolchain reachable"
+else
+  BCC_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestBuilderCore' -count=1 -v ) >"$BCC_LOG" 2>&1; then
+    bcc_rc=0
+  else
+    bcc_rc=1
+  fi
+  bcc_fail=0
+  if (( bcc_rc != 0 )); then
+    bad "workflow builder core: go test failed — $(tail -5 "$BCC_LOG" | tr '\n' ';')"
+    bcc_fail=1
+  fi
+  for bcc_tn in TestBuilderCoreScopes \
+                TestBuilderCoreCRUD \
+                TestBuilderCoreSeedNeverEdited \
+                TestBuilderCoreVerdictParse \
+                TestBuilderCoreCompileGolden \
+                TestBuilderCoreCompileRefusesInvalid \
+                TestBuilderCoreComposeRoundTrip \
+                TestBuilderCoreLoopCap \
+                TestBuilderCoreSimulateCondition; do
+    if grep -q -- "--- PASS: $bcc_tn" "$BCC_LOG"; then
+      ok "workflow builder core: $bcc_tn"
+    else
+      bad "workflow builder core: $bcc_tn missing or not passing (red until the core lands)"
+      bcc_fail=1
+    fi
+  done
+  rm -f "$BCC_LOG"
+  (( bcc_fail == 0 )) && ok "workflow builder core contract pinned (LOCA-179)"
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

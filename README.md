@@ -108,6 +108,9 @@ agenty workflows list   # the prompt catalog: workflows and their attached skill
 agenty workflows compose worker   # what a spawn would actually send
 agenty skills list      # the skill catalog
 agenty skills validate  # consistency check — missing refs, cycles
+agenty flows list       # the visual-builder flows: project + global scopes
+agenty flows compile review-then-fix   # validate a flow graph, write the
+                                       # compiled workflow, print it
 ```
 
 Everything the wrapper does not recognize is forwarded verbatim to the
@@ -211,6 +214,18 @@ The same catalogs are curatable in the browser (LOCA-154): the **Workflows**
 and **Skills** screens join the Configure group of the web UI (doop frames
 47/48), with a compose preview showing the exact text a spawned session
 receives — see `docs/WEB-UI.md`.
+
+The visual workflow builder (story LOCA-177) sits on the same catalogs:
+`agenty flows` (list / show / new / delete / compile) manages flow graphs —
+start / step / condition / loop / end blocks with free-text criteria — in two
+scopes (`<repo>/.agenty/flows/` and `~/.config/agenty/flows/`). **Compile**
+turns a validated graph into a normal catalog workflow: the ordered step
+bodies plus a verdict protocol that makes conditions and loops deterministic
+(one strict-JSON verdict line per evaluation, a declared failure target, and
+a hard iteration cap for loops). The compiled file is a plain workflow, so
+`agenty workflows compose` and the watcher's spawn path consume it unchanged.
+The builder's canvas faces (`agenty builder`, the web UI's Builder section)
+land with LOCA-180/181/182.
 
 **Naming note:** these are **agenty skills** — the framework's own
 prompt-composition units — and are unrelated to the agent CLIs' native

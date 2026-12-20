@@ -148,6 +148,16 @@ func main() {
 		skillsMain(args[1:])
 		return
 	}
+	// LOCA-179: same Go-only precedent — the workflow builder's flows CLI
+	// (PLAN-workflow-builder.md §3.4, story LOCA-177) is the terminal face
+	// of the builder core (list/show/new/delete/compile over the two flow
+	// scopes); the bash oracle and the parity harnesses keep ignoring
+	// `agenty flows`, and the usage text above stays oracle-verbatim (flows
+	// has its own help, never a usageText line).
+	if len(args) > 0 && args[0] == "flows" {
+		flowsMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

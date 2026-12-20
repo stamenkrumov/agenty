@@ -308,6 +308,48 @@ done
 rm -f "$bref_bc" "$bref_bp"
 [[ $bref_fail -eq 0 ]] && ok "builtins reference the live board rules without a section name (LOCA-161)"
 
+echo "== comment-thread rule (LOCA-173) =="
+# The comment-thread rule: a task's description is a snapshot — the operator
+# answers a parked question in the task's comment thread, and may move the
+# task back to a workable lane themselves (that move IS the operator's
+# action). So a session must read the thread when it adopts a task, and check
+# it before parking: never re-post an answered question, never re-park a
+# task a human returned to a workable lane. LOCA-173: sessions re-parked
+# answered tasks twice (agenty board #163) because no prompt source told
+# them the thread exists and the description goes stale. Guarded per source,
+# exactly like the design-tool (LOCA-38), task-pick (LOCA-63) and
+# board-reference (LOCA-161) rules — a rule landing in only some sources must
+# still fail; the builtins are extracted and checked individually, and the
+# parity check above ties the bash oracle to the Go copies. Red until the
+# rule lands (TDD, written before the fix).
+ct_fail=0
+ct_marker="list_task_activities"
+for f in CLAUDE.md templates/CLAUDE.skeleton.md \
+         templates/prompt-pull.md templates/prompt-continue.md \
+         templates/skills/work-process-pull.md templates/skills/work-process-resume.md \
+         go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
+  if grep -qF "$ct_marker" "$f"; then
+    ok "comment-thread rule present: $f"
+  else
+    bad "comment-thread rule missing in $f (sessions must read the task's comment thread — LOCA-173)"
+    ct_fail=1
+  fi
+done
+ct_bc="$(mktemp)"; ct_bp="$(mktemp)"
+bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
+printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
+printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$ct_bc" "$ct_bp"
+for v in "$ct_bc" "$ct_bp"; do
+  if [[ -s "$v" ]] && grep -qF "$ct_marker" "$v"; then
+    ok "comment-thread rule present in a watch.sh builtin ($(basename "$v"))"
+  else
+    bad "comment-thread rule missing in a watch.sh builtin (or failed to extract) (LOCA-173)"
+    ct_fail=1
+  fi
+done
+rm -f "$ct_bc" "$ct_bp"
+[[ $ct_fail -eq 0 ]] && ok "all prompt sources carry the comment-thread rule (LOCA-173)"
+
 echo "== documentation-state rule (LOCA-95) =="
 # General framework behavior (LOCA-95): the project documentation of every
 # agenty-managed project must reflect the current project state — a task

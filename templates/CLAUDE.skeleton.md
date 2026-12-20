@@ -146,7 +146,10 @@ TDD (targeted runs during iteration, the full gate once at the end),
 conventional commits, long commands in the foreground — are carried by the
 worker skills (step 4). The project's values slot into them:
 
-1. Read: `get_task_by_number(taskNumber)`; adopt → `update_task(taskId,
+1. Read: `get_task_by_number(taskNumber)` — and read the task's comment
+   thread (`list_task_activities`): the description is a snapshot; a human
+   may have answered a parked question or left a decision in the comments,
+   and the thread wins over the description; adopt → `update_task(taskId,
    statusId=In Progress)` before anything else.
 2. Reproduce/inspect at `<REPRODUCE-URL>` (before-screenshot if useful;
    artifacts into `.mcp/`).

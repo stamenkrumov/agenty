@@ -5883,6 +5883,23 @@ else
   fi
 fi
 
+echo "== builder face suite (tests/builder.sh) =="
+# LOCA-180: hermetic behavior suite for `agenty builder` (the standalone
+# builder face: screen, API round-trip against the builder core, clean SIGTERM/
+# SIGINT stops, the background session — sandboxed HOME, throwaway ports,
+# never the live install). Same gate block as the panel and ui suites: a
+# behavior check with a toolchain build step, so the pre-commit hook keeps the
+# fast suite only; the check SKIPs cleanly without the toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "builder face suite" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/builder.sh; then
+    ok "builder face suite green"
+  else
+    bad "builder face suite failed (its output is above)"
+  fi
+fi
+
 echo "== web UI voice (LOCA-102) =="
 # LOCA-102 (story LOCA-97 outcome 5, PLAN-cli-ux-guidance §3.6, doop frame
 # 32): the web face speaks the framework's voice in its own medium — the

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agenty builder</title>
+<link rel="stylesheet" href="/builder/app.css">
+</head>
+<body>
+  <!-- The command bar: the mark, the face's name, the server state (LED +
+       the serving URL, from /api/health), then the open flow and its scope
+       (Doop canvas ZAHruZdqj0, frame McdMbtEv49). -->
+  <header class="cmd">
+    <span class="diamond" aria-hidden="true"></span>
+    <span class="name">agenty builder</span>
+    <span class="led" id="led" role="status" aria-label="server state" title="checking…"></span>
+    <span class="url" id="serving">connecting…</span>
+    <span class="spacer"></span>
+    <span class="flow" id="flowName"></span>
+    <span class="scopechip" id="flowScope" hidden></span>
+  </header>
+
+  <main class="main">
+    <!-- The palette: the five block types. Drag-in lands with the editor
+         (LOCA-181); on this face the palette is the block vocabulary. -->
+    <aside class="palette" aria-label="Block palette">
+      <div class="p-label">Blocks</div>
+      <div class="p-item" data-kind="start"><span class="p-chip"></span><span class="p-hint">Where the flow begins</span></div>
+      <div class="p-item" data-kind="step"><span class="p-chip"></span><span class="p-hint">Prompt body + skills</span></div>
+      <div class="p-item" data-kind="condition"><span class="p-chip"></span><span class="p-hint">LLM verdict picks the branch</span></div>
+      <div class="p-item" data-kind="loop"><span class="p-chip"></span><span class="p-hint">Repeat until stop or cap</span></div>
+      <div class="p-item" data-kind="end"><span class="p-chip"></span><span class="p-hint">Terminal — flow completes</span></div>
+    </aside>
+
+    <section class="canvas-wrap" aria-label="Flow canvas">
+      <div class="board" id="board">
+        <svg class="edges" id="edges" fill="none" aria-hidden="true"></svg>
+        <div id="blocks"></div>
+        <div class="canvas-note" id="canvasNote" hidden></div>
+      </div>
+    </section>
+
+    <!-- The compile preview: what `agenty flows compile <name>` writes — a
+         normal catalog workflow (frontmatter, ordered step bodies, the
+         verdict protocol). -->
+    <aside class="compile" aria-label="Compile preview">
+      <div class="c-head">
+        <div class="c-label">Compile preview</div>
+        <button class="c-btn" id="compileBtn" type="button">Compile</button>
+      </div>
+      <pre class="code" id="code" tabindex="0">Open a flow to compile it — the compiled file is a normal catalog workflow.</pre>
+      <p class="c-note" id="cNote">Compile validates the graph, writes the workflow to ~/.config/agenty/workflows/ and shows it here; compose, attach/detach and the workflows screen keep working on it.</p>
+    </aside>
+  </main>
+
+  <script src="/builder/app.js"></script>
+</body>
+</html>

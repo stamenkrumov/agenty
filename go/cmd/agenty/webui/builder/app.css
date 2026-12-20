@@ -1,0 +1,280 @@
+/* agenty builder — the standalone builder face (Doop canvas ZAHruZdqj0,
+   frame McdMbtEv49). The phosphor-console design system copied 1:1 from the
+   panel's (webui/app.css, Doop canvas MgQy45lKWS): dark warm-neutral ground,
+   amber accent, IBM Plex Mono for data, Geist for prose. Font stacks fall
+   back to system faces — the builder must render with zero network fetches,
+   so no webfont is ever requested. */
+
+:root {
+  color-scheme: dark;
+
+  /* palette — 1:1 with the panel's tokens */
+  --color-ground:  #100f0d;
+  --color-surface: #1a1915;
+  --color-raised:  #232119;
+  --color-line:    #2e2b23;
+  --color-ink:     #e9e5da;
+  --color-muted:   #a09a8b;
+  --color-faint:   #6f6a5e;
+  --color-accent:  #e8a33d;
+  --color-on-accent: #201607;
+  --color-ok:      #8fb573;
+  --color-danger:  #e0705f;
+
+  /* radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* spacing */
+  --space-1: 4px;  --space-2: 8px;  --space-3: 12px; --space-4: 16px;
+  --space-5: 24px; --space-6: 32px; --space-7: 40px; --space-8: 48px;
+
+  /* type */
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --text-xs: 12px; --text-sm: 13px; --text-md: 14px;
+  --text-lg: 17px; --text-xl: 22px; --text-2xl: 30px;
+  --tracking-label: 0.12em;
+}
+
+* { margin: 0; box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  background: var(--color-ground);
+  color: var(--color-ink);
+  font: var(--text-md)/1.5 var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------- command bar */
+.cmd {
+  height: 48px; flex: 0 0 48px;
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: 0 var(--space-4);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.diamond {
+  width: 12px; height: 12px;
+  background: var(--color-accent);
+  border-radius: 3px;
+  transform: rotate(45deg);
+  flex: 0 0 12px;
+}
+.cmd .name { color: var(--color-ink); font-weight: 600; font-size: var(--text-sm); }
+.led {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--color-faint);
+  flex: 0 0 7px;
+}
+.led.ok {
+  background: var(--color-ok);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--color-ok) 70%, transparent);
+}
+.led.bad { background: var(--color-danger); }
+.cmd .url { color: var(--color-muted); }
+.spacer { flex: 1; }
+.cmd .flow { color: var(--color-ink); }
+.cmd .scopechip {
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  padding: 2px 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ------------------------------------------------------------------- main */
+.main { flex: 1; display: flex; min-height: 0; }
+
+/* ---------------------------------------------------------------- palette */
+.palette {
+  width: 200px; flex: 0 0 200px;
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-line);
+  padding: var(--space-4);
+  display: flex; flex-direction: column; gap: var(--space-2);
+  overflow-y: auto;
+}
+.p-label {
+  font-weight: 600; font-size: var(--text-xs);
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+  color: var(--color-faint);
+  margin-bottom: var(--space-2);
+}
+/* PaletteItem (Doop component cj5gqd476q): mono kind chip coloured by kind
+   + one-line hint. */
+.p-item {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 9px 10px;
+  background: var(--color-raised);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+}
+.p-chip {
+  font-family: var(--font-mono); font-weight: 600;
+  font-size: 10px; line-height: 1;
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+}
+.p-item[data-kind="start"] .p-chip::before { content: "Start"; }
+.p-item[data-kind="step"] .p-chip::before { content: "Step"; }
+.p-item[data-kind="condition"] .p-chip::before { content: "Condition"; }
+.p-item[data-kind="loop"] .p-chip::before { content: "Loop"; }
+.p-item[data-kind="end"] .p-chip::before { content: "End"; }
+.p-item[data-kind="start"] .p-chip { color: var(--color-ok); }
+.p-item[data-kind="step"] .p-chip { color: var(--color-accent); }
+.p-item[data-kind="condition"] .p-chip { color: var(--color-accent); }
+.p-item[data-kind="loop"] .p-chip { color: var(--color-muted); }
+.p-item[data-kind="end"] .p-chip { color: var(--color-faint); }
+.p-hint {
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+}
+
+/* ------------------------------------------------------------------ canvas */
+.canvas-wrap { flex: 1; position: relative; min-width: 0; }
+.board {
+  position: absolute; inset: 0;
+  overflow: auto;
+  background-image: radial-gradient(var(--color-line) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.edges { position: absolute; top: 0; left: 0; }
+/* FlowBlock (Doop component cq0gh518nw): kind chip, title, detail line;
+   the kind drives the left border and the chip colour. */
+.fb {
+  position: absolute;
+  width: 210px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.fb-kind {
+  font-family: var(--font-mono); font-weight: 600;
+  font-size: 10px; line-height: 1;
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+}
+.fb-title {
+  font-family: var(--font-sans); font-weight: 600;
+  font-size: var(--text-sm); line-height: 1.3;
+  color: var(--color-ink);
+}
+.fb-detail {
+  font-family: var(--font-sans);
+  font-size: var(--text-xs); line-height: 1.45;
+  color: var(--color-muted);
+}
+.fb[data-kind="start"] { border-left-color: var(--color-ok); }
+.fb[data-kind="start"] .fb-kind { color: var(--color-ok); }
+.fb[data-kind="step"] { border-left-color: var(--color-accent); }
+.fb[data-kind="step"] .fb-kind { color: var(--color-accent); }
+.fb[data-kind="condition"] { border-left-color: var(--color-accent); border-left-style: dashed; }
+.fb[data-kind="condition"] .fb-kind { color: var(--color-accent); }
+.fb[data-kind="loop"] { border-left-color: var(--color-muted); }
+.fb[data-kind="loop"] .fb-kind { color: var(--color-muted); }
+.fb[data-kind="end"] { border-left-color: var(--color-faint); }
+.fb[data-kind="end"] .fb-kind { color: var(--color-faint); }
+/* The branch label pill (the design's .elabel): mono, on a ground chip. */
+.elabel {
+  position: absolute;
+  font-family: var(--font-mono); font-size: 10px;
+  letter-spacing: 0.06em;
+  padding: 3px 8px; border-radius: 999px;
+  background: var(--color-ground);
+  border: 1px solid var(--color-line);
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.canvas-note {
+  position: absolute;
+  left: 50%; top: 40%;
+  transform: translate(-50%, -50%);
+  max-width: 420px;
+  text-align: center;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+}
+.canvas-note code {
+  font-family: var(--font-mono);
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+}
+.canvas-note.err { border-color: color-mix(in srgb, var(--color-danger) 45%, transparent); }
+.canvas-note.err .t { color: var(--color-danger); font-weight: 600; }
+
+/* ---------------------------------------------------------------- compile */
+.compile {
+  width: 380px; flex: 0 0 380px;
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-line);
+  padding: var(--space-4);
+  display: flex; flex-direction: column; gap: var(--space-3);
+  min-height: 0;
+}
+.c-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--space-3);
+}
+.c-label {
+  font-weight: 600; font-size: var(--text-xs);
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+  color: var(--color-faint);
+  line-height: 1.5;
+}
+.c-btn {
+  font-family: var(--font-mono); font-weight: 600;
+  font-size: var(--text-xs);
+  letter-spacing: 0.06em;
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  padding: 5px 14px;
+  cursor: pointer;
+}
+.c-btn:hover { filter: brightness(1.08); }
+.c-btn:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+.c-btn[disabled] {
+  color: var(--color-faint);
+  background: transparent;
+  border-color: var(--color-line);
+  cursor: default;
+  filter: none;
+}
+pre.code {
+  background: var(--color-ground);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.65;
+  color: var(--color-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  flex: 1;
+  overflow-y: auto;
+}
+pre.code:focus-visible { outline: 1px solid var(--color-faint); }
+pre.code .h { color: var(--color-accent); }
+.c-note {
+  font-size: var(--text-xs);
+  color: var(--color-faint);
+  line-height: 1.55;
+}
+.c-note.err { color: var(--color-danger); }

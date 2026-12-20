@@ -158,6 +158,18 @@ func main() {
 		flowsMain(args[1:])
 		return
 	}
+	// LOCA-180: same Go-only precedent — the standalone builder face
+	// (PLAN-workflow-builder.md §3.5, story LOCA-177) is the server face of
+	// the builder core; the bash oracle and the parity harnesses keep
+	// ignoring `agenty builder`, and the usage text above stays
+	// oracle-verbatim (builder has its own help, never a usageText line).
+	// The `return` rides the LOCA-35 lesson: builderMain only comes back
+	// after a graceful stop, and a fall-through into wrapperMain afterwards
+	// once ran the wrapper path on leftover argv.
+	if len(args) > 0 && args[0] == "builder" {
+		builderMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

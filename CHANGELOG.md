@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.11 — 2026-12-20
+
+- **Workflow builder — core library and compile (LOCA-179).** The bridge that
+  keeps the framework's running machinery untouched: a flow graph compiles to
+  a normal catalog workflow, so `agenty workflows compose` and the watcher's
+  spawn path consume it without knowing a graph ever existed. The core ships
+  two storage scopes — project (`<repo>/.agenty/flows/`) and machine-global
+  (`~/.config/agenty/flows/`, both env-overridable) — with list/show/new/delete
+  under the seed-never-edited-in-place rule, and a compiler that turns a
+  validated graph into frontmatter + ordered step bodies + the condition/loop
+  protocol section. The verdict protocol is what makes free text drive the
+  flow deterministically: the compiled prompt instructs the session to emit
+  exactly one line per evaluation — `{"verdict":"<label>","reason":"…"}` —
+  with the label from the block's declared set; an unparseable or off-label
+  verdict follows the declared failure target (a condition's first branch, a
+  loop's fixed "stop"), and a loop repeats its body until its stop label or
+  `maxIterations`, whichever comes first. The format is pinned with parser
+  tests, a golden-file compile test, a compose round-trip through the catalog
+  engine and a reference walker whose loop-cap test proves termination when
+  the verdict never flips. New terminal face: `agenty flows`
+  (list/show/new/delete/compile).
+
 ## 0.85.10 — 2026-12-20
 
 - **Workflow builder — flow graph schema and validation (LOCA-178).** The

@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.9 — 2026-12-20
+
+- **Visual workflow builder — story plan and design (LOCA-177).** A flow
+  becomes a directed graph of blocks (start / step / condition / loop / end)
+  stored as versioned JSON, with condition and loop blocks judging free text
+  through a one-line deterministic verdict protocol
+  (`{"verdict":"…","reason":"…"}`) so the flow's next block is machine-driven,
+  not model-mood-driven. Two faces share one core: a Builder section in the
+  web UI and a standalone `agenty builder` command on its own localhost port
+  (8422); flows save project-level or machine-global and export as portable
+  bundles alongside workflows and skills. Plan
+  `docs/PLAN-workflow-builder.md`; design in doop canvas `ZAHruZdqj0`
+  (five frames, phosphor-console system). Implementation broken into
+  LOCA-178…LOCA-183 plus verification LOCA-184 in the Workflow Builder sprint.
+
 ## 0.85.8 — 2026-12-20
 
 - **The spawn decision skips scanned dirs with no board mapping

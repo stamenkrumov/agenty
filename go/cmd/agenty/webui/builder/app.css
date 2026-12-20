@@ -278,3 +278,410 @@ pre.code .h { color: var(--color-accent); }
   line-height: 1.55;
 }
 .c-note.err { color: var(--color-danger); }
+
+/* ============================================================= the editor
+   (LOCA-181 — Doop canvas ZAHruZdqj0, frames Qp3gy0u8rv + 2Gf_Mc1tmq).
+   The toolbar, the inspector, the connect handles and the zoom control live
+   here; the palette, canvas and compile panel above are unchanged. */
+
+/* ---------------------------------------------------------------- toolbar */
+.toolbar {
+  height: 56px; flex: 0 0 56px;
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: 0 var(--space-4);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
+}
+.tsep { width: 1px; height: 22px; background: var(--color-line); flex: 0 0 1px; }
+.tb-btn {
+  font-family: var(--font-mono); font-weight: 600;
+  font-size: var(--text-xs); letter-spacing: 0.06em;
+  color: var(--color-muted);
+  background: transparent;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.tb-btn:hover { color: var(--color-ink); background: var(--color-raised); }
+.tb-btn:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+.tb-btn[disabled] { color: var(--color-faint); cursor: default; }
+.tb-btn[disabled]:hover { background: transparent; color: var(--color-faint); }
+.tb-btn.primary {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.tb-btn.primary:hover { filter: brightness(1.08); background: var(--color-accent); }
+.tb-btn.primary[disabled] {
+  color: var(--color-faint);
+  background: transparent;
+  border-color: var(--color-line);
+  filter: none;
+}
+/* ScopeToggle (Doop component cle405god4): the segmented project/global
+   switcher — the pressed segment takes the amber tint. */
+.scope-toggle {
+  display: flex;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.scope-seg {
+  font-family: var(--font-mono); font-weight: 500;
+  font-size: var(--text-xs); letter-spacing: 0.06em;
+  color: var(--color-muted);
+  background: transparent; border: 0;
+  padding: 6px 13px;
+  cursor: pointer;
+}
+.scope-seg + .scope-seg { border-left: 1px solid var(--color-line); }
+.scope-seg:hover { color: var(--color-ink); background: var(--color-raised); }
+.scope-seg:focus-visible { outline: 2px solid var(--color-ink); outline-offset: -2px; }
+.scope-seg[aria-pressed="true"] {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+}
+/* The unsaved indicator: amber dot + mono label (the design's .unsaved). */
+.unsaved {
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  color: var(--color-faint);
+  display: flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.unsaved i {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--color-accent);
+}
+
+/* ------------------------------------------------------------ banner */
+.banner {
+  flex: 0 0 auto;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
+  padding: var(--space-3) var(--space-4);
+  display: flex; flex-direction: column; gap: var(--space-2);
+  max-height: 180px; overflow-y: auto;
+}
+.banner.clean { border-bottom-color: color-mix(in srgb, var(--color-ok) 45%, transparent); }
+.banner.err { border-bottom-color: color-mix(in srgb, var(--color-danger) 45%, transparent); }
+.banner .b-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  font-weight: 600; font-size: var(--text-xs);
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+}
+.banner.clean .b-head { color: var(--color-ok); }
+.banner.err .b-head { color: var(--color-danger); }
+.banner .b-close {
+  background: transparent; border: 1px solid var(--color-line);
+  color: var(--color-muted); border-radius: var(--radius-sm);
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  padding: 2px 9px; cursor: pointer;
+}
+.banner .b-close:hover { color: var(--color-ink); background: var(--color-raised); }
+.banner .b-line {
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  color: var(--color-muted); line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.banner .b-line .code { color: var(--color-accent); }
+.banner .b-line .path { color: var(--color-faint); }
+
+/* ------------------------------------------------- board: zoom + inner */
+.board-sizer { position: relative; }
+.board-inner {
+  position: absolute; top: 0; left: 0;
+  transform-origin: 0 0;
+}
+/* The zoom control (the design's .zoom): − / readout / +, bottom-left. */
+.zoom {
+  position: absolute; bottom: 16px; left: 16px;
+  display: flex; align-items: center;
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 3px;
+}
+.zoom button {
+  background: transparent; border: 0;
+  color: var(--color-muted);
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  padding: 4px 9px; cursor: pointer; border-radius: 4px;
+}
+.zoom button:hover { color: var(--color-ink); background: var(--color-raised); }
+.zoom button:focus-visible { outline: 1px solid var(--color-faint); }
+.zoom .zpct {
+  color: var(--color-faint);
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  padding: 0 6px; min-width: 44px; text-align: center;
+}
+
+/* ------------------------------------------------------- blocks: states */
+.fb { cursor: grab; }
+.fb.dragging { cursor: grabbing; opacity: 0.85; z-index: 5; }
+.fb:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+/* The selected block: the amber ring (FlowBlock's selected state). */
+.fb.sel {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 55%, transparent),
+              0 2px 10px rgba(0, 0, 0, 0.35);
+}
+/* Connect mode: the source keeps its ring, a valid target lifts. */
+.fb.connect-src { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 70%, transparent); }
+.fb.connect-target:hover, .fb.connect-target:focus-visible {
+  border-color: var(--color-ok);
+}
+.board.connecting .fb { cursor: crosshair; }
+
+/* ------------------------------------------------------------- handles */
+/* The output handle: one per block (a circle on the right edge); a
+   condition swaps it for one labelled pill per declared branch (plan
+   §3.6 — edges are visibly labelled by outcome). */
+.handle {
+  position: absolute;
+  right: -6px; top: 50%;
+  transform: translateY(-50%);
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--color-raised);
+  border: 2px solid var(--color-faint);
+  cursor: crosshair;
+  padding: 0;
+}
+.handle:hover { border-color: var(--color-accent); background: var(--color-accent); }
+.handle.branch {
+  top: auto; transform: none;
+  right: -10px;
+  width: auto; height: auto;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-ground);
+  font-family: var(--font-mono); font-weight: 500;
+  font-size: 9px; line-height: 1;
+  letter-spacing: 0.06em;
+  color: var(--color-muted);
+  padding: 3px 7px;
+  white-space: nowrap;
+}
+.handle.branch:hover { color: var(--color-on-accent); background: var(--color-accent); border-color: var(--color-accent); }
+.handle.branch[data-fail="1"] { color: var(--color-danger); border-color: color-mix(in srgb, var(--color-danger) 45%, transparent); }
+.handle.branch[data-fail="1"]:hover { color: var(--color-on-accent); background: var(--color-danger); border-color: var(--color-danger); }
+
+/* --------------------------------------------------------------- edges */
+.edge-hit { stroke: transparent; stroke-width: 14; fill: none; cursor: pointer; }
+path.edge.sel { stroke: var(--color-accent); stroke-width: 2.5; }
+path.edge.sel + .edge-hit { stroke: transparent; }
+
+/* -------------------------------------------------------- connect hint */
+.connect-hint {
+  position: absolute; top: 14px; left: 50%;
+  transform: translateX(-50%);
+  max-width: 80%;
+  background: var(--color-surface);
+  border: 1px solid var(--color-accent);
+  border-radius: 999px;
+  color: var(--color-ink);
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  padding: 7px 16px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+  z-index: 6;
+}
+
+/* ----------------------------------------------------------- inspector */
+.inspector {
+  width: 320px; flex: 0 0 320px;
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-line);
+  padding: var(--space-4);
+  display: flex; flex-direction: column; gap: var(--space-4);
+  overflow-y: auto;
+}
+.i-head { display: flex; flex-direction: column; gap: 5px; }
+.i-kind {
+  font-family: var(--font-mono); font-weight: 600;
+  font-size: 10px; line-height: 1;
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+  color: var(--color-accent);
+}
+.i-kind[data-kind="loop"] { color: var(--color-muted); }
+.i-kind[data-kind="start"] { color: var(--color-ok); }
+.i-kind[data-kind="end"] { color: var(--color-faint); }
+.i-title { font-weight: 600; font-size: var(--text-lg); line-height: 1.2; }
+.i-field { display: flex; flex-direction: column; gap: 6px; }
+.f-label {
+  font-weight: 500; font-size: var(--text-xs);
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+  color: var(--color-faint);
+}
+.inspector input[type="text"], .inspector input[type="number"], .inspector textarea {
+  background: var(--color-ground);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm); line-height: 1.55;
+  padding: 8px 10px;
+  resize: none; outline: none;
+  width: 100%;
+}
+.inspector input[type="number"] { font-family: var(--font-mono); }
+.inspector input:focus, .inspector textarea:focus { border-color: var(--color-accent); }
+/* Branch rows: the label input + the target it feeds (the design's
+   .brrow — branch pill → target chip). */
+.brrow {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: 7px 9px;
+  background: var(--color-ground);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+}
+.brrow input {
+  flex: 1; min-width: 0;
+  background: transparent; border: 0; outline: none;
+  color: var(--color-ink);
+  font-family: var(--font-mono); font-weight: 500;
+  font-size: var(--text-xs);
+  padding: 2px 4px;
+}
+.brrow input:focus { background: var(--color-raised); border-radius: 4px; }
+.brrow .arr { color: var(--color-faint); font-family: var(--font-mono); font-size: var(--text-sm); }
+.brrow .tgt {
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 4px 9px;
+  background: var(--color-raised);
+  max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.brrow .fail {
+  font-family: var(--font-mono); font-size: 9px;
+  letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--color-danger);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 45%, transparent);
+  border-radius: 999px; padding: 2px 7px;
+  white-space: nowrap;
+}
+.i-note { font-size: var(--text-xs); color: var(--color-faint); line-height: 1.55; }
+.i-note b { color: var(--color-muted); font-weight: 500; }
+.verdict {
+  background: var(--color-ground);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  color: var(--color-muted); line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* Skill attachments: one checkbox row per catalog entry. */
+.skill-row {
+  display: flex; align-items: baseline; gap: var(--space-2);
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.skill-row:hover { background: var(--color-raised); }
+.skill-row input { width: auto; accent-color: var(--color-accent); cursor: pointer; }
+.skill-row .sk-name { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-ink); }
+.skill-row .sk-desc { font-size: var(--text-xs); color: var(--color-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skills-box {
+  max-height: 180px; overflow-y: auto;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.i-actions { display: flex; gap: var(--space-2); margin-top: auto; padding-top: var(--space-3); }
+.ib-btn {
+  font-family: var(--font-mono); font-weight: 600;
+  font-size: var(--text-xs); letter-spacing: 0.06em;
+  color: var(--color-muted);
+  background: transparent;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  padding: 6px 13px; cursor: pointer;
+}
+.ib-btn:hover { color: var(--color-ink); background: var(--color-raised); }
+.ib-btn:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+.ib-btn.danger { color: var(--color-danger); border-color: color-mix(in srgb, var(--color-danger) 45%, transparent); }
+.ib-btn.danger:hover { background: color-mix(in srgb, var(--color-danger) 12%, transparent); }
+.inspector-empty {
+  color: var(--color-faint);
+  font-size: var(--text-sm); line-height: 1.6;
+  border: 1px dashed var(--color-line);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+}
+.inspector-empty b { color: var(--color-muted); font-weight: 500; }
+
+/* ------------------------------------------------------ popovers + live */
+/* The New/Open popovers: one small dialog each, built by app.js. */
+.pop {
+  position: absolute; z-index: 20;
+  width: 320px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  padding: var(--space-3);
+  display: flex; flex-direction: column; gap: var(--space-2);
+}
+.pop .p-label2 {
+  font-weight: 600; font-size: var(--text-xs);
+  letter-spacing: var(--tracking-label); text-transform: uppercase;
+  color: var(--color-faint);
+}
+.pop input[type="text"] {
+  background: var(--color-ground);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink);
+  font-family: var(--font-mono); font-size: var(--text-sm);
+  padding: 7px 10px; outline: none;
+}
+.pop input[type="text"]:focus { border-color: var(--color-accent); }
+.pop .pop-err { color: var(--color-danger); font-size: var(--text-xs); line-height: 1.5; }
+.pop .pop-row {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-sans); font-size: var(--text-sm);
+}
+.pop .pop-row:hover, .pop .pop-row:focus-visible { background: var(--color-raised); border-color: var(--color-line); outline: none; }
+.pop .pop-row .nm { font-family: var(--font-mono); font-size: var(--text-xs); }
+.pop .pop-row .sc {
+  font-family: var(--font-mono); font-size: 9px;
+  letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--color-muted);
+  border: 1px solid var(--color-line); border-radius: 999px;
+  padding: 1px 7px;
+}
+.pop .pop-row .bk { margin-left: auto; color: var(--color-faint); font-family: var(--font-mono); font-size: var(--text-xs); }
+.pop .pop-empty { color: var(--color-faint); font-size: var(--text-xs); line-height: 1.55; }
+
+/* The screen-reader-only status line (the live region). */
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap; border: 0;
+}
+
+/* Palette additions: the verdict-protocol note + drag affordance. */
+.p-item { cursor: grab; }
+.p-item[aria-disabled="true"] { cursor: default; opacity: 0.45; }
+.p-item:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+.p-note {
+  margin-top: auto;
+  font-size: var(--text-xs); color: var(--color-faint); line-height: 1.55;
+  border-top: 1px solid var(--color-line);
+  padding-top: var(--space-3);
+}
+.p-note b { color: var(--color-muted); font-weight: 500; }

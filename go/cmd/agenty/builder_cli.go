@@ -437,6 +437,7 @@ func (b *builderServer) routes() http.Handler {
 	// The API — every route thin over the core (builder_core.go).
 	mux.HandleFunc("GET /api/health", b.handleHealth)
 	mux.HandleFunc("GET /api/flows", b.handleFlowsList)
+	mux.HandleFunc("GET /api/skills", b.handleSkillsList)
 	mux.HandleFunc("POST /api/flows", b.jsonGuard(b.handleFlowsNew))
 	mux.HandleFunc("GET /api/flows/{name}", b.handleFlowGet)
 	mux.HandleFunc("PUT /api/flows/{name}", b.jsonGuard(b.handleFlowPut))
@@ -533,6 +534,25 @@ func builderResolveScoped(name, scope string) (*FlowEntry, error) {
 		e.Flow = f
 	}
 	return e, nil
+}
+
+// handleSkillsList answers GET /api/skills: the skills catalog read-only,
+// the source of the step inspector's skill attachments (LOCA-181). The
+// same engine lookup the panel's Skills screen rides — names in order with
+// each entry's one-line description; a missing or empty catalog is an empty
+// list, not an error (the inspector degrades to a note). No writes, no
+// auth beyond the face's own localhost-first posture: the editor only ever
+// needs the names to offer as attachments.
+func (b *builderServer) handleSkillsList(w http.ResponseWriter, r *http.Request) {
+	cat := skillsCatalogFromEnv()
+	problems := []string{}
+	entries := cat.skillsListEntries(skillKindSkill, &problems)
+	list := []map[string]any{}
+	for _, name := range skillsSortedNames(entries) {
+		doc := entries[name]
+		list = append(list, map[string]any{"name": doc.Name, "description": doc.Description})
+	}
+	builderJSON(w, http.StatusOK, map[string]any{"ok": true, "skills": list})
 }
 
 // handleFlowsList answers GET /api/flows: every flow in both scopes, project

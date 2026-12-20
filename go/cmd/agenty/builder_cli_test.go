@@ -221,6 +221,59 @@ func TestBuilderScreenServed(t *testing.T) {
 	}
 }
 
+// ------------------------------------------------------- skills for the
+// step inspector (LOCA-181): the builder face exposes the skills catalog
+// read-only so the inspector can offer real attachments. The list is the
+// engine's own lookup (the same one the panel and the CLI use), names in
+// order with each entry's description; a missing catalog is an empty list,
+// not an error — the inspector degrades to a note.
+func TestBuilderSkillsList(t *testing.T) {
+	sandboxFlows(t)
+	skillsDir := filepath.Join(t.TempDir(), "skills")
+	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(skillsDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("zeta.md", "---\nname: zeta\ndescription: second skill\n---\n\nBody of zeta.\n")
+	write("alpha.md", "---\nname: alpha\ndescription: first skill\n---\n\nBody of alpha.\n")
+	t.Setenv("AGENTY_SKILLS_DIR", skillsDir)
+
+	srv := newTestBuilder(t)
+	code, body := apiCall(t, srv, "GET", "/api/skills", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/skills = %d (%v), want 200", code, body)
+	}
+	list, ok := body["skills"].([]any)
+	if !ok {
+		t.Fatalf("GET /api/skills body = %v, want a skills list", body)
+	}
+	if len(list) != 2 {
+		t.Fatalf("skills list = %v, want the two sandbox skills", list)
+	}
+	first, ok := list[0].(map[string]any)
+	if !ok || first["name"] != "alpha" || first["description"] != "first skill" {
+		t.Errorf("first skill = %v, want alpha with its description (names in order)", list[0])
+	}
+}
+
+func TestBuilderSkillsListEmpty(t *testing.T) {
+	sandboxFlows(t)
+	t.Setenv("AGENTY_SKILLS_DIR", filepath.Join(t.TempDir(), "nowhere"))
+	srv := newTestBuilder(t)
+	code, body := apiCall(t, srv, "GET", "/api/skills", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/skills = %d (%v), want 200", code, body)
+	}
+	if list, ok := body["skills"].([]any); !ok || len(list) != 0 {
+		t.Errorf("skills list = %v, want an empty list", body["skills"])
+	}
+}
+
 func TestBuilderHealth(t *testing.T) {
 	srv := newTestBuilder(t)
 	code, body := apiCall(t, srv, "GET", "/api/health", "")

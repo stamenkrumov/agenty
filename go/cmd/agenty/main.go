@@ -593,6 +593,12 @@ func runDaemon(w *watcher) {
 		die(fmt.Sprintf("another watcher is already running (lock: %s) — lock holders: %s", w.cfg.LockFile, hs))
 	}
 
+	// LOCA-175: heal the per-restart prompt-file residue before anything
+	// else — the flock above proves the previous run is gone, so its
+	// recorded prompt files are safe to remove; this run's own paths are
+	// recorded right after the sweep (order matters — see prompt_files.go).
+	sweepAndRecordPromptFiles(w, time.Now())
+
 	// trap 'log "*" "watcher stopping (signal)"; exit 0' TERM INT
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)

@@ -6085,6 +6085,62 @@ else
   bad "tool chips cannot shrink — a nowrap summary still forces the track wide"
 fi
 
+echo "== workflow builder schema (LOCA-178) =="
+# LOCA-178 (story LOCA-177, docs/PLAN-workflow-builder.md §3.1): the flow
+# graph schema every builder face validates against — the versioned JSON
+# document (agenty.flow/v1), the tolerant load/save pair and the validator's
+# six violation classes. The Go tests below pin the contract with real
+# fixtures: one fully valid flow (zero findings), one fixture per violation
+# class (orphan, unknown branch label — on a condition and on a node that
+# declares no branches — unreachable end, missing start, cycle through a
+# non-loop block, duplicate id), a loop-only cycle that must stay silent
+# (the loop's repetition mechanism), the plan's JSON example round-tripping
+# byte-stably, unknown fields at document/node/branch/edge level surviving
+# the load → save round-trip, the parse-error family (invalid JSON, missing
+# or wrong schema version) and the file load/save pair. Not behind the
+# watcher-suite skip flag (one package, -run-filtered — fast on the commit
+# path); "no tests to run" must not count as green, so every test name gets
+# a PASS line.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "workflow builder schema" "no Go toolchain reachable"
+else
+  BSC_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestBuilderSchema' -count=1 -v ) >"$BSC_LOG" 2>&1; then
+    bsc_rc=0
+  else
+    bsc_rc=1
+  fi
+  bsc_fail=0
+  if (( bsc_rc != 0 )); then
+    bad "workflow builder schema: go test failed — $(tail -5 "$BSC_LOG" | tr '\n' ';')"
+    bsc_fail=1
+  fi
+  for bsc_tn in TestBuilderSchemaValidFixture \
+                TestBuilderSchemaValidateClean \
+                TestBuilderSchemaViolationOrphan \
+                TestBuilderSchemaViolationUnknownBranch \
+                TestBuilderSchemaViolationUnknownBranchOnNonCondition \
+                TestBuilderSchemaViolationUnreachableEnd \
+                TestBuilderSchemaViolationMissingStart \
+                TestBuilderSchemaViolationCycle \
+                TestBuilderSchemaLoopCycleAllowed \
+                TestBuilderSchemaViolationDuplicateId \
+                TestBuilderSchemaRoundTripByteStable \
+                TestBuilderSchemaRoundTripUnknownFields \
+                TestBuilderSchemaParseErrors \
+                TestBuilderSchemaLoadSaveFile; do
+    if grep -q -- "--- PASS: $bsc_tn" "$BSC_LOG"; then
+      ok "workflow builder schema: $bsc_tn"
+    else
+      bad "workflow builder schema: $bsc_tn missing or not passing (red until the schema lands)"
+      bsc_fail=1
+    fi
+  done
+  rm -f "$BSC_LOG"
+  (( bsc_fail == 0 )) && ok "workflow builder schema contract pinned (LOCA-178)"
+fi
+
 echo
 printf 'RESULT: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
 [[ $FAIL -eq 0 ]] || exit 1

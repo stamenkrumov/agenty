@@ -315,19 +315,6 @@ func watchMain(args []string) {
 		os.Exit(1)
 	}
 
-	// Prompt files (watch.sh main() 2341–2349): the spawn path consumes a
-	// prompt FILE — a spawn must never send an empty prompt. LOCA-152 made
-	// the catalog engine the resolution source; LOCA-158 retired the legacy
-	// prompt-file hop, so the chain is compose → builtin (catalog_prompt.go,
-	// PLAN-skills-catalog §3.4); the composed text lands in the prompt file
-	// the spawn path already consumes, the transport is untouched.
-	// Resolution is once per process (the daemon's startup); fallback
-	// warnings go to the watch log under the "*" base.
-	promptCat := skillsCatalogFromEnv()
-	promptWarn := func(msg string) { w.log("*", msg) }
-	w.cfg.PromptContinueFile = resolveCatalogPromptFile(promptCat, workflowPromptResume, builtinContinuePrompt, promptWarn)
-	w.cfg.PromptPullFile = resolveCatalogPromptFile(promptCat, workflowPromptPull, builtinPullPrompt, promptWarn)
-
 	if pauseTarget != "" {
 		if st, err := os.Stat(pauseTarget); err != nil || !st.IsDir() {
 			die("not a directory: " + pauseTarget)
@@ -392,6 +379,30 @@ func watchMain(args []string) {
 		w.printStatus()
 		os.Exit(0)
 	}
+
+	// Prompt files (watch.sh main() 2341–2349): the spawn path consumes a
+	// prompt FILE — a spawn must never send an empty prompt. LOCA-152 made
+	// the catalog engine the resolution source; LOCA-158 retired the legacy
+	// prompt-file hop, so the chain is compose → builtin (catalog_prompt.go,
+	// PLAN-skills-catalog §3.4); the composed text lands in the prompt file
+	// the spawn path already consumes, the transport is untouched.
+	// Resolution is once per process; fallback warnings go to the watch log
+	// under the "*" base.
+	//
+	// LOCA-172 (2026-12-20, the /tmp leak): this resolution used to sit in
+	// the COMMON setup, above the one-shot branches — so every read-only
+	// invocation (`watch --status`, --pause/--resume, folder registration)
+	// wrote two prompt temp files that nothing ever removed. The parity
+	// harnesses' env -i runs carry no TMPDIR, so those files landed in the
+	// REAL /tmp and ~24k orphans piled up in days. The one-shots above never
+	// read the files (status mode is QUIET — it logs nothing at all), so only
+	// the modes that can spawn (--once, the daemon) resolve, here, after
+	// those exits.
+	promptCat := skillsCatalogFromEnv()
+	promptWarn := func(msg string) { w.log("*", msg) }
+	w.cfg.PromptContinueFile = resolveCatalogPromptFile(promptCat, workflowPromptResume, builtinContinuePrompt, promptWarn)
+	w.cfg.PromptPullFile = resolveCatalogPromptFile(promptCat, workflowPromptPull, builtinPullPrompt, promptWarn)
+
 	if once {
 		// watch.sh ONCE branch: one full pass with the CONFIGURED dry flag
 		// and SIM_STATE=1 — the write paths run for real against the state.

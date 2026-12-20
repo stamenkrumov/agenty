@@ -120,6 +120,10 @@ if [[ -z "$GO" ]]; then
 fi
 
 SUITE="$(mktemp -d "${TMPDIR:-/tmp}/agenty-go-parity.XXXXXX")"
+# LOCA-172: fixture runs get TMPDIR inside the suite — the watcher's prompt
+# temp files (Go os.CreateTemp / oracle mktemp) and any fixture mktemp then
+# land here and die with the SUITE cleanup trap, never in the real /tmp.
+mkdir -p "$SUITE/tmp"
 KEEP_LOG="$SUITE/keep.log"
 REQ_LOG="$SUITE/req.log"   # board write log (PATCH/POST) — fixture D's parity target
 cleanup() {
@@ -366,7 +370,7 @@ jq -n --arg a "$projA" --arg b "$projB" '{($a):"pid-test", ($b):"pid-test"}' \
 # tests/watcher.sh): throwaway HOME, stub wrapper, stub endpoints, headless
 # spawn mode, zeroed interrupt detection.
 run_status() { # $1=command... — runs under env -i with the watcher's env
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -692,7 +696,7 @@ reset_d() {
   done
 }
 run_d() { # $1=command... — fixture D env: own scan dir + board map, LIVE (no WATCH_DRY_RUN)
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -817,7 +821,7 @@ sessE=$(write_marker "$projE" $((nowE - 900)))
 write_metrics 1 0   # gate closed (as fixture D left it; restated for self-documentation)
 
 run_e() { # $1=command... — fixture E env: own scan dir; leading args can override knobs (WATCH_STUCK_MIN)
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -1030,7 +1034,7 @@ EOF
 chmod +x "$SUITE/fake-repl-f.sh"
 
 run_f() { # $1=command... — fixture F env: own scan dir + board map, LIVE, interrupt detection ON (30 min)
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -1336,7 +1340,7 @@ EOF
 chmod +x "$SUITE/bin-claude-repl"
 
 run_g() { # $1=command... — fixture G env: own scan dir + board map, LIVE, INTERACTIVE mode, gate OPEN
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-claude-repl" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -1842,7 +1846,7 @@ projK="$SB/projects-k/zeta-k"   # INSIDE the fixture-K scan dir (WATCH_SCAN_DIRS
 claude_k="$SB/home/.claude.json"
 tools_conf_k="$SB/home/.config/agenty/tools.json"
 run_k() { # $1=command... — fixture K env: own scan dir + board map, LIVE headless spawn
-  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" \
+  env -i PATH="$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
     AGENTY_BIN="$SUITE/bin-agenty-stub" \
     AGENTY_VLLM_URL="$BASE_URL" \
     WATCH_BOARD_API="$BASE_URL" \
@@ -1981,6 +1985,37 @@ rm -rf "$SB/projects-k" "$SUITE/empty-adapters"
 rm -f "$claude_k" "$tools_conf_k" "$(state_file "$projK")" "$LOG_PATH" \
       "$SB/home/.config/agenty/prompt-pull.md" "$SB/home/.config/agenty/prompt-continue.md"
 rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/skills"
+
+# ------------------------------------------- prompt temp-file leak hygiene (LOCA-172)
+# `--status` is a READ-ONLY view: it must leave no prompt temp files behind.
+# Before LOCA-172 every watch invocation resolved the spawn prompt into temp
+# files that were never removed (Go: os.CreateTemp("tmp.") — catalog_prompt.go,
+# resolved in watchMain before the one-shot branches; oracle: mktemp fallback —
+# watch.sh main()). The harnesses' env -i runs carry no TMPDIR, so those files
+# landed in the REAL /tmp: ~24k orphans accumulated on the host in days. Each
+# side runs one --status with TMPDIR redirected into the suite and must leave
+# zero tmp.* files behind.
+leak_check() { # $1=label, $2=leak dir, $3...=command
+  local label="$1" leakdir="$2"; shift 2
+  mkdir -p "$leakdir"
+  timeout 60 env -i PATH="$PATH" HOME="$SB/home" TMPDIR="$leakdir" \
+    WATCH_BOARD_API="$BASE_URL" WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap.json" WATCH_SCAN_DIRS="$SB/projects" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@" >"$SUITE/$label-status.out" 2>&1
+  local rc=$?
+  local n; n=$(find "$leakdir" -maxdepth 1 -name 'tmp.*' | wc -l)
+  if [[ $rc -ne 0 ]]; then
+    bad "LOCA-172 ($label): the --status run failed (rc=$rc) — $(tail -2 "$SUITE/$label-status.out" | tr '\n' ';')"
+  elif [[ "$n" == 0 ]]; then
+    ok "LOCA-172 ($label): --status left no prompt temp files behind"
+  else
+    bad "LOCA-172 ($label): --status leaked $n prompt temp file(s): $(find "$leakdir" -maxdepth 1 -name 'tmp.*' -printf '%f ' | head -4)"
+  fi
+}
+leak_check "go" "$SUITE/leak-go" "$GO_BIN" watch --status
+leak_check "oracle" "$SUITE/leak-oracle" bash "$WATCH_SH" --status
 
 result
 (( FAIL == 0 )) || exit 1

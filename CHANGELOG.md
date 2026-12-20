@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.3 — 2026-12-20
+
+- **Sessions now read a task's comment thread before judging or parking it
+  (LOCA-173).** Operator answers were invisible to rotating sessions: a task
+  parked Blocked, answered in the comments and moved back to Todo by the
+  operator, was re-adopted, re-posted and re-parked Blocked again from the
+  stale description (agenty board #163, twice). Every worker-prompt lineage
+  now carries the comment-thread rule — read the thread on adoption
+  (`list_task_activities`), check it before parking, never re-post an
+  answered question, and treat a human's move out of Blocked as the
+  operator's action: the rich templates and their work-process skills, the
+  builtin fallback prompts (Go + bash oracle, byte-identical), CLAUDE.md's
+  per-task loop and Blocked-lane rule, the fleet skeleton, and the paca
+  adapter's tool list. A new per-source smoke check guards the rule the
+  same way the design-tool, task-pick and board-reference rules are
+  guarded.
+
 ## 0.85.2 — 2026-12-20
 
 - **Smoke-suite sandbox leak fixed (LOCA-170).** `tests/smoke.sh` created

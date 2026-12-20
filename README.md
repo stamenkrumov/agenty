@@ -111,6 +111,7 @@ agenty skills validate  # consistency check — missing refs, cycles
 agenty flows list       # the visual-builder flows: project + global scopes
 agenty flows compile review-then-fix   # validate a flow graph, write the
                                        # compiled workflow, print it
+agenty builder          # the standalone workflow builder (localhost:8422)
 ```
 
 Everything the wrapper does not recognize is forwarded verbatim to the
@@ -224,8 +225,14 @@ bodies plus a verdict protocol that makes conditions and loops deterministic
 (one strict-JSON verdict line per evaluation, a declared failure target, and
 a hard iteration cap for loops). The compiled file is a plain workflow, so
 `agenty workflows compose` and the watcher's spawn path consume it unchanged.
-The builder's canvas faces (`agenty builder`, the web UI's Builder section)
-land with LOCA-180/181/182.
+The standalone builder face has landed (LOCA-180): `agenty builder` opens the
+builder-only screen on localhost:8422 — command bar with the server state,
+block palette, the open flow's canvas and a compile preview — over a thin JSON
+API on the same core (list / new / save / validate / compile / delete). It is
+localhost-first (a network bind is an explicit `--bind` opt-in), opens the
+browser unless `--no-browser`, and `-d` / `agenty builder stop` give it the
+web UI's background-session mechanics. The interactive editor and the web
+UI's Builder section land with LOCA-181/182.
 
 **Naming note:** these are **agenty skills** — the framework's own
 prompt-composition units — and are unrelated to the agent CLIs' native

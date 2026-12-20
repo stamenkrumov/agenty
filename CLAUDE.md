@@ -138,7 +138,11 @@ re-attempting — a human decision, a missing external dependency, absent
 input/credential, or an ambiguous request — is parked in `Blocked`, never
 left in `In Progress`. When parking: (1) post the specific blocking question
 as a comment **once**; (2) move to `Blocked`; (3) in a later session do not
-re-investigate it or re-post the same question; (4) proceed to the next
+re-investigate it or re-post the same question — that rule covers a task
+STILL in `Blocked` with no human answer since the park: a human who comments
+an answer, or moves the task back to a workable lane, has acted — read the
+thread (`list_task_activities`), find the decision, do the work; never
+re-park a task a human returned; (4) proceed to the next
 workable task or treat the queue as exhausted. Never unilaterally mark a
 `Blocked` task Done. (A genuinely-blocked task left in `In Progress` is the
 root cause of the watcher's rotation loop — each rotated session
@@ -147,7 +151,10 @@ re-adopts it and rewrites `HANDOFF.md`.)
 **Per-task loop** (all MCP tools take `projectId`):
 
 0. Plan — todo list for the task's steps before touching code.
-1. Read: `get_task_by_number(taskNumber)`.
+1. Read: `get_task_by_number(taskNumber)` — and read the task's comment
+   thread (`list_task_activities` on it): the description is a snapshot; a
+   human may have answered a parked question or left a decision in the
+   comments, and the thread wins over the description.
 2. `update_task(taskId, statusId=In Progress)` immediately upon adopting.
 3. Implement (TDD; repo conventions below) — targeted runs during iteration,
    then **one** clean full `tests/smoke.sh` gate run at the end.

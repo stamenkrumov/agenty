@@ -794,8 +794,14 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	// adapter declaring none has no trust menu to accept.
 	trustAgent := currentAgent()
 	if pane, ok := cwTmuxCapture(sess); ok && trustAgent.TrustPrompt != "" && strings.Contains(pane, trustAgent.TrustPrompt) {
+		// LOCA-174: the menu's DEFAULT highlight is "No, exit" — a bare Enter
+		// selects it and the agent dies before the REPL/MCP/conv-log exist
+		// (pmaports streak=45, 2026-12-19..20). Navigate down to "Yes, I
+		// trust this folder" first, then Enter.
+		cwTmux("send-keys", "-t", sess, "Down")
+		time.Sleep(300 * time.Millisecond)
 		cwTmux("send-keys", "-t", sess, "Enter")
-		cwLog(c, d.Name, "spawn accepted the folder-trust prompt", false)
+		cwLog(c, d.Name, "spawn folder-trust menu: selected 'Yes, I trust this folder' (LOCA-174: a bare Enter takes the highlighted 'No, exit')", false)
 	}
 	cwMcpSettle(d.Dir, startEpoch, func(m string) { cwLog(c, d.Name, "spawn "+m, false) })
 	ready := false
@@ -823,6 +829,19 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	}
 	subOK, lastSendOK := false, true
 	for attempt := 1; attempt <= 3; attempt++ {
+		// LOCA-174: the agent may already be gone when the spawn starts (a
+		// trust-menu "No, exit", a crash, an engine failure) — its exit marker
+		// is on the pane, and typing into it means typing into the wrapper's
+		// close-read prompt (whose Enter then closes the pane). Diagnose, kill
+		// the dead pane (attach-if-alive would attach the next spawn to it),
+		// and stop: no retry can help a dead agent.
+		if pane, ok := cwTmuxCapture(sess); ok {
+			if code := paneAgentExitedCode(pane); code != "" {
+				cwLog(c, d.Name, fmt.Sprintf("spawn agent process exited (code %s) before the prompt was submitted — no REPL to type into; dead pane killed, no further submission attempts (LOCA-174)", code), false)
+				cwTmux("kill-session", "-t", sess)
+				return
+			}
+		}
 		switch attempt {
 		case 1:
 			if n, okSend := cwSendChunked(sess, promptOne, c.SendChunk); !okSend {

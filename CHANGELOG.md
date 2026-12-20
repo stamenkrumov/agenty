@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.12 — 2026-12-21
+
+- **Workflow builder — the standalone builder face (LOCA-180).** `agenty
+  builder` opens the builder in a browser on its own port (default 8422 — the
+  panel is 8420, the web UI 8421): a builder-only screen over the flow catalog
+  `agenty flows` manages — command bar with the live server state, the block
+  palette, the open flow's canvas (blocks, labelled directed edges) and a
+  compile preview — with no framework navigation on it. Under it a thin JSON
+  API over the builder core: list, new, save, load, validate, compile and
+  delete, so the screen and (later) the web UI's Builder section are the same
+  face over the same core. The lifecycle is the settings panel's, end to end:
+  the server binds before it announces itself, SIGTERM/SIGINT stop it cleanly
+  with one stop line and exit 0, and `-d` / `agenty builder stop` give it the
+  web UI's background-session mechanics (own pid record, own marker, so the
+  two families never stop each other). It is localhost-first: the default bind
+  is this machine only, a network bind is an explicit `--bind` opt-in that
+  warns loudly on every start, and mutations require the JSON content type
+  under a 1 MiB body cap. The browser opens on start unless `--no-browser`;
+  the port reads from `--port` or `BUILDER_PORT` (a `builder.conf` knob wins
+  over the environment, exactly like the watcher's own config).
+
 ## 0.85.11 — 2026-12-20
 
 - **Workflow builder — core library and compile (LOCA-179).** The bridge that

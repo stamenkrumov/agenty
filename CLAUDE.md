@@ -2,31 +2,13 @@
 
 The source of truth for the agenty framework: the wrapper that opens
 tmux-hosted Claude Code sessions against the local vLLM model, and the
-watcher daemon that rotates those sessions around the Paca boards. Plain
-bash + tmux + systemd user services; no container, no database.
+watcher daemon that rotates those sessions around the Paca boards.
 
-**The machine runs DEPLOYED COPIES of this repo (copy-mode install): the repo
-is the source of truth, not the live system.** `install.sh` copies the
-wrapper, the watcher and DESIGN.md into the XDG locations; updating the
-machine is `./install.sh` + a watcher restart (Deploy section). `--link` mode
-(symlinks back into this repo) exists for development but is NOT the
-machine's mode — do not switch to it without an explicit operator decision.
-Check the wiring before editing anything. Since the LOCA-24 cutover the
-machine runs a **single Go binary** (built from `go/cmd/agenty`); a
-`watch.sh` still sitting at `~/.local/share/agenty/` is a bash-era leftover
-that Go-mode installs retire with a backup:
-
-```bash
-ls -l ~/.local/bin/agenty ~/.local/share/agenty/watch.sh
-```
-
-Regular files → copy mode (normal): edit the repo, deploy at the end of each
-task per the Deploy section (`install.sh` rebuilds the Go binary). Symlinks
-into this repo → link mode (dev): saved **bash** code is live immediately —
-`bash -n` everything you touch, keep `main` green, and switch the machine
-back with `./install.sh` when done. **Go sources are the exception:** the
-live binary is a build artifact (`go/agenty`, git-ignored), so after editing
-Go code re-run `./install.sh --link` to rebuild it.
+**Stack:** plain bash + tmux + systemd user services; since the LOCA-24
+cutover a single Go binary (built from `go/cmd/agenty`) is deployed in place
+of the bash scripts; no container, no database. The repo is the source of
+truth and the machine runs **deployed copies** of it (copy mode) — see
+**Deploy**.
 
 ## Nomenclature — everything is **agenty** (LOCA-14, LOCA-5)
 
@@ -43,42 +25,30 @@ checkout directory is now **`~/work/agenty`** (moved 2026-12-07,
 LOCA-5; it was `~/work/local-claude` before the move), with the repo backed
 up to its Bitbucket remote `stamenkrumov/agenty`.
 
-## Workflow
+## Process rules live in the skills
 
-1. **Plan** — create a todo list before starting any task.
-2. **TDD** — write the failing check first, then the minimal implementation
-   that passes it. For this repo the "test" is usually a new check in
-   `tests/smoke.sh` (see Verification pipeline): a behavior change lands
-   together with the smoke check that proves it — red before, green after.
-3. **Verify** — during iteration, run the checks relevant to what you touched
-   (`bash -n <script>` for a quick syntax pass, `tests/smoke.sh` for the
-   whole gate). The **gate** verification is the full `tests/smoke.sh` suite
-   run clean **exactly once, at the end of the task** — a targeted green run
-   is never a substitute for the gate. The pre-commit hook runs the same
-   suite on every commit as a safety net; it does not replace the gate.
-4. **Commit** — Conventional commits: `feat|fix|docs|refactor|test|chore:
-   description`. NEVER bypass hooks (`--no-verify`) — if the hook fails, fix
-   the underlying issue.
-5. **Merge & Deploy** — per-task branch → `--no-ff` merge into `main` →
-   deploy so the machine runs the new version (Deploy section below).
-6. **Long commands** — run them FOREGROUND with a generous Bash timeout; if
-   one must go to the background, wait for it in ONE blocking call — never
-   repeated `sleep; tail` polling turns (each is a full-context round trip on
-   the local model). The smoke suite takes seconds, so this rarely bites.
-7. **Never stop mid-task** — a session that adopted a task keeps working
-   until it reaches its **Done gate** or a legitimate **Blocked** parking
-   (see the board workflow below). Ending the turn is allowed ONLY at a task
-   boundary (task Done + `HANDOFF.md` rewritten, or queue exhausted +
-   `.agenty-done` written) or mid-task AFTER `HANDOFF.md` is refreshed
-   with the exact in-flight state.
+The common development process is NOT restated in this file. It is composed
+into every worker session's prompt from the **agenty skills** attached to the
+project's worker workflow — the board workflow and sprint model, task
+adoption and selection, the per-task loop and its Done gate, branch and
+version mechanics, handoff behavior, blocked parking, verification
+discipline and the test-quality rules, context economy and context-window
+monitoring, the story procedure, the code-review workflow and dependency
+hygiene (LOCA-160). The skills ship with the framework — for this repo they
+ARE this repo's `templates/skills/`, attached by
+`templates/workflows/worker*.md` — and are the single source of truth for
+process rules: a process change lands there, never in this file.
 
-**Story-type tasks** (and anything the operator flags as a larger story)
-follow the standing procedure in `docs/STORY-PROCEDURE.md` (LOCA-39): plan
-document under `docs/` first, doop design before any implementation, outcome
-tasks created in the active sprint's Todo lane in dependency order, and a
-final verification task (created last) that parks itself in Blocked at its
-first run while outcome tasks remain open. This shape is the default — it is
-never restated per task.
+This file carries only what is project-specific — the values and procedures
+those skills read: the board pins below, the commands, the code conventions,
+the verification gate, the deploy mechanics and the git-flow values.
+
+**Naming note — agent-native skills are a different thing:** the agent CLIs
+have their own native "skills" concept (Claude Code skills). The catalog
+units are **agenty skills** — framework-level prompt composition — and the
+two are unrelated; every "skills" in this file and in the framework's docs
+means the catalog, never the agent's own skills. Mapping one onto the other
+is explicitly out of scope.
 
 ## Design Tool — doop
 
@@ -89,110 +59,120 @@ mockups, wireframes, design files — use the doop MCP tools to produce or updat
 the design **before implementing** it, and treat the resulting design as the
 reference for the implementation.
 
-## Paca Board Workflow (tasks → fix → done)
+Design work is part of the process the skills carry: whenever a task involves
+UI/UX design — screens, visuals, mockups, wireframes — produce the design in
+**doop** before implementing it, and treat the result as the implementation
+reference.
 
-Use the `paca` MCP server (`PACA_API_URL=http://127.0.0.1:8002`, project
-pinned as above). Lanes: `Backlog → Todo → In Progress → Blocked → Done`.
+## Board pins — agenty (LOCA)
 
-Status IDs (**cross-check only** — confirm against `list_task_statuses` at
-boot and use the live values; if the live result disagrees, the live result
-wins and this list is stale — say so in one line): Backlog
-`81bbd98f-e3d0-4606-afdd-99c0819fbf1e`, Todo
-`d2034a04-4899-433f-b918-159cdb91cb52`, In Progress
-`3570fdef-79bf-4e3d-928b-0eef7e002186`, Blocked
-`6d165cb1-92c3-4c07-b322-6786341fa9e5`, Done
-`c82d3c08-6ea3-4aa1-b908-63a57d2b5333`. Task types: Story
-`c28a2867-a73f-44cf-bf26-0f6d7e0db21b`, Task `d4284ee4-666d-487c-934f-ee5801cf93c6`.
+The board process itself — sprint model, adoption order, blocked parking,
+handoff — is carried by the worker skills; this section pins only the
+project's values they read.
 
-**Sprint model — watcher-managed since 2026-12-06 (operator decision,
-LOCA-6/LOCA-9; see `docs/ROADMAP.md` §4).** This repo is in `WATCH_SCAN_DIRS`
-+ `paca-projects.json`, so the watcher pulls this board exactly like the
-sibling projects. Prepared tasks live in the product **Backlog** until
-activated; **Sprint 1** is the first active sprint. Worker rule (sibling
-projects, unchanged): pull only from active (non-completed) sprints, newest
-first — In Progress lane before Todo, highest importance (priority) first, then oldest by date — and never from the product backlog. Activating work (moving a task
-into the newest active sprint) is the operator's step. The watcher never
-rotates a session a human started by hand (external/manual sessions are
-left alone).
+- **paca MCP:** user-level config in `~/.claude.json` (`PACA_API_KEY` +
+  `PACA_API_URL=http://127.0.0.1:8002`); the project id is pinned below.
+  **Board access is MCP-first:** all board operations (statuses, comments,
+  task reads/writes) go through the paca MCP tools — never replace them with
+  bash/curl. The only sanctioned exception is the task-attachment upload
+  flow below. If the paca MCP tools are missing in a session, the connection
+  dropped — follow the agenty worker protocol (`mcp-doctor`, the
+  `.agenty-mcp-stale` rotation marker), never fall back to bash.
+- **Project:** "agenty", id `7090e5c4-5ade-4dfd-8436-965212c249b0` (pinned —
+  never call `list_projects`), tasks numbered `LOCA-<n>`.
+- **Lanes** (from `list_task_statuses`): `Backlog → Todo → In Progress →
+  Blocked → Done`. Status IDs (pinned **cross-check only** — confirm against
+  `list_task_statuses` at boot and use the live values; if the live result
+  disagrees, live wins and the pinned list is stale — say so in one line;
+  copy every `statusId` verbatim from the live output, never from memory):
+  Backlog `81bbd98f-e3d0-4606-afdd-99c0819fbf1e`, Todo
+  `d2034a04-4899-433f-b918-159cdb91cb52`, In Progress
+  `3570fdef-79bf-4e3d-928b-0eef7e002186`, Blocked
+  `6d165cb1-92c3-4c07-b322-6786341fa9e5`, Done
+  `c82d3c08-6ea3-4aa1-b908-63a57d2b5333`. Task types: Bug
+  `b85414f3-b3f8-4a2d-b465-2a28229b2639`, Epic
+  `59c5a106-7c71-47f2-b4ea-e1371efef205`, Story
+  `c28a2867-a73f-44cf-bf26-0f6d7e0db21b`, Task
+  `d4284ee4-666d-487c-934f-ee5801cf93c6`.
+- **Selection order** (the skills follow this project's rule): newest active
+  sprint first, In Progress before Todo, highest importance (priority)
+  first, then oldest by date.
+- **Reproduce / verify at** the CLI, not a web app: `agenty watch --status`
+  (watcher decision table), `systemctl --user status agenty-watch`,
+  `tail ~/.local/state/agenty/watch.log`; behavior checks through
+  `tests/smoke.sh` (**Verification**).
+- **Screenshot upload** (no MCP upload tool — raw API, `K` = `X-API-Key:
+  <PACA_API_KEY>`; gateway `http://127.0.0.1:8002`):
+  `POST /api/v1/projects/{pid}/tasks/{tid}/attachments/initiate-upload`
+  {file_name,content_type,file_size} → the returned `data.upload_url` is a
+  **relative** path — **prefix the gateway host** before PUTing → **assert
+  the PUT returned `200` BEFORE calling `complete-upload`** (on anything
+  else: abort and re-initiate) → `POST .../attachments/complete-upload`
+  {file_id}. `complete-upload` does NOT validate object presence —
+  completing after a failed PUT leaves an orphaned attachment whose bytes
+  are missing.
 
-**Board queries — verify every status ID against this session's
-`list_task_statuses` output.** A `list_tasks` call filtered by a `statusId`
-that does not exist returns `success: true` with an **empty** item list —
-indistinguishable from a genuinely empty lane — so a remembered or
-hand-typed UUID silently reads as "nothing to do" (this exact failure parked
-a top-priority project in vodoravno on 2026-10-23). Copy status UUIDs
-verbatim from the live output; never invent or reuse them from memory. Keep
-the boot call budget tight: `list_task_statuses` once, then per-lane
-queries with `pageSize ≤ 20`; never dump the whole project.
+## Per-task loop — project specifics
 
-**One task at a time, strictly sequential.** Pick exactly one task, move it
-to `In Progress` **immediately upon adopting it** (before reproducing or
-inspecting), see it through to the Done gate, mark it Done — then pick the
-next. **The board IS the handover marker:** whatever sits in `In Progress`
-is the in-flight task and persists across sessions; leave the board
-accurate at every session end.
+The loop's rules — one task at a time, adopt → `In Progress` immediately,
+TDD (targeted runs during iteration, the full gate once at the end),
+conventional commits, long commands in the foreground — are carried by the
+worker skills (step 4). The project's values slot into them:
 
-**Blocked lane — the parked, non-workable state.** A task that genuinely
-cannot progress *right now* for a reason that will not be resolved by
-re-attempting — a human decision, a missing external dependency, absent
-input/credential, or an ambiguous request — is parked in `Blocked`, never
-left in `In Progress`. When parking: (1) post the specific blocking question
-as a comment **once**; (2) move to `Blocked`; (3) in a later session do not
-re-investigate it or re-post the same question — that rule covers a task
-STILL in `Blocked` with no human answer since the park: a human who comments
-an answer, or moves the task back to a workable lane, has acted — read the
-thread (`list_task_activities`), find the decision, do the work; never
-re-park a task a human returned; (4) proceed to the next
-workable task or treat the queue as exhausted. Never unilaterally mark a
-`Blocked` task Done. (A genuinely-blocked task left in `In Progress` is the
-root cause of the watcher's rotation loop — each rotated session
-re-adopts it and rewrites `HANDOFF.md`.)
-
-**Per-task loop** (all MCP tools take `projectId`):
-
-0. Plan — todo list for the task's steps before touching code.
 1. Read: `get_task_by_number(taskNumber)` — and read the task's comment
-   thread (`list_task_activities` on it): the description is a snapshot; a
-   human may have answered a parked question or left a decision in the
-   comments, and the thread wins over the description.
-2. `update_task(taskId, statusId=In Progress)` immediately upon adopting.
-3. Implement (TDD; repo conventions below) — targeted runs during iteration,
-   then **one** clean full `tests/smoke.sh` gate run at the end.
-4. Git flow: per-task branch, version bump, merge `--no-ff` into `main`
-   (Git Flow section), then **Deploy**.
-5. Verify the deployed state (Deploy section health checks).
-6. Comment the outcome: `add_task_comment(taskId, content)` — what changed /
-   how verified + commit.
-7. `update_task(taskId, statusId=Done)` — only when the **Done gate** holds:
-   implementation complete, gate suite green at the task end, committed,
-   merged into `main`, deployed and health-checked, comment posted.
-8. Handoff — rewrite `HANDOFF.md` per the protocol below; if the queue is
-   exhausted, delete `HANDOFF.md`, write `.agenty-done` and exit with
-   `/exit`.
+   thread (`list_task_activities`): the description is a snapshot; a human
+   may have answered a parked question or left a decision in the comments,
+   and the thread wins over the description; adopt → `update_task(taskId,
+   statusId=In Progress)` before anything else.
+2. Reproduce/inspect via the CLI paths above (artifacts into `.mcp/`).
+3. Implement (TDD, repo conventions) — targeted runs (`bash -n` on the
+   touched scripts, the affected checks of `tests/smoke.sh`) during
+   iteration, then ONE full `tests/smoke.sh` green at the gate; commit on
+   the per-task branch + version bump (`VERSION` + `CHANGELOG.md`) + merge
+   per **Git Flow**.
+4. Redeploy — exactly once per task, at the Done gate, from `main`:
+   `./install.sh` + `systemctl --user restart agenty-watch` (full mechanics
+   and health checks in **Deploy**).
+5. Verify: every Deploy health check passes and `cat VERSION` matches the
+   top `CHANGELOG.md` entry; `add_task_comment` + Done.
+6. Cleanup on finish — kill any helper processes you spawned (headless
+   browsers, background jobs); the watcher service stays running.
 
-**Code review findings** on this repo become `Bug`/`Task` items on this same
-board (LOCA-n), fixed through the normal loop — review findings never stay
-as private chat notes.
+**Done gate (extended)** — a task is Done only when ALL of these are true:
+implementation complete and fully verified (`tests/smoke.sh` green once at
+the task end + the deployed health checks pass), committed on the per-task
+branch, merged `--no-ff` into `main` and pushed, version bumped, and the
+machine deployed and health-checked from `main`. Never move to Done without
+green gate + deployed verification + comment. Follow-up findings become
+board tasks in the newest active sprint's Backlog lane (never only
+`HANDOFF.md` notes).
 
-## Session handoff protocol (`HANDOFF.md`)
+## Session handoff (writer rules)
 
-`HANDOFF.md` (repo root, gitignored) is the between-sessions memory: what is
-in flight, what is queued, and how to resume without re-deriving anything.
-Rewrite it **after every completed task** (not on token pressure), with:
+The handoff behavior is carried by the skills (steps 6–7): rewrite
+`HANDOFF.md` after every completed queue task, refresh it before any mid-task
+turn end, and on an exhausted queue delete it, write the `.agenty-done`
+marker and exit with `/exit`. What this file pins is the **structure** the
+writer rules refer to — `HANDOFF.md` lives at repo root, UNTRACKED, never
+committed (all work is already committed; the file is a pointer and
+summary):
 
-- **Current task** — LOCA number, title, lane, and the exact next step.
-- **Branch / HEAD** — the per-task branch and its last commit, so a resumed
-  session checks out the SAME branch and never creates a new one.
-- **Queue** — the remaining work list in pull order (or "exhausted").
-- **Environment** — install mode (`--link` vs copy), watcher service state,
-  anything a fresh session must know (paused lanes, pending decisions).
-- **Verification state** — whether the gate suite has been run clean for the
-  current task yet.
+```markdown
+# Session Handoff — <YYYY-MM-DD HH:MM>
+- Last completed task: <LOCA-n> (Done — verified, deployed) | none yet
+- Previous session: <sessionId>
+- Branch / HEAD: <per-task branch> @ <sha> — a resumed task CONTINUES this branch, never creates a new one
+- Working tree: clean | <files and which task each belongs to>
+- Queue: <n> tasks left — next: <LOCA-m> (status) | EMPTY
+- Paca board: <one line per non-Done task: number, status, state>
+- In-flight task: <LOCA-n> — where it is, what's left | none
+- Next steps: 1) ... 2) ...
+- Environment: deploy state (install mode, watcher state), anything the new session must know
+```
 
-**Closing a session with no work left** (watcher rule, apply whenever this
-repo becomes watcher-managed): delete `HANDOFF.md`, write the
-`.agenty-done` marker, and exit with `/exit` — never park on a bare
-"ending turn" message.
+The reading session verifies the handoff against ground truth (git status,
+git log, board) before acting — ground truth wins, and a discrepancy is noted
+in one line.
 
 ## Commands
 
@@ -210,121 +190,88 @@ tail -f ~/.local/state/agenty/watch.log
 cat VERSION                              # framework version (single source of truth)
 ```
 
-## Verification pipeline & Test Quality
-
-The pipeline is `tests/smoke.sh` — one suite, three roles: per-commit safety
-net (pre-commit hook), iteration tool, and the authoritative task-end gate.
-The hook runs the fast checks only — it sets
-`AGENTY_SKIP_WATCHER_SUITE=1` to skip the watcher behavior suite and the Go
-parity suites; the task-end gate runs everything in one command.
-It is **hermetic by construction**: it runs against the repo files and
-throwaway `$HOME` sandboxes only — never the live install, the running
-watcher daemon, real config or real credentials — so it is safe on every
-commit. Current checks:
-
-- **Syntax** — `bash -n` on every script in the repo.
-- **Executable bits** — all entry points executable.
-- **Secrets hygiene** — no credential-shaped strings in tracked files
-  (`paca_*` keys, private keys, `sk-*`), and the real MCP allowlists
-  (`config/mcp-keep*.json`) are never tracked.
-- **Installer/uninstaller functional tests** — full sandboxed round trip:
-  copy-mode install seeds config and code, second run is idempotent (no new
-  backups), `--link` mode symlinks at the repo, uninstall removes only
-  repo links and keeps config.
-- **Live probe (optional)** — wrapper `--list-models` against the engine,
-  SKIPs cleanly when no engine is reachable.
-- **Watcher behavior suite** — `tests/watcher.sh` (LOCA-10): hermetic
-  integration scenarios for the task-rotation watcher (spawn gating, board
-  reads, handoff/done-marker rotation, zombie/stuck/stall reclaim, pause,
-  `--status`), run as part of this suite so the task-end gate covers watcher
-  behavior.
-- **Go port parity (LOCA-24)** — two differential harnesses against the bash
-  oracle: `tests/go-status-parity.sh` (watcher daemon, fixtures A–G, state
-  writes and log lines compared byte-for-byte) and
-  `tests/go-wrapper-parity.sh` (wrapper CLI vs `bin/agenty`, output parity).
-  Both SKIP cleanly when no Go toolchain is reachable; both sit behind the
-  same skip flag as the watcher suite, so the pre-commit hook stays fast.
-  The minutes-long sections are the watcher suite and the two Go harnesses —
-  the hook skips all three (see above), keeping commits on the fast checks.
-
-Test quality rules (sibling-project standard):
-
-- A check must **fail when the behavior it guards is broken** — a smoke check
-  that passes against a broken implementation is a bug in the check.
-- Every new behavior, script or install step lands **together with** its
-  smoke check (TDD: red first, then implementation, then green).
-- The suite must stay hermetic and fast (seconds). Anything requiring a live
-  daemon, real HOME or network goes behind an optional probe that SKIPs.
-- New watchers (e.g. the maintenance watcher) add their checks to this suite,
-  not to a separate parallel framework.
-
-## Code Conventions (bash)
+## Code Conventions
 
 - New scripts: `#!/usr/bin/env bash` + `set -euo pipefail`. **Exception:**
   `watchers/task-rotation/watch.sh` predates that and uses `set -u` on
   purpose — it must survive individual command failures; do not "modernize"
   its error handling casually.
-- **Idempotence is a hard requirement** for anything that touches the live
-  layout: re-running must be a no-op (or a clean refresh), never a
-  destructive surprise.
-- Config is seeded only when missing and never overwritten; secrets never
-  enter the repo — tracked templates carry `<REPLACE_ME:...>` placeholders.
-- Comments explain **why**, with dated incident notes when a line exists
-  because of a past failure (the codebase convention).
 - systemd user units use specifiers (`%h` = home) for portability; inline
   comments after a value are NOT allowed in unit files — put them on their
   own line.
 
-## Git Flow
+## Verification — project gate
 
-Branches: `main` — integration **and the source every deploy copies from**;
-`feature/*` — all task work. **Never bypass pre-commit hooks
-(`--no-verify`).** Because deployment copies from this tree, `main` must be
-green at all times: if a task is abandoned or fails mid-flight, the machine
-still runs the last deployed green version — never leave `main` broken.
+The gate is `tests/smoke.sh` — one suite, three roles: per-commit safety net
+(the hook), iteration tool, and the authoritative task-end gate (this whole
+gate run once, clean, at the end of the task — a targeted green run is never
+a substitute for it). Targeted iteration runs: `bash -n` on the touched
+scripts and the affected checks of the suite.
 
-### Every task (the worker's per-task branch flow)
-
-One branch per task, 1:1 — never work two tasks on one branch, never start a
-task on `main`, never start a task on a previous task's branch.
-
-1. **Gate** — working tree clean (only gitignored session files:
-   `HANDOFF.md`, `.agenty-*`, `.mcp/`).
-2. **Branch** — `git checkout -b feature/<loca-n>-<slug> main` (e.g.
-   `feature/loca-7-engineering-ruleset`). A task being **resumed** (In
-   Progress lane / `HANDOFF.md` Branch line) instead checks out its
-   EXISTING branch and never creates a new one.
-3. **Implement** — TDD loop; all commits on the per-task branch; the
-   pre-commit hook runs the smoke suite on each.
-4. **Version bump** — `VERSION` file (single source of truth), incremented
-   per the rule in `CHANGELOG.md`: `patch` for fixes/small work, `minor` for
-   a meaningful feature; **`major` ONLY if the task states it**. Commit on
-   the per-task branch BEFORE any merge: `chore: bump version to <x.y.z>
-   (LOCA-n)`. Add the release entry to `CHANGELOG.md` in the same bump
-   commit.
-5. **Merge** — `git checkout main && git merge --no-ff feature/<loca-n>-<slug>
-   -m "Merge feature/<loca-n>-<slug> into main (LOCA-n)"`, then delete the
-   branch (`git branch -d`).
-6. **Push** — until a git remote exists (tracked by LOCA-5), merges stay
-   local; once LOCA-5 lands, the sibling-project order applies: push the
-   per-task branch first, then `main`, then delete the remote branch.
-7. **Deploy** — per the Deploy section below, from `main`, exactly once, at
-   the Done gate.
-
-**Done gate (extended)** — a task is Done only when its branch is committed,
-merged `--no-ff` into `main`, version bumped, and the machine is deployed
-and health-checked at that version.
-
-**Failure rules** — if the suite is red or a merge conflicts: do NOT merge;
-the task stays In Progress; record the branch + failed step in `HANDOFF.md`;
-the next session resumes the SAME branch. A BLOCKED task's branch is kept
-(work preserved, pushed once a remote exists) but not merged.
+- The suite is **hermetic by construction**: it runs against the repo files
+  and throwaway `$HOME` sandboxes only — never the live install, the running
+  watcher daemon, real config or real credentials — so it is safe on every
+  commit.
+- The pre-commit hook runs the fast checks only — it sets
+  `AGENTY_SKIP_WATCHER_SUITE=1` to skip the watcher behavior suite and the Go
+  parity suites; the task-end gate runs everything in one command.
+- Current checks:
+  - **Syntax** — `bash -n` on every script in the repo.
+  - **Executable bits** — all entry points executable.
+  - **Secrets hygiene** — no credential-shaped strings in tracked files
+    (`paca_*` keys, private keys, `sk-*`), and the real MCP allowlists
+    (`config/mcp-keep*.json`) are never tracked.
+  - **Installer/uninstaller functional tests** — full sandboxed round trip:
+    copy-mode install seeds config and code, second run is idempotent (no new
+    backups), `--link` mode symlinks at the repo, uninstall removes only
+    repo links and keeps config.
+  - **Live probe (optional)** — wrapper `--list-models` against the engine,
+    SKIPs cleanly when no engine is reachable.
+  - **Watcher behavior suite** — `tests/watcher.sh` (LOCA-10): hermetic
+    integration scenarios for the task-rotation watcher (spawn gating, board
+    reads, handoff/done-marker rotation, zombie/stuck/stall reclaim, pause,
+    `--status`), run as part of this suite so the task-end gate covers
+    watcher behavior.
+  - **Go port parity (LOCA-24)** — two differential harnesses against the
+    bash oracle: `tests/go-status-parity.sh` (watcher daemon, fixtures A–G,
+    state writes and log lines compared byte-for-byte) and
+    `tests/go-wrapper-parity.sh` (wrapper CLI vs `bin/agenty`, output
+    parity). Both SKIP cleanly when no Go toolchain is reachable; both sit
+    behind the same skip flag as the watcher suite, so the pre-commit hook
+    stays fast.
+- The minutes-long sections are the watcher suite and the two Go harnesses —
+  the hook skips all three, keeping commits on the fast checks.
+- New watchers (e.g. the maintenance watcher) add their checks to this
+  suite, not to a separate parallel framework.
 
 ## Deploy — the end of every completed task
 
 The framework's "latest version on the machine": after the merge, make the
 running system the version `main` just became. Never deploy mid-iteration —
 the deploy happens **once per task, at the Done gate**.
+
+**The machine runs DEPLOYED COPIES of this repo (copy-mode install): the repo
+is the source of truth, not the live system.** `install.sh` copies the
+wrapper, the watcher and DESIGN.md into the XDG locations; updating the
+machine is `./install.sh` + a watcher restart (steps 3–4 below). `--link`
+mode (symlinks back into this repo) exists for development but is NOT the
+machine's mode — do not switch to it without an explicit operator decision.
+Check the wiring before editing anything. Since the LOCA-24 cutover the
+machine runs a **single Go binary** (built from `go/cmd/agenty`); a
+`watch.sh` still sitting at `~/.local/share/agenty/` is a bash-era leftover
+that Go-mode installs retire with a backup:
+
+```bash
+ls -l ~/.local/bin/agenty ~/.local/share/agenty/watch.sh
+```
+
+Regular files → copy mode (normal): edit the repo, deploy at the end of each
+task (step 3 below; `install.sh` rebuilds the Go binary). Symlinks into this
+repo → link mode (dev): saved **bash** code is live immediately — `bash -n`
+everything you touch, keep `main` green, and switch the machine back with
+`./install.sh` when done. **Go sources are the exception:** the live binary
+is a build artifact (`go/agenty`, git-ignored), so after editing Go code
+re-run `./install.sh --link` to rebuild it.
 
 1. **Gate** — `tests/smoke.sh` green, run once, clean, at the task end.
 2. **Merge + bump** — per Git Flow (branch merged `--no-ff` into `main`;
@@ -357,32 +304,91 @@ If a health check fails: the task is NOT Done — record the failure in
 repo back to a broken-merge state; `main` stays green or the merge is
 reverted properly with a new commit).
 
+## Git Flow (project specifics)
+
+The branch mechanics — one branch per task 1:1, the version bump committed
+before any push, the push order, deleting the merged remote branch — are
+carried by the worker skills (step 3). The project's values:
+
+- **Branches:** `main` — integration **and the source every deploy copies
+  from** (this repo has no separate production branch); `feature/*` — all
+  task work. Merge commit message: `Merge feature/<loca-n>-<slug> into main
+  (LOCA-n)`. **Never bypass pre-commit hooks (`--no-verify`).** Because
+  deployment copies from this tree, `main` must be green at all times: if a
+  task is abandoned or fails mid-flight, the machine still runs the last
+  deployed green version — never leave `main` broken.
+- **Version source of truth:** the `VERSION` file (single source of truth),
+  with the matching top `CHANGELOG.md` entry. `patch` for fixes/small work,
+  `minor` for a meaningful feature; **`major` ONLY if the task states it**.
+  Bump commit on the per-task branch before any merge: `chore: bump version
+  to <x.y.z> (LOCA-n)`, with the release entry in the same commit.
+- **Push:** remote `origin` (Bitbucket `stamenkrumov/agenty`) — push the
+  per-task branch first, then `main`, then delete the merged remote branch.
+- **Deploy:** from `main` (never from the feature branch), exactly once per
+  task at the Done gate: `./install.sh` + `systemctl --user restart
+  agenty-watch` — full mechanics in **Deploy**.
+- **Health checks:** `systemctl --user is-active agenty-watch` → `active`;
+  `agenty watch --status` renders the decision table without error;
+  `tail -n 30 ~/.local/state/agenty/watch.log` → no new errors; `cat
+  VERSION` matches the top `CHANGELOG.md` entry.
+
+**Failure rules** — if the suite is red or a merge conflicts: do NOT
+merge; the task stays In Progress; record the branch + failed step in
+`HANDOFF.md`; the next session resumes the SAME branch. A BLOCKED task's
+branch is kept (work preserved, pushed once a remote exists) but not merged.
+
 ## Ground rules & safety
 
-- **No secrets in git.** Credentials (Paca API key, Doop auth token) live only
-  in `~/.config/agenty/mcp-keep*.json`; the repo carries
-  `config/mcp-keep.template.json` with `<REPLACE_ME>` placeholders. The smoke
-  suite enforces this on every commit. Never copy the real file into the repo.
+- **No secrets in git.** Credentials (Paca API key, Doop auth token) live
+  only in `~/.config/agenty/mcp-keep*.json`; the repo carries
+  `config/mcp-keep.template.json` with `<REPLACE_ME>` placeholders. The
+  smoke suite enforces this on every commit. Never copy the real file into
+  the repo.
+- **The commit hook runs the project's test suite** on every commit — here
+  `.githooks/pre-commit` + `git config core.hooksPath` (installed by
+  `install.sh`); a docs-only skip is allowed, a silent no-hook is not.
+- **Idempotence is a hard requirement** for anything that touches the live
+  layout: re-running must be a no-op (or a clean refresh), never a
+  destructive surprise. Config is seeded only when missing and never
+  overwritten; `install.sh` must stay re-runnable, and its systemd step is
+  skipped gracefully when no user manager is reachable.
+- **Comments explain why**, with dated incident notes when a line exists
+  because of a past failure (the codebase convention).
+- MCP artifacts (screenshots, design exports, read attachments) go into
+  `.mcp/` at the repo root — git-ignored, never committed; evidence for a
+  task is uploaded as a task attachment (flow above), then the local copy
+  may be deleted.
 - **The watcher daemon is a running service** (`systemctl --user
-  agenty-watch`). Restart it only as part of a Deploy step or when a
-  change must go live immediately; state lives in files, so a restart is
-  safe — but do not restart mid-iteration.
+  agenty-watch`). Restart it only as part of a Deploy step or when a change
+  must go live immediately; state lives in files, so a restart is safe — but
+  do not restart mid-iteration.
 - **This repo IS watcher-managed** (operator decision 2026-12-06, LOCA-6 /
-  LOCA-9, `docs/ROADMAP.md` §4). The self-watch risk is mitigated by the
-  copy-mode deploy boundary: the daemon runs deployed copies, so a bad repo
-  edit cannot reach the running machinery before the gate suite approved it.
-  Do NOT switch the machine to `--link` mode (repo tree live) without an
-  explicit operator decision.
-- **`install.sh` must stay re-runnable**; config files are seeded only when
-  missing and never overwritten; the systemd step is skipped gracefully when
-  no user manager is reachable.
-- Writing for humans: everything the user reads — Paca task titles and
-  descriptions, task comments, review findings, summaries — is high-level
-  first, plain language, with low-level terms (paths, IDs, commands) only
-  where they carry useful information.
+  LOCA-9, `docs/ROADMAP.md` §4): it sits in `WATCH_SCAN_DIRS` +
+  `paca-projects.json`, so the watcher pulls this board exactly like the
+  sibling projects, and the watcher never rotates a session a human started
+  by hand. The self-watch risk is mitigated by the copy-mode deploy
+  boundary: the daemon runs deployed copies, so a bad repo edit cannot reach
+  the running machinery before the gate suite approved it. Do NOT switch the
+  machine to `--link` mode (repo tree live) without an explicit operator
+  decision.
 - **Project documentation must reflect the current project state.** README,
   design docs and guides describe what the system does today, not what it
   used to do; when a task changes behavior, update the affected docs in the
   same task, and treat a doc that contradicts the running system as a defect
   to fix. The framework states this in every worker prompt — it is general
   framework behavior for all agenty-managed projects (LOCA-95).
+- **Writing for humans:** everything the user reads — Paca task titles and
+  descriptions, task comments, review findings, summaries — is high-level
+  first, plain language, with low-level terms (paths, IDs, commands) only
+  where they carry useful information.
+- **Maintenance tasks** (dependency/security/LTS work, filed by the agenty
+  maintenance watcher) carry their own policy in the task description —
+  stable-only targets, the autonomy boundary, the self-containment rule;
+  work them through the normal loop.
+- **Story-type tasks** follow the standing framework procedure (this repo's
+  `docs/STORY-PROCEDURE.md`): plan document first, design before
+  implementation, outcome tasks in dependency order, final verification task
+  last.
+- **Code review findings** on this repo become `Bug`/`Task` items on this
+  same board (LOCA-n), fixed through the normal loop — review findings never
+  stay as private chat notes.

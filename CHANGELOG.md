@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.10 — 2026-12-20
+
+- **Workflow builder — flow graph schema and validation (LOCA-178).** The
+  foundation every builder face shares: a flow is a versioned JSON document
+  (`agenty.flow/v1`) of blocks — start, step, condition, loop, end — with
+  layout positions, and directed edges that may carry a condition branch
+  label. The schema ships with a tolerant reader (unknown fields at every
+  level survive a load → save round-trip, so a future schema version can add
+  fields without a silent rename) and a byte-stable writer (fixed key
+  order, so the same flow always saves identically). The validator reports
+  every problem with a node/edge path and a reason: orphan nodes, unknown
+  branch labels on an edge, unreachable end, missing start, cycles through
+  non-loop blocks, duplicate ids — while a cycle made only of loop blocks
+  stays silent, because that is the loop's own repetition mechanism. One
+  source of truth means a flow that saves in the editor cannot fail
+  validation in the CLI, the web UI or the exporter.
+
 ## 0.85.9 — 2026-12-20
 
 - **Visual workflow builder — story plan and design (LOCA-177).** A flow

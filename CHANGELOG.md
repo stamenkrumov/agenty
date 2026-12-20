@@ -8,6 +8,18 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.7 — 2026-12-20
+
+- **The watcher daemon heals the per-restart prompt temp-file residue
+  (LOCA-175).** LOCA-172 stopped the per-invocation leak, but every
+  daemon restart still orphaned the previous run's two spawn prompt
+  files. The daemon now records its prompt paths in the state dir at
+  startup; the next startup — after the lock proves the previous run is
+  gone — removes the recorded files, guarded to never touch a file newer
+  than the current start or held open (or as cwd) by any visible process.
+  Coverage: new scenario S55 (red-first, then green); read-only modes
+  still create nothing, so the LOCA-172 fix is untouched.
+
 ## 0.85.6 — 2026-12-20
 
 - **pmaports worker sessions now submit their prompt (LOCA-174).**

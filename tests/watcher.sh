@@ -3358,6 +3358,104 @@ s54_go_agent_exit_self_diagnosis() {
   assert_sess_gone "$sess" "the dead pane was killed (it would block the next spawn)"
 }
 
+# S55 (LOCA-175): the per-restart prompt-file residue heals itself. The
+# daemon records its two prompt temp files in the state dir at startup; the
+# NEXT startup sweeps the recorded files (flock proves the previous run is
+# gone). Driven as real daemon-mode processes: run #1 starts, records, is
+# TERMed (its files must SURVIVE the shutdown — the sweep is a startup
+# event); run #2 starts and must leave run #1's files gone and record its
+# own two fresh ones. Hermetic: a dedicated TMPDIR inside the suite, empty
+# board (no spawn), WATCH_POLL=3600 (the first pass only, then sleep).
+s55_prompt_file_sweep_on_restart() {
+  echo "== S55 GO runner: a restart sweeps the previous run's prompt temp files (LOCA-175) =="
+  if ! ensure_go_bin; then skipnote "s55_prompt_file_sweep_on_restart" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s55
+  local proj tmpdir rec lf pid i n f1 f2 g1 g2
+  proj=$(new_project alpha)
+  write_metrics 0 0
+  board_fixtures empty
+  write_boardmap "$proj"
+  tmpdir="$SUITE/tmp/s55"; mkdir -p "$tmpdir"
+  rec="$SB/home/.local/state/agenty/watch/prompt-files.txt"
+  lf="$SB/home/.local/state/agenty/watch.log"
+
+  start_daemon() { # $1=outfile → echoes the pid; same env shape as run_watch_go
+    env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$tmpdir" \
+      AGENTY_BIN="$SUITE/bin-stub-repl" \
+      AGENTY_AGENTS_DIR="$SB/home/.agents-shipped" \
+      AGENTY_VLLM_URL="$BASE_URL" \
+      WATCH_BOARD_API="$BASE_URL" \
+      WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+      WATCH_BOARD_MAP="$SB/boardmap.json" \
+      WATCH_SCAN_DIRS="$SB/projects" \
+      WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+      WATCH_ROTATE_COOLDOWN=0 WATCH_ROTATE_GRACE=0 WATCH_SPAWN_COOLDOWN=0 \
+      WATCH_DONE_COOLDOWN=0 WATCH_BOARD_EMPTY_COOLDOWN=900 \
+      WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+      WATCH_POLL=3600 \
+      "$GO_BIN" watch > "$1" 2>&1 &
+    printf '%s' "$!"
+  }
+  wait_started() { # $1=required count of "watcher started" lines, $2=outfile
+    i=0
+    while (( i < 50 )); do
+      n=$(grep -cF "watcher started" "$lf" 2>/dev/null || true); n=${n:-0}
+      (( n >= $1 )) && return 0
+      sleep 0.2; i=$((i+1))
+    done
+    bad "S55: daemon never logged its startup line ($2: $(tail -2 "$2" 2>/dev/null | tr '\n' ';'))"
+    return 1
+  }
+  stop_daemon() { # $1=pid → TERM, bounded wait, kill -9 backstop, reap
+    kill -TERM "$1" 2>/dev/null
+    i=0
+    while (( i < 50 )) && kill -0 "$1" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$1" 2>/dev/null; then
+      bad "S55: the daemon ignored TERM"
+      kill -9 "$1" 2>/dev/null
+    fi
+    wait "$1" 2>/dev/null
+  }
+
+  # --- run #1: starts, records its two prompt files, stopped with TERM.
+  pid=$(start_daemon "$SB/daemon1.out")
+  wait_started 1 "$SB/daemon1.out" || { kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 0; }
+  n=$(wc -l "$rec" 2>/dev/null | awk '{print $1}'); n=${n:-0}
+  f1=$(sed -n 1p "$rec" 2>/dev/null); f2=$(sed -n 2p "$rec" 2>/dev/null)
+  if [[ "$n" != 2 ]]; then
+    bad "S55: run #1 left $n record line(s) in $rec — expected exactly 2 prompt paths"
+  elif [[ -z "$f1" || "$f1" == "$f2" ]]; then
+    bad "S55: run #1's record is malformed: '$f1' / '$f2'"
+  elif [[ ! -e "$f1" || ! -e "$f2" ]]; then
+    bad "S55: run #1's recorded prompt files do not exist: $f1 $f2"
+  else
+    ok "run #1 recorded its two prompt files and both exist"
+  fi
+  stop_daemon "$pid"
+  if [[ -e "$f1" && -e "$f2" ]]; then
+    ok "run #1's prompt files survived the shutdown — the sweep is a startup event"
+  else
+    bad "S55: run #1's prompt files vanished at shutdown — the sweep must happen at the next startup"
+  fi
+
+  # --- run #2: the startup sweep must remove run #1's files and record
+  # its own two fresh ones.
+  pid=$(start_daemon "$SB/daemon2.out")
+  wait_started 2 "$SB/daemon2.out" || { kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 0; }
+  g1=$(sed -n 1p "$rec" 2>/dev/null); g2=$(sed -n 2p "$rec" 2>/dev/null)
+  if [[ -e "$f1" || -e "$f2" ]]; then
+    bad "S55: run #1's prompt files survived the restart — no sweep happened ($f1 $f2)"
+  else
+    ok "the restart swept run #1's two prompt files"
+  fi
+  if [[ -n "$g1" && -n "$g2" && "$g1" != "$g2" && "$g1" != "$f1" && "$g1" != "$f2" && -e "$g1" && -e "$g2" ]]; then
+    ok "run #2 recorded its own two fresh prompt files"
+  else
+    bad "S55: run #2's record is wrong: '$g1' / '$g2' (run #1 had '$f1' / '$f2')"
+  fi
+  stop_daemon "$pid"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -4910,6 +5008,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s52_agent_exit_self_diagnosis
   s53_go_trust_menu_selects_trust
   s54_go_agent_exit_self_diagnosis
+  s55_prompt_file_sweep_on_restart
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

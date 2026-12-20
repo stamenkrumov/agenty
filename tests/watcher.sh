@@ -774,6 +774,140 @@ EOF
   chmod +x "$SUITE/bin-claude-repl"
 }
 
+# Trust-menu + agent-gone fixtures (LOCA-174): like make_repl_stub's wrapper,
+# but the pane runs fake-trust.py instead of the plain fake REPL, so a
+# scenario can drive the two startup shapes the pmaports no-op storm exposed
+# (2026-12-19..20, live watch.log): claude 2.1.337 opens an UNTRUSTED folder
+# with its trust menu highlighting "No, exit" (a bare Enter selects it and
+# the agent dies before the REPL exists), and — when the agent is already
+# gone — the wrapper parks the pane at "[agenty] … exited with code N" + a
+# close-read prompt instead of the session vanishing. Like make_repl_stub,
+# this relies on the caller's $proj being set (the stub bakes it into the
+# session-name derivation) and is created inside the scenario, one project
+# per sandbox.
+make_trust_stub() { # $1=mode(wrap|dead) $2=record-file  (uses caller's $proj)
+  local mode="$1" rec="$2"
+  cat > "$SUITE/fake-trust.py" <<'PYEOF'
+#!/usr/bin/env python3
+# Fake claude with a folder-trust menu, for tests/watcher.sh S51/S52
+# (LOCA-174). Two modes:
+#
+#   wrap — opens on claude 2.1.337's folder-trust menu. Its default
+#          highlight is "No, exit" (the first option), so a bare Enter
+#          selects it and the agent dies before the REPL, MCP, or
+#          conversation log exist — the pmaports no-op storm's root cause.
+#          The fake mirrors that shape: an empty first line (bare Enter)
+#          runs the exit simulation below; a NON-empty first line (the
+#          Down arrow's escape bytes moved the selection to "Yes, I trust
+#          this folder") records the decision bytes and confirms trust,
+#          then behaves as fake-repl.py's wrap mode — footer, record,
+#          wrapped conversation entry, short busy turn.
+#   dead — no menu: the agent is already gone when the spawn starts. The
+#          pane shows the wrapper's exit marker + close-read prompt and
+#          blocks (the real dead pane's shape: the wrapper parks it at a
+#          read prompt; the session does not vanish on its own).
+#
+# The exit simulation is the real wrapper's shape (wrapper.go's inner
+# command): "[agenty] claude exited with code 1" + "[agenty] press Enter
+# to close the pane..." then a blocking read. A non-empty line satisfies
+# the read and the pane closes (session ends); nothing else exits — the
+# watcher's own exit detection must kill the pane.
+import datetime, json, os, sys, time
+
+mode = sys.argv[1]          # wrap = trust menu first; dead = already gone
+rec = sys.argv[2]          # every received line is appended here
+
+proj = os.getcwd()          # the pane runs in the project dir, like claude
+convdir = os.path.expanduser("~/.claude/projects/" + proj.replace("/", "-"))
+os.makedirs(convdir, exist_ok=True)
+conv = os.path.join(convdir, "fakesess.jsonl")
+
+def show(text):
+    sys.stdout.write("\033[2J\033[H" + text)
+    sys.stdout.flush()
+
+def exit_sim():
+    # The wrapper's exit marker + close-read prompt, then block: the pane
+    # stays ALIVE exactly like the real one until something closes it.
+    show("[agenty] claude exited with code 1\n\n[agenty] press Enter to close the pane...")
+    try:
+        line = input()
+    except EOFError:
+        while True:
+            time.sleep(60)
+    if line.strip():
+        sys.exit(0)   # the read prompt was satisfied — pane closes
+    while True:
+        time.sleep(60)
+
+if mode == "dead":
+    exit_sim()
+    sys.exit(0)
+
+show(" Do you trust the files in this folder?\n"
+     " Take a moment to review what's in this folder first.\n"
+     " Claude Code'll be able to read, edit, and execute files here.\n"
+     "\n"
+     " ❯ No, exit\n"
+     "   Yes, I trust this folder\n"
+     "\n"
+     " Enter to confirm · Esc to cancel\n")
+try:
+    line = input()
+except EOFError:
+    exit_sim()
+    sys.exit(0)
+if not line.strip():
+    # Bare Enter on the default highlight: "No, exit" — LOCA-174's failure
+    # shape (the pre-fix watcher's move).
+    exit_sim()
+    sys.exit(0)
+# Non-empty line: the Down arrow's escape bytes moved the selection; the
+# Enter that followed confirmed "Yes, I trust this folder". Record the
+# decision bytes (so the scenario can prove navigation happened) and fall
+# through to the normal wrap-mode REPL.
+with open(rec, "a") as f:
+    f.write("trust:" + repr(line) + "\n")
+
+while True:
+    show("fake claude (test REPL)\n\n❯ \n⏵⏵ bypass permissions on · shift+tab to cycle\n")
+    try:
+        line = input()
+    except EOFError:
+        break
+    with open(rec, "a") as f:
+        f.write(line + "\n")
+    if line.strip():
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        content = '\n\n<pasted_content id="f001">\n' + line + '\n</pasted_content id="f001">\n'
+        with open(conv, "a") as f:
+            f.write(json.dumps({"type": "user",
+                                "message": {"content": content},
+                                "timestamp": ts}) + "\n")
+    show("✻ Working… (2s · ↓ 8 tok)\n⏵⏵ esc to interrupt\n")
+    time.sleep(3)
+PYEOF
+  cat > "$SUITE/bin-claude-trust" <<EOF
+#!/usr/bin/env bash
+# Test wrapper for the TRUST-MENU spawn path (tests/watcher.sh S51/S52,
+# LOCA-174): like bin-claude-repl, but the pane runs fake-trust.py (the
+# folder-trust menu / agent-gone shapes) instead of the plain fake REPL.
+printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
+proj="\$PWD"
+base=\$(basename "\$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "\$base" ]] || base=root
+h=\$(printf '%s' "$proj" | md5sum | cut -c1-8)
+sess="ag-\${base}-\${h}"
+{
+  printf 'session=%s\n' "\$sess"
+  printf 'project=%s\n' "\$proj"
+  printf 'started=%s\n' "\$(date '+%F %T')"
+} > "\$proj/.agenty-session"
+tmux new-session -d -s "\$sess" -c "\$proj" "trap '' INT; stty -echo 2>/dev/null; exec python3 $SUITE/fake-trust.py $mode $rec"
+exit 0
+EOF
+  chmod +x "$SUITE/bin-claude-trust"
+}
+
 # ------------------------------------------------ drain fixtures (LOCA-133)
 # A RUNNING session that also sits at the REPL's idle footer — the shape the
 # operator-message drain needs, which neither existing fixture gives alone:
@@ -3076,6 +3210,154 @@ s50_drain_redelivery_backoff() {
   fi
 }
 
+# S51/S52 — the folder-trust menu and the agent-gone diagnosis (LOCA-174,
+# the pmaports streak=45 no-op storm of 2026-12-19..20). claude 2.1.337
+# opens an untrusted folder with its trust menu highlighting "No, exit";
+# the watcher's trust handling pressed a bare Enter, which SELECTS "No,
+# exit" — the agent died before the REPL/MCP/conv-log existed, the watcher
+# then typed the prompt into the wrapper's close-read pane (its Enter
+# closing the pane) and every spawn ended as the misleading "idling at the
+# input box" ERROR, on a 1800 s backoff, forever. S51 is the fixed shape
+# (Down moves the selection, Enter confirms trust, the prompt verifies);
+# S52 is the self-diagnosis for an agent already gone at spawn: a distinct
+# exit-code log line, NOTHING typed, and the dead pane killed (a live pane
+# with the derived name would make the next spawn ATTACH to it — wrapper
+# attach-if-alive). S51/S52 drive the ORACLE runner (like S18/S19); S53/S54
+# drive the GO binary — the one the machine actually runs — through the same
+# two fixtures (spawnInteractive carries the same behavior; S33–S35 are the
+# Go-runner precedent, skipping cleanly with no toolchain).
+
+s51_trust_menu_selects_trust() {
+  echo "== S51 folder-trust menu: Down+Enter accepts trust, prompt verifies (LOCA-174) =="
+  new_sandbox s51
+  local proj now sess rec n trust
+  proj=$(new_project alpha); now=$(date +%s)
+  sess=$(write_marker "$proj" $((now - 600)))
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  rec="$SB/prompts-received.log"
+  # wrap: the pane opens on the trust menu with "No, exit" highlighted.
+  # A bare Enter (the pre-fix move) selects it and the agent dies — the
+  # "typed + VERIFIED" assertion below is what makes this scenario red on
+  # the unfixed watcher. With the fix, the Down arrow's escape bytes move
+  # the selection and the prompt types, submits and verifies on attempt 1.
+  make_trust_stub wrap "$rec"
+  run_watch "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
+    AGENTY_BIN="$SUITE/bin-claude-trust"
+  assert_out "$SB/out.txt" "spawned PULL" "decision: PULL spawn (interactive path)"
+  assert_log "folder-trust menu" "the menu was handled with the LOCA-174 wording"
+  assert_log "typed + VERIFIED" "the prompt was submitted after trust acceptance"
+  assert_nolog "prompt not confirmed submitted" "no false submission failure"
+  assert_nolog "idling at the input box" "no misleading dead-pane wording"
+  n=$(wc -l "$rec" 2>/dev/null | awk '{print $1}'); n=${n:-0}
+  trust=$(grep -c '^trust:' "$rec" 2>/dev/null || true); trust=${trust:-0}
+  if [[ "$n" == 2 && "$trust" == 1 ]] && grep -qF "Check this project" "$rec"; then
+    ok "menu answered with a navigation key + the PULL prompt reached the REPL once"
+  else
+    bad "expected a trust-decision line + the prompt once, got $n line(s): $(tr '\n' '|' < "$rec" 2>/dev/null | head -c 160)"
+  fi
+  assert_sess_alive "$sess" "the session survived trust acceptance (agent at the REPL)"
+  # (rec may not exist on a red run — the argument form of wc keeps that
+  #  failure noise-free, unlike the `wc -l <` redirect.)
+}
+
+s52_agent_exit_self_diagnosis() {
+  echo "== S52 agent gone before submission: distinct diagnosis, nothing typed, pane killed (LOCA-174) =="
+  new_sandbox s52
+  local proj now sess rec n
+  proj=$(new_project alpha); now=$(date +%s)
+  sess=$(write_marker "$proj" $((now - 600)))
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  rec="$SB/prompts-received.log"
+  # dead: the agent is already gone when the spawn starts — the pane shows
+  # the wrapper's "[agenty] claude exited with code 1" marker and parks at
+  # the close-read prompt. The pre-fix watcher typed the prompt into that
+  # read prompt (its Enter closing the pane), retried against the dead
+  # session, then logged the misleading "idling at the input box" ERROR.
+  # The fixed watcher detects the marker before typing anything: a distinct
+  # diagnosis line carrying the code, no submission attempts, and the dead
+  # pane killed so the next spawn does not ATTACH to it.
+  make_trust_stub dead "$rec"
+  run_watch "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
+    AGENTY_BIN="$SUITE/bin-claude-trust"
+  assert_log "agent process exited (code 1)" "the distinct LOCA-174 diagnosis carries the exit code"
+  assert_nolog "idling at the input box" "the misleading dead-pane wording is gone"
+  assert_nolog "prompt not confirmed submitted" "no submission-failure ERROR for a dead agent"
+  assert_nolog "prompt not yet submitted" "no retry spam against a dead session"
+  n=$(wc -l "$rec" 2>/dev/null | awk '{print $1}'); n=${n:-0}
+  [[ "$n" == 0 ]] && ok "nothing typed into the dead pane" \
+    || bad "typed into a dead session: $n line(s) in $rec"
+  assert_sess_gone "$sess" "the dead pane was killed (it would block the next spawn)"
+}
+
+s53_go_trust_menu_selects_trust() {
+  echo "== S53 GO runner: trust menu Down+Enter accepts trust, prompt verifies (LOCA-174) =="
+  if ! ensure_go_bin; then skipnote "s53_go_trust_menu_selects_trust" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s53
+  local proj now sess rec n trust
+  proj=$(new_project alpha); now=$(date +%s)
+  sess=$(write_marker "$proj" $((now - 600)))
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  rec="$SB/prompts-received.log"
+  # S51's fixture against the GO binary: run_watch_go points AGENTY_AGENTS_DIR
+  # at an EMPTY directory, so the compiled-in claude-code defaults (trust
+  # prompt, ready pattern, conv-log dir) are what spawnInteractive reads —
+  # the shipped shape, not a stub adapter's.
+  make_trust_stub wrap "$rec"
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
+    AGENTY_BIN="$SUITE/bin-claude-trust"
+  assert_out "$SB/out.txt" "spawned PULL" "decision: PULL spawn (interactive path)"
+  assert_log "folder-trust menu" "the menu was handled with the LOCA-174 wording"
+  assert_log "typed + VERIFIED" "the prompt was submitted after trust acceptance"
+  assert_nolog "prompt not confirmed submitted" "no false submission failure"
+  assert_nolog "idling at the input box" "no misleading dead-pane wording"
+  n=$(wc -l "$rec" 2>/dev/null | awk '{print $1}'); n=${n:-0}
+  trust=$(grep -c '^trust:' "$rec" 2>/dev/null || true); trust=${trust:-0}
+  if [[ "$n" == 2 && "$trust" == 1 ]] && grep -qF "Check this project" "$rec"; then
+    ok "menu answered with a navigation key + the PULL prompt reached the REPL once"
+  else
+    bad "expected a trust-decision line + the prompt once, got $n line(s)"
+  fi
+  assert_sess_alive "$sess" "the session survived trust acceptance (agent at the REPL)"
+}
+
+s54_go_agent_exit_self_diagnosis() {
+  echo "== S54 GO runner: agent gone before submission — diagnosis, nothing typed, pane killed (LOCA-174) =="
+  if ! ensure_go_bin; then skipnote "s54_go_agent_exit_self_diagnosis" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s54
+  local proj now sess rec n
+  proj=$(new_project alpha); now=$(date +%s)
+  sess=$(write_marker "$proj" $((now - 600)))
+  make_conv_dir "$proj" > /dev/null
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  rec="$SB/prompts-received.log"
+  # S52's fixture against the GO binary — cwInteractive is NOT this path (the
+  # custom-engine registry is S40's); this pins spawnInteractive's diagnosis:
+  # the marker is caught before any typing, the dead pane is killed, and the
+  # misleading "idling at the input box" ERROR never appears.
+  make_trust_stub dead "$rec"
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE= \
+    AGENTY_BIN="$SUITE/bin-claude-trust"
+  assert_log "agent process exited (code 1)" "the distinct LOCA-174 diagnosis carries the exit code"
+  assert_nolog "idling at the input box" "the misleading dead-pane wording is gone"
+  assert_nolog "prompt not confirmed submitted" "no submission-failure ERROR for a dead agent"
+  assert_nolog "prompt not yet submitted" "no retry spam against a dead session"
+  n=$(wc -l "$rec" 2>/dev/null | awk '{print $1}'); n=${n:-0}
+  [[ "$n" == 0 ]] && ok "nothing typed into the dead pane" \
+    || bad "typed into a dead session: $n line(s) in $rec"
+  assert_sess_gone "$sess" "the dead pane was killed (it would block the next spawn)"
+}
+
 # =================================================== maintenance watcher (LOCA-4)
 # The dependency-maintenance watcher (watchers/maintenance/maintenance.sh) gets
 # its own scenario family. Same hermetic style as S1–S20: stub board + metrics,
@@ -4624,6 +4906,10 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s48_drain_unconfirmed_stays_queued
   s49_drain_midturn_no_reflood
   s50_drain_redelivery_backoff
+  s51_trust_menu_selects_trust
+  s52_agent_exit_self_diagnosis
+  s53_go_trust_menu_selects_trust
+  s54_go_agent_exit_self_diagnosis
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

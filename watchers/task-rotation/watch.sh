@@ -1937,6 +1937,17 @@ write_recovery_handoff() { # $1=proj $2=sess $3=last-activity-epoch
 
 # ------------------------------------------------------- spawn (always through agenty)
 GLOBAL_SPAWNED=0
+# LOCA-174: the agent's exit code as seen in the pane, "" when the pane shows
+# no exit marker. The wrapper prints "[agenty] <bin> exited with code N" and
+# parks the pane at a close-read prompt when the agent process dies — the pane
+# does NOT vanish (attach-if-alive would attach the next spawn to it).
+# Detecting the marker before typing anything is the difference between a
+# diagnosis and 30 minutes of no-op spins (pmaports streak=45, 2026-12-19..20).
+pane_agent_exit_code() { # $1=tmux target → echoes the exit code, "" if none
+  tmux capture-pane -p -t "$1" 2>/dev/null \
+    | grep -oE 'exited with code [0-9]+' | head -1 | awk '{print $NF}'
+}
+
 do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
   local proj="$1" pf="$2" label="$3" sf="$4" now out rc=0 new_sess baseline
   local args=()
@@ -2019,10 +2030,15 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
       st_set "$sf" conv_baseline "$baseline"
       # interactive mode: a project dir claude has never seen shows a
       # "trust this folder" menu before the REPL starts — accept it.
+      # LOCA-174: the menu's DEFAULT highlight is "No, exit" — a bare Enter
+      # selects it and the agent dies before the REPL/MCP/conv-log exist.
+      # Navigate down to "Yes, I trust this folder" first, then Enter.
       sleep 5
       if tmux capture-pane -p -t "$new_sess" 2>/dev/null | grep -q "trust this folder"; then
+        tmux send-keys -t "$new_sess" Down 2>/dev/null || true
+        sleep 0.3
         tmux send-keys -t "$new_sess" Enter 2>/dev/null || true
-        log "$(basename "$proj")" "spawn[$label] accepted the folder-trust prompt"
+        log "$(basename "$proj")" "spawn[$label] folder-trust menu: selected 'Yes, I trust this folder' (LOCA-174: a bare Enter takes the highlighted 'No, exit')"
       fi
       # Wait for THIS session's MCP servers to settle (see mcp_wait_settled):
       # the typed turn 1 deterministically carries the full toolset (paca/
@@ -2066,8 +2082,21 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
       # model probe), and a back-to-back bulk paste + Enter gets the Enter
       # dropped. Re-confirm the footer before sending Enter; if the REPL got
       # busy (footer gone) wait for it to come back first.
-      local sub_ok=0 sub_busy=0 attempt j k last_send_ok=1
+      local sub_ok=0 sub_busy=0 sub_dead=0 attempt j k last_send_ok=1 exit_code
       for attempt in 1 2 3; do
+        # LOCA-174: the agent may already be gone when the spawn starts (a
+        # trust-menu "No, exit", a crash, an engine failure) — its exit marker
+        # is on the pane, and typing into it means typing into the wrapper's
+        # close-read prompt (whose Enter then closes the pane). Diagnose, kill
+        # the dead pane (attach-if-alive would attach the next spawn to it),
+        # and stop: no retry can help a dead agent.
+        exit_code=$(pane_agent_exit_code "$new_sess")
+        if [[ -n "$exit_code" ]]; then
+          log "$(basename "$proj")" "spawn[$label] agent process exited (code $exit_code) before the prompt was submitted — no REPL to type into; dead pane killed, no further submission attempts (LOCA-174)"
+          tmux kill-session -t "$new_sess" 2>/dev/null || true
+          sub_dead=1
+          break
+        fi
         if [[ $attempt -eq 1 ]]; then
           if send_text_chunked "$new_sess" "$prompt_one"; then
             last_send_ok=1
@@ -2121,6 +2150,10 @@ do_spawn() { # $1=project $2=prompt-file $3=label $4=state-file
       done
       if (( sub_ok )); then
         log "$(basename "$proj")" "spawn[$label] typed + VERIFIED $(wc -c < "$pf")B prompt into $new_sess (submitted, session-scoped check)"
+      elif (( sub_dead )); then
+        # LOCA-174: the distinct agent-exit diagnosis is already logged —
+        # never the "idling at the input box" ERROR for a dead agent.
+        :
       elif (( ! sub_busy )); then
         log "$(basename "$proj")" "spawn[$label] ERROR: prompt not confirmed submitted after 3 attempts — session may be idling at the input box; the stuck-session guard (Monitor A) will reclaim it"
       fi

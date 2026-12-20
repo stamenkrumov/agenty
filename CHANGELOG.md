@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.85.6 — 2026-12-20
+
+- **pmaports worker sessions now submit their prompt (LOCA-174).**
+  claude 2.1.337 opens an untrusted folder with its trust menu
+  highlighting "No, exit" — the watcher's blind Enter selected it, the
+  agent died before the REPL/MCP/conv-log existed, the prompt was typed
+  into the wrapper's close-read pane (whose Enter closed the pane), and
+  every spawn ended in a misleading "idling at the input box" ERROR on a
+  1800 s no-op backoff (~24 h, streak=47, all on pmaports — the only
+  folder claude had never seen). Two fixes, mirrored in all three
+  interactive paths (bash oracle, Go spawn path, Go custom-engine path):
+  the trust menu is answered with Down + Enter ("Yes, I trust this
+  folder"), and every submission attempt first checks the pane for the
+  wrapper's "exited with code N" marker — a dead agent now gets a
+  distinct diagnosis line, its pane is killed (so the next spawn can't
+  attach to it), and nothing is typed into it. Coverage: new scenarios
+  S51–S54 (oracle + Go binary, red-first); the parity harness pins the
+  healthy path byte-identical.
+
 ## 0.85.5 — 2026-12-20
 
 - **The /tmp prompt temp-file leak is fixed (LOCA-172).** Every `agenty

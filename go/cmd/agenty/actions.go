@@ -153,6 +153,32 @@ func (w *watcher) sendTextChunked(tgt, txt string) (int, bool) {
 	return n, rc == 0
 }
 
+// agentExitRe mirrors the oracle's grep -oE 'exited with code [0-9]+'. When
+// the agent process dies the wrapper prints "[agenty] <bin> exited with
+// code N" into the pane and parks it at a close-read prompt — the pane stays
+// ALIVE (wrapper attach-if-alive would make the NEXT spawn attach to it).
+// LOCA-174.
+var agentExitRe = regexp.MustCompile(`exited with code ([0-9]+)`)
+
+// paneAgentExitedCode mirrors pane_agent_exit_code(): the agent's exit code
+// from a pane capture, "" when the pane shows no exit marker (agent alive —
+// or the pane is gone; a gone pane is not an agent exit).
+func paneAgentExitedCode(pane string) string {
+	if m := agentExitRe.FindStringSubmatch(pane); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// paneAgentExited is the pane-capture front for paneAgentExitedCode.
+func (w *watcher) paneAgentExited(sess string) string {
+	pane, ok := w.tmux("capture-pane", "-p", "-t", sess)
+	if !ok {
+		return ""
+	}
+	return paneAgentExitedCode(pane)
+}
+
 // replReady mirrors repl_ready(): the interactive idle-input footer is on
 // screen (case-insensitive, as grep -qiE). LOCA-65: the pattern is adapter
 // data (ready-pattern); the shipped claude-code default keeps the old regex
@@ -633,8 +659,14 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	// never fires (claude-code default keeps "trust this folder" exactly).
 	trustAgent := currentAgent()
 	if pane, ok := w.tmux("capture-pane", "-p", "-t", newSess); ok && trustAgent.TrustPrompt != "" && strings.Contains(pane, trustAgent.TrustPrompt) {
+		// LOCA-174: the menu's DEFAULT highlight is "No, exit" — a bare Enter
+		// selects it and the agent dies before the REPL/MCP/conv-log exist
+		// (pmaports streak=45, 2026-12-19..20). Navigate down to "Yes, I
+		// trust this folder" first, then Enter.
+		w.tmux("send-keys", "-t", newSess, "Down")
+		time.Sleep(300 * time.Millisecond)
 		w.tmux("send-keys", "-t", newSess, "Enter")
-		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] accepted the folder-trust prompt", label))
+		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] folder-trust menu: selected 'Yes, I trust this folder' (LOCA-174: a bare Enter takes the highlighted 'No, exit')", label))
 	}
 	w.mcpWaitSettled(proj, newSess, label)
 	ready := false
@@ -677,9 +709,21 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	if verifyAgent.ConvLogDir == "" {
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", label, verifyAgent.Binary))
 	}
-	subOK, subBusy := false, false
+	subOK, subBusy, subDead := false, false, false
 	lastSendOK := true
 	for attempt := 1; attempt <= 3; attempt++ {
+		// LOCA-174: the agent may already be gone when the spawn starts (a
+		// trust-menu "No, exit", a crash, an engine failure) — its exit marker
+		// is on the pane, and typing into it means typing into the wrapper's
+		// close-read prompt (whose Enter then closes the pane). Diagnose, kill
+		// the dead pane (attach-if-alive would attach the next spawn to it),
+		// and stop: no retry can help a dead agent.
+		if code := w.paneAgentExited(newSess); code != "" {
+			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] agent process exited (code %s) before the prompt was submitted — no REPL to type into; dead pane killed, no further submission attempts (LOCA-174)", label, code))
+			w.tmux("kill-session", "-t", newSess)
+			subDead = true
+			break
+		}
 		switch attempt {
 		case 1:
 			if n, okSend := w.sendTextChunked(newSess, promptOne); !okSend {
@@ -740,6 +784,9 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 			sz = st.Size()
 		}
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] typed + VERIFIED %dB prompt into %s (submitted, session-scoped check)", label, sz, newSess))
+	} else if subDead {
+		// LOCA-174: the distinct agent-exit diagnosis is already logged —
+		// never the "idling at the input box" ERROR for a dead agent.
 	} else if !subBusy {
 		if verifyAgent.ConvLogDir == "" {
 			// LOCA-67: honest failure wording for a capability-less adapter —

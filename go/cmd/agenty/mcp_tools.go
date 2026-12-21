@@ -13,10 +13,11 @@ package main
 // panics is contained by the server (runTool's recover) and fails the same
 // way.
 //
-// v1 ships the registry EMPTY: the observability/catalog tools land in
-// LOCA-192 and the flow-authoring tools in LOCA-193 — both ride this
-// machinery (register + one handler per tool). The synthetic tools in
-// mcp_server_test.go prove the mechanism until then.
+// The registry fills in with the story's outcomes: the observability/
+// catalog-read tools landed in LOCA-192 (mcp_tools_obs.go) and the
+// flow-authoring tools land in LOCA-193 — both ride this machinery
+// (register + one handler per tool). The synthetic tools in
+// mcp_server_test.go prove the mechanism.
 
 import (
 	"fmt"
@@ -83,10 +84,15 @@ func (r *mcpToolRegistry) list() []mcpTool {
 	return out
 }
 
-// mcpDefaultRegistry builds the registry `agenty mcp` serves. v1 ships it
-// empty — LOCA-192 (observability/catalog reads) and LOCA-193 (flow
-// authoring) register the production tools here; until then the registry
-// machinery is proven by the synthetic tools in the tests.
-func mcpDefaultRegistry() *mcpToolRegistry {
-	return newMCPToolRegistry()
+// mcpDefaultRegistry builds the registry `agenty mcp` serves: the
+// observability/catalog reads of LOCA-192 (mcp_tools_obs.go); LOCA-193's
+// flow-authoring tools register alongside them. The entries are static, so
+// a registration fault is a startup bug — it comes back as an error the CLI
+// dies on readably (mcp_cli.go) rather than a half-built surface.
+func mcpDefaultRegistry() (*mcpToolRegistry, error) {
+	r := newMCPToolRegistry()
+	if err := registerObservabilityTools(r); err != nil {
+		return nil, err
+	}
+	return r, nil
 }

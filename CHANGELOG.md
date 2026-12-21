@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.90.0 — 2026-12-21
+
+- **MCP observability & catalog tools (LOCA-192).** The second outcome of
+  the MCP server story (LOCA-189, `docs/PLAN-mcp-server.md` §3.1): the
+  LOCA-191 registry now serves six read tools. `agenty_status` renders
+  the `watch --status` decision table as JSON — per-project state,
+  session, handoff and next action, plus daemon liveness probed
+  read-only through the watcher's lock file — reusing the exact code path
+  the CLI faces call, so the tool never invents behaviour of its own.
+  `skills_list`/`skills_show` and `workflows_list`/`workflows_show`/
+  `workflows_compose` read the skills-catalog engine: names, origins
+  (user overrides vs shipped), descriptions, and for a workflow the
+  fully composed prompt the watcher would hand a worker. Hermetic tests
+  pin the wire shapes, the paused/running/no-daemon states and catalog
+  origins; the smoke MCP section grows the test-name pin list and
+  checks all six tools in a real pipe handshake. Flow-authoring tools
+  follow in LOCA-193.
+
 ## 0.89.0 — 2026-12-21
 
 - **MCP server core: `agenty mcp` (LOCA-191).** The first outcome of the

@@ -6,8 +6,10 @@ package main
 //
 // Every test is hermetic: the server runs IN-PROCESS over pipes (bytes
 // buffers stand in for stdin/stdout — no subprocess, no daemon, no
-// network), the registry is built from throwaway synthetic tools, and the
-// production registry stays empty until LOCA-192/193 fill it.
+// network), and the mechanism tests drive throwaway synthetic registries.
+// The production registry carries LOCA-192's observability/catalog tools
+// (pinned in mcp_tools_obs_test.go's TestMCPToolRegistrySurface); these
+// mechanism tests never depend on what it holds.
 
 import (
 	"bytes"
@@ -373,18 +375,16 @@ func TestMCPServerToolsCallInvalidParams(t *testing.T) {
 }
 
 func TestMCPServerEmptyRegistryListsEmpty(t *testing.T) {
-	// The production v1 registry ships empty: tools/list must answer with
-	// an empty array (not null, not an error) — the shape LOCA-192/193
-	// grow into.
-	resps := mcpRoundTrip(t, reg0(), mcpReq(1, "tools/list", nil))
+	// An EMPTY registry answers tools/list with an empty array (not null,
+	// not an error) — the mechanism the production surface (LOCA-192's
+	// tools, LOCA-193's) grows from. Throwaway registry: the pin is the
+	// empty-list shape, not what the production registry holds.
+	resps := mcpRoundTrip(t, newMCPToolRegistry(), mcpReq(1, "tools/list", nil))
 	tools, ok := resps[0]["result"].(map[string]any)["tools"].([]any)
 	if !ok || len(tools) != 0 {
 		t.Errorf("empty registry tools/list = %v, want an empty array", resps[0]["result"])
 	}
 }
-
-// reg0 is the production registry as v1 ships it (empty until LOCA-192/193).
-func reg0() *mcpToolRegistry { return mcpDefaultRegistry() }
 
 func TestMCPRegistryContract(t *testing.T) {
 	reg := newMCPToolRegistry()
@@ -425,8 +425,6 @@ func TestMCPRegistryContract(t *testing.T) {
 	if _, ok := reg.get("missing"); ok {
 		t.Error("get(missing) reported found")
 	}
-	// The production registry starts empty (LOCA-192/193 fill it).
-	if n := len(mcpDefaultRegistry().list()); n != 0 {
-		t.Errorf("mcpDefaultRegistry holds %d tools in v1, want 0", n)
-	}
+	// The production registry's surface is pinned in mcp_tools_obs_test.go
+	// (TestMCPToolRegistrySurface) — this test stays pure mechanism.
 }

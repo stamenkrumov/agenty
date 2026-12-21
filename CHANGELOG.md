@@ -8,6 +8,27 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.92.1 — 2026-12-21
+
+- **MCP server documentation — the user guide + drift check (LOCA-195).**
+  The fifth outcome of the MCP server story (LOCA-189,
+  `docs/PLAN-mcp-server.md` §6.5): `docs/MCP-SERVER.md` — the guide every
+  `--print-config` snippet and the usage text already pointed at. It covers
+  what the server is (stdio-only JSON-RPC 2.0, protocol `2025-06-18`) and
+  the v1 tool table — all thirteen tools with their real input schemas and
+  result shapes — plus what is deliberately NOT a tool in v1 and why; the
+  operator guide (registration + example prompts per tool family); the
+  worker guide (the throw-away flow loop end to end, including the LOCA-185
+  note on project-scope storage); the security posture (stdio only, no
+  shell, no daemon control, seeds protected, `AGENTY_MCP=off`); and
+  troubleshooting. The README gains a command line and a section pointing
+  at the guide. The guide cannot silently rot: a new gate section runs the
+  built binary's `tools/list` and compares it — both directions — against
+  the doc's table between the `mcp-tool-table` sentinels, including every
+  tool's input-schema properties; a tool added, renamed or re-argumented
+  without a doc update now fails `tests/smoke.sh`. Every guide example was
+  run against the built binary (evidence in the task comment).
+
 ## 0.92.0 — 2026-12-21
 
 - **MCP integration — worker injection + operator registration (LOCA-194).**

@@ -3534,6 +3534,184 @@ async function renderSkills(v) {
   if (catalogSel.skill) await selectSkill(catalogSel.skill, false);
 }
 
+// --------------------------------------------------------------- builder
+// LOCA-182 (doop frame drLBP4nMzr): the Builder section — the flows list
+// over both scopes and the flow editor embedded as a screen from the same
+// assets `agenty builder` serves. The list rides the panel's flows API (the
+// standalone face's routes behind this sign-in); the editor is an iframe
+// over the embedded builder document — same-origin, so its fetches carry
+// the session cookie and both faces render the same editor unchanged.
+let builderSel = { flow: '', scope: '' }; // the open flow (empty = the list)
+let builderFilter = 'all';                // all | project | global
+
+const BUILDER_LEAD = 'flow graphs for multi-step work — build them visually, '
+  + 'compile them to the workflow format the watcher already runs. Conditions '
+  + 'and loops judge free text and emit one deterministic verdict line.';
+const BUILDER_FOOT = 'Flows save as JSON — <code>.agenty/flows/</code> in the '
+  + 'project, <code>~/.config/agenty/flows/</code> machine-wide. Export ships '
+  + 'the flow document as one file.';
+
+// builderMeta is the row's summary line: the block total with the condition
+// and loop counts the design shows (a flow with neither reads "N blocks").
+function builderMeta(f) {
+  const k = f.kinds || {};
+  const bits = [f.blocks + (f.blocks === 1 ? ' block' : ' blocks')];
+  if (k.condition) bits.push(k.condition + (k.condition === 1 ? ' condition' : ' conditions'));
+  if (k.loop) bits.push(k.loop + (k.loop === 1 ? ' loop' : ' loops'));
+  return bits.join(' · ');
+}
+
+// builderRow is the design's FlowRow: name + meta left, origin chip and the
+// row's actions right. A broken entry keeps its row — the meta line carries
+// the parse error, and only Delete stays (open/export need a parsed graph).
+function builderRow(f) {
+  const meta = f.error
+    ? `<span class="frow-meta err-text">does not parse — ${esc(f.error)}</span>`
+    : `<span class="frow-meta">${esc(builderMeta(f))}</span>`;
+  const acts = f.error
+    ? `<button class="btn btn-danger btn-sm" data-bdel="${esc(f.name)}" data-bscope="${esc(f.scope)}" type="button">Delete</button>`
+    : `<button class="btn btn-ghost btn-sm" data-bopen="${esc(f.name)}" data-bscope="${esc(f.scope)}" type="button">Open</button>`
+      + `<button class="btn btn-ghost btn-sm" data-bexport="${esc(f.name)}" data-bscope="${esc(f.scope)}" type="button">Export</button>`
+      + `<button class="btn btn-danger btn-sm" data-bdel="${esc(f.name)}" data-bscope="${esc(f.scope)}" type="button">Delete</button>`;
+  return `<div class="frow">
+    <div class="frow-info"><span class="frow-name">${esc(f.name)}</span>${meta}</div>
+    <span class="frow-scope">${esc(f.scope)}</span>
+    <div class="frow-actions">${acts}</div>
+  </div>`;
+}
+
+// builderEditorView embeds the editor: the standalone builder document in
+// an iframe, opened on the selected flow through the query string the
+// document's own boot reads. The back button returns to the list.
+function builderEditorView(v) {
+  const scope = builderSel.scope || 'project';
+  const src = '/builder/?flow=' + encodeURIComponent(builderSel.flow)
+    + '&scope=' + encodeURIComponent(scope);
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Builder — ' + builderSel.flow,
+    'the editor — the same screen <code>agenty builder</code> serves, embedded '
+    + 'from the same assets. Save lands in the ' + esc(scope) + ' scope.',
+    '<button class="btn btn-ghost btn-sm" id="b-back" type="button">← Back to the list</button>'));
+  v.appendChild(h(`<div class="b-editor">`
+    + `<iframe class="b-frame" src="${src}" title="Flow editor — ${esc(builderSel.flow)}"></iframe>`
+    + `</div>`));
+  $('#b-back', v).addEventListener('click', () => {
+    builderSel = { flow: '', scope: '' };
+    go('builder');
+  });
+}
+
+async function renderBuilder(v) {
+  if (builderSel.flow) { builderEditorView(v); return; }
+  const t = await api('/api/flows');
+  if (!t.ok) throw new Error((t.body && t.body.error) || 'flows failed');
+  const all = t.body.flows || [];
+  const flows = all.filter((f) => builderFilter === 'all' || f.scope === builderFilter);
+  v.innerHTML = '';
+  v.appendChild(screenHeader('Builder', BUILDER_LEAD));
+
+  // The filter bar (the design's segmented control) and the New flow action.
+  v.appendChild(h(`<div class="b-bar">
+    <span class="filt" role="group" aria-label="Flow scope filter">
+      ${['all', 'project', 'global'].map((f) =>
+        `<button type="button" data-bfilt="${f}" class="${builderFilter === f ? 'on' : ''}">`
+        + `${f === 'all' ? 'All' : f.charAt(0).toUpperCase() + f.slice(1)}</button>`).join('')}
+    </span>
+    <span style="flex:1"></span>
+    <button class="btn btn-primary btn-sm" id="b-new-toggle" type="button">New flow</button>
+  </div>`));
+
+  // The create form the toggle reveals — the shared form idiom (name +
+  // scope), submitted through the one write path (POST /api/flows).
+  const host = h('<div id="b-new-host"></div>');
+  v.appendChild(host);
+  host.innerHTML = `<div class="cat-form" id="b-new-form" hidden>
+    ${fieldInput('b-new-name', 'name', '', 'the file stem — lowercase, no path separators')}
+    <label class="field" for="b-new-scope">
+      <span class="field-label">scope</span>
+      <select class="input" id="b-new-scope">
+        <option value="project">project — .agenty/flows/ in this repo</option>
+        <option value="global">global — ~/.config/agenty/flows/ machine-wide</option>
+      </select>
+    </label>
+    <div class="chip-add">
+      <button class="btn btn-primary btn-sm" id="b-new-create" type="button">Create flow</button>
+      <button class="btn btn-ghost btn-sm" id="b-new-cancel" type="button">Cancel</button>
+    </div>
+  </div>`;
+
+  const rows = flows.map(builderRow).join('');
+  const listCard = card('Flows',
+    'Every flow in both scopes — open one to edit it on the canvas, export it '
+    + 'as JSON, or delete it. A flow that does not parse stays listed with its error.',
+    rows || '<p class="empty">No flows in this scope yet — create one with New flow.</p>',
+    { foot: BUILDER_FOOT });
+  v.appendChild(listCard);
+
+  // The filter re-renders the list from the server's answer.
+  v.querySelectorAll('[data-bfilt]').forEach((btn) => {
+    btn.addEventListener('click', () => { builderFilter = btn.dataset.bfilt; go('builder'); });
+  });
+
+  // New flow: create is an edit, not a filing — the editor opens on the new
+  // skeleton the moment it lands.
+  const form = $('#b-new-form', host);
+  $('#b-new-toggle', v).addEventListener('click', () => { form.hidden = !form.hidden; });
+  $('#b-new-cancel', v).addEventListener('click', () => { form.hidden = true; });
+  $('#b-new-create', v).addEventListener('click', async () => {
+    const name = $('#b-new-name', v).value.trim();
+    if (!name) { formStatus(host, 'a name is required', false); return; }
+    const scope = $('#b-new-scope', v).value;
+    const r = await api('/api/flows', { method: 'POST', body: { name, scope } });
+    if (!r.ok) { formStatus(host, (r.body && r.body.error) || `create failed (${r.status})`, false); return; }
+    builderSel = { flow: name, scope };
+    go('builder');
+  });
+
+  // The row actions ride the card (rebuilt with every render — no listener
+  // pile-up on the persistent #view): open, export, delete.
+  listCard.addEventListener('click', async (ev) => {
+    const openBtn = ev.target.closest('[data-bopen]');
+    if (openBtn) {
+      builderSel = { flow: openBtn.dataset.bopen, scope: openBtn.dataset.bscope };
+      go('builder');
+      return;
+    }
+    const expBtn = ev.target.closest('[data-bexport]');
+    if (expBtn) {
+      expBtn.disabled = true;
+      const r = await api('/api/flows/' + encodeURIComponent(expBtn.dataset.bexport)
+        + '?scope=' + encodeURIComponent(expBtn.dataset.bscope));
+      expBtn.disabled = false;
+      if (!r.ok) { statusLine(listCard, (r.body && r.body.error) || `export failed (${r.status})`, false); return; }
+      // The same download the editor's Export button makes: the flow
+      // document as it stands, one JSON file.
+      const blob = new Blob([JSON.stringify(r.body.flow, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = expBtn.dataset.bexport + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      statusLine(listCard, `exported ${expBtn.dataset.bexport}.json — the flow document as it stands`, true);
+      return;
+    }
+    const delBtn = ev.target.closest('[data-bdel]');
+    if (delBtn) {
+      const name = delBtn.dataset.bdel;
+      if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
+      delBtn.disabled = true;
+      const r = await api('/api/flows/' + encodeURIComponent(name)
+        + '?scope=' + encodeURIComponent(delBtn.dataset.bscope), { method: 'DELETE' });
+      if (!r.ok) { delBtn.disabled = false; statusLine(listCard, (r.body && r.body.error) || `delete failed (${r.status})`, false); return; }
+      if (builderSel.flow === name) builderSel = { flow: '', scope: '' };
+      go('builder');
+    }
+  });
+}
+
 const renderers = {
   dashboard: renderDashboard,
   sessions: renderSessions,
@@ -3552,6 +3730,7 @@ const renderers = {
   notifications: renderNotifications,
   workflows: renderWorkflows,
   skills: renderSkills,
+  builder: renderBuilder,
 };
 
 // ------------------------------------------------------------------- boot

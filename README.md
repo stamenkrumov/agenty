@@ -231,8 +231,12 @@ block palette, the open flow's canvas and a compile preview — over a thin JSON
 API on the same core (list / new / save / validate / compile / delete). It is
 localhost-first (a network bind is an explicit `--bind` opt-in), opens the
 browser unless `--no-browser`, and `-d` / `agenty builder stop` give it the
-web UI's background-session mechanics. The interactive editor and the web
-UI's Builder section land with LOCA-181/182.
+web UI's background-session mechanics. The interactive canvas editor landed
+in LOCA-181 (drag, connect, inspect, save on the standalone screen), and
+LOCA-182 brought the Builder into the web UI: a **Builder** screen in the
+Configure group lists the flows over both scopes (filter, open / export /
+delete, new) and embeds the same editor behind the web UI's sign-in — see
+`docs/WEB-UI.md`.
 
 **Naming note:** these are **agenty skills** — the framework's own
 prompt-composition units — and are unrelated to the agent CLIs' native

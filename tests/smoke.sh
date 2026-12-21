@@ -1113,33 +1113,34 @@ fi
   && ok "copy mode: mcp-doctor installed" || bad "copy mode: mcp-doctor missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/watch.conf" ]] \
   && ok "copy mode: watch.conf seeded"  || bad "copy mode: watch.conf not seeded"
-# LOCA-120 (2026-12-17): linux-phone was onboarded to the LIVE config on
-# 2026-12-15 (operator request; OnePlus 6T → Nura project, Paca board LNXPH:
-# scan-dir registered, priority 9, board-map row), but the repo seeds never
-# got the entry — and the seeds are what a fresh machine (or a config
-# restore) reproduces. These checks read the config seeded ABOVE (seed_config
-# copies the templates verbatim), proving the seeded watch.conf and
-# paca-projects.json carry linux-phone exactly like the live system.
+# LOCA-120 (2026-12-17): the repo seeds are what a fresh machine (or a config
+# restore) reproduces, so the seeded watch.conf and paca-projects.json must
+# carry a usable configuration. LOCA-198 (2026-12-21) genericized the seeds —
+# they carry NO operator-private entries anymore — so these checks prove the
+# seeding mechanism and the genericity of the seeds instead of asserting the
+# operator's own board rows.
 SCAN_DIRS_SEEDED="$(sed -nE 's/^[[:space:]]*WATCH_SCAN_DIRS=[[:space:]]*"([^"]*)".*/\1/p' "$TMPHOME/.config/agenty/watch.conf" | head -n1)"
-case " $SCAN_DIRS_SEEDED " in
-  *linux-phone*) ok "LOCA-120: seeded watch.conf registers linux-phone in WATCH_SCAN_DIRS" ;;
-  *) bad "LOCA-120: seeded watch.conf lacks linux-phone in WATCH_SCAN_DIRS (a fresh machine would not reproduce the 2026-12-15 onboarding)" ;;
-esac
-if sed -nE 's/^[[:space:]]*WATCH_PRIORITY=[[:space:]]*"([^"]*)".*/\1/p' "$TMPHOME/.config/agenty/watch.conf" | head -n1 \
-   | grep -qE '(^|[[:space:]])linux-phone=9([[:space:]]|$)'; then
-  ok "LOCA-120: seeded watch.conf gives linux-phone priority 9"
-else
-  bad "LOCA-120: seeded watch.conf lacks linux-phone=9 in WATCH_PRIORITY"
-fi
-if grep -qF '"/home/i/work/linux-phone": "462ed7ba-87a3-40a0-98b0-dd333e632a85"' "$TMPHOME/.config/agenty/paca-projects.json" 2>/dev/null; then
-  ok "LOCA-120: seeded paca-projects.json maps linux-phone to its board"
-else
-  bad "LOCA-120: seeded paca-projects.json lacks the linux-phone board-map entry"
-fi
+[[ -n "$SCAN_DIRS_SEEDED" ]] \
+  && ok "LOCA-198: seeded watch.conf carries WATCH_SCAN_DIRS" \
+  || bad "LOCA-198: seeded watch.conf lacks WATCH_SCAN_DIRS (a fresh install would have no scan dirs)"
 if command -v python3 >/dev/null 2>&1; then
-  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$TMPHOME/.config/agenty/paca-projects.json" 2>/dev/null \
-    && ok "LOCA-120: seeded paca-projects.json is valid JSON" \
-    || bad "LOCA-120: seeded paca-projects.json is not valid JSON"
+  python3 -c 'import json,sys; sys.exit(0 if isinstance(json.load(open(sys.argv[1])), dict) else 1)' \
+    "$TMPHOME/.config/agenty/paca-projects.json" 2>/dev/null \
+    && ok "LOCA-198: seeded paca-projects.json is a valid JSON map" \
+    || bad "LOCA-198: seeded paca-projects.json missing or not a valid JSON map"
+fi
+cmp -s "$ROOT/config/paca-projects.json" "$TMPHOME/.config/agenty/paca-projects.json" 2>/dev/null \
+  && ok "LOCA-198: board map seeds verbatim from the repo seed" \
+  || bad "LOCA-198: seeded board map differs from the repo seed"
+# Seed hygiene (LOCA-198) — the acceptance criterion as a regression guard: no
+# tracked config or template file may carry a board UUID or a /home/i path.
+# Re-adding operator-private data to a seed or template fails the suite here.
+PRIVATE_HITS="$(git -C "$ROOT" ls-files -z config templates watchers/maintenance/maintenance.conf 2>/dev/null \
+  | xargs -0 -r grep -lE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|/home/i' 2>/dev/null)"
+if [[ -z "$PRIVATE_HITS" ]]; then
+  ok "LOCA-198: no board UUIDs or /home/i paths in tracked config/templates"
+else
+  bad "LOCA-198: operator-private data in tracked config/templates: $(echo "$PRIVATE_HITS" | tr '\n' ' ')"
 fi
 [[ -x "$TMPHOME/.local/share/agenty/maintenance.sh" ]] \
   && ok "copy mode: maintenance watcher installed" || bad "copy mode: maintenance.sh missing/not executable"
@@ -1500,13 +1501,16 @@ after="$(find "$TMPHOME3" -name '*.bak-pre-rename-*' | wc -l)"
 # self-healing: a straggler pre-rename marker (a half-migrated machine, or one
 # a pre-rename session still writes after the cut-over) is renamed by the next
 # install — the marker pass runs on every install, not just the guarded pass.
-# The straggler sits in a dir the CURRENT (re-seeded, $HOME-form) watch.conf
-# lists, so the heal also proves the $HOME expansion end to end.
-mkdir -p "$TMPHOME3/work/value-screener"
-printf 'session=late\n' > "$TMPHOME3/work/value-screener/.$OLDFW-session"
+# The straggler sits in a dir the CURRENT watch.conf lists — the test points
+# the scan list at its own $HOME-form fixture dir (the seeded conf is generic
+# since LOCA-198), so the heal still proves the $HOME expansion end to end.
+sed -i 's|^WATCH_SCAN_DIRS=.*|WATCH_SCAN_DIRS="$HOME/work/test-project"|' \
+  "$TMPHOME3/.config/agenty/watch.conf"
+mkdir -p "$TMPHOME3/work/test-project"
+printf 'session=late\n' > "$TMPHOME3/work/test-project/.$OLDFW-session"
 sandbox3 "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
   && ok "migration: heal run exits 0" || bad "migration: heal run failed"
-[[ -f "$TMPHOME3/work/value-screener/.agenty-session" && ! -e "$TMPHOME3/work/value-screener/.$OLDFW-session" ]] \
+[[ -f "$TMPHOME3/work/test-project/.agenty-session" && ! -e "$TMPHOME3/work/test-project/.$OLDFW-session" ]] \
   && ok "migration: straggler marker healed on re-run" || bad "migration: straggler marker not healed"
 
 echo "== skills catalog deploy + legacy migration (LOCA-151, sandboxed HOME #8) =="
@@ -2164,21 +2168,20 @@ grep -qE '^OnCalendar=\*-\*-\* \*:00:00$' "$MAINT_TIMER" \
   || bad "maint cadence: missing key did not fall back to the default"
 
 echo "== maintenance seed coverage (LOCA-117) =="
-# LOCA-117 (2026-12-17): linux-phone was onboarded to the live board map on
-# 2026-12-15 (operator request, LNXPH board), but the seed template carried
-# no MAINT_TARGETS entry for it — the coverage guard (LOCA-47) then flagged
-# the drift on every pass and in --status, naming this one-line fix. The
-# project's real stack is shell scripts plus a vendored postmarketOS pmaports
-# checkout and vendored adb/fastboot binaries: no package.json, no gradlew,
-# no pip manifest anywhere in the project, so the honest entry is the inert
-# "none" ecosystem (nothing to check). This check fails if the entry is
-# missing or names an ecosystem the scanners cannot handle.
+# LOCA-117 (2026-12-17, generalized in LOCA-198): the seed template's
+# MAINT_TARGETS is what a fresh install's maintenance watcher starts from.
+# LOCA-117 proved the seed must reproduce the onboarded projects; since
+# LOCA-198 the seed carries NO operator entries (each user adds their own
+# targets), so this check proves the mechanism generically: the template
+# sources cleanly and declares MAINT_TARGETS as a valid (possibly empty)
+# array — the state the coverage guard (LOCA-47) reads on every pass.
 MAINT_CONF_TEMPLATE="$ROOT/watchers/maintenance/maintenance.conf"
-if sed -n '/^MAINT_TARGETS=(/,/^)/p' "$MAINT_CONF_TEMPLATE" \
-     | grep -qE '"\$HOME/work/linux-phone\|(gradle|npm|pip|none)\|'; then
-  ok "maint coverage: seed template carries a linux-phone MAINT_TARGETS entry"
+if ( set -u; source "$MAINT_CONF_TEMPLATE" \
+       && [[ "$(declare -p MAINT_TARGETS 2>/dev/null)" == "declare -a MAINT_TARGETS="* ]] ) \
+   >/dev/null 2>&1; then
+  ok "maint coverage: seed template declares a valid MAINT_TARGETS array"
 else
-  bad "maint coverage: seed template lacks a linux-phone MAINT_TARGETS entry (LOCA-117 drift — the coverage guard flags it on every pass)"
+  bad "maint coverage: seed template does not declare a valid MAINT_TARGETS array"
 fi
 
 echo "== maintenance self-containment rule (LOCA-119, LOCA-159 re-cut) =="

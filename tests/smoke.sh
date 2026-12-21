@@ -410,6 +410,47 @@ else
   bad "README.md lacks a License section referencing the LICENSE file (LOCA-197)"
 fi
 
+echo "== community health files (LOCA-199) =="
+# Open-source release preparation (outcome 3/6, LOCA-199): the project ships
+# community health files — a contributor guide, a code of conduct and a
+# private security-disclosure path. Each is guarded twice: present at the
+# repo root and substantive (a line floor against empty stubs, plus a
+# project-specific marker proving the file carries its actual content — the
+# gate reference in CONTRIBUTING, the Contributor Covenant in the CoC, the
+# vulnerability-reporting path in SECURITY). A dropped or gutted file must
+# fail the gate. Red until the files land (TDD, written first).
+community_fail=0
+for f in CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md; do
+  if [[ ! -s "$ROOT/$f" ]]; then
+    bad "$f missing at the repo root (community health file, LOCA-199)"
+    community_fail=1
+  elif [[ $(wc -l < "$ROOT/$f") -lt 10 ]]; then
+    bad "$f is an empty stub (< 10 lines) — community health files must carry substantive content (LOCA-199)"
+    community_fail=1
+  else
+    ok "$f present at the repo root with substantive content"
+  fi
+done
+if grep -q 'tests/smoke.sh' "$ROOT/CONTRIBUTING.md" 2>/dev/null; then
+  ok "CONTRIBUTING.md points at the verification gate (tests/smoke.sh)"
+else
+  bad "CONTRIBUTING.md does not point at the verification gate (tests/smoke.sh) (LOCA-199)"
+  community_fail=1
+fi
+if grep -qi 'contributor covenant' "$ROOT/CODE_OF_CONDUCT.md" 2>/dev/null; then
+  ok "CODE_OF_CONDUCT.md carries the Contributor Covenant"
+else
+  bad "CODE_OF_CONDUCT.md does not carry the Contributor Covenant (LOCA-199)"
+  community_fail=1
+fi
+if grep -qi 'vulnerability' "$ROOT/SECURITY.md" 2>/dev/null; then
+  ok "SECURITY.md describes the vulnerability-reporting path"
+else
+  bad "SECURITY.md does not describe the vulnerability-reporting path (LOCA-199)"
+  community_fail=1
+fi
+[[ $community_fail -eq 0 ]] && ok "all community health files present and substantive (LOCA-199)"
+
 echo "== operator-message inbox sentence (LOCA-133) =="
 # The prompt-level backstop of the mid-turn injection pipeline (plan
 # docs/PLAN-session-chat-ui.md §2.4): the operator-messages skill seed (the

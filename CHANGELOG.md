@@ -8,6 +8,17 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.94.3 — 2026-12-21
+
+- **Community health files (LOCA-199).** The repository now carries
+  `CONTRIBUTING.md` (development environment, the hermetic verification
+  gate, the change process), `CODE_OF_CONDUCT.md` (Contributor Covenant
+  2.1, with a real contact path for reports) and `SECURITY.md` (private
+  vulnerability disclosure, plus the project's secret-hygiene rules).
+  A new smoke-suite check asserts the three files exist at the repo root
+  with substantive content. Third outcome of the open-source release
+  preparation (LOCA-188).
+
 ## 0.94.2 — 2026-12-21
 
 - **Apache-2.0 license grant (LOCA-197).** The repository now carries a

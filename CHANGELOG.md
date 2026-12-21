@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.92.2 — 2026-12-21
+
+- **Builder project scope moves out of the checkout (LOCA-185).**
+  Project-scoped flows lived in `<repo>/.agenty/flows/`, so every flow
+  created inside a watcher-managed repo left an untracked `.agenty/`
+  directory behind — tree pollution with nowhere to commit. The project
+  scope now lives under the config dir, keyed by the project's directory:
+  `~/.config/agenty/projects/<key>/flows/`, where `<key>` is the project's
+  basename plus a short path hash (the same sha256 truncation the watcher
+  state files use, so two checkouts sharing a basename stay distinct).
+  Creating a flow never writes into the checkout anymore. `AGENTY_FLOWS_DIR`
+  still overrides the project directory; with no config dir to key by (no
+  HOME, no override) the project scope is unconfigured and writes refuse
+  cleanly, like the global scope. Flows created before this change stay in
+  `<repo>/.agenty/flows/` and are no longer listed — move them by hand if
+  you want them back. The CLI help, the web UI's builder copy and the docs
+  (MCP-SERVER, WEB-UI, README, the builder and MCP-server plans) carry the
+  new location; two Go tests pin the resolution (the default path, the
+  clean checkout after `flows new`, the key's determinism and
+  collision-freedom, and the unconfigured edge), and the smoke suite's
+  builder-core section pins both test names.
+
 ## 0.92.1 — 2026-12-21
 
 - **MCP server documentation — the user guide + drift check (LOCA-195).**

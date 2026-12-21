@@ -8,6 +8,17 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.94.4 — 2026-12-22
+
+- **CI workflow (LOCA-201).** The repository now runs the hermetic
+  verification gate on every push and PR to `main`: a GitHub Actions
+  workflow (`.github/workflows/ci.yml`) with two secret-free jobs — the
+  normal runner (Go toolchain present, the parity harnesses run) and a
+  minimal Go-free container leg (the parity harnesses must SKIP cleanly
+  without a toolchain; the run doubles as the clean-environment
+  CI-compatibility proof). Fifth outcome of the open-source release
+  preparation (LOCA-188).
+
 ## 0.94.3 — 2026-12-21
 
 - **Community health files (LOCA-199).** The repository now carries

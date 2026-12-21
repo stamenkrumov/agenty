@@ -1,0 +1,56 @@
+# CI — the hermetic verification gate on every push and PR to main.
+#
+# tests/smoke.sh is hermetic by construction (throwaway $HOME sandboxes, no
+# live daemon, no network), so this workflow needs NO secrets: it checks out
+# and runs. Two legs prove the suite in both toolchain states (LOCA-201):
+#
+#   smoke              — the normal runner; ubuntu-latest ships a Go
+#                        toolchain, so the Go parity harnesses run too.
+#   smoke-no-toolchain — the same suite inside a minimal Go-free container:
+#                        the parity harnesses must SKIP cleanly without a
+#                        toolchain, and the run doubles as the clean-
+#                        environment CI-compatibility proof.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: smoke suite (runner Go toolchain present)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests/smoke.sh
+        run: bash tests/smoke.sh
+
+  smoke-no-toolchain:
+    name: smoke suite (no Go toolchain — parity harnesses must SKIP cleanly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests/smoke.sh in a Go-free container
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo" -w /repo \
+            debian:stable-slim \
+            bash -c 'set -euo pipefail
+              # psmisc: the watcher suite preflight requires pstree.
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends git jq python3 tmux curl psmisc
+              # The mount keeps the runner UID; the container runs as root, so
+              # git would refuse the repo as "dubious ownership" — and the
+              # suite sandboxes run install.sh under a throwaway HOME, so the
+              # exception must live in the SYSTEM config (/etc/gitconfig),
+              # which git reads regardless of HOME.
+              git config --system --add safe.directory /repo
+              bash tests/smoke.sh'

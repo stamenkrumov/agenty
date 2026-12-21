@@ -488,11 +488,11 @@ list_tasks(sprintId=<active>, statusId=Todo)              # next ready task (dro
 update_task(taskId, sprintId=<active>, statusId=Todo)      # backlog → active-sprint queue
 ```
 
-Status IDs (vodoravno): In Progress `605dc518-978a-4ab6-8f9e-53ee291ea102`,
-Todo `8f01af6b-ad2f-4463-83c2-edf608c644ac`, Done `d6eb3c66-e2ec-4aad-9694-dac46009d01e`.
-Workable task types: Task `0e8d77f9-20e0-49e9-bbce-b4930cd03e20`, Story
-`cad3f29f-32c1-49c6-adf3-da26585b0e72`, Bug `46adaed7-c886-4012-9ba7-11d4a3564aca`;
-**not workable:** Epic `2556c184-0d9e-4395-85aa-b844ecaa000e` (a container —
+Status IDs (example board — every project's IDs differ; copy them verbatim
+from `list_task_statuses`): In Progress `<status-uuid>`,
+Todo `<status-uuid>`, Done `<status-uuid>`.
+Workable task types: Task `<type-uuid>`, Story `<type-uuid>`, Bug `<type-uuid>`;
+**not workable:** Epic `<type-uuid>` (a container —
 always skipped when picking/adopting; a lane with only an Epic counts as empty).
 This principle is enforced in the worker skills composed at spawn (LOCA-152;
 §7's quoted texts are the pre-catalog snapshot), in the builtin fallback
@@ -521,15 +521,15 @@ reference, migrated 2026-12-19).
   watch.log                                   single append-only log
   watch.lock                                  flock guard (single instance)
 ~/.config/systemd/user/agenty-watch.service
-  ExecStart=/home/i/.local/bin/agenty watch
+  ExecStart=%h/.local/bin/agenty watch
   Restart=on-failure, RestartSec=15, WantedBy=default.target
 ```
 
 Per-project state JSON:
 
 ```json
-{ "project": "/home/i/work/vodoravno",
-  "session": "ag-vodoravno-325f3c2e",
+{ "project": "/home/<user>/work/my-project",
+  "session": "ag-my-project-325f3c2e",
   "prev_handoff_hash": "…", "consumed_hash": "…",
   "gentle_at": 0, "rotated_at": 0, "spawned_at": 0, "backoff_until": 0,
   "vllm_idle_run": 0 }

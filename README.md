@@ -34,9 +34,12 @@ plain bash + tmux + systemd user services: no container, no database.
   `docs/AGENT-PLUGINS.md`).
 - A local OpenAI-compatible engine — vLLM by default
   (`http://localhost:8000`), serving a model with a generous context window.
-- A **Paca** board (REST API + MCP server) for the task queues, and a design
-  tool (doop) for design work — both declared per machine in the MCP
-  allowlist.
+- A **Paca** board (REST API + MCP server) for the task queues — **required**:
+  the board integration is Paca-specific today (the paca adapter is
+  `required: true`; a pluggable board adapter is roadmap material). Any
+  reachable Paca instance works — self-hosted or otherwise.
+- A design tool (**doop**) for design work — **optional**. Both are declared
+  per machine in the MCP allowlist (`config/mcp-keep.template.json`).
 - Optionally, a Go toolchain: `install.sh` builds the single binary with one.
   Without it the installer deploys the bash code and says so.
 
@@ -322,6 +325,10 @@ docs/
   ROADMAP.md              next features and design sketches
 CLAUDE.md                  the engineering rules for agent sessions
 VERSION / CHANGELOG.md     framework version — single source of truth
+LICENSE / CONTRIBUTING.md / CODE_OF_CONDUCT.md / SECURITY.md
+                           open-source essentials — the grant, the
+                           contributor guide, the conduct, the private
+                           disclosure path
 install.sh / uninstall.sh
 ```
 
@@ -379,6 +386,17 @@ always runs the latest merged version.
   `agenty watch --status` (see CLAUDE.md → Deploy).
 - The watcher never does board work itself and never rotates a session a
   human is attached to (full rules in `docs/DESIGN.md`).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development environment, the
+verification gate (`tests/smoke.sh`) and the branch flow. Participation is
+governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Found a vulnerability? Report it privately per [SECURITY.md](SECURITY.md) —
+never through a public issue.
 
 ## License
 

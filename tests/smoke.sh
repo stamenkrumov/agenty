@@ -451,6 +451,47 @@ else
 fi
 [[ $community_fail -eq 0 ]] && ok "all community health files present and substantive (LOCA-199)"
 
+echo "== README public-readiness (LOCA-200) =="
+# Open-source release preparation (outcome 4/6, LOCA-200): the README is the
+# stranger's first read — it must carry the community sections (Contributing,
+# Security, linking the LOCA-199 files) and spell out the requirement split
+# (Paca board required — the board integration is Paca-specific today; doop
+# optional). It must also stay free of operator-private data itself (the
+# LOCA-198 check covers config/templates; this covers the README). A dropped
+# section or a re-added personal path must fail the gate. Red until the
+# sections land (TDD, written first).
+readme_fail=0
+if grep -qiE '^#+.*contributing' "$ROOT/README.md" && grep -q 'CONTRIBUTING.md' "$ROOT/README.md"; then
+  ok "README.md carries a Contributing section linking CONTRIBUTING.md"
+else
+  bad "README.md lacks a Contributing section linking CONTRIBUTING.md (LOCA-200)"
+  readme_fail=1
+fi
+if grep -qiE '^#+.*security' "$ROOT/README.md" && grep -q 'SECURITY.md' "$ROOT/README.md"; then
+  ok "README.md carries a Security section linking SECURITY.md"
+else
+  bad "README.md lacks a Security section linking SECURITY.md (LOCA-200)"
+  readme_fail=1
+fi
+REQ_TEXT="$(sed -n '/^## Requirements/,/^## [^R]/p' "$ROOT/README.md")"
+# Proximity match (same sentence, no period between): the note must call
+# Paca required and doop optional — a loose keyword grep would pass on the
+# old text ("Optionally, a Go toolchain" lives in the same section).
+if grep -qiE '(paca[^.]*required|required[^.]*paca)' <<<"$REQ_TEXT" \
+  && grep -qiE '(doop[^.]*optional|optional[^.]*doop)' <<<"$REQ_TEXT"; then
+  ok "README.md Requirements spell out the Paca-required / doop-optional split"
+else
+  bad "README.md Requirements lack the Paca/doop requirement note (LOCA-200)"
+  readme_fail=1
+fi
+if ! grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|/home/i' "$ROOT/README.md"; then
+  ok "README.md carries no board UUIDs or /home/i paths"
+else
+  bad "README.md carries operator-private data (LOCA-200)"
+  readme_fail=1
+fi
+[[ $readme_fail -eq 0 ]] && ok "README is public-ready: community sections + requirement note + no private data (LOCA-200)"
+
 echo "== operator-message inbox sentence (LOCA-133) =="
 # The prompt-level backstop of the mid-turn injection pipeline (plan
 # docs/PLAN-session-chat-ui.md §2.4): the operator-messages skill seed (the

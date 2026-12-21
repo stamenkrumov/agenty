@@ -71,8 +71,7 @@ section is the current truth):
 4. **Git-flow and deploy guidance travel with every filed task.** Critical
    tasks carry: verify fully on the local environment FIRST (gate suite green
    **and** the service verified fully working and compatible), then merge to
-   the **production branch** — DigitalOcean App Platform projects (today
-   vodoravno and letterplop; future projects like screeto the same) deploy
+   the **production branch** — DigitalOcean App Platform projects deploy
    automatically on merge to `master`, so an unverified change must never
    reach production. Regular watcher tasks keep the standard flow: full
    verification, merge to the integration branch (`develop` where the
@@ -361,8 +360,9 @@ absent digest binary skips silently).
 
 ## What it watches
 
-Every repo listed in `~/.config/agenty/paca-projects.json` (today:
-`zasmeni`, `vodoravno`, `value-screener`, `agenty`). Each project's
+Every repo listed in `~/.config/agenty/paca-projects.json` (the operator's
+own set lives in their live config, not in this repo — e.g. `web-app`,
+`cli-tool`). Each project's
 **own board** carries its own maintenance tasks — a project's dependency
 updates are implemented by that project's worker sessions, under that
 project's conventions and gate suite. Per-project ecosystems are detected

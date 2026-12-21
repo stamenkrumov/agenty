@@ -20,16 +20,16 @@
     },
     "doop": {
       "type": "http",
-      "url": "http://10.10.0.2:8004/mcp",
+      "url": "http://127.0.0.1:8004/mcp",
       "headers": {
         "Authorization": "<REPLACE_ME:DOOP_TOKEN>"
       }
     },
     "taiga": {
       "type": "stdio",
-      "command": "/home/i/work/taiga/biome-s1/.venv/bin/python",
+      "command": "<REPLACE_ME:PATH_TO_TAIGA_VENV_PYTHON>",
       "args": [
-        "/home/i/work/taiga/service/taiga_mcp.py",
+        "<REPLACE_ME:PATH_TO_TAIGA_MCP_PY>",
         "--stdio",
         "--daemon-url",
         "http://127.0.0.1:8777"
@@ -40,7 +40,7 @@
       "type": "stdio",
       "command": "python3",
       "args": [
-        "/home/i/ai-server/unlimited-svg-mcp/server.py"
+        "<REPLACE_ME:PATH_TO_UNLIMITED_SVG_SERVER_PY>"
       ],
       "env": {
         "SVG_BRIDGE_URL": "http://localhost:8201"

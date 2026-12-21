@@ -185,6 +185,7 @@ bash -n bin/agenty               # quick syntax pass on one script
 ./uninstall.sh --dry-run                 # conservative removal preview (config/state kept)
 agenty --list-models              # wrapper still talks to the engine
 agenty watch --status             # watcher decision table (read-only)
+agenty context [dir]              # per-project context digest (board + git summary) workers read before adopting
 systemctl --user status agenty-watch
 tail -f ~/.local/state/agenty/watch.log
 cat VERSION                              # framework version (single source of truth)

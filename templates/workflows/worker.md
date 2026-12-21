@@ -5,6 +5,7 @@ skills:
 - communication-style
 - context-economy
 - context-window
+- project-context
 - docs-state
 - operator-messages
 - design-tool

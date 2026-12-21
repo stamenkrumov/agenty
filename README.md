@@ -96,6 +96,10 @@ agenty watch --status  # read-only decision table: what the watcher is doing
 agenty watch --once    # one evaluation pass, then exit
 agenty watch --pause / --resume   # hold or release the watcher
 
+agenty context [dir]   # the project's context digest — recent board history
+                       # + git log, what worker sessions read before adopting
+                       # (design: docs/DESIGN.md §21)
+
 agenty notify tail     # the recent event stream — what the framework noticed
 
 agenty setup           # configuration wizard (endpoints, agents, board map)
@@ -329,6 +333,7 @@ install.sh / uninstall.sh
 | Watcher design doc, adapters, agents, tool catalog, workflow + skill catalog seeds | `~/.local/share/agenty/` |
 | Machine config (knobs, board map, registries, MCP allowlist, workflow + skill user catalog) | `~/.config/agenty/` |
 | Watcher state + log | `~/.local/state/agenty/` |
+| Per-project context digests (board + git history summaries, `agenty context`) | `~/.local/state/agenty/context/` |
 | Per-project markers (`HANDOFF.md`, `.agenty-done`, session marker) | inside each project repo, git-ignored there |
 
 `install.sh` **seeds config only when the file is missing** — a live config is

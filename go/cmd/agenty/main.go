@@ -180,6 +180,16 @@ func main() {
 		mcpMain(args[1:])
 		return
 	}
+	// LOCA-190: same Go-only precedent — the context digest CLI (docs/
+	// PLAN-context-aware-scans.md §3.2) is the shared face every watcher type
+	// calls to build/refresh/read the per-project context digest; the bash
+	// oracle and the parity harnesses keep ignoring `agenty context`, and the
+	// usage text above stays oracle-verbatim (context has its own help,
+	// never a usageText line).
+	if len(args) > 0 && args[0] == "context" {
+		contextMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 
@@ -729,6 +739,7 @@ type cfg struct {
 	VerifyFreshWindow  int // WATCH_VERIFY_FRESH_WINDOW (inline default 120, watch.sh 1321)
 	SendChunk          int // LC_SEND_CHUNK clamped to [64,12000] (1086–1091)
 	MsgRedeliverMin    int // WATCH_MSG_REDELIVER_MIN (default 300) — LOCA-135: the operator-message redelivery backoff floor
+	ContextTTLMin      int // WATCH_CONTEXT_TTL_MINUTES (default 15) — LOCA-190: the context digest's staleness window
 
 	// string knobs
 	DryRun              int // WATCH_DRY_RUN, used as 0/1
@@ -739,6 +750,7 @@ type cfg struct {
 	MaxSessions         string // "auto" or an int
 	MaxSessionsFallback string
 	BoardAPI            string
+	ContextMode         string // WATCH_CONTEXT ("off" = the digest kill switch) — LOCA-190
 
 	sendChunkRaw string // LC_SEND_CHUNK before the clamp
 }
@@ -818,6 +830,7 @@ func loadCfg() cfg {
 		MinFreeMemKB:        envInt("WATCH_MIN_FREE_MEM_KB", 8000000),
 		VerifyFreshWindow:   envInt("WATCH_VERIFY_FRESH_WINDOW", 120),
 		MsgRedeliverMin:     envInt("WATCH_MSG_REDELIVER_MIN", 300),
+		ContextTTLMin:       envInt("WATCH_CONTEXT_TTL_MINUTES", 15),
 		DryRun:              envInt("WATCH_DRY_RUN", 0),
 		NewSessionMode:      envStr("WATCH_NEW_SESSION_MODE", ""),
 		AllowAttached:       envInt("WATCH_ALLOW_ATTACHED_ROTATION", 0),
@@ -826,6 +839,7 @@ func loadCfg() cfg {
 		MaxSessions:         envStr("WATCH_MAX_SESSIONS", "auto"),
 		MaxSessionsFallback: envStr("WATCH_MAX_SESSIONS_FALLBACK", "3"),
 		BoardAPI:            envStr("WATCH_BOARD_API", ""),
+		ContextMode:         envStr("WATCH_CONTEXT", ""),
 		sendChunkRaw:        "6000",
 	}
 	c.WatchStateDir = filepath.Join(c.LCState, "watch")
@@ -907,6 +921,7 @@ func setStrConf(c *cfg, vals map[string]string) {
 	s("WATCH_BOARD_API", &c.BoardAPI)
 	s("WATCH_BOARD_MCP_CFG", &c.BoardMCPCfg)
 	s("WATCH_BOARD_MAP", &c.BoardMap)
+	s("WATCH_CONTEXT", &c.ContextMode)
 	s("WATCH_PRIORITY", &c.Priority)
 	s("WATCH_PRIORITY_DEFAULT", &c.PriorityDefault)
 	s("WATCH_MAX_SESSIONS", &c.MaxSessions)
@@ -932,6 +947,7 @@ func setStrConf(c *cfg, vals map[string]string) {
 	i("WATCH_ALLOW_ATTACHED_ROTATION", &c.AllowAttached)
 	i("WATCH_VERIFY_FRESH_WINDOW", &c.VerifyFreshWindow)
 	i("WATCH_MSG_REDELIVER_MIN", &c.MsgRedeliverMin)
+	i("WATCH_CONTEXT_TTL_MINUTES", &c.ContextTTLMin)
 	if v, ok := vals["WATCH_DRY_RUN"]; ok {
 		if n, err := atoiSafe(v); err == nil {
 			c.DryRun = n

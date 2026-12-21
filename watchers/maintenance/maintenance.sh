@@ -89,6 +89,18 @@ MAINT_RETRY_WINDOW_MIN="${MAINT_RETRY_WINDOW_MIN:-480}"
 MAINT_SCAN_BUDGET_MIN="${MAINT_SCAN_BUDGET_MIN:-15}"
 MAINT_IMPORTANCE="${MAINT_IMPORTANCE:-40}"
 MAINT_BREAKING_IMPORTANCE="${MAINT_BREAKING_IMPORTANCE:-70}"
+# LOCA-190: context-aware maintenance — (a) refresh each project's context
+# digest through the `agenty context` CLI before its scan (TTL-gated,
+# failure never fatal), and (b) cross-check currency findings against git: a
+# coordinate a recent commit already bumped in the ecosystem's manifests is
+# dropped with a logged reason (the LOCA-143 discipline — unknown never
+# drops; LTS/security findings never pass through the cross-check).
+# MAINT_CONTEXT=off disables both; the window is MAINT_CONTEXT_WINDOW_DAYS
+# days. The binary override exists for the tests (the harness points it at a
+# stub; a sandboxed HOME has no binary and the refresh skips silently).
+MAINT_CONTEXT="${MAINT_CONTEXT:-on}"
+MAINT_CONTEXT_WINDOW_DAYS="${MAINT_CONTEXT_WINDOW_DAYS:-14}"
+MAINT_AGENTY_BIN="${MAINT_AGENTY_BIN:-$HOME/.local/bin/agenty}"
 # LOCA-37 (operator directive 2026-12-10): the board's dedicated maintenance
 # sprint is named "Maintanance". A board that already carries the LOCA-4-era
 # "Maintenance" sprint KEEPS it (legacy alias — no duplicate sprints, no
@@ -397,6 +409,14 @@ declare -A SIGNAL_SEEN=()
 # linked dependents). Family identity is the NAME — the same name merges
 # (a MAINT_STACKS entry can fold several group-ids into one family).
 FAM_RECORDS=()
+# LOCA-190: context-aware scans. CTX_GIT_ROOT = the repo of the target being
+# scanned (the git-bump cross-check); GIT_BUMP_SHA = the commit of the last
+# drop; CTX_DIGESTS / CTX_DROPS feed the report (base|digest-path|build-time
+# and base|eco|coord|sha).
+CTX_GIT_ROOT=""
+GIT_BUMP_SHA=""
+CTX_DIGESTS=()
+CTX_DROPS=()
 
 major_of() { # leading integer of a version ("3.0-rc5" → 3; garbage → 0)
   if [[ "$1" =~ ^([0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '0'; fi
@@ -577,6 +597,76 @@ resolve_currency_target() { # $1=eco $2=coord $3=cur $4=reg_tgt → verdict on s
   pick_line_target "$cur" <<<"$vers"
 }
 
+# ------------------------------------------------- git-bump cross-check (LOCA-190)
+# manifest_match $1=eco $2=path → rc 0 when the path is a manifest of that
+# ecosystem. Case patterns: a leading `*/` segment matches at any depth
+# (bash case `*` crosses slashes), the bare form matches the repo root.
+manifest_match() {
+  case "$2" in
+    */build.gradle|build.gradle|*/build.gradle.kts|build.gradle.kts|*/settings.gradle|settings.gradle|*/settings.gradle.kts|settings.gradle.kts)
+      [[ "$1" == "gradle" ]] && return 0 ;;
+    */package.json|package.json|*/package-lock.json|package-lock.json|*/npm-shrinkwrap.json|npm-shrinkwrap.json|*/yarn.lock|yarn.lock|*/pnpm-lock.yaml|pnpm-lock.yaml)
+      [[ "$1" == "npm" ]] && return 0 ;;
+    */requirements*.txt|requirements*.txt|*/pyproject.toml|pyproject.toml|*/setup.py|setup.py|*/setup.cfg|setup.cfg)
+      [[ "$1" == "pip" ]] && return 0 ;;
+  esac
+  return 1
+}
+
+# git_bumped_recently $1=eco $2=coord → rc 0 ONLY on positive evidence: a
+# commit inside the window changed the coordinate in that ecosystem's
+# manifests (the coordinate appears in a changed hunk of the manifest file —
+# not merely "the commit mentioned it somewhere"). GIT_BUMP_SHA receives the
+# sha. rc 1 = no evidence or unknown (no repo, empty window, git failure,
+# coordinate absent) — the LOCA-143 "unknown never drops" discipline: the
+# caller keeps the finding on anything but a positive hit.
+git_bumped_recently() {
+  local eco="$1" comp="$2" re sha file shas=""
+  [[ "$MAINT_CONTEXT" != "off" ]] || return 1
+  # a zero (or non-numeric) window disables the cross-check: git would
+  # resolve "0 days ago" to the current instant and still match commits
+  # from the current second — degenerate config must never drop (LOCA-143).
+  [[ "$MAINT_CONTEXT_WINDOW_DAYS" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ -n "$CTX_GIT_ROOT" ]] || return 1
+  git -C "$CTX_GIT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  # the coordinate as a literal regex, escaped in pure bash char by char:
+  # maven "group:artifact", npm "@scope/name", pip names with dots — every
+  # metacharacter must match itself. (GNU sed's bracket-expression parser
+  # reads `[.` inside a bracket as a collating symbol, so `[][.*…]` never
+  # closes — POSIX bracket semantics are not worth fighting for a fixed
+  # character set. Backslash-escaping is identical in BRE and ERE for
+  # everything that occurs in real coordinates — the dot is the only one —
+  # so the dialect `git log -G` picks cannot change the match; and a broken
+  # regex would fail the grep and KEEP, the safe direction anyway.)
+  local ch rest="$comp"
+  while [[ -n "$rest" ]]; do
+    ch="${rest:0:1}"; rest="${rest:1}"
+    case "$ch" in
+      '['|']'|'.'|'*'|'+'|'?'|'^'|'$'|'('|')'|'{'|'}'|'|'|'\') re+="\\$ch" ;;
+      *) re+="$ch" ;;
+    esac
+  done
+  [[ -n "$re" ]] || return 1
+  # candidate commits: the window's commits whose diff mentions the coord,
+  # newest first, capped (a pass never grinds through the whole history).
+  shas=$(git -C "$CTX_GIT_ROOT" log --since="$MAINT_CONTEXT_WINDOW_DAYS days ago" \
+            --format=%H -G"$re" 2>/dev/null | head -5) || shas=""
+  [[ -n "$shas" ]] || return 1
+  while read -r sha; do
+    [[ -n "$sha" ]] || continue
+    while read -r file; do
+      [[ -n "$file" ]] || continue
+      manifest_match "$eco" "$file" || continue
+      if git -C "$CTX_GIT_ROOT" show --format= --unified=0 "$sha" -- "$file" 2>/dev/null \
+           | grep -qE "$re"; then
+        GIT_BUMP_SHA="$sha"
+        return 0
+      fi
+    done < <(git -C "$CTX_GIT_ROOT" show --format= --name-only "$sha" 2>/dev/null)
+  done <<<"$shas"
+  return 1
+}
+
 add_finding() { # base eco component current target kind severity fixinfo url
   local base="$1" eco="$2" comp="$3" cur="$4" tgt="$5" kind="$6" sev="$7" fix="$8" url="$9"
   local fp breaking verdict skey latest
@@ -625,6 +715,22 @@ add_finding() { # base eco component current target kind severity fixinfo url
   # operator can see why a coordinate produced nothing.
   if [[ "$kind" == "currency" ]] && is_prerelease "$tgt"; then
     log "  dropped pre-release target: $eco/$comp $cur → $tgt (stable-only, LOCA-121)"
+    return 0
+  fi
+  # LOCA-190: git-bump cross-check — currency findings ONLY (LTS/security
+  # skip it, the LOCA-143/145 scope rule). When a commit inside the window
+  # already bumped this coordinate in the ecosystem's manifests, the finding
+  # is dropped with a logged reason: the evidence of the bump lives in git,
+  # not in any board field the watcher reads — the LOCA-143 phantom-churn
+  # lesson (six filings on one coordinate in 48h, each closed as "already
+  # satisfied", zero real work). Unknown never drops: no git repo, no commits
+  # in the window, no manifest match — the finding is kept exactly as
+  # reported. The dedupe semantics stay untouched (LOCA-146's re-files-
+  # fresh-on-Done ruling is not overridden — a drop never reaches the
+  # fingerprint, so a later pass re-evaluates from scratch).
+  if [[ "$kind" == "currency" ]] && git_bumped_recently "$eco" "$comp"; then
+    log "  context drop: $eco/$comp — bumped in ${GIT_BUMP_SHA:0:8}, ${MAINT_CONTEXT_WINDOW_DAYS}d window (LOCA-190)"
+    CTX_DROPS+=("$base|$eco|$comp|${GIT_BUMP_SHA:0:8}")
     return 0
   fi
   # semver-major jump (target's leading integer above current's) = breaking.
@@ -1513,7 +1619,7 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
 
 # --------------------------------------------------------------- scanning
 scan_all_targets() {
-  local t dir eco sub base root before after n
+  local t dir eco sub base root before after n ctx_root ctx_path top
   for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
     IFS='|' read -r dir eco sub <<<"$t"
     [[ -n "${dir:-}" && -n "${eco:-}" ]] || { log "malformed target entry: '$t' — skipped"; continue; }
@@ -1532,6 +1638,26 @@ scan_all_targets() {
     # Normalize: a "." subdir IS the repo root (keeping "$dir/." would make
     # the scan's cwd report as "<dir>/." to anything that records it).
     if [[ -z "$sub" || "$sub" == "." ]]; then root="$dir"; else root="$dir/$sub"; fi
+    CTX_GIT_ROOT="$root"
+    # LOCA-190: refresh the project's context digest BEFORE the scan — the
+    # CLI is TTL-gated (a fresh digest is a no-op) and its failure is never
+    # fatal: the scan proceeds on whatever the digest says, and the workers
+    # of filed tasks read the same file. An absent binary skips silently (no
+    # digest face on this machine — no hourly noise; the harness sandboxes
+    # carry none). The digest is keyed by the repo top when the target sits
+    # in one, matching the rotation watcher's project-root key.
+    if [[ "$MAINT_CONTEXT" != "off" && -x "$MAINT_AGENTY_BIN" ]]; then
+      ctx_root="$root"
+      if top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) && [[ -n "$top" ]]; then
+        ctx_root="$top"
+      fi
+      if ctx_path=$("$MAINT_AGENTY_BIN" context "$ctx_root" --path 2>/dev/null) &&
+         [[ -n "$ctx_path" && -f "$ctx_path" ]]; then
+        CTX_DIGESTS+=("$base|$ctx_path|$(date -r "$ctx_path" '+%F %T' 2>/dev/null || echo '?')")
+      else
+        log "  context digest refresh failed for $base (non-fatal)"
+      fi
+    fi
     case "$eco" in
       npm)    scan_npm "$root" "$base" ;;
       gradle) scan_gradle "$root" "$base" ;;
@@ -1637,6 +1763,30 @@ for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
   printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$base" -v e="$eco" '$1==b && $2==e {printf "  - [%s] %s: %s → %s%s\n", $6, $3, $4, $5, ($7!="" ? " ("$7")" : "")}' >> "$report_body"
   printf '\n' >> "$report_body"
 done >> "$report_body"
+
+# LOCA-190: context lines — the digests refreshed this pass (path + build
+# time), the git-bump window, and what the cross-check dropped. The operator
+# can see why a coordinate produced nothing (the LOCA-121 logging discipline)
+# and where each project's fresh context lives for the workers of filed tasks.
+if [[ "$MAINT_CONTEXT" != "off" ]]; then
+  printf '## Context (LOCA-190 — context-aware scans)\n' >> "$report_body"
+  printf -- '- git-bump window: %sd; digests refreshed: %d\n' \
+    "$MAINT_CONTEXT_WINDOW_DAYS" "${#CTX_DIGESTS[@]}" >> "$report_body"
+  for d in ${CTX_DIGESTS[@]+"${CTX_DIGESTS[@]}"}; do
+    IFS='|' read -r dbase dpath dmtime <<<"$d"
+    printf -- '- %s: %s (built %s)\n' "$dbase" "$dpath" "$dmtime" >> "$report_body"
+  done
+  if (( ${#CTX_DROPS[@]} > 0 )); then
+    printf -- '- git-bump drops:\n' >> "$report_body"
+    for d in ${CTX_DROPS[@]+"${CTX_DROPS[@]}"}; do
+      IFS='|' read -r dbase deco dcomp dsha <<<"$d"
+      printf -- '  - %s %s/%s — bumped in %s\n' "$dbase" "$deco" "$dcomp" "$dsha" >> "$report_body"
+    done
+  else
+    printf -- '- git-bump drops: none this pass\n' >> "$report_body"
+  fi
+  printf '\n' >> "$report_body"
+fi
 
 # LOCA-146: stack families — the choreography of the LOCA-145 cross-major
 # signals, mirrored so the report never goes silent: every family the pass

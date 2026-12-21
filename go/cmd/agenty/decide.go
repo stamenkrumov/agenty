@@ -1756,6 +1756,18 @@ func (w *watcher) onePass() {
 		}
 		return w.ordered[i].proj < w.ordered[j].proj
 	})
+	// LOCA-190: context-aware scans — keep every watched project's context
+	// digest fresh BEFORE the decision pass, so a worker spawned by this
+	// pass finds a current digest at startup (docs/
+	// PLAN-context-aware-scans.md §3.3). TTL-gated inside
+	// refreshContextDigest, silent and best-effort by contract: no watch.log
+	// lines, no failure propagation. Gated like every other state-writing
+	// action — quiet (--status) and dry passes write nothing.
+	if w.quiet == 0 && w.dry != 1 {
+		for _, line := range w.ordered {
+			w.refreshContextDigest(line.proj, time.Now())
+		}
+	}
 	for _, line := range w.ordered {
 		w.passProject(line.proj)
 	}

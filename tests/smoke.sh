@@ -4981,6 +4981,161 @@ else
   (( scl_fail == 0 )) && ok "skills catalog CLI pinned (LOCA-153)"
 fi
 
+echo "== context digest (LOCA-190) =="
+# LOCA-190 (docs/PLAN-context-aware-scans.md §4): the framework keeps a
+# per-project context digest — the bounded board+git history summary worker
+# sessions read before adopting, so they neither repeat done work nor repeat
+# past mistakes. Three faces are pinned here:
+#   1) the CLI (`agenty context <dir>` over a throwaway git repo): --path,
+#      the default print, --quiet, --force and the flag-refusal exit codes,
+#      all under a throwaway HOME (the digest lands in that HOME's state
+#      dir — never the live one); the board degrades to its "no board
+#      mapping" note there, which is itself the hermeticity proof.
+#   2) the delivery: the project-context skill is attached to BOTH worker
+#      workflows, the skill seed exists, and both frozen anchors
+#      (prompt-pull.md / prompt-continue.md) carry the mirrored paragraph —
+#      the byte-identity compose==anchor contract is pinned by the seeds
+#      section's Go tests; the attachment list by TestSkillsSeeds*.
+#   3) the config face: the WATCH_CONTEXT keys are documented in
+#      templates/watch.conf.example and the MAINT_CONTEXT keys in the
+#      maintenance conf template.
+# The builder's semantics (sections, ordering, comment window, 8 KB cap,
+# TTL, kill switch) are the package's own unit tests, run here through the
+# suite-shared GOCACHE like the engine/seeds sections; "no tests to run"
+# must not count as green, so every test name needs a PASS line. Not behind
+# the watcher-suite skip flag (one package, -run-filtered — fast on the
+# commit path). Red until the digest lands (TDD).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "context digest" "no Go toolchain reachable"
+else
+  ctxd_fail=0
+  ctxd_log="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -count=1 -v \
+           -run 'TestContext|TestFlattenBlockNote|TestCapContextDigest|TestBuildContextDigest|TestRefreshContextDigest' ) >"$ctxd_log" 2>&1; then
+    ctxd_rc=0
+  else
+    ctxd_rc=1
+  fi
+  if (( ctxd_rc != 0 )); then
+    bad "context digest: go test failed — $(tail -5 "$ctxd_log" | tr '\n' ';')"
+    ctxd_fail=1
+  fi
+  for ctxd_tn in TestContextSlug TestContextPath TestContextStale \
+                 TestFlattenBlockNote TestCapContextDigest \
+                 TestBuildContextDigestFull TestBuildContextDigestCommentTruncation \
+                 TestBuildContextDigestDegraded TestRefreshContextDigest; do
+    if grep -q -- "--- PASS: $ctxd_tn" "$ctxd_log"; then
+      ok "context digest: $ctxd_tn"
+    else
+      bad "context digest: $ctxd_tn missing or not passing (red until the digest lands)"
+      ctxd_fail=1
+    fi
+  done
+  rm -f "$ctxd_log"
+
+  # -- 1) the CLI face, over a throwaway git repo and a throwaway HOME ------
+  smoke_sandbox ctxd_home; smoke_sandbox ctxd_repo; smoke_sandbox ctxd_binhome
+  ctxd_bin="$ctxd_binhome/agenty"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" build -o "$ctxd_bin" ./cmd/agenty ) >"$ctxd_binhome/build.log" 2>&1; then
+    git -C "$ctxd_repo" init -q -b main
+    printf '9.9.9\n' > "$ctxd_repo/VERSION"
+    printf 'seed\n' > "$ctxd_repo/README.md"
+    git -C "$ctxd_repo" add -A
+    git -C "$ctxd_repo" -c user.email=s@t -c user.name=s \
+      commit -qm "chore: digest smoke fixture" >/dev/null 2>&1
+    ctxd_slug="$(sed 's|[/.]|-|g' <<<"$ctxd_repo")"
+    ctxd_path="$ctxd_home/.local/state/agenty/context/$ctxd_slug.md"
+    out="$(HOME="$ctxd_home" "$ctxd_bin" context "$ctxd_repo" --path)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == "$ctxd_path" ]] && [[ -f "$ctxd_path" ]]; then
+      ok "context digest CLI: --path prints and builds the digest at the slug path"
+    else
+      bad "context digest CLI: --path broken — rc=$rc out='$out' file=$([[ -f "$ctxd_path" ]] && echo yes || echo no)"
+      ctxd_fail=1
+    fi
+    out="$(HOME="$ctxd_home" "$ctxd_bin" context "$ctxd_repo")"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"# Project context"* ]] \
+       && [[ "$out" == *"version: 9.9.9"* ]] \
+       && [[ "$out" == *"chore: digest smoke fixture"* ]] \
+       && [[ "$out" == *"no board mapping"* ]]; then
+      ok "context digest CLI: the default print carries header, git half and the degraded board note"
+    else
+      bad "context digest CLI: default print broken — rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' ';')"
+      ctxd_fail=1
+    fi
+    out="$(HOME="$ctxd_home" "$ctxd_bin" context "$ctxd_repo" --quiet)"; rc=$?
+    if (( rc == 0 )) && [[ -z "$out" ]]; then
+      ok "context digest CLI: --quiet prints nothing"
+    else
+      bad "context digest CLI: --quiet printed: '$out'"
+      ctxd_fail=1
+    fi
+    out="$(HOME="$ctxd_home" "$ctxd_bin" context "$ctxd_repo" --force)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"# Project context"* ]]; then
+      ok "context digest CLI: --force rebuilds and prints"
+    else
+      bad "context digest CLI: --force broken — rc=$rc"
+      ctxd_fail=1
+    fi
+    HOME="$ctxd_home" "$ctxd_bin" context --bogus >/dev/null 2>&1; rc=$?
+    if (( rc == 2 )); then
+      ok "context digest CLI: an unknown flag refuses with exit 2"
+    else
+      bad "context digest CLI: unknown flag exit=$rc, want 2"
+      ctxd_fail=1
+    fi
+  else
+    bad "context digest CLI: binary build failed — $(tail -3 "$ctxd_binhome/build.log" | tr '\n' ';')"
+    ctxd_fail=1
+  fi
+  rm -rf "$ctxd_home" "$ctxd_repo" "$ctxd_binhome"
+
+  # -- 2) the delivery: skill attached to both workflows, anchors mirrored --
+  if [[ ! -f "$ROOT/templates/skills/project-context.md" ]]; then
+    bad "context digest delivery: templates/skills/project-context.md missing"
+    ctxd_fail=1
+  elif ! grep -q '^name: project-context' "$ROOT/templates/skills/project-context.md"; then
+    bad "context digest delivery: the skill seed's frontmatter name is not project-context"
+    ctxd_fail=1
+  else
+    ok "context digest delivery: the project-context skill seed exists"
+  fi
+  for ctxd_wf in worker worker-resume; do
+    if grep -q '^- project-context$' "$ROOT/templates/workflows/$ctxd_wf.md"; then
+      ok "context digest delivery: $ctxd_wf attaches project-context"
+    else
+      bad "context digest delivery: $ctxd_wf does not attach project-context"
+      ctxd_fail=1
+    fi
+  done
+  for ctxd_anchor in prompt-pull prompt-continue; do
+    if grep -q 'PROJECT CONTEXT — the framework keeps a per-project' "$ROOT/templates/$ctxd_anchor.md"; then
+      ok "context digest delivery: the $ctxd_anchor anchor carries the mirrored paragraph"
+    else
+      bad "context digest delivery: $ctxd_anchor anchor lacks the mirrored paragraph"
+      ctxd_fail=1
+    fi
+  done
+
+  # -- 3) the config face ----------------------------------------------------
+  if grep -qE '(^|[[:space:]]|#)WATCH_CONTEXT([[:space:]]*=[[:space:]]*|$)' "$ROOT/templates/watch.conf.example" \
+     && grep -q 'WATCH_CONTEXT_TTL_MINUTES' "$ROOT/templates/watch.conf.example"; then
+    ok "context digest config: watch.conf.example documents both WATCH_CONTEXT keys"
+  else
+    bad "context digest config: watch.conf.example lacks the WATCH_CONTEXT keys"
+    ctxd_fail=1
+  fi
+  if grep -q 'MAINT_CONTEXT' "$ROOT/watchers/maintenance/maintenance.conf"; then
+    ok "context digest config: maintenance.conf documents the MAINT_CONTEXT keys"
+  else
+    bad "context digest config: maintenance.conf lacks the MAINT_CONTEXT keys"
+    ctxd_fail=1
+  fi
+
+  (( ctxd_fail == 0 )) && ok "context digest pinned end to end (LOCA-190)"
+fi
+
 echo "== spawn MCP allowlist merge (LOCA-168) =="
 # LOCA-168 (O3 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.3):
 # spawn alignment — the declared servers merge into the effective MCP config

@@ -200,6 +200,18 @@ class H(http.server.BaseHTTPRequestHandler):
                        and (st is None or t.get("status_id") == st)]
                 self._raw(200, json.dumps({"success": True, "data": {"items": out}}))
                 return
+            # LOCA-190: the digest's per-task feeds — comment activities and
+            # attachment metadata. Served from per-scenario control files
+            # (board-activities-<tid>.json / board-attachments-<tid>.json);
+            # ABSENT → an empty envelope, exactly a task with no thread.
+            if rest.startswith("tasks/") and len(rest.split("/")) == 3:
+                _, tid, sub = rest.split("/")
+                if sub in ("activities", "attachments"):
+                    t = self._ctl("board-%s-%s.json" % (sub, tid))
+                    if t is None:
+                        t = json.dumps({"success": True, "data": {"items": []}})
+                    self._raw(200, t)
+                    return
             if rest in ("sprints", "task-statuses", "task-types"):
                 t = self._ctl("board-" + rest + ".json")
                 if t is None:
@@ -5097,6 +5109,261 @@ m30_bom_premise_repair() {
     || bad "M30: the dump-less control missing or mis-filed — got: $titles"
 }
 
+# ------------------------------------------------- context digest (LOCA-190)
+# The rotation watcher's Go face keeps a per-project context digest fresh on
+# every non-quiet, non-dry tick: $HOME/.local/state/agenty/context/<slug>.md,
+# the slug being the project path with / and . turned into -. The scenarios
+# below drive the real binary (run_watch_go) over a stub board + a throwaway
+# git repo and assert the digest's face: sections, ordering, the bounded
+# comment window, the TTL gate, the WATCH_CONTEXT=off kill switch.
+
+digest_path() { # $1=proj → echoes the digest file the watcher writes
+  printf '%s' "$SB/home/.local/state/agenty/context/$(sed 's|[/.]|-|g' <<<"$1").md"
+}
+
+# The shared fixture: a RUNNING session (no reclaim/respawn interference —
+# the assertions are about the digest, not the decision pass), a git repo on
+# main with a VERSION and one commit, and a board whose lanes carry numbered
+# tasks — #190 in flight, #186/#180 done, #177 blocked — plus a comment
+# activity inside the decision window on #190 (an outside-the-window comment
+# and a non-comment activity ride along; the digest must exclude both) and
+# two attachment metadata entries on #186.
+digest_seed_fixtures() { # $1=proj
+  local proj="$1" now recent old
+  now=$(date +%s)
+  make_running_session "$proj" "$now" >/dev/null
+  git -C "$proj" init -q -b main
+  printf '9.9.9\n' > "$proj/VERSION"
+  printf 'seed\n' > "$proj/README.md"
+  git -C "$proj" add -A
+  git -C "$proj" -c user.email=s@t -c user.name=s commit -qm "feat: digest fixture commit" >/dev/null
+  board_fixtures work
+  cat > "$SUITE/live/board-tasks.json" <<'EOF'
+[{"id":"t190","name":"context aware scans","title":"context aware scans","number":190,"status_id":"st-ip","sprint_id":"sp-new","task_type_id":"ty-task"},
+ {"id":"t186","name":"web UI flow export bundle","title":"web UI flow export bundle","number":186,"status_id":"st-done","sprint_id":"sp-new","task_type_id":"ty-task"},
+ {"id":"t180","name":"older done task","title":"older done task","number":180,"status_id":"st-done","sprint_id":"sp-old","task_type_id":"ty-task"},
+ {"id":"t177","name":"parked task","title":"parked task","number":177,"status_id":"st-blocked","sprint_id":"sp-old","task_type_id":"ty-task"}]
+EOF
+  recent=$(date -u -d '1 day ago' +%FT%TZ)
+  old=$(date -u -d '60 days ago' +%FT%TZ)
+  cat > "$SUITE/live/board-activities-t190.json" <<EOF
+{"success":true,"data":{"items":[
+ {"activity_type":"comment","created_at":"$recent","content":[{"type":"paragraph","content":[{"text":"operator ruling: keep the digest bounded","type":"text"}]}]},
+ {"activity_type":"comment","created_at":"$old","content":[{"type":"paragraph","content":[{"text":"old ruling outside the window","type":"text"}]}]},
+ {"activity_type":"status_change","created_at":"$recent","content":[]}]}}
+EOF
+  cat > "$SUITE/live/board-attachments-t186.json" <<'EOF'
+{"success":true,"data":{"items":[
+ {"file_name":"screenshot.png","file_size":20480},
+ {"file_name":"notes.md"}]}}
+EOF
+}
+
+s58_digest_built_from_board_and_git() {
+  echo "== S58 GO runner: the tick builds the context digest from board + git (LOCA-190) =="
+  if ! ensure_go_bin; then skipnote "s58_digest_built_from_board_and_git" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s58
+  local proj dpath
+  proj=$(new_project alpha)
+  write_metrics 0 0
+  digest_seed_fixtures "$proj"
+  write_boardmap "$proj"
+  run_watch_go "$SB/out.txt"
+  dpath=$(digest_path "$proj")
+  [[ -f "$dpath" ]] && ok "S58: the digest file exists at the slug path" \
+    || { bad "S58: digest file missing at $dpath"; return 0; }
+  assert_out "$dpath" "# Project context" "S58: the digest carries its header"
+  assert_out "$dpath" "## Recently completed" "S58: the done lane renders as a section"
+  assert_out "$dpath" "#186 — web UI flow export bundle" "S58: done tasks carry their board number"
+  assert_out "$dpath" "#180 — older done task" "S58: the second done task renders"
+  assert_out "$dpath" "## In flight & blocked" "S58: the open lanes render as a section"
+  assert_out "$dpath" "#190 — context aware scans" "S58: the in-flight task renders"
+  assert_out "$dpath" "#177 — parked task" "S58: the blocked task renders"
+  assert_out "$dpath" "## Decisions & notes" "S58: the comment feed renders as a section"
+  assert_out "$dpath" "operator ruling: keep the digest bounded" "S58: the in-window comment carries its text"
+  assert_no_out "$dpath" "old ruling outside the window" "S58: the outside-the-window comment is excluded"
+  assert_out "$dpath" "## Attachments" "S58: the attachment feed renders as a section"
+  assert_out "$dpath" "screenshot.png" "S58: attachment metadata pointers render"
+  assert_out "$dpath" "## Git history" "S58: the git half renders as a section"
+  assert_out "$dpath" "branch: main" "S58: the branch is recorded"
+  assert_out "$dpath" "version: 9.9.9" "S58: the VERSION file is recorded"
+  assert_out "$dpath" "feat: digest fixture commit" "S58: the commit oneline is recorded"
+  local n; n=$(wc -c <"$dpath")
+  (( n <= 8192 )) && ok "S58: the digest stays inside the 8192-byte cap ($n B)" \
+    || bad "S58: the digest exceeded the cap — $n B"
+  # the digest is silent by contract: no watch.log lines about it
+  local lf="$SB/home/.local/state/agenty/watch.log"
+  if grep -qi "digest" "$lf" 2>/dev/null; then
+    bad "S58: the digest refresh logged to watch.log (silent by contract)"
+  else
+    ok "S58: the digest refresh logs nothing to watch.log"
+  fi
+}
+
+s59_digest_ttl_and_kill_switch() {
+  echo "== S59 GO runner: the digest TTL gate and the WATCH_CONTEXT=off kill switch (LOCA-190) =="
+  if ! ensure_go_bin; then skipnote "s59_digest_ttl_and_kill_switch" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s59
+  local proj dpath
+  proj=$(new_project alpha)
+  write_metrics 0 0
+  digest_seed_fixtures "$proj"
+  write_boardmap "$proj"
+  run_watch_go "$SB/out1.txt"
+  dpath=$(digest_path "$proj")
+  [[ -f "$dpath" ]] && ok "S59: pass 1 built the digest" \
+    || { bad "S59: pass 1 left no digest at $dpath"; return 0; }
+  # a new Done task lands on the board — inside the TTL the digest must NOT
+  # rebuild (the tick would otherwise re-read the board on every pass).
+  jq '. + [{"id":"t191","name":"later task","title":"later task","number":191,"status_id":"st-done","sprint_id":"sp-new","task_type_id":"ty-task"}]' \
+    "$SUITE/live/board-tasks.json" > "$SUITE/live/board-tasks.json.tmp" \
+    && mv "$SUITE/live/board-tasks.json.tmp" "$SUITE/live/board-tasks.json"
+  run_watch_go "$SB/out2.txt"
+  assert_no_out "$dpath" "#191 — later task" "S59: a fresh digest is not rebuilt inside the TTL"
+  # age the file past the default 15-minute TTL → the next tick rebuilds it.
+  touch -d '2 hours ago' "$dpath"
+  run_watch_go "$SB/out3.txt"
+  assert_out "$dpath" "#191 — later task" "S59: a stale digest rebuilds with the new board state"
+  # the kill switch: WATCH_CONTEXT=off → the tick writes nothing at all.
+  rm -f "$dpath"
+  run_watch_go "$SB/out4.txt" WATCH_CONTEXT=off
+  [[ ! -e "$dpath" ]] && ok "S59: WATCH_CONTEXT=off writes no digest" \
+    || bad "S59: WATCH_CONTEXT=off still wrote $dpath"
+}
+
+# --------------------------------------------- git-bump cross-check (LOCA-190)
+# The maintenance watcher's currency findings gain a git cross-check: a
+# coordinate a commit inside the window already bumped in the ecosystem's
+# manifests is dropped with a logged reason (the LOCA-143 discipline —
+# unknown never drops, LTS/security never pass through the cross-check).
+
+# The shared repo fixture for the bump scenarios: package.json pinned 30 days
+# ago (outside the 14-day window), then lodash bumped today (inside it).
+m31_seed_repo() { # $1=proj
+  local proj="$1" old
+  # GIT_*_DATE takes @epoch, not approxidate strings ("30 days ago" is a
+  # fatal: invalid date format — the pin commit would silently vanish and
+  # the bump commit would carry BOTH coordinates into the window).
+  old=$(date -d '30 days ago' +%s)
+  mkdir -p "$proj"
+  git -C "$proj" init -q -b main
+  # MULTI-LINE, like every real manifest: a one-line package.json would put
+  # axios on the SAME changed line as the lodash bump, and the hunk check
+  # (correctly) reads that as evidence for axios too.
+  printf '{\n  "dependencies": {\n    "lodash": "4.17.20",\n    "axios": "1.6.0"\n  }\n}\n' > "$proj/package.json"
+  git -C "$proj" add -A
+  GIT_AUTHOR_DATE="@$old" GIT_COMMITTER_DATE="@$old" \
+    git -C "$proj" -c user.email=s@t -c user.name=s commit -qm "chore: pin deps" >/dev/null
+  printf '{\n  "dependencies": {\n    "lodash": "4.17.21",\n    "axios": "1.6.0"\n  }\n}\n' > "$proj/package.json"
+  git -C "$proj" add -A
+  git -C "$proj" -c user.email=s@t -c user.name=s commit -qm "chore: bump lodash" >/dev/null
+}
+
+m31_git_bump_drop_and_digest_refresh() {
+  echo "== M31 git-bump cross-check: a bumped coordinate drops, the control files, the digest refreshes (LOCA-190) =="
+  new_sandbox m31
+  local proj report dfile
+  proj=$(new_project mrepo)
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # lodash: current 4.17.21 → latest 4.18.0 (currency); axios: 1.6.0 → 1.7.0.
+  # No npm-versions fixture → the compatible-line list is unavailable → the
+  # registry target stands (the conservative fallback). Empty audit → no
+  # security findings, so the only findings are the two currency ones.
+  write_maint_npm \
+    '{"lodash":{"current":"4.17.21","latest":"4.18.0"},"axios":{"current":"1.6.0","latest":"1.7.0"}}' \
+    '{"auditReportVersion":2,"vulnerabilities":{},"metadata":{"vulnerabilities":{}}}'
+  m31_seed_repo "$proj"
+  # the digest-refresh face: a stub `agenty context <dir> --path` answering
+  # with a fixture digest the scenario pre-creates (the Go builder itself is
+  # covered by the unit tests and the smoke section — this asserts the
+  # watcher's wiring: the call, the -x gate, the report line).
+  dfile="$SB/home/.local/state/agenty/context/digest.md"
+  mkdir -p "$(dirname "$dfile")"
+  printf 'SENTINEL digest for M31\n' > "$dfile"
+  local dbin="$SUITE/live/bin-context-stub"
+  cat > "$dbin" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == "context" && "\${3:-}" == "--path" ]] || exit 1
+printf '%s\n' "$dfile"
+EOF
+  chmod +x "$dbin"
+  echo "MAINT_AGENTY_BIN=\"$dbin\"" >> "$SB/home/.config/agenty/maintenance.conf"
+  run_maint "$SB/out1.txt" --once
+  report="$SB/home/.local/state/agenty/maintenance/last-report.md"
+  assert_out "$SB/out1.txt" "box idle" "M31: idle box scans"
+  assert_out "$SB/out1.txt" "context drop: npm/lodash" "M31: the bumped coordinate drops with a logged reason"
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M31: exactly one task created (the unbumped control)" \
+    || bad "M31: expected 1 created task, got $n"
+  jq -r '.description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'axios' \
+    && ok "M31: the unbumped control (axios) still files" \
+    || bad "M31: the unbumped control did not file"
+  grep -q 'lodash' "$SUITE/live/created-tasks.jsonl" 2>/dev/null \
+    && bad "M31: the bumped lodash leaked into a created task" \
+    || ok "M31: no task for the bumped coordinate"
+  [[ -s "$report" ]] && ok "M31: report mirror written" \
+    || bad "M31: report mirror missing"
+  assert_out "$report" "digests refreshed: 1" "M31: the report counts the refreshed digest"
+  assert_out "$report" "$dfile" "M31: the report lists the digest path"
+  assert_out "$report" "npm/lodash — bumped in" "M31: the report lists the git-bump drop"
+}
+
+m32_context_kill_switch() {
+  echo "== M32 MAINT_CONTEXT=off restores the old behavior (LOCA-190) =="
+  new_sandbox m32
+  local proj report
+  proj=$(new_project mrepo)
+  write_maint_conf "$proj|npm|."
+  echo 'MAINT_CONTEXT="off"' >> "$SB/home/.config/agenty/maintenance.conf"
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_npm \
+    '{"lodash":{"current":"4.17.21","latest":"4.18.0"},"axios":{"current":"1.6.0","latest":"1.7.0"}}' \
+    '{"auditReportVersion":2,"vulnerabilities":{},"metadata":{"vulnerabilities":{}}}'
+  m31_seed_repo "$proj"
+  run_maint "$SB/out1.txt" --once
+  report="$SB/home/.local/state/agenty/maintenance/last-report.md"
+  assert_no_out "$SB/out1.txt" "context drop" "M32: the kill switch drops nothing"
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 2 ]] && ok "M32: both currency findings file (old behavior)" \
+    || bad "M32: expected 2 created tasks, got $n"
+  assert_no_out "$report" "## Context" "M32: the report carries no context section"
+}
+
+m33_no_git_repo_keeps_finding() {
+  echo "== M33 unknown never drops: a non-git target files exactly as reported (LOCA-190) =="
+  new_sandbox m33
+  local proj report
+  proj=$(new_project nogitrepo)   # a plain directory — no .git anywhere near
+  write_maint_conf "$proj|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_maint_npm \
+    '{"express":{"current":"4.18.0","latest":"4.19.0"}}' \
+    '{"auditReportVersion":2,"vulnerabilities":{},"metadata":{"vulnerabilities":{}}}'
+  printf '{"dependencies":{"express":"4.18.0"}}\n' > "$proj/package.json"
+  run_maint "$SB/out1.txt" --once
+  report="$SB/home/.local/state/agenty/maintenance/last-report.md"
+  assert_out "$SB/out1.txt" "box idle" "M33: idle box scans"
+  assert_no_out "$SB/out1.txt" "context drop" "M33: no drop without git evidence"
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M33: the non-git control files exactly as reported" \
+    || bad "M33: expected 1 created task, got $n"
+  jq -r '.description|tostring' "$SUITE/live/created-tasks.jsonl" 2>/dev/null | grep -q 'express' \
+    && ok "M33: the finding names the coordinate" \
+    || bad "M33: the created task does not name express"
+  assert_out "$report" "digests refreshed: 0" "M33: the absent digest binary skips silently (0 refreshed)"
+  assert_out "$report" "git-bump drops: none this pass" "M33: no drops this pass"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -5154,6 +5421,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s55_prompt_file_sweep_on_restart
   s56_unmapped_project_skipped_go
   s57_done_pull_skipped_when_unmapped
+  s58_digest_built_from_board_and_git
+  s59_digest_ttl_and_kill_switch
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing
@@ -5183,7 +5452,10 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m27_stack_families
   m28_stack_dedupe_lifecycle
   m29_stack_conf_override
-  m30_bom_premise_repair)
+  m30_bom_premise_repair
+  m31_git_bump_drop_and_digest_refresh
+  m32_context_kill_switch
+  m33_no_git_repo_keeps_finding)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

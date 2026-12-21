@@ -85,3 +85,19 @@ WATCH_PRIORITY="vodoravno=10 linux-phone=9 agenty=5 value-screener=1 zasmeni=1" 
 WATCH_PRIORITY_DEFAULT=5             # unlisted projects
 WATCH_TOP_IDLE_SAMPLES=3             # (legacy) no longer used to gate spawns (gate is slot-based now); kept for back-compat
 WATCH_PREEMPT=1                      # 1 = top project reclaims a lower-priority watcher session only when the box is FULL (no free KV slot) and it has a handoff
+
+# --- context digest (LOCA-190, 2026-12-21) ----------------------------------
+# The watcher keeps a per-project context digest — a bounded summary of the
+# project's recent board history (completed tasks, in-flight and blocked work,
+# decision-bearing comments, attachment pointers) and its git history (branch,
+# version, recent commits) at ~/.local/state/agenty/context/<slug>.md, where
+# <slug> is the project path with / and . replaced by -. Worker sessions read
+# it before adopting (the project-context skill carries the instruction), so
+# they neither repeat done work nor repeat past mistakes. The refresh runs on
+# the scan cycle, TTL-gated, and is silent and best-effort — it never fails a
+# pass. Build or print one on demand: `agenty context <dir>` (--path prints
+# just the location, --force rebuilds regardless of age).
+# WATCH_CONTEXT=off disables the daemon refresh; an explicit `agenty context`
+# call always builds regardless of the kill switch.
+# WATCH_CONTEXT=
+WATCH_CONTEXT_TTL_MINUTES=15          # minutes before the watcher rebuilds a project's digest

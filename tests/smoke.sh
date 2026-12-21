@@ -5062,6 +5062,12 @@ echo "== agenty MCP server core (LOCA-191) =="
 # TestMCPTool* names below and by the handshake's tools/list check — the
 # served registry is no longer empty, and the pin list grows with each
 # story outcome that lands a tool.
+#
+# LOCA-193 grew it again: the seven flow-authoring tools
+# (mcp_tools_flows.go — flows_list/show/save/delete/compile/export and
+# workflows_new) join the pin list and the handshake's served-tools
+# check; the authoring round trip (save → show → compile → land) is pinned
+# by TestMCPToolFlowAuthoringRoundTrip over hermetic fixtures.
 if [[ -z "$SMOKE_GO" ]]; then
   skip "agenty MCP server core" "no Go toolchain reachable"
 else
@@ -5095,6 +5101,15 @@ else
                    TestMCPToolWorkflowsList \
                    TestMCPToolWorkflowsShow \
                    TestMCPToolWorkflowsCompose \
+                   TestMCPToolFlowsList \
+                   TestMCPToolFlowsShow \
+                   TestMCPToolFlowsSave \
+                   TestMCPToolFlowsSaveInvalid \
+                   TestMCPToolFlowsDelete \
+                   TestMCPToolFlowsCompile \
+                   TestMCPToolFlowsExport \
+                   TestMCPToolWorkflowsNew \
+                   TestMCPToolFlowAuthoringRoundTrip \
                    TestMCPToolRegistrySurface; do
     if grep -q -- "--- PASS: $mcp191_tn" "$MCP191_LOG"; then
       ok "agenty MCP server core: $mcp191_tn"
@@ -5145,13 +5160,16 @@ else
       bad "agenty MCP server core: handshake exited $mcp191_hs_rc"
       mcp191_fail=1
     else
-      # The served registry is no longer empty (LOCA-192): the handshake's
-      # tools/list must carry all six observability/catalog tools, each
-      # with an input schema.
+      # The served registry is no longer empty (LOCA-192) and no longer
+      # read-only (LOCA-193): the handshake's tools/list must carry all
+      # thirteen v1 tools — the six observability/catalog reads plus the
+      # seven flow-authoring tools — each with an input schema.
       mcp191_lines="$(grep -c . "$MCP191_SB/handshake.log")"
       mcp191_missing=""
       for mcp191_t in agenty_status skills_list skills_show \
-                     workflows_list workflows_show workflows_compose; do
+                     workflows_list workflows_show workflows_compose \
+                     flows_list flows_show flows_save flows_delete \
+                     flows_compile flows_export workflows_new; do
         grep -qF "\"name\":\"$mcp191_t\"" "$MCP191_SB/handshake.log" \
           || mcp191_missing="$mcp191_missing $mcp191_t"
       done
@@ -5164,7 +5182,7 @@ else
         bad "agenty MCP server core: handshake incomplete — $mcp191_lines responses (want 3: the notification gains none); missing tools:$mcp191_missing"
         mcp191_fail=1
       else
-        ok "agenty MCP server core: handshake over a pipe — initialize, tools/list (LOCA-192's six tools with input schemas), ping; notification unanswered"
+        ok "agenty MCP server core: handshake over a pipe — initialize, tools/list (all thirteen v1 tools with input schemas), ping; notification unanswered"
       fi
     fi
   fi

@@ -94,6 +94,11 @@ var uiScreens = map[string]bool{
 	// user catalog through the panel's catalog API (panel_catalog.go).
 	"workflows": true,
 	"skills":    true,
+	// LOCA-182 (doop frame drLBP4nMzr): the Builder section — the flows list
+	// over both scopes and the flow editor embedded as a screen from the same
+	// assets `agenty builder` serves (panel_builder.go mounts the editor
+	// document, its two assets and the flows API behind this sign-in).
+	"builder": true,
 }
 
 // frameworkVersion is the agenty framework version — the VERSION file, the

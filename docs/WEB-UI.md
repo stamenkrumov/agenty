@@ -1,4 +1,4 @@
-# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126, LOCA-127, LOCA-139 and LOCA-154)
+# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126, LOCA-127, LOCA-139, LOCA-154 and LOCA-182)
 
 How to turn on, reach and safely operate the web UI (`agenty ui`) — the
 browser face over the whole framework: what is running, what the daemon
@@ -220,6 +220,7 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
 | **Workflows** | the **prompt face** — every session kind with its protection badge (`shipped · protected`, `overlay of …`, `yours`), extends chain, attached skills, and the compose preview: the exact bytes a spawn receives, cut into its parts | attach / detach a skill, create a workflow, reset an overlay to factory, delete your own entries |
 | **Skills** | the skill catalog with the same protection badges, descriptions and the workflows each skill is used by; detail pane with body, extends line and overlay note | edit a skill (your catalog; shipped names get an overlay), reset an overlay, delete your own entries |
+| **Builder** | the flows list over both scopes — All / Project / Global filter, rows with the block summary (blocks, conditions, loops), the origin chip and open / export / delete; the flow editor embedded from the same assets `agenty builder` serves (LOCA-182) | create a flow, open it in the editor, export it, delete it (the editor saves, validates and compiles) |
 
 ## The skills catalog screens (LOCA-153 CLI, LOCA-154 Web UI)
 
@@ -276,6 +277,43 @@ The entry JSON carries the declared `tools:` (LOCA-166) — forward-compatible
 metadata; the screens do not render it yet, and the editor does not expose it
 as a structured field (file + `$EDITOR` + the CLI remain the authoring
 surface — `docs/PLAN-skills-tools-alignment.md` §6).
+
+## The Builder section (LOCA-182)
+
+The **Builder** screen (doop frame drLBP4nMzr) brings the visual flow
+builder into the signed-in web UI. It joins the **Configure** group after
+Skills (on the panel face it is a nav entry of its own); the standalone
+builder face (`agenty builder`, LOCA-180/181) stays as it is — the section
+mounts the same embedded assets, so both faces render the same editor.
+
+- The list shows every flow in both scopes — project
+  (`<repo>/.agenty/flows/`) and global (`~/.config/agenty/flows/`) — with
+  an All / Project / Global filter and one row per flow: name, block
+  summary (blocks, conditions, loops), the origin chip, and **Open**,
+  **Export** and **Delete**. A flow that does not parse stays listed with
+  its error (only Delete is offered). **New flow** creates the starter
+  skeleton (start → end) in the chosen scope and opens the editor on it.
+- **Open** embeds the editor as a screen: the same canvas the standalone
+  face serves, in an iframe on the same origin — its fetches carry the
+  session cookie. **Export** downloads the flow document as one JSON
+  file. Saving, validating and compiling happen in the editor, exactly as
+  on the standalone face.
+
+The routes follow the panel's pattern — the flows API authenticates like
+every other panel route (401 without a session) and its mutations
+JSON-guard their body (415 without `Content-Type: application/json`). The
+editor document and its two assets (`/builder/`, `/builder/app.css`,
+`/builder/app.js`) serve without auth, like the standalone face's: the
+document is inert without the API.
+
+| Route | Does |
+|---|---|
+| `GET /api/flows` | the list: every flow in both scopes, project first, with the block summary — or the parse error |
+| `POST /api/flows` | create the starter skeleton (`{name, scope?}` — project by default; 409 if it already exists) |
+| `GET /api/flows/{name}?scope=` | one flow in full |
+| `PUT /api/flows/{name}?scope=` | save the flow document (schema-parsed; its name must match the route's) |
+| `DELETE /api/flows/{name}?scope=` | delete the flow |
+| `POST /api/flows/{name}/validate` · `…/compile` | the validator's findings; compile writes the workflow to the user catalog and returns its text and path |
 
 ## Notifications settings (LOCA-125, browser channel LOCA-126, email channel LOCA-127)
 

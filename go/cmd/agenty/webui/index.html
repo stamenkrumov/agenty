@@ -112,6 +112,14 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4C6.9 2.6 5.4 2.2 3.8 2.2c-.7 0-1.3.1-1.8.2v9.9c.5-.1 1.1-.2 1.8-.2 1.6 0 3.1.4 4.2 1.2 1.1-.8 2.6-1.2 4.2-1.2.7 0 1.3.1 1.8.2V2.4c-.5-.1-1.1-.2-1.8-.2-1.6 0-3.1.4-4.2 1.2z"/><line x1="8" y1="3.4" x2="8" y2="13.3"/></svg>
         Skills
       </a>
+      <!-- LOCA-182 (doop frame drLBP4nMzr): the Builder section joins the
+           Configure group next to Workflows/Skills — the flows list and the
+           flow editor embedded from the same assets `agenty builder` serves
+           (the glyph is a flow graph: a chain with one branch). -->
+      <a class="nav-item" data-nav="builder" href="/ui/builder">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="5.5" r="1.8"/><circle cx="8" cy="5.5" r="1.8"/><circle cx="12.4" cy="5.5" r="1.8"/><circle cx="8" cy="12" r="1.8"/><line x1="5.4" y1="5.5" x2="6.2" y2="5.5"/><line x1="9.8" y1="5.5" x2="10.6" y2="5.5"/><path d="M8 7.3v2.9"/></svg>
+        Builder
+      </a>
       <a class="nav-item" data-nav="settings" href="/ui/settings">
         <svg viewBox="0 0 16 16" aria-hidden="true"><line x1="2" y1="5" x2="14" y2="5"/><line x1="2" y1="11" x2="14" y2="11"/><circle cx="6" cy="5" r="1.9"/><circle cx="11" cy="11" r="1.9"/></svg>
         Settings
@@ -181,6 +189,13 @@
       <a class="nav-item" data-nav="skills" href="/ui/skills">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4C6.9 2.6 5.4 2.2 3.8 2.2c-.7 0-1.3.1-1.8.2v9.9c.5-.1 1.1-.2 1.8-.2 1.6 0 3.1.4 4.2 1.2 1.1-.8 2.6-1.2 4.2-1.2.7 0 1.3.1 1.8.2V2.4c-.5-.1-1.1-.2-1.8-.2-1.6 0-3.1.4-4.2 1.2z"/><line x1="8" y1="3.4" x2="8" y2="13.3"/></svg>
         Skills
+      </a>
+      <!-- LOCA-182: the Builder section joins the panel's flat settings nav
+           the way the catalog screens did in LOCA-154 — same routes, same
+           screens, under the panel's own sign-in. -->
+      <a class="nav-item" data-nav="builder" href="/ui/builder">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="5.5" r="1.8"/><circle cx="8" cy="5.5" r="1.8"/><circle cx="12.4" cy="5.5" r="1.8"/><circle cx="8" cy="12" r="1.8"/><line x1="5.4" y1="5.5" x2="6.2" y2="5.5"/><line x1="9.8" y1="5.5" x2="10.6" y2="5.5"/><path d="M8 7.3v2.9"/></svg>
+        Builder
       </a>
     </nav>
     {{end}}

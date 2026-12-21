@@ -545,6 +545,21 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("GET /api/skills/{name}", p.requireAuth(p.handleSkillGet))
 	mux.HandleFunc("PUT /api/skills/{name}", p.requireAuth(p.jsonGuard(p.handleSkillPut)))
 	mux.HandleFunc("DELETE /api/skills/{name}", p.requireAuth(p.handleSkillDelete))
+	// LOCA-182 (doop frame drLBP4nMzr): the Builder section's flows API —
+	// the standalone builder face's routes over the same core (builder_core
+	// .go), behind this face's sign-in. The editor document and its two
+	// assets ride at the absolute paths the document references, so the same
+	// embedded assets serve unchanged under both faces (panel_builder.go).
+	mux.HandleFunc("GET /builder/", p.handleBuilderEditor)
+	mux.HandleFunc("GET /builder/app.css", p.handleBuilderAsset("webui/builder/app.css"))
+	mux.HandleFunc("GET /builder/app.js", p.handleBuilderAsset("webui/builder/app.js"))
+	mux.HandleFunc("GET /api/flows", p.requireAuth(p.handleBuilderFlowsList))
+	mux.HandleFunc("POST /api/flows", p.requireAuth(p.jsonGuard(p.handleBuilderFlowsNew)))
+	mux.HandleFunc("GET /api/flows/{name}", p.requireAuth(p.handleBuilderFlowGet))
+	mux.HandleFunc("PUT /api/flows/{name}", p.requireAuth(p.jsonGuard(p.handleBuilderFlowPut)))
+	mux.HandleFunc("DELETE /api/flows/{name}", p.requireAuth(p.handleBuilderFlowDelete))
+	mux.HandleFunc("POST /api/flows/{name}/validate", p.requireAuth(p.jsonGuard(p.handleBuilderFlowValidate)))
+	mux.HandleFunc("POST /api/flows/{name}/compile", p.requireAuth(p.jsonGuard(p.handleBuilderFlowCompile)))
 	// LOCA-126: the service worker at root scope, before the `/` catch-all
 	// that would otherwise answer /sw.js with the shell (same route as the
 	// ui server's — both commands serve the same app.js).

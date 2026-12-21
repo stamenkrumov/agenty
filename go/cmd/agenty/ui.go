@@ -714,6 +714,23 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/skills/{name}", s.requireAuth(p.handleSkillGet))
 	mux.HandleFunc("PUT /api/skills/{name}", s.requireAuth(p.jsonGuard(p.handleSkillPut)))
 	mux.HandleFunc("DELETE /api/skills/{name}", s.requireAuth(p.handleSkillDelete))
+	// LOCA-182 (doop frame drLBP4nMzr): the Builder section rides the same
+	// mount rule — the flows API and the embedded editor's document + assets
+	// (panel_builder.go), the standalone builder face's routes over the same
+	// core, under the UI's own sign-in. The editor document and its two
+	// assets serve without auth like the standalone face's (the document is
+	// inert without the API; inside the same-origin iframe its fetches carry
+	// the session cookie through the sign-in).
+	mux.HandleFunc("GET /builder/", p.handleBuilderEditor)
+	mux.HandleFunc("GET /builder/app.css", p.handleBuilderAsset("webui/builder/app.css"))
+	mux.HandleFunc("GET /builder/app.js", p.handleBuilderAsset("webui/builder/app.js"))
+	mux.HandleFunc("GET /api/flows", s.requireAuth(p.handleBuilderFlowsList))
+	mux.HandleFunc("POST /api/flows", s.requireAuth(p.jsonGuard(p.handleBuilderFlowsNew)))
+	mux.HandleFunc("GET /api/flows/{name}", s.requireAuth(p.handleBuilderFlowGet))
+	mux.HandleFunc("PUT /api/flows/{name}", s.requireAuth(p.jsonGuard(p.handleBuilderFlowPut)))
+	mux.HandleFunc("DELETE /api/flows/{name}", s.requireAuth(p.handleBuilderFlowDelete))
+	mux.HandleFunc("POST /api/flows/{name}/validate", s.requireAuth(p.jsonGuard(p.handleBuilderFlowValidate)))
+	mux.HandleFunc("POST /api/flows/{name}/compile", s.requireAuth(p.jsonGuard(p.handleBuilderFlowCompile)))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
 	// LOCA-88..90. LOCA-126: the service worker at root scope, before the

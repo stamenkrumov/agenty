@@ -2281,6 +2281,145 @@ else
   skip "script/setsid missing — background terminal-card checks not run"
 fi
 
+# ------------------------------------------------- LOCA-182: the Builder section
+# The web UI's Builder section: the nav item, the /ui/builder route, the
+# embedded editor document and its two assets, and the flows API the list
+# and the editor ride — the same routes the standalone builder face serves,
+# now behind this sign-in. The flow scopes and the compile target are
+# sandboxed (builder.sh's pattern) so nothing here touches the real catalog.
+B182PORT="$(free_port)"
+FLOWS182_PROJ="$SUITE/flows-182-proj"
+FLOWS182_GLOBAL="$SUITE/flows-182-global"
+WF182="$SUITE/workflows-182"
+mkdir -p "$FLOWS182_PROJ" "$FLOWS182_GLOBAL" "$WF182"
+launch_ui "$SUITE/builder182.log" UI_BIND=127.0.0.1 UI_PORT="$B182PORT" UI_ALLOW_INSECURE=1 \
+  AGENTY_FLOWS_DIR="$FLOWS182_PROJ" AGENTY_FLOWS_GLOBAL_DIR="$FLOWS182_GLOBAL" \
+  AGENTY_WORKFLOWS_DIR="$WF182"
+b182pid="$(last_pid)"
+if ! wait_ready "$b182pid" "http://127.0.0.1:$B182PORT"; then
+  bad "LOCA-182 ui launch did not become ready: $(sed -n '1,4p' "$SUITE/builder182.log" | tr '\n' ';')"
+fi
+B182="http://127.0.0.1:$B182PORT"
+
+login182_resp="$(curl -s --max-time 5 -X POST "$B182/api/login" \
+  -H 'Content-Type: application/json' \
+  --data "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}")"
+TOKEN182="$(printf '%s' "$login182_resp" | grep -o '"token":"[^"]*"' | head -1 | cut -d'"' -f4)"
+AUTH182="Authorization: Bearer $TOKEN182"
+if [[ -z "$TOKEN182" ]]; then
+  bad "LOCA-182 section could not log in: $(printf '%s' "$login182_resp" | head -c 160)"
+fi
+
+# (1) the route and the nav item: /ui/builder serves the shell marked
+#     data-screen="builder", and the served document carries the Builder nav
+#     entry (the Configure group, next to Workflows/Skills).
+code="$(http_code GET "$B182/ui/builder")"
+body="$(curl -s --max-time 5 "$B182/ui/builder")"
+# The visible label rides its own line under the glyph (the nav items' shape):
+# pin it as the label line inside the builder entry, not as an inline string.
+navlabel182="$(printf '%s' "$body" | grep -A2 'data-nav="builder"' \
+  | grep -cE '^[[:space:]]*Builder[[:space:]]*$')"
+if [[ "$code" == "200" && "$body" == *"data-screen=\"builder\""* \
+   && "$body" == *'data-nav="builder"'* && "$navlabel182" -ge 1 ]]; then
+  ok "GET /ui/builder serves the marked shell with the Builder nav item"
+else
+  bad "/ui/builder or its nav item missing (code=$code)"
+fi
+
+# The nav highlight is CSS keyed on body[data-screen] (the LOCA-43 lesson):
+# a nav item without its highlight row never lights up.
+css182="$(curl -s --max-time 5 "$B182/ui/app.css")"
+if [[ "$css182" == *'body[data-screen="builder"] .nav-item[data-nav="builder"]'* ]]; then
+  ok "the nav active-state CSS highlights the builder screen"
+else
+  bad "the nav active-state CSS misses the builder screen"
+fi
+
+# (2) the embedded editor: the document and its two assets serve from the
+#     ui face at the paths the document itself references — the same embedded
+#     assets the standalone face serves, unchanged.
+body="$(curl -s --max-time 5 "$B182/builder/")"
+if [[ "$(http_code GET "$B182/builder/")" == "200" && "$body" == *"data-editor=\"1\""* ]]; then
+  ok "GET /builder/ serves the embedded editor document"
+else
+  bad "/builder/ did not serve the editor document"
+fi
+css182b="$(curl -s --max-time 5 "$B182/builder/app.css")"
+js182="$(curl -s --max-time 5 "$B182/builder/app.js")"
+if [[ "$(http_code GET "$B182/builder/app.css")" == "200" && -n "$css182b" \
+   && "$(http_code GET "$B182/builder/app.js")" == "200" && "$js182" == *'/api/flows'* ]]; then
+  ok "the editor's two assets serve from the ui face"
+else
+  bad "editor assets not served from the ui face"
+fi
+
+# (3) the flows API is behind the sign-in like every other panel route.
+code="$(http_code GET "$B182/api/flows")"
+[[ "$code" == "401" ]] && ok "unauthenticated GET /api/flows gets 401" \
+                       || bad "unauthenticated GET /api/flows returned $code (want 401)"
+code="$(http_code POST "$B182/api/flows" -H 'Content-Type: application/json' \
+  --data '{"name":"should-not-exist"}')"
+[[ "$code" == "401" ]] && ok "unauthenticated POST /api/flows gets 401" \
+                       || bad "unauthenticated POST /api/flows returned $code (want 401)"
+
+# (4) the authenticated round trip: create → list → get → validate →
+#     compile → delete, on sandboxed scopes.
+code="$(http_code POST "$B182/api/flows" -H "$AUTH182" -H 'Content-Type: application/json' \
+  --data '{"name":"smoke-flow","scope":"project"}')"
+[[ "$code" == "201" ]] && ok "POST /api/flows creates the starter skeleton (201)" \
+                       || bad "POST /api/flows returned $code (want 201)"
+[[ -f "$FLOWS182_PROJ/smoke-flow.json" ]] \
+  && ok "the new flow file landed in the project scope" \
+  || bad "no smoke-flow.json in the project scope"
+
+list182="$(curl -s --max-time 5 -H "$AUTH182" "$B182/api/flows")"
+if printf '%s' "$list182" | grep -q '"name":"smoke-flow"' \
+   && printf '%s' "$list182" | grep -q '"scope":"project"' \
+   && printf '%s' "$list182" | grep -q '"blocks":2'; then
+  ok "GET /api/flows lists the flow with its block summary"
+else
+  bad "list response incomplete: $(printf '%s' "$list182" | head -c 200)"
+fi
+
+get182="$(curl -s --max-time 5 -H "$AUTH182" "$B182/api/flows/smoke-flow")"
+if printf '%s' "$get182" | grep -q '"flow"' && printf '%s' "$get182" | grep -q '"scope":"project"'; then
+  ok "GET /api/flows/<name> returns the flow in full"
+else
+  bad "flow get response incomplete: $(printf '%s' "$get182" | head -c 200)"
+fi
+
+val182="$(curl -s --max-time 5 -X POST -H "$AUTH182" -H 'Content-Type: application/json' \
+  --data '{}' "$B182/api/flows/smoke-flow/validate")"
+if printf '%s' "$val182" | grep -q '"clean":true'; then
+  ok "the starter skeleton validates clean"
+else
+  bad "validate response wrong: $(printf '%s' "$val182" | head -c 200)"
+fi
+
+comp182="$(curl -s --max-time 5 -X POST -H "$AUTH182" -H 'Content-Type: application/json' \
+  --data '{}' "$B182/api/flows/smoke-flow/compile")"
+comp_path="$(printf '%s' "$comp182" | grep -o '"path":"[^"]*"' | head -1 | cut -d'"' -f4)"
+if printf '%s' "$comp182" | grep -q '"text"' && [[ -n "$comp_path" && -f "$comp_path" ]]; then
+  ok "compile writes the workflow and returns its text and path"
+else
+  bad "compile response wrong: $(printf '%s' "$comp182" | head -c 200)"
+fi
+
+# PUT takes the flow DOCUMENT as the body — the file on disk is exactly that
+# (flowsNew wrote it), so the save path round-trips through it.
+doc_body="$(cat "$FLOWS182_PROJ/smoke-flow.json")"
+code="$(http_code PUT "$B182/api/flows/smoke-flow?scope=project" -H "$AUTH182" \
+  -H 'Content-Type: application/json' --data "$doc_body")"
+[[ "$code" == "200" ]] && ok "PUT /api/flows/<name> saves the document" \
+                       || bad "PUT /api/flows returned $code (want 200)"
+
+code="$(http_code DELETE "$B182/api/flows/smoke-flow?scope=project" -H "$AUTH182")"
+[[ "$code" == "200" ]] && ok "DELETE /api/flows/<name> removes the flow" \
+                       || bad "DELETE /api/flows returned $code (want 200)"
+[[ ! -f "$FLOWS182_PROJ/smoke-flow.json" ]] \
+  && ok "the deleted flow's file is gone" \
+  || bad "smoke-flow.json survived the delete"
+
 # ------------------------------------------------------------- hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW"; do

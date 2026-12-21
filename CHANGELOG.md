@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.92.3 — 2026-12-21
+
+- **Web UI flow export emits the portable bundle (LOCA-186).**
+  The web UI's two export buttons (the Builder list row's and the embedded
+  editor's) predated the `agenty.export/v1` bundle format and downloaded
+  the raw flow document, so a browser-exported flow was refused by
+  `agenty flows import` — the same user action produced two different file
+  shapes depending on the face. Both buttons now download the bundle, with
+  the server as the one definition of the envelope: the list row rides
+  `GET /api/flows/<name>?bundle=1` (the saved flow as a bundle; the
+  flag-less default is still the raw document the editor loads), and the
+  editor rides `POST /api/flows/<name>/export` with the graph as it stands
+  in memory — unsaved edits included — byte-faithful under `item`, and a
+  document that does not parse or whose name does not match the route is a
+  400. Both faces carry the routes (standalone builder and the panel's two
+  muxes, behind sign-in and the JSON content-type guard). Two Go tests pin
+  the payload the browser downloads — the envelope's face and that
+  `agenty flows import` takes it back — and the smoke suite's export &
+  share section requires both names.
+
 ## 0.92.2 — 2026-12-21
 
 - **Builder project scope moves out of the checkout (LOCA-185).**

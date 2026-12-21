@@ -3680,13 +3680,15 @@ async function renderBuilder(v) {
     const expBtn = ev.target.closest('[data-bexport]');
     if (expBtn) {
       expBtn.disabled = true;
+      // LOCA-186: the bundle face — ?bundle=1 answers the agenty.export/v1
+      // bundle of the saved flow, the one portable file shape `agenty flows
+      // import` accepts. The envelope is the server's (export_cli.go), so
+      // the button never re-defines the bundle shape client-side.
       const r = await api('/api/flows/' + encodeURIComponent(expBtn.dataset.bexport)
-        + '?scope=' + encodeURIComponent(expBtn.dataset.bscope));
+        + '?scope=' + encodeURIComponent(expBtn.dataset.bscope) + '&bundle=1');
       expBtn.disabled = false;
       if (!r.ok) { statusLine(listCard, (r.body && r.body.error) || `export failed (${r.status})`, false); return; }
-      // The same download the editor's Export button makes: the flow
-      // document as it stands, one JSON file.
-      const blob = new Blob([JSON.stringify(r.body.flow, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(r.body, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -3695,7 +3697,7 @@ async function renderBuilder(v) {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      statusLine(listCard, `exported ${expBtn.dataset.bexport}.json — the flow document as it stands`, true);
+      statusLine(listCard, `exported ${expBtn.dataset.bexport}.json — an agenty.export/v1 bundle (agenty flows import accepts it)`, true);
       return;
     }
     const delBtn = ev.target.closest('[data-bdel]');

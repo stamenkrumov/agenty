@@ -560,6 +560,7 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/flows/{name}", p.requireAuth(p.handleBuilderFlowDelete))
 	mux.HandleFunc("POST /api/flows/{name}/validate", p.requireAuth(p.jsonGuard(p.handleBuilderFlowValidate)))
 	mux.HandleFunc("POST /api/flows/{name}/compile", p.requireAuth(p.jsonGuard(p.handleBuilderFlowCompile)))
+	mux.HandleFunc("POST /api/flows/{name}/export", p.requireAuth(p.jsonGuard(p.handleBuilderFlowExport)))
 	// LOCA-126: the service worker at root scope, before the `/` catch-all
 	// that would otherwise answer /sw.js with the shell (same route as the
 	// ui server's — both commands serve the same app.js).

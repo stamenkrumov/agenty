@@ -731,6 +731,7 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/flows/{name}", s.requireAuth(p.handleBuilderFlowDelete))
 	mux.HandleFunc("POST /api/flows/{name}/validate", s.requireAuth(p.jsonGuard(p.handleBuilderFlowValidate)))
 	mux.HandleFunc("POST /api/flows/{name}/compile", s.requireAuth(p.jsonGuard(p.handleBuilderFlowCompile)))
+	mux.HandleFunc("POST /api/flows/{name}/export", s.requireAuth(p.jsonGuard(p.handleBuilderFlowExport)))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
 	// LOCA-88..90. LOCA-126: the service worker at root scope, before the

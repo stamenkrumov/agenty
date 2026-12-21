@@ -263,16 +263,46 @@
 
   function exportFlow() {
     if (!state.flow || !state.name) { return; }
-    var blob = new Blob([JSON.stringify(state.flow, null, 2)], { type: "application/json" });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement("a");
-    a.href = url;
-    a.download = state.name + ".json";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-    say("Exported " + state.name + ".json — the flow document as it stands.");
+    toolbar.export.disabled = true;
+    // LOCA-186: the bundle face. The graph goes to the server as it stands
+    // (unsaved edits included — the export is of the document, not of the
+    // disk), and the server answers the agenty.export/v1 bundle of it: the
+    // one portable file shape `agenty flows import` accepts. The envelope
+    // is the server's (export_cli.go), so this face never re-defines the
+    // bundle shape.
+    fetch("/api/flows/" + encodeURIComponent(state.name) + "/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(state.flow)
+    })
+      .then(function (res) {
+        return res.text().then(function (text) { return { res: res, text: text }; });
+      })
+      .then(function (r) {
+        updateToolbar();
+        if (!r.res.ok) {
+          var msg = "";
+          try { msg = JSON.parse(r.text).error || ""; } catch (e) { msg = ""; }
+          showBanner("err", "export failed", [msg || "the server refused the export"]);
+          say("Export failed.");
+          return;
+        }
+        var blob = new Blob([r.text], { type: "application/json" });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = state.name + ".json";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+        say("Exported " + state.name + ".json — an agenty.export/v1 bundle; `agenty flows import` accepts it.");
+      })
+      .catch(function () {
+        updateToolbar();
+        showBanner("err", "export failed", ["the server did not answer — is it still running?"]);
+        say("Export failed — the server did not answer.");
+      });
   }
 
   function setScope(scope) {

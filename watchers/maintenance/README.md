@@ -309,6 +309,56 @@ never reaches the board; a stale-but-real coordinate files against its true
 premise; a dump-less coordinate files as reported; the repair is logged with
 the coordinate).
 
+## LOCA-190 revision (2026-12-21): context-aware scans
+
+The pass is now **context-aware** in two ways (framework feature; design
+record `docs/PLAN-context-aware-scans.md`, `docs/DESIGN.md` §21):
+
+1. **Digest refresh before each scan.** Before a project's scan the watcher
+   refreshes that project's context digest through the framework CLI
+   (`agenty context <dir> --path`, keyed by the repo top when the target sits
+   in one). The CLI is TTL-gated (a fresh digest is a no-op) and its failure
+   is never fatal: the scan proceeds on whatever digest says, and the workers
+   of filed tasks read the same file at startup. An absent binary (no digest
+   face on this machine) skips **silently** — no hourly noise; the refresh is
+   recorded in the report's `## Context` section (path + build time) when it
+   happens.
+
+2. **The git-bump cross-check.** A currency finding whose coordinate a commit
+   inside the window already bumped **in the ecosystem's manifests** is
+   dropped with a logged reason (`context drop: <eco>/<comp> — bumped in
+   <sha>`) and a report line. The evidence rule is the strict one: the
+   coordinate must appear in a changed hunk (`git show --unified=0`) of a
+   manifest file (`package.json`/lockfiles for npm, `build.gradle(.kts)`/
+   `settings.gradle(.kts)` for gradle, `requirements*.txt`/`pyproject.toml`/
+   `setup.py`/`setup.cfg` for pip) belonging to that ecosystem — not merely
+   "the commit mentioned it somewhere". This targets the LOCA-143 phantom
+   churn lesson: a bump landed minutes ago, the registry still reports the
+   old coordinate as current for hours, and the raw check files an "update
+   available" task for work already done.
+
+The **unknown never drops** discipline (LOCA-143) holds throughout: no git
+repo at the target, no commits in the window, no manifest match, an unknown
+ecosystem, a degenerate window (`MAINT_CONTEXT_WINDOW_DAYS` not a positive
+integer) — the finding is kept exactly as reported. LTS and security findings
+never pass through the cross-check (their targets are toolchain floors and
+advisory ranges, not registry versions), and the dedupe semantics stay
+untouched: a drop never reaches the fingerprint, so a later pass re-evaluates
+from scratch.
+
+**Config** (live conf `~/.config/agenty/maintenance.conf`, seeded once by
+`install.sh`): `MAINT_CONTEXT="on"` (`off` disables both features and
+restores the pre-LOCA-190 behavior exactly), `MAINT_CONTEXT_WINDOW_DAYS=14`
+(the bump-lookback window), `MAINT_AGENTY_BIN` (the framework binary the
+refresh calls — the test harness points it at a stub).
+
+Behavior is covered by `tests/watcher.sh` **M31–M33**: M31 (a coordinate
+bumped inside the window drops with its logged reason while the unbumped
+control on the same repo still files; the digest-refresh wiring lands in the
+report), M32 (`MAINT_CONTEXT=off` files both findings and the report carries
+no context section), M33 (a non-git target files exactly as reported; the
+absent digest binary skips silently).
+
 ## What it watches
 
 Every repo listed in `~/.config/agenty/paca-projects.json` (today:

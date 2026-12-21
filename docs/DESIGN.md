@@ -1261,3 +1261,73 @@ against a fixture catalog: usage, list rendering, compose, the attach
 overlay with the seed hash-pinned, the unknown-name and unknown-skill
 refusals, and validate's missing-reference/cycle report against a clean
 catalog.
+
+## 21. Context-aware scans — the per-project context digest (added 2026-12-21, LOCA-190)
+
+Every watcher scans with knowledge of the project's recent history, so the
+workers it rotates neither repeat done work, nor repeat past mistakes, nor
+contradict decisions already taken. Design and delivery record:
+`docs/PLAN-context-aware-scans.md`.
+
+**One digest per project**: `~/.local/state/agenty/context/<slug>.md`, the
+slug being the project root path with `/` and `.` replaced by `-` (the same
+convention as the agent CLIs' session-transcript directories). Bounded
+markdown, hard-capped at 8192 bytes — over the cap, sections drop bottom-up
+with a truncation marker:
+
+- **board half** — recently completed (the Done lane, top 8 by board number
+  descending), the in-flight and blocked lanes (top 10 each), decision-bearing
+  comments of the three most recent tasks (a 14-day window, two comments per
+  task, 240 characters each, BlockNote JSON flattened to text), and attachment
+  pointers (metadata only — the bytes are never fetched).
+- **git half** — the branch, the VERSION file, the last 15 commit oneliner.
+
+The builder **degrades section by section, never aborts**: an unmapped
+project, a failed board read or disabled board reads leave a one-line note in
+the digest ("git history only"); a git failure degrades the same way. The
+digest is advisory and time-bounded — the live board and git are ground truth,
+and a session that finds them disagreeing follows the board.
+
+**Who consumes it:**
+
+- **Rotation watcher** — refreshes every watched project's digest before the
+  decision pass of each tick (TTL-gated, default 15 minutes; silent by
+  contract: no watch.log lines, a failure never fails the pass). Workers read
+  their project's digest at session start, before adopting: the
+  `project-context` skill attached to both worker workflows carries that
+  instruction, and the paragraph is mirrored verbatim into the two frozen
+  prompt anchors — the byte-identity compose==anchor contract is unchanged.
+- **Maintenance watcher** — refreshes the digest before each project scan via
+  `agenty context <dir> --path` (TTL-gated, failure never fatal; an absent
+  binary skips silently — no hourly noise on boxes without the digest face),
+  and its currency findings gain the **git-bump cross-check**: a coordinate a
+  commit inside the window (default 14 days) already bumped in the ecosystem's
+  manifests is dropped with a logged reason and a report line. The
+  unknown-never-drops discipline holds (no repo, no commits in the window, no
+  manifest evidence → the finding stays), and LTS/security findings never pass
+  through the cross-check.
+- **CLI** — `agenty context [<dir>]` builds and prints the digest (`<dir>`
+  defaults to the cwd); `--path` prints just the file path (building when
+  missing); `--force` rebuilds regardless of age; `--quiet` suppresses the
+  print. An explicit call always builds, even with `WATCH_CONTEXT=off`.
+
+**Config** — `WATCH_CONTEXT` (unset = on; `off` disables the daemon refresh)
+and `WATCH_CONTEXT_TTL_MINUTES` (default 15) in watch.conf; the maintenance
+side reads `MAINT_CONTEXT`, `MAINT_CONTEXT_WINDOW_DAYS` and `MAINT_AGENTY_BIN`
+from `~/.config/agenty/maintenance.conf`.
+
+**Non-goals (v1)** — no spawn-time prompt splice (file delivery first), no
+semantic search over history (structured and bounded, not a retrieval
+system), no change to the rotation decision table, the maintenance dedupe
+semantics or the autopark machinery, no `--status`/panel freshness column.
+
+Verification: the digest builder's unit tests (sections, ordering, the
+comment window, the cap, degradation, TTL, kill switch), the
+"context digest" section of `tests/smoke.sh` (the CLI face over a throwaway
+git repo under a throwaway HOME, the skill delivery and the mirrored anchors,
+the documented conf keys), the watcher suite's S58/S59 (the real binary's
+tick building the digest from a stub board + git, the TTL gate, the kill
+switch) and M31–M33 (the cross-check dropping a bumped coordinate while the
+unbumped and no-git controls still file; the maintenance kill switch
+restores the old behavior). Both parity harnesses stay green — the digest
+writes land outside every compared surface.

@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.88.0 — 2026-12-21
+
+- **Export & share: flows, workflows and skills as portable bundles
+  (LOCA-183).** One file now ships any catalog entry between machines and
+  projects: `agenty flows export`, `agenty workflows export` and
+  `agenty skills export` write an `agenty.export/v1` JSON bundle — the whole
+  content inline (the flow graph or the entry's markdown) plus the name, the
+  exported-at timestamp and the framework version — to stdout or, with
+  `--out`, to a file; a shipped seed exports as itself and stays untouched.
+  `agenty flows import` (and the import verb of both catalog faces) validates
+  the bundle and copy-writes it into the target catalog under the same
+  copy-on-write rule the catalogs live by; an existing name imports as
+  `<name> (imported)` and never overwrites, and a refused import leaves
+  nothing behind. Round-trip tests per kind pin the contract.
+
 ## 0.87.0 — 2026-12-21
 
 - **Builder section of the web UI (LOCA-182).** The builder joined the

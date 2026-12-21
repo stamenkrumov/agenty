@@ -4880,14 +4880,14 @@ else
 
   # 1) usage: both families list their verbs and point at the sibling.
   out="$(ccrun workflows)"; rc=$?
-  if (( rc == 1 )) && [[ "$out" == *"<list|show|compose|new|delete|attach|detach>"* \
+  if (( rc == 1 )) && [[ "$out" == *"<list|show|compose|new|delete|attach|detach|export|import>"* \
                         && "$out" == *"agenty skills"* ]]; then
     ok "skills catalog CLI: workflows usage lists every verb + the sibling"
   else
     bad "skills catalog CLI: workflows usage — got rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' ';')"
   fi
   out="$(ccrun skills)"; rc=$?
-  if (( rc == 1 )) && [[ "$out" == *"<list|show|new|delete|validate>"* \
+  if (( rc == 1 )) && [[ "$out" == *"<list|show|new|delete|validate|export|import>"* \
                         && "$out" == *"agenty workflows"* ]]; then
     ok "skills catalog CLI: skills usage lists every verb + the sibling"
   else
@@ -6204,6 +6204,52 @@ else
   done
   rm -f "$BCC_LOG"
   (( bcc_fail == 0 )) && ok "workflow builder core contract pinned (LOCA-179)"
+fi
+
+echo "== export & share (LOCA-183) =="
+# LOCA-183 (story LOCA-177, docs/PLAN-workflow-builder.md §3.8): the portable
+# bundle face every catalog shares — one agenty.export/v1 file per exported
+# item with the whole content inline, export read-only on seeds too, import
+# that validates and copy-writes with the "<name> (imported)" collision rule
+# and never overwrites. The Go tests below pin the contract with real
+# fixtures: a flow round-trips graph-for-graph, a workflow and a skill
+# round-trip byte-for-byte, a shipped seed exports as itself and stays
+# untouched, the collision chain runs imported → imported 2 → …, and every
+# broken bundle shape (not JSON, wrong marker, wrong kind, nameless, path
+# separator, foreign schema, markdown-less or unparseable item) is refused —
+# a refused import leaves nothing behind. Not behind the watcher-suite skip
+# flag (one package, -run-filtered — fast on the commit path); "no tests to
+# run" must not count as green, so every test name gets a PASS line.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "export & share" "no Go toolchain reachable"
+else
+  ESC_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestExportShare' -count=1 -v ) >"$ESC_LOG" 2>&1; then
+    esc_rc=0
+  else
+    esc_rc=1
+  fi
+  esc_fail=0
+  if (( esc_rc != 0 )); then
+    bad "export & share: go test failed — $(tail -5 "$ESC_LOG" | tr '\n' ';')"
+    esc_fail=1
+  fi
+  for esc_tn in TestExportShareFlowRoundTrip \
+                TestExportShareWorkflowRoundTrip \
+                TestExportShareSkillRoundTrip \
+                TestExportShareSeedExportUntouched \
+                TestExportShareCollision \
+                TestExportShareValidation; do
+    if grep -q -- "--- PASS: $esc_tn" "$ESC_LOG"; then
+      ok "export & share: $esc_tn"
+    else
+      bad "export & share: $esc_tn missing or not passing (red until the bundle face lands)"
+      esc_fail=1
+    fi
+  done
+  rm -f "$ESC_LOG"
+  (( esc_fail == 0 )) && ok "export & share contract pinned (LOCA-183)"
 fi
 
 echo

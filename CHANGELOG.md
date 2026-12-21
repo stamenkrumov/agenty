@@ -8,6 +8,19 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.94.1 — 2026-12-21
+
+- **Sanitize operator-private seed data (LOCA-198).** Fresh installs no
+  longer receive the operator's private data: the board map
+  (`config/paca-projects.json`) ships as an empty map (the setup wizard
+  fills it in per machine), the maintenance seed carries no project
+  targets, and the MCP-allowlist template and `watch.conf.example` use
+  placeholder paths instead of machine-specific ones. The smoke suite's
+  seeding assertions now prove the mechanism generically, and a new
+  seed-hygiene check fails the suite if a board UUID or `/home/i` path
+  ever re-enters a tracked config or template. The live machine is
+  unaffected — seeding is seed-if-missing, and its config already exists.
+
 ## 0.94.0 — 2026-12-21
 
 - **Open-source release audit and preparation plan (LOCA-188).**

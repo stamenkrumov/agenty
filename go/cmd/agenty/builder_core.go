@@ -212,7 +212,11 @@ func starterFlow(name string) *Flow {
 		Name:   name,
 		Nodes: []FlowNode{
 			{ID: "n1", Type: FlowNodeStart, X: 0, Y: 0},
-			{ID: "n2", Type: FlowNodeEnd, X: 200, Y: 0},
+			// 480, not the original 200: the editor's blocks are 210px wide
+			// (webui's .fb), so a starter end at 200 overlapped the start
+			// block and hid its edge underneath (found in LOCA-181
+			// verification — the first thing New shows must read cleanly).
+			{ID: "n2", Type: FlowNodeEnd, X: 480, Y: 0},
 		},
 		Edges: []FlowEdge{{From: "n1", To: "n2"}},
 	}

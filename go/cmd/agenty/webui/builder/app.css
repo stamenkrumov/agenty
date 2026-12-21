@@ -39,6 +39,11 @@
 }
 
 * { margin: 0; box-sizing: border-box; }
+/* The hidden attribute must beat every display rule below: the editor
+   toggles [hidden] on the unsaved indicator and the findings banner, and an
+   author display:flex would otherwise override the UA's display:none (the
+   indicator showed on a clean load, LOCA-181 verification). */
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
   background: var(--color-ground);

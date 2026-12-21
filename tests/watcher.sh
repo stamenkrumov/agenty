@@ -5024,6 +5024,79 @@ EOF
     || bad "M29: Hibernate family expected 1 linked, got $hlinked (main id '$himd')"
 }
 
+# M30 — the BOM phantom PREMISE repair (LOCA-187, SCRE-689 + the vodoravno
+# junit churn of the same day): the versions-plugin reports a bogus "current"
+# for a BOM-managed versionless dependency (its own resolution does not apply
+# the platform BOM's constraint). The LOCA-143 cross-check only drops a finding
+# whose actual resolution MEETS the raw report target — and LOCA-145 then
+# re-anchors the target within the REPORTED current's major line. SCRE-689 is
+# exactly that failure: junit-platform-launcher reported at 1.14.4 (a version
+# value-screener never used; the real junit-bom 6.1.3 resolution is 6.1.3),
+# raw target the milestone 6.2.0-M1 (6.1.3 < 6.2.0-M1, so the cross-check
+# keeps the finding), line resolution files "1.14.4 → 1.14.5" — a false
+# premise on the legacy JUnit 5 line no worker could act on without breaking
+# the BOM-managed junit-platform-engine. The worker verified, found the premise
+# false and parked it Blocked per protocol: a dead-end task (the operator's
+# LOCA-187 report). The fix — the task creator verifies doability before
+# filing: when the resolution dump holds the coordinate, the TRUE resolution
+# is the finding's current; repair it before target resolution, so a currency
+# task is only ever filed against a premise the build lives by (or drops as
+# up-to-date). Unknown never drops: a coordinate absent from the dump keeps
+# the reported current (the LOCA-143/145 conservative fallback).
+m30_bom_premise_repair() {
+  echo "== M30 BOM phantom premise repair: file against the TRUE resolution; false-premise findings never reach the board (LOCA-187) =="
+  new_sandbox m30
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # The exact SCRE-689 shape (junit-platform-launcher: plugin current 1.14.4,
+  # milestone target 6.2.0-M1, real resolution 6.1.3) plus two controls: a
+  # coordinate whose reported current is stale but which IS genuinely behind
+  # (the repair changes the filed premise — still filed), and a coordinate
+  # absent from the dump (filed exactly as reported — unknown never drops).
+  write_maint_gradle "$proj" '{"outdated":{"count":3,"dependencies":[
+    {"group":"org.junit.platform","name":"junit-platform-launcher","version":"1.14.4","available":{"release":"6.2.0-M1"}},
+    {"group":"org.example","name":"repair-lib","version":"1.0.0","available":{"release":"1.6.0"}},
+    {"group":"org.example","name":"absent-lib","version":"1.0.0","available":{"release":"1.1.0"}}]}}' \
+    '{"org.junit.platform:junit-platform-launcher":["6.1.3"],
+      "org.example:repair-lib":["1.5.0"]}'
+  write_maven_meta org.junit.platform:junit-platform-launcher 1.13.0 1.14.4 1.14.5 6.1.3 6.2.0-M1
+  write_maven_meta org.example:repair-lib 1.0.0 1.5.0 1.6.0 2.0.0
+  write_maven_meta org.example:absent-lib 1.0.0 1.1.0
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 2 ]] \
+    && ok "M30: only the 2 real findings filed — the false-premise launcher finding never reached the board" \
+    || bad "M30: expected 2 created tasks (repair-lib, absent-lib), got $n"
+  local titles descs
+  titles=$(jq -rs 'map(.title)|join(" | ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  descs=$(jq -rs 'map(.description|tostring)|join(" ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  if [[ "$titles$descs" == *junit-platform-launcher* || "$titles$descs" == *1.14.4* || "$titles$descs" == *1.14.5* ]]; then
+    bad "M30: the false-premise launcher finding was filed (SCRE-689 shape) — premise repair missing: $titles"
+  else
+    ok "M30: the false-premise launcher finding was not filed (premise repaired to the true resolution 6.1.3 → up to date)"
+  fi
+  # The repair is logged (audit trail — the operator can see why a filed
+  # premise differs from the plugin's report, and why a coordinate vanished).
+  grep -q "premise repair" "$SB/out1.txt" 2>/dev/null \
+    && grep -q "junit-platform-launcher" "$SB/out1.txt" 2>/dev/null \
+    && ok "M30: the premise repair is logged with the coordinate" \
+    || bad "M30: premise repair not logged"
+  # The repaired finding carries the TRUE premise: repair-lib is filed against
+  # the actual resolution (1.5.0 → 1.6.0), never the plugin's stale 1.0.0.
+  [[ "$titles" == *"org.example:repair-lib 1.5.0 → 1.6.0"* ]] \
+    && ok "M30: the repaired finding files against the true premise (1.5.0 → 1.6.0)" \
+    || bad "M30: repaired finding not filed against the true premise — got: $titles"
+  # Unknown never drops: the dump-less coordinate is filed exactly as reported
+  # (the pre-LOCA-187 conservative fallback is preserved).
+  [[ "$titles" == *"org.example:absent-lib 1.0.0 → 1.1.0"* ]] \
+    && ok "M30: the dump-less control filed as reported (unknown never drops)" \
+    || bad "M30: the dump-less control missing or mis-filed — got: $titles"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -5109,7 +5182,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m26_version_fetch_failure_falls_back
   m27_stack_families
   m28_stack_dedupe_lifecycle
-  m29_stack_conf_override)
+  m29_stack_conf_override
+  m30_bom_premise_repair)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

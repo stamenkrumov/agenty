@@ -975,6 +975,26 @@ GROOVY
       log "  dropped phantom finding: $comp — actual resolution ${RESOLVED[$comp]} already meets target $tgt (BOM-managed version; LOCA-143)"
       continue
     fi
+    # LOCA-187 (SCRE-689 + the vodoravno junit churn of 2026-12-21): premise
+    # repair. The plugin's "current" for a BOM-managed coordinate is NOT what
+    # the build consumes (its own resolution does not apply the platform BOM's
+    # constraint; the resolved dump holds the truth). The LOCA-143 cross-check
+    # above only drops a finding whose resolution MEETS the raw report target,
+    # and LOCA-145 then re-anchors the target within the REPORTED current's
+    # major line — for junit-platform-launcher that was the legacy 1.x line
+    # (1.14.4 → 1.14.5) while the project actually ran 6.1.3: a false-premise
+    # filing no worker could act on without breaking the BOM-managed engine,
+    # parked Blocked per protocol — a dead-end task (the operator's LOCA-187
+    # report: the task creator must verify doability before filing). When the
+    # dump holds the coordinate, the true resolution IS the finding's current:
+    # repair it before target resolution, so a currency task is only ever
+    # filed against a premise the build lives by — or drops as up-to-date.
+    # A coordinate absent from the dump keeps the reported current (unknown
+    # never drops — the LOCA-143/145 conservative fallback is preserved).
+    if [[ -n "${RESOLVED[$comp]:-}" && "${RESOLVED[$comp]}" =~ ^[0-9] && "$cur" != "${RESOLVED[$comp]}" ]]; then
+      log "  premise repair: $comp — plugin reported '$cur', actual resolution ${RESOLVED[$comp]} (BOM-managed); filing against the true current (LOCA-187)"
+      cur="${RESOLVED[$comp]}"
+    fi
     add_finding "$base" gradle "$comp" "$cur" "$tgt" currency "" "" "$url"
   done < <(jq -r '.outdated.dependencies[]? | [((.group // "") + ":" + (.name // "?")), (.version // "?"), (.available.release // .available.milestone // .available.integration // "?"), (.projectUrl // "")] | @tsv' "$rep" 2>/dev/null || true)
 }

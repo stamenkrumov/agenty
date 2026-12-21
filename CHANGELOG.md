@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.88.1 — 2026-12-21
+
+- **Maintenance watcher: premise repair before a currency task is filed
+  (LOCA-187).** The versions plugin reports a bogus "current" for BOM-managed
+  versionless dependencies — its resolution does not apply the platform BOM's
+  constraint — and the cross-check compared the real resolution against the
+  RAW reported target, so LOCA-145 re-anchored the target within the bogus
+  current's major line. The watcher therefore filed dead-end tasks like
+  SCRE-689 (junit-platform-launcher "1.14.4 → 1.14.5": a false premise on the
+  legacy JUnit 5 line that no worker could act on without breaking the
+  BOM-managed engine — parked Blocked per protocol). Now, when the resolved
+  dump holds the coordinate, the finding's current is repaired to the actual
+  resolution before target resolution — a currency task is only ever filed
+  against a premise the build lives by, or drops as up-to-date. Unknown never
+  drops: a coordinate absent from the dump keeps the reported current (the
+  LOCA-143/145 fallback is preserved). Covered by the M30 watcher test — the
+  exact SCRE-689 shape never reaches the board.
+
 ## 0.88.0 — 2026-12-21
 
 - **Export & share: flows, workflows and skills as portable bundles

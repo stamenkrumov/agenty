@@ -262,6 +262,53 @@ an unmatched coordinate self-names). **M25** evolved with this revision: its
 signals now materialize as family mains + linked dependents instead of "zero
 tasks".
 
+## LOCA-187 revision (2026-12-21): premise repair — the creator verifies doability
+
+The dead-end-task report (SCRE-689, plus the same-day vodoravno junit churn):
+the watcher filed upgrade tasks no worker could act on. The mechanism is a
+compound of the two revisions above. The versions-plugin reports a **bogus
+"current"** for a BOM-managed versionless dependency (its own resolution does
+not apply the platform BOM's constraint): `junit-platform-launcher` at 1.14.4
+on value-screener, while the real junit-bom 6.1.3 resolution had been 6.1.3
+since the Boot 4.2 migration. The LOCA-143 cross-check only drops a finding
+whose resolution **meets the raw report target** — the raw target here was the
+milestone 6.2.0-M1 (6.1.3 < 6.2.0-M1, so the finding survived) — and LOCA-145
+then re-anchored the target within the **bogus current's** major line, filing
+"1.14.4 → 1.14.5": a false premise on the legacy JUnit 5 line. Adopting it
+would have been a downgrade breaking the BOM-managed junit-platform-engine;
+the worker verified, found the premise false and parked the task Blocked per
+protocol — a dead-end task burning operator review time.
+
+The fix — the operator's rule that **the task creator verifies doability
+before filing** (agent-agnostic: the check is the watcher's own, not the
+worker's):
+
+1. **The dump is the premise's source of truth.** When the resolved dump holds
+   the coordinate, the actual resolution is what the build consumes — the
+   finding's `current` is **repaired** to it before target resolution (logged:
+   `premise repair: <coord> — plugin reported '<cur>', actual resolution
+   <v>`). The plugin's "available" side still comes from the plugin.
+2. **A repaired premise can only file true work.** With the true current, the
+   LOCA-145 line resolution runs against reality: SCRE-689's coordinate
+   resolves "uptodate" (6.1.3 is the newest stable; 6.2.0-M1 is a milestone)
+   and is never filed. A coordinate that IS genuinely behind still files —
+   against its true premise (repair-lib 1.5.0 → 1.6.0, never 1.0.0 → 1.6.0).
+3. **Unknown never drops.** A coordinate absent from the dump keeps the
+   reported current exactly as before — the LOCA-143/145 conservative fallback
+   is untouched. The LOCA-143 "meets the raw target" drop stays as the fast
+   path.
+
+The repair also stops the noise on already-parked dead ends: a re-scan no
+longer produces the finding at all, so the hourly "MAINT-FP re-scan" comments
+on the Blocked tasks cease (the tasks themselves stay for the operator to
+close). LTS and security findings never pass through the repair — their
+currents are toolchain floors, not registry versions.
+
+Behavior is covered by `tests/watcher.sh` **M30** (the exact SCRE-689 shape
+never reaches the board; a stale-but-real coordinate files against its true
+premise; a dump-less coordinate files as reported; the repair is logged with
+the coordinate).
+
 ## What it watches
 
 Every repo listed in `~/.config/agenty/paca-projects.json` (today:

@@ -29,8 +29,9 @@ func mcpUsageText() string {
 
 Serves in v1: initialize, notifications/initialized, tools/list, tools/call,
 ping (protocol version 2025-06-18). Stdio only: no network listener, no
-port, no auth. The tool surface fills in with the story's later outcomes
-(status/catalog reads, flow authoring); docs/MCP-SERVER.md is the guide.
+port, no auth. Tools served now (observability & catalog reads):
+agenty_status, skills_list, skills_show, workflows_list, workflows_show,
+workflows_compose; flow authoring follows. docs/MCP-SERVER.md is the guide.
 
 Flags:
   -h, --help    show this help`
@@ -51,6 +52,13 @@ func mcpMain(args []string) {
 			os.Exit(1)
 		}
 	}
-	s := newMCPServer(os.Stdin, os.Stdout, mcpDefaultRegistry())
+	reg, err := mcpDefaultRegistry()
+	if err != nil {
+		// A registration fault is a startup bug (static entries) — die
+		// readably rather than serve a half-built tool surface.
+		fmt.Fprintf(os.Stderr, "agenty mcp: %v\n", err)
+		os.Exit(1)
+	}
+	s := newMCPServer(os.Stdin, os.Stdout, reg)
 	s.Run()
 }

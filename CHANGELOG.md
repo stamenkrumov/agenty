@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.87.0 — 2026-12-21
+
+- **Builder section of the web UI (LOCA-182).** The builder joined the
+  operational UI operators already sign into: the **Builder** screen (doop
+  frame drLBP4nMzr) in the Configure group — a nav entry of its own on the
+  panel face — lists every flow in both scopes under an All / Project /
+  Global filter, one row per flow with its block summary (blocks,
+  conditions, loops), the origin chip and open / export / delete, and a
+  **New flow** action that creates the starter skeleton and opens the
+  editor on it. **Open** embeds the flow-canvas editor (LOCA-181) as a
+  screen from the same embedded assets `agenty builder` serves: an iframe
+  on the same origin, so its fetches carry the session cookie and both
+  faces render the same editor unchanged; **Export** downloads the flow
+  document as one JSON file. The flows API mounts the standalone face's
+  routes verbatim — list / new / get / put / delete / validate / compile —
+  behind each face's own sign-in, mutations JSON-guarded; the editor
+  document and its two assets serve without auth, inert without the API. A
+  flow that does not parse stays listed with its error (only Delete is
+  offered). See docs/WEB-UI.md.
+
 ## 0.86.0 — 2026-12-21
 
 - **Workflow builder — the flow-canvas editor (LOCA-181).** The builder's

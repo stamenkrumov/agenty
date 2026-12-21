@@ -21,6 +21,7 @@ package main
 // carry the session cookie and both faces render the same editor.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -122,9 +123,56 @@ func (p *panel) handleBuilderFlowGet(w http.ResponseWriter, r *http.Request) {
 	if code != 0 {
 		return
 	}
+	// LOCA-186: ?bundle=1 answers with the agenty.export/v1 bundle — the
+	// file the section's export button downloads and `agenty flows import`
+	// accepts. Without the flag the response is the raw document, unchanged
+	// (the embedded editor's load path).
+	if r.URL.Query().Get("bundle") == "1" {
+		bundle, err := flowsBundleForEntry(e)
+		if err != nil {
+			jsonError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeFlowBundle(w, bundle)
+		return
+	}
 	jsonOut(w, http.StatusOK, map[string]any{
 		"ok": true, "name": e.Name, "scope": e.Scope, "path": e.Path, "flow": e.Flow,
 	})
+}
+
+// handleBuilderFlowExport answers POST /api/flows/<name>/export: the body is
+// the flow document — the embedded editor's in-memory state, unsaved edits
+// included — and the response is the agenty.export/v1 bundle of that
+// document (LOCA-186). The panel's mirror of builder_cli.go's handler: same
+// contract, this face's voice.
+func (p *panel) handleBuilderFlowExport(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := flowsCheckName(name); err != nil {
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := builderBody(r)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "cannot read the body: "+err.Error())
+		return
+	}
+	f, err := ParseFlow(raw)
+	if err != nil {
+		jsonError(w, http.StatusBadRequest, "invalid flow document: "+err.Error())
+		return
+	}
+	if f.Name != "" && f.Name != name {
+		jsonError(w, http.StatusBadRequest,
+			fmt.Sprintf("document name %q does not match the route's %q", f.Name, name))
+		return
+	}
+	bundle, err := exportBundleJSON(exportKindFlow, name, json.RawMessage(raw))
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeFlowBundle(w, bundle)
 }
 
 // handleBuilderFlowPut answers PUT /api/flows/<name> (?scope=): the body is

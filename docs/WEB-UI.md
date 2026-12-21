@@ -295,9 +295,12 @@ mounts the same embedded assets, so both faces render the same editor.
   skeleton (start → end) in the chosen scope and opens the editor on it.
 - **Open** embeds the editor as a screen: the same canvas the standalone
   face serves, in an iframe on the same origin — its fetches carry the
-  session cookie. **Export** downloads the flow document as one JSON
-  file. Saving, validating and compiling happen in the editor, exactly as
-  on the standalone face.
+  session cookie. **Export** (both the list row's button and the editor's)
+  downloads the flow as an `agenty.export/v1` bundle — the one portable
+  file shape `agenty flows import` accepts (LOCA-186); the server stamps
+  the envelope, so the browser never re-defines the bundle shape. Saving,
+  validating and compiling happen in the editor, exactly as on the
+  standalone face.
 
 The routes follow the panel's pattern — the flows API authenticates like
 every other panel route (401 without a session) and its mutations
@@ -310,10 +313,11 @@ document is inert without the API.
 |---|---|
 | `GET /api/flows` | the list: every flow in both scopes, project first, with the block summary — or the parse error |
 | `POST /api/flows` | create the starter skeleton (`{name, scope?}` — project by default; 409 if it already exists) |
-| `GET /api/flows/{name}?scope=` | one flow in full |
+| `GET /api/flows/{name}?scope=` | one flow in full — with `?bundle=1` the `agenty.export/v1` bundle instead (LOCA-186) |
 | `PUT /api/flows/{name}?scope=` | save the flow document (schema-parsed; its name must match the route's) |
 | `DELETE /api/flows/{name}?scope=` | delete the flow |
 | `POST /api/flows/{name}/validate` · `…/compile` | the validator's findings; compile writes the workflow to the user catalog and returns its text and path |
+| `POST /api/flows/{name}/export` | the body's flow document as an `agenty.export/v1` bundle (LOCA-186 — the editor's export button) |
 
 ## Notifications settings (LOCA-125, browser channel LOCA-126, email channel LOCA-127)
 

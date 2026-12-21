@@ -260,6 +260,9 @@ delete, new) and embeds the same editor behind the web UI's sign-in — see
 markdown) and imports back with validation; an existing name imports as
 `<name> (imported)` and never overwrites, and a shipped seed exports as
 itself, untouched. One file ships an entry between machines and projects.
+LOCA-186 brought the web UI's Builder in line: the list row's and the
+editor's export buttons download the same `agenty.export/v1` bundle, so a
+flow exported from the browser imports with `agenty flows import`.
 
 **Naming note:** these are **agenty skills** — the framework's own
 prompt-composition units — and are unrelated to the agent CLIs' native

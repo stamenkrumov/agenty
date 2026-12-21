@@ -17,8 +17,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sandboxFlows points the builder core's two flow scopes and the compiled-
@@ -591,5 +593,169 @@ func TestBuilderRunningSession(t *testing.T) {
 	}
 	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
 		t.Error("foreign record survived the cleanup")
+	}
+}
+
+// ------------------------------------------------ the web UI's bundle export
+
+// apiRaw is the bundle client: like apiCall but it returns the raw body —
+// the bundle IS the downloaded file (LOCA-186), so its byte shape is what
+// the pin checks, not a decoded map.
+func apiRaw(t *testing.T, srv *httptest.Server, method, path, body string) (int, []byte) {
+	t.Helper()
+	var rdr io.Reader
+	if body != "" {
+		rdr = bytes.NewReader([]byte(body))
+	}
+	req, err := http.NewRequest(method, srv.URL+path, rdr)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, raw
+}
+
+// checkExportBundle pins the envelope both export faces stamp (LOCA-186,
+// the LOCA-183 bundle shape): the format marker, the kind, the name, a UTC
+// RFC3339 timestamp, the framework version and the whole graph under
+// "item" — and the bytes must be exactly what `agenty flows import` takes
+// (the acceptance criterion: a browser-exported file imports with the CLI
+// verb, the refusal this task exists to remove).
+func checkExportBundle(t *testing.T, raw []byte, wantName string) {
+	t.Helper()
+	var head map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &head); err != nil {
+		t.Fatalf("export payload is not JSON: %v", err)
+	}
+	for key, want := range map[string]string{
+		"bundle":    exportBundleFormat,
+		"kind":      exportKindFlow,
+		"name":      wantName,
+		"framework": frameworkVersion,
+	} {
+		var got string
+		if err := json.Unmarshal(head[key], &got); err != nil || got != want {
+			t.Fatalf("bundle %s = %q (raw %s), want %q", key, got, head[key], want)
+		}
+	}
+	var exported string
+	if err := json.Unmarshal(head["exported"], &exported); err != nil {
+		t.Fatalf("exported is not a string: %v", err)
+	}
+	if _, err := time.Parse(time.RFC3339, exported); err != nil {
+		t.Fatalf("exported %q is not RFC3339: %v", exported, err)
+	}
+	var item Flow
+	if err := json.Unmarshal(head["item"], &item); err != nil {
+		t.Fatalf("item is not a flow: %v", err)
+	}
+	if item.Schema != FlowSchemaV1 || len(item.Nodes) == 0 {
+		t.Fatalf("item is not the whole graph: %+v", item)
+	}
+	// The criterion's pin: the import core takes the payload back without
+	// a complaint — the file `agenty flows import` accepts is the file the
+	// web UI hands over.
+	if _, err := flowsImportCore(raw, FlowScopeGlobal); err != nil {
+		t.Fatalf("agenty flows import refuses the web-UI payload: %v", err)
+	}
+}
+
+// TestExportShareWebUIBundleDownload pins the list row's export button:
+// GET /api/flows/<name>?bundle=1 answers with the agenty.export/v1 bundle
+// of the saved flow — the downloaded file imports with the CLI verb — and
+// the flag-less default is still the raw document the editor loads.
+func TestExportShareWebUIBundleDownload(t *testing.T) {
+	sandboxFlows(t)
+	srv := newTestBuilder(t)
+
+	code, _ := apiCall(t, srv, "POST", "/api/flows", `{"name":"rt"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST /api/flows = %d, want 201", code)
+	}
+
+	code, raw := apiRaw(t, srv, "GET", "/api/flows/rt?bundle=1", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/flows/rt?bundle=1 = %d (%s), want 200", code, raw)
+	}
+	checkExportBundle(t, raw, "rt")
+
+	// The default face is untouched: without the flag the response still
+	// carries the raw document and no bundle key (the editor's load path).
+	code, body := apiCall(t, srv, "GET", "/api/flows/rt", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/flows/rt = %d (%v), want 200", code, body)
+	}
+	if _, has := body["bundle"]; has {
+		t.Errorf("GET without ?bundle=1 carries a bundle key: %v", body)
+	}
+	if body["flow"] == nil {
+		t.Error("GET without ?bundle=1 lost the flow document")
+	}
+}
+
+// TestExportShareWebUIBundleExport pins the editor's export button:
+// POST /api/flows/<name>/export answers with the bundle of the document
+// in the body — the editor's in-memory state, unsaved edits included —
+// graph-faithful under "item", and the refusals keep a broken or
+// mislabelled bundle from ever shipping.
+func TestExportShareWebUIBundleExport(t *testing.T) {
+	sandboxFlows(t)
+	srv := newTestBuilder(t)
+
+	code, _ := apiCall(t, srv, "POST", "/api/flows", `{"name":"rt"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("POST /api/flows = %d, want 201", code)
+	}
+
+	code, raw := apiRaw(t, srv, "POST", "/api/flows/rt/export", rtFlowDoc)
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/flows/rt/export = %d (%s), want 200", code, raw)
+	}
+	checkExportBundle(t, raw, "rt")
+
+	// The item is the document as given — through the parser, so the empty
+	// slices and maps of a parsed graph compare equal to the round-trip
+	// (the export_cli_test.go discipline).
+	var head map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &head); err != nil {
+		t.Fatalf("bundle is not JSON: %v", err)
+	}
+	want, err := ParseFlow([]byte(rtFlowDoc))
+	if err != nil {
+		t.Fatalf("fixture does not parse: %v", err)
+	}
+	var got Flow
+	if err := json.Unmarshal(head["item"], &got); err != nil {
+		t.Fatalf("item is not a flow: %v", err)
+	}
+	if !reflect.DeepEqual(&got, want) {
+		t.Fatalf("bundle item is not the document as given:\n%+v\n%+v", &got, want)
+	}
+
+	// Refusals: a document that does not parse, and one whose name does
+	// not match the route's — neither ships a bundle.
+	if code, _ := apiRaw(t, srv, "POST", "/api/flows/rt/export", `{"schema":"agenty.flow/v1"`); code != http.StatusBadRequest {
+		t.Errorf("export of an unparseable document = %d, want 400", code)
+	}
+	mismatch := strings.Replace(rtFlowDoc, `"name":"rt"`, `"name":"other"`, 1)
+	if code, _ := apiRaw(t, srv, "POST", "/api/flows/rt/export", mismatch); code != http.StatusBadRequest {
+		t.Errorf("export with a mismatched name = %d, want 400", code)
+	}
+	// The export route is guarded like every mutation face: no JSON content
+	// type, no bundle.
+	req, _ := http.NewRequest("POST", srv.URL+"/api/flows/rt/export", strings.NewReader(rtFlowDoc))
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("POST /export without content type = %d, want 415", res.StatusCode)
 	}
 }

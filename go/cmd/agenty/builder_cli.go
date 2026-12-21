@@ -31,11 +31,15 @@ package main
 //	GET  /api/health               liveness, unauthenticated
 //	GET  /api/flows                every flow in both scopes (summary)
 //	POST /api/flows                new {name, scope?} — the starter skeleton
-//	GET  /api/flows/<name>          one flow in full (?scope= optional)
+//	GET  /api/flows/<name>          one flow in full (?scope= optional;
+//	                                ?bundle=1 answers the agenty.export/v1
+//	                                bundle instead — LOCA-186)
 //	PUT  /api/flows/<name>          save the body as the flow (?scope=)
 //	DELETE /api/flows/<name>        remove the flow (?scope= optional)
 //	POST /api/flows/<name>/validate the graph's findings (?scope=)
 //	POST /api/flows/<name>/compile  validate + write the compiled workflow
+//	POST /api/flows/<name>/export   the body's document as an
+//	                                agenty.export/v1 bundle (LOCA-186)
 //
 // The screen shows only the builder (command bar with the server state,
 // palette, canvas, compile preview) — no framework navigation; the
@@ -444,6 +448,7 @@ func (b *builderServer) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/flows/{name}", b.handleFlowDelete)
 	mux.HandleFunc("POST /api/flows/{name}/validate", b.jsonGuard(b.handleFlowValidate))
 	mux.HandleFunc("POST /api/flows/{name}/compile", b.jsonGuard(b.handleFlowCompile))
+	mux.HandleFunc("POST /api/flows/{name}/export", b.jsonGuard(b.handleFlowExport))
 	return mux
 }
 
@@ -646,12 +651,61 @@ func (b *builderServer) handleFlowGet(w http.ResponseWriter, r *http.Request) {
 		builderJSONError(w, http.StatusBadRequest, fmt.Sprintf("%s does not parse: %s", e.Path, e.Err))
 		return
 	}
+	// LOCA-186: ?bundle=1 answers with the agenty.export/v1 bundle — the
+	// file the web UI's export button downloads and `agenty flows import`
+	// accepts. Without the flag the response is the raw document, unchanged
+	// (the editor's load path).
+	if r.URL.Query().Get("bundle") == "1" {
+		bundle, err := flowsBundleForEntry(e)
+		if err != nil {
+			builderJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeFlowBundle(w, bundle)
+		return
+	}
 	builderJSON(w, http.StatusOK, map[string]any{
 		"name":  e.Name,
 		"scope": e.Scope,
 		"path":  e.Path,
 		"flow":  e.Flow,
 	})
+}
+
+// handleFlowExport answers POST /api/flows/<name>/export: the body is the
+// flow document — the editor's in-memory state, unsaved edits included —
+// and the response is the agenty.export/v1 bundle of that document,
+// byte-faithful under "item" (LOCA-186). The envelope is the server's
+// (exportBundleJSON), so the web UI never re-defines the bundle shape. A
+// document that does not parse, or whose name does not match the route's,
+// is a 400 — the export never ships a broken or mislabelled bundle.
+func (b *builderServer) handleFlowExport(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := flowsCheckName(name); err != nil {
+		builderJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := builderBody(r)
+	if err != nil {
+		builderJSONError(w, http.StatusBadRequest, "cannot read the body: "+err.Error())
+		return
+	}
+	f, err := ParseFlow(raw)
+	if err != nil {
+		builderJSONError(w, http.StatusBadRequest, "invalid flow document: "+err.Error())
+		return
+	}
+	if f.Name != "" && f.Name != name {
+		builderJSONError(w, http.StatusBadRequest,
+			fmt.Sprintf("document name %q does not match the route's %q", f.Name, name))
+		return
+	}
+	bundle, err := exportBundleJSON(exportKindFlow, name, json.RawMessage(raw))
+	if err != nil {
+		builderJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeFlowBundle(w, bundle)
 }
 
 // handleFlowPut answers PUT /api/flows/<name> (?scope=): the body is the
@@ -805,6 +859,16 @@ func builderJSON(w http.ResponseWriter, code int, v any) {
 
 func builderJSONError(w http.ResponseWriter, code int, msg string) {
 	builderJSON(w, code, map[string]string{"error": msg})
+}
+
+// writeFlowBundle answers a request with the bundle bytes as-is (LOCA-186):
+// the download IS the bundle file `agenty flows import` accepts, so no
+// envelope wraps it and no face re-stamps it — both export faces write
+// through here over the one bundle writer (export_cli.go).
+func writeFlowBundle(w http.ResponseWriter, bundle []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(bundle)
 }
 
 // ---------------------------------------------------------------------------

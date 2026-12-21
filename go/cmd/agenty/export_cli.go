@@ -114,6 +114,14 @@ func flowsExportBundle(name string) ([]byte, error) {
 	if e.Err != "" {
 		return nil, fmt.Errorf("%s does not parse: %s", e.Path, e.Err)
 	}
+	return flowsBundleForEntry(e)
+}
+
+// flowsBundleForEntry stamps an already-resolved flow entry as a bundle —
+// the API faces' share of flowsExportBundle (LOCA-186): the scope was
+// resolved by the caller, the graph marshals exactly as it loads, and the
+// envelope stays the one definition every face and verb shares.
+func flowsBundleForEntry(e *FlowEntry) ([]byte, error) {
 	item, err := json.Marshal(e.Flow)
 	if err != nil {
 		return nil, err

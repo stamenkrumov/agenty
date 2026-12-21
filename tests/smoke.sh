@@ -6552,9 +6552,13 @@ echo "== export & share (LOCA-183) =="
 # untouched, the collision chain runs imported → imported 2 → …, and every
 # broken bundle shape (not JSON, wrong marker, wrong kind, nameless, path
 # separator, foreign schema, markdown-less or unparseable item) is refused —
-# a refused import leaves nothing behind. Not behind the watcher-suite skip
-# flag (one package, -run-filtered — fast on the commit path); "no tests to
-# run" must not count as green, so every test name gets a PASS line.
+# a refused import leaves nothing behind. LOCA-186 extends the face to the
+# web UI's two export buttons: the list row's download (GET ?bundle=1) and
+# the editor's (POST /export) both answer the same bundle, the pin checks
+# the envelope AND that `agenty flows import` takes the payload back. Not
+# behind the watcher-suite skip flag (one package, -run-filtered — fast on
+# the commit path); "no tests to run" must not count as green, so every test
+# name gets a PASS line.
 if [[ -z "$SMOKE_GO" ]]; then
   skip "export & share" "no Go toolchain reachable"
 else
@@ -6575,7 +6579,9 @@ else
                 TestExportShareSkillRoundTrip \
                 TestExportShareSeedExportUntouched \
                 TestExportShareCollision \
-                TestExportShareValidation; do
+                TestExportShareValidation \
+                TestExportShareWebUIBundleDownload \
+                TestExportShareWebUIBundleExport; do
     if grep -q -- "--- PASS: $esc_tn" "$ESC_LOG"; then
       ok "export & share: $esc_tn"
     else

@@ -379,3 +379,9 @@ always runs the latest merged version.
   `agenty watch --status` (see CLAUDE.md → Deploy).
 - The watcher never does board work itself and never rotates a session a
   human is attached to (full rules in `docs/DESIGN.md`).
+
+## License
+
+Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE) for
+the full text. The license choice is the operator's (recorded in the
+open-source release plan, `docs/PLAN-open-source-release.md`).

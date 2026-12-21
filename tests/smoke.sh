@@ -392,6 +392,24 @@ done
 rm -f "$doc_bc" "$doc_bp"
 [[ $doc_fail -eq 0 ]] && ok "all documentation-state sources carry the rule (LOCA-95)"
 
+echo "== license (LOCA-197) =="
+# Open-source release preparation (outcome 1/6, LOCA-197): the project ships
+# under Apache-2.0 — the operator's choice, recorded in the LOCA-197 thread
+# (2026-12-21, "Lets use Apache 2.0"). Guard the grant itself: the LICENSE
+# file exists at the repo root carrying the Apache-2.0 text, and README.md
+# names it in a License section, so a stranger sees the license from both
+# the file and the front door. Red until the files land (TDD, written first).
+if [[ -s "$ROOT/LICENSE" ]] && grep -q "Apache License" "$ROOT/LICENSE" && grep -q "Version 2.0" "$ROOT/LICENSE"; then
+  ok "LICENSE present at the repo root with the Apache-2.0 text"
+else
+  bad "LICENSE missing at the repo root, or not carrying the Apache-2.0 text (operator-confirmed license, LOCA-197)"
+fi
+if grep -qiE '^#+.*license' "$ROOT/README.md" && grep -q 'LICENSE' "$ROOT/README.md"; then
+  ok "README.md carries a License section referencing LICENSE"
+else
+  bad "README.md lacks a License section referencing the LICENSE file (LOCA-197)"
+fi
+
 echo "== operator-message inbox sentence (LOCA-133) =="
 # The prompt-level backstop of the mid-turn injection pipeline (plan
 # docs/PLAN-session-chat-ui.md §2.4): the operator-messages skill seed (the

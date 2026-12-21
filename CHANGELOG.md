@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.88.2 — 2026-12-21
+
+- **Story: the agenty MCP server is planned (LOCA-189).** The framework's
+  first protocol face for AI agents. `docs/PLAN-mcp-server.md` designs
+  `agenty mcp` — a stdio MCP server, stdlib-only, built on cores that already
+  exist — exposing watcher status, the skills/workflows catalog and the
+  builder core's flow-authoring verbs as typed MCP tools. Operators register
+  it in their own agent (one printed snippet) and work in plain language;
+  worker sessions get it automatically through the existing spawn-time
+  lean-MCP merge (`AGENTY_MCP=off` stays the kill switch) and can author
+  throw-away flows/workflows for their own tasks. v1 is read-heavy plus
+  authoring: no daemon control, no session spawning, no board bridging, no
+  HTTP transport. The plan's outcome breakdown became the implementation
+  tasks of the Agenty MCP server sprint, ending in the story's
+  Blocked-parking verification task.
+
 ## 0.88.1 — 2026-12-21
 
 - **Maintenance watcher: premise repair before a currency task is filed

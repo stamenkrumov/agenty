@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.94.0 — 2026-12-21
+
+- **Open-source release audit and preparation plan (LOCA-188).**
+  A full audit of the project's open-source readiness — tracked tree,
+  complete git history, the installer's seeding behavior and the test
+  suite's own assertions — and the preparation plan derived from it.
+  Key findings: the tracked board map (`config/paca-projects.json`)
+  carries the operator's private Paca UUIDs and `install.sh` seeds it
+  into every fresh install (the smoke suite enforced that seeding);
+  no LICENSE, community health files or CI exist; the README lacks
+  public-reader sections; shipped templates carry personal example
+  paths. The git history itself is clean — no secrets in any commit,
+  no rewrite needed before publishing. Plan:
+  `docs/PLAN-open-source-release.md`; outcome tasks LOCA-197…LOCA-202
+  and the final verification task LOCA-203 sit in the Open-Source
+  Release sprint's Todo lane.
+
 ## 0.93.0 — 2026-12-21
 
 - **Context-aware watcher scans (LOCA-190).**

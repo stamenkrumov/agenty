@@ -287,7 +287,7 @@ builder face (`agenty builder`, LOCA-180/181) stays as it is — the section
 mounts the same embedded assets, so both faces render the same editor.
 
 - The list shows every flow in both scopes — project
-  (`<repo>/.agenty/flows/`) and global (`~/.config/agenty/flows/`) — with
+  (`~/.config/agenty/projects/<key>/flows/`) and global (`~/.config/agenty/flows/`) — with
   an All / Project / Global filter and one row per flow: name, block
   summary (blocks, conditions, loops), the origin chip, and **Open**,
   **Export** and **Delete**. A flow that does not parse stays listed with

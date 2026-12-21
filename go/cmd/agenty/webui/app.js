@@ -3547,9 +3547,9 @@ let builderFilter = 'all';                // all | project | global
 const BUILDER_LEAD = 'flow graphs for multi-step work — build them visually, '
   + 'compile them to the workflow format the watcher already runs. Conditions '
   + 'and loops judge free text and emit one deterministic verdict line.';
-const BUILDER_FOOT = 'Flows save as JSON — <code>.agenty/flows/</code> in the '
-  + 'project, <code>~/.config/agenty/flows/</code> machine-wide. Export ships '
-  + 'the flow document as one file.';
+const BUILDER_FOOT = 'Flows save as JSON — under <code>~/.config/agenty/projects/</code> '
+  + '(one directory per project, keyed by its path) or <code>~/.config/agenty/flows/</code> '
+  + 'machine-wide. Export ships the flow document as one file.';
 
 // builderMeta is the row's summary line: the block total with the condition
 // and loop counts the design shows (a flow with neither reads "N blocks").
@@ -3630,7 +3630,7 @@ async function renderBuilder(v) {
     <label class="field" for="b-new-scope">
       <span class="field-label">scope</span>
       <select class="input" id="b-new-scope">
-        <option value="project">project — .agenty/flows/ in this repo</option>
+        <option value="project">project — ~/.config/agenty/projects/ (this repo)</option>
         <option value="global">global — ~/.config/agenty/flows/ machine-wide</option>
       </select>
     </label>

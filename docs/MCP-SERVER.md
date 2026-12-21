@@ -162,13 +162,12 @@ composes it like any other entry.
    Throw-away is the normal case: the flow file was scaffolding for one task;
    the compiled workflow is the durable artifact.
 
-**Project-scope storage (LOCA-185).** Project-scoped flows land in
-`<repo>/.agenty/flows/` per the builder core's existing rule. In a
-watcher-managed repo that directory shows up as untracked in git — a known
-sore point (LOCA-185, open) that will decide where project scope should
-actually live. v1 does not change the rule: until it lands, either delete
-the throw-away flow when the task ends or keep it deliberately — do not
-leave it behind by accident.
+**Project-scope storage (LOCA-185).** Project-scoped flows live under the
+config dir: `~/.config/agenty/projects/<key>/flows/`, where `<key>`
+identifies the project's directory (its basename plus a short path hash).
+Creating a flow never writes into the checkout — the old `<repo>/.agenty/`
+location is gone, so a worker-managed repo stays clean. `AGENTY_FLOWS_DIR`
+still overrides the project directory.
 
 ## 4. Security posture
 

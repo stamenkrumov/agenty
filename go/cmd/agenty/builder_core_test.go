@@ -160,17 +160,103 @@ func TestBuilderCoreScopes(t *testing.T) {
 		t.Errorf("scope 1 = %+v, want global %s", scopes[1], sb.globalDir)
 	}
 
-	// Defaults without the overrides: <cwd>/.agenty/flows and the config dir.
+	// Defaults without the overrides (LOCA-185): the project scope lives
+	// under the config dir keyed by the project — never inside the cwd —
+	// and the global scope is the config dir's flows/.
 	t.Setenv("AGENTY_FLOWS_DIR", "")
 	t.Setenv("AGENTY_FLOWS_GLOBAL_DIR", "")
 	cwd, _ := os.Getwd()
 	def := flowsScopes()
-	if def[0].Dir != filepath.Join(cwd, ".agenty", "flows") {
-		t.Errorf("default project dir = %q, want %q", def[0].Dir, filepath.Join(cwd, ".agenty", "flows"))
+	wantProject := filepath.Join(sb.home, ".config", "agenty", "projects", flowsProjectKey(cwd), "flows")
+	if def[0].Dir != wantProject {
+		t.Errorf("default project dir = %q, want %q", def[0].Dir, wantProject)
+	}
+	if def[0].Dir == filepath.Join(cwd, ".agenty", "flows") {
+		t.Errorf("default project dir fell back to the legacy in-repo location %q", def[0].Dir)
 	}
 	wantGlobal := filepath.Join(sb.home, ".config", "agenty", "flows")
 	if def[1].Dir != wantGlobal {
 		t.Errorf("default global dir = %q, want %q", def[1].Dir, wantGlobal)
+	}
+}
+
+// TestBuilderCoreProjectScopeLocation pins LOCA-185: the project scope lives
+// under the config dir, keyed by the project's absolute path — creating a
+// flow never writes into the checkout. Runs with the env overrides cleared
+// (the default resolution) and a throwaway cwd standing in for a
+// worker-managed repo.
+func TestBuilderCoreProjectScopeLocation(t *testing.T) {
+	sb := newFlowsSandbox(t)
+	t.Setenv("AGENTY_FLOWS_DIR", "")
+	t.Setenv("AGENTY_FLOWS_GLOBAL_DIR", "")
+
+	// A throwaway cwd — the "repo" the session stands in.
+	cwd := filepath.Join(sb.home, "repo")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+
+	// The default project scope resolves under the config dir, keyed by cwd.
+	scopes := flowsScopes()
+	wantDir := filepath.Join(sb.home, ".config", "agenty", "projects", flowsProjectKey(cwd), "flows")
+	if scopes[0].Dir != wantDir {
+		t.Errorf("default project dir = %q, want %q", scopes[0].Dir, wantDir)
+	}
+
+	// Creating a flow writes there — and leaves the checkout clean: no
+	// .agenty/ appears in the cwd (the LOCA-185 regression).
+	path, err := flowsNew("demo", FlowScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(wantDir, "demo.json"); path != want {
+		t.Errorf("flowsNew path = %q, want %q", path, want)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("flow file missing at %s: %v", path, err)
+	}
+	ents, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if e.Name() == ".agenty" {
+			t.Errorf("creating a project flow dirtied the checkout: .agenty/ appeared in %s", cwd)
+		}
+	}
+
+	// The key is deterministic, basename-readable and collision-free.
+	if flowsProjectKey(cwd) != flowsProjectKey(cwd) {
+		t.Error("flowsProjectKey is not deterministic")
+	}
+	if got := flowsProjectKey("/x/repo"); !strings.HasPrefix(got, "repo-") {
+		t.Errorf("key %q does not carry the readable basename prefix", got)
+	}
+	if flowsProjectKey("/a/b") == flowsProjectKey("/a-c/b") {
+		t.Error("two paths with the same basename collide")
+	}
+	if strings.ContainsAny(flowsProjectKey("/a/b c"), `/\`) {
+		t.Error("key carries a path separator")
+	}
+}
+
+// TestBuilderCoreProjectScopeUnconfigured pins the edge: with no config dir
+// to key by (no HOME, no AGENTY_CONFIG_DIR) the project scope is
+// unconfigured and a write refuses cleanly — the same shape the global
+// scope already uses.
+func TestBuilderCoreProjectScopeUnconfigured(t *testing.T) {
+	newFlowsSandbox(t)
+	t.Setenv("AGENTY_FLOWS_DIR", "")
+	t.Setenv("AGENTY_FLOWS_GLOBAL_DIR", "")
+	t.Setenv("HOME", "")
+	t.Setenv("AGENTY_CONFIG_DIR", "")
+
+	if dir, err := flowsScopeDir(FlowScopeProject); err != nil || dir != "" {
+		t.Errorf("flowsScopeDir(project) = %q, %v — want \"\", nil", dir, err)
+	}
+	if _, err := flowsNew("demo", FlowScopeProject); err == nil {
+		t.Error("flowsNew with no config dir succeeded — want a clean refusal")
 	}
 }
 

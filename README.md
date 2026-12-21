@@ -237,7 +237,7 @@ receives — see `docs/WEB-UI.md`.
 The visual workflow builder (story LOCA-177) sits on the same catalogs:
 `agenty flows` (list / show / new / delete / compile) manages flow graphs —
 start / step / condition / loop / end blocks with free-text criteria — in two
-scopes (`<repo>/.agenty/flows/` and `~/.config/agenty/flows/`). **Compile**
+scopes (`~/.config/agenty/projects/<key>/flows/` and `~/.config/agenty/flows/`). **Compile**
 turns a validated graph into a normal catalog workflow: the ordered step
 bodies plus a verdict protocol that makes conditions and loops deterministic
 (one strict-JSON verdict line per evaluation, a declared failure target, and

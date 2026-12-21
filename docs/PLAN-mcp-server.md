@@ -162,11 +162,10 @@ into the same rooms, which is what keeps it small and testable.
 3. Next spawn of the project composes the compiled workflow; the throw-away
    flow file is deleted when the task ends (or kept project-scoped).
 
-Project-scope flows land in `<repo>/.agenty/flows/` per the builder core's
-existing rule — note the open interaction with LOCA-185 (that directory
-shows up untracked in managed repos); v1 does not change the rule, and
-where a throw-away flow should live is settled by LOCA-185's outcome, not
-by this story.
+Project-scope flows landed in `<repo>/.agenty/flows/` per the builder core's
+rule at the time of writing — LOCA-185 has since settled where project scope
+lives (the config dir, keyed by the project: `~/.config/agenty/projects/<key>/flows/`),
+so a throw-away flow never dirties a managed repo. See docs/MCP-SERVER.md.
 
 ## 6. Outcome breakdown (→ paca tasks, Agenty MCP server sprint, Todo lane)
 

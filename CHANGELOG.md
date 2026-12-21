@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.93.0 — 2026-12-21
+
+- **Context-aware watcher scans (LOCA-190).**
+  Watchers no longer scan a stateless view of the project. The framework
+  now builds a small, bounded **context digest** per watched project from
+  the two sources the task names — recent board history (completed tasks,
+  outcomes and operator decisions in comments) and the project's git log —
+  and every watcher consumes it. The task-rotation watcher refreshes the
+  digest at rotation and attaches a project-context skill to the workers it
+  spawns; the maintenance watcher refreshes it before each scan and
+  cross-checks a dependency coordinate against recent git bumps before
+  filing (the LOCA-143 phantom-"current" churn class of false filings);
+  custom watcher spawns receive the same digest. Plan document:
+  `docs/PLAN-context-aware-scans.md`; design section: `docs/DESIGN.md` §21.
+
 ## 0.92.3 — 2026-12-21
 
 - **Web UI flow export emits the portable bundle (LOCA-186).**

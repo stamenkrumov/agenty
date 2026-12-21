@@ -22,8 +22,12 @@ the rename end to end the same day (LOCA-5): the **Paca project is renamed
 `list_projects` to find it); tasks stay numbered `LOCA-<n>` and commits /
 branches keep the LOCA prefix (board identity predates the rename); and the
 checkout directory is now **`~/work/agenty`** (moved 2026-12-07,
-LOCA-5; it was `~/work/local-claude` before the move), with the repo backed
-up to its Bitbucket remote `stamenkrumov/agenty`.
+LOCA-5; it was `~/work/local-claude` before the move). The repo's git remote
+is **`public` → github.com/stamenkrumov/agenty** — the push remote `main`
+tracks (LOCA-204 reconciled the layout: the placeholder `origin` remote and
+the earlier Bitbucket remote are gone from the local config; pushes
+authenticate through the gh credential helper — never embed credentials in a
+remote URL).
 
 ## Process rules live in the skills
 
@@ -323,8 +327,10 @@ carried by the worker skills (step 3). The project's values:
   `minor` for a meaningful feature; **`major` ONLY if the task states it**.
   Bump commit on the per-task branch before any merge: `chore: bump version
   to <x.y.z> (LOCA-n)`, with the release entry in the same commit.
-- **Push:** remote `origin` (Bitbucket `stamenkrumov/agenty`) — push the
-  per-task branch first, then `main`, then delete the merged remote branch.
+- **Push:** remote `public` (github.com/stamenkrumov/agenty — the repo's git
+  home; `main` tracks `public/main`; auth runs through the gh credential
+  helper, never embed credentials in remote URLs) — push the per-task branch
+  first, then `main`, then delete the merged remote branch.
 - **Deploy:** from `main` (never from the feature branch), exactly once per
   task at the Done gate: `./install.sh` + `systemctl --user restart
   agenty-watch` — full mechanics in **Deploy**.

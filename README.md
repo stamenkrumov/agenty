@@ -111,6 +111,10 @@ agenty skills validate  # consistency check — missing refs, cycles
 agenty flows list       # the visual-builder flows: project + global scopes
 agenty flows compile review-then-fix   # validate a flow graph, write the
                                        # compiled workflow, print it
+agenty flows export review-then-fix --out review.json
+                                       # the flow as a portable bundle
+                                       # (agenty.export/v1; same for
+                                       # workflows and skills)
 agenty builder          # the standalone workflow builder (localhost:8422)
 ```
 
@@ -207,10 +211,11 @@ declares; a declared server registered nowhere warns one line and the
 session still spawns. `agenty tools check` annotates each resolved tool
 with the workflows / skills that declare it.
 Both catalogs are browsable and curatable from the terminal (LOCA-153):
-`agenty workflows` (list / show / compose / new / delete / attach / detach)
-and `agenty skills` (list / show / new / delete / validate). Writes always
-land in the user catalog (`~/.config/agenty/{workflows,skills}/`) — attach
-and detach are copy-on-write, so a shipped seed is never edited in place.
+`agenty workflows` (list / show / compose / new / delete / attach / detach /
+export / import) and `agenty skills` (list / show / new / delete / validate /
+export / import). Writes always land in the user catalog
+(`~/.config/agenty/{workflows,skills}/`) — attach and detach are
+copy-on-write, so a shipped seed is never edited in place.
 The same catalogs are curatable in the browser (LOCA-154): the **Workflows**
 and **Skills** screens join the Configure group of the web UI (doop frames
 47/48), with a compose preview showing the exact text a spawned session
@@ -236,7 +241,12 @@ in LOCA-181 (drag, connect, inspect, save on the standalone screen), and
 LOCA-182 brought the Builder into the web UI: a **Builder** screen in the
 Configure group lists the flows over both scopes (filter, open / export /
 delete, new) and embeds the same editor behind the web UI's sign-in — see
-`docs/WEB-UI.md`.
+`docs/WEB-UI.md`. **Export & share** landed in LOCA-183: every catalog entry
+— a flow, a workflow or a skill — exports to one portable JSON bundle
+(`agenty.export/v1`, the whole content inline: the flow graph or the entry's
+markdown) and imports back with validation; an existing name imports as
+`<name> (imported)` and never overwrites, and a shipped seed exports as
+itself, untouched. One file ships an entry between machines and projects.
 
 **Naming note:** these are **agenty skills** — the framework's own
 prompt-composition units — and are unrelated to the agent CLIs' native

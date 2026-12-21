@@ -19,7 +19,7 @@ import (
 )
 
 func flowsUsageText() string {
-	return `usage: agenty flows <list|show|new|delete|compile>
+	return `usage: agenty flows <list|show|new|delete|compile|export|import>
 
   list                both scopes: name, origin (project|global), block count,
                       description — or the parse error
@@ -31,6 +31,11 @@ func flowsUsageText() string {
   compile <name>       validate, then write the compiled workflow to the user
                       catalog (~/.config/agenty/workflows/) and print it —
                       shipped seeds are never touched
+  export <name>        the flow as a portable bundle (agenty.export/v1, the
+                      graph inline); --out FILE writes it, stdout by default
+  import FILE          validates a bundle and copy-writes it into a scope —
+                      --scope project|global (default global); an existing
+                      name imports as "<name> (imported)", never overwriting
 
 Flows live in <repo>/.agenty/flows/ (project scope) and ~/.config/agenty/flows/
 (global scope); AGENTY_FLOWS_DIR / AGENTY_FLOWS_GLOBAL_DIR override the dirs.
@@ -95,6 +100,39 @@ func flowsMain(args []string) {
 		}
 		fmt.Print(text)
 		fmt.Fprintf(os.Stderr, "compiled to %s\n", path)
+	case "export":
+		// LOCA-183: the bundle face — stdout by default (pipeable), --out
+		// writes the file and reports where it landed.
+		name, out, ok := exportSplitOut(args[1:])
+		if !ok {
+			flowsUsage()
+		}
+		bundle, err := flowsExportBundle(name)
+		if err != nil {
+			flowsCliDie(err)
+		}
+		if out == "" {
+			fmt.Println(string(bundle))
+			return
+		}
+		if err := os.WriteFile(out, append(bundle, '\n'), 0o644); err != nil {
+			flowsCliDie(err)
+		}
+		fmt.Printf("exported flow %q → %s\n", name, out)
+	case "import":
+		// The outer --scope split already holds the scope and the file.
+		if len(rest) != 1 {
+			flowsUsage()
+		}
+		raw, err := os.ReadFile(rest[0])
+		if err != nil {
+			flowsCliDie(err)
+		}
+		msg, err := flowsImportCore(raw, scope)
+		if err != nil {
+			flowsCliDie(err)
+		}
+		fmt.Println(msg)
 	default:
 		flowsUsage()
 	}

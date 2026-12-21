@@ -49,11 +49,13 @@ func skillsCliFixture(t *testing.T) (*skillCatalog, string, string, string, stri
 func TestSkillsCliUsage(t *testing.T) {
 	wf := skillsUsageText("workflows")
 	for _, want := range []string{
-		"<list|show|compose|new|delete|attach|detach>",
+		"<list|show|compose|new|delete|attach|detach|export|import>",
 		"agenty skills",
 		"compose <name>",
 		"attach <workflow> <skill>",
 		"detach <workflow> <skill>",
+		"export <name>",
+		"import FILE",
 	} {
 		if !strings.Contains(wf, want) {
 			t.Fatalf("workflows usage missing %q:\n%s", want, wf)
@@ -61,10 +63,12 @@ func TestSkillsCliUsage(t *testing.T) {
 	}
 	sk := skillsUsageText("skills")
 	for _, want := range []string{
-		"<list|show|new|delete|validate>",
+		"<list|show|new|delete|validate|export|import>",
 		"agenty workflows",
 		"validate",
 		"new <name>",
+		"export <name>",
+		"import FILE",
 	} {
 		if !strings.Contains(sk, want) {
 			t.Fatalf("skills usage missing %q:\n%s", want, sk)

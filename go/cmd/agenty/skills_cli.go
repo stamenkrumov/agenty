@@ -51,7 +51,7 @@ func skillsCliDie(family string, err error) {
 // are one feature with two faces, and the help says so.
 func skillsUsageText(family string) string {
 	if family == "workflows" {
-		return `usage: agenty workflows <list|show|compose|new|delete|attach|detach>
+		return `usage: agenty workflows <list|show|compose|new|delete|attach|detach|export|import>
 
   list                      the catalog: name, source (shipped|user), the
                             extends chain, the attachment count, description
@@ -69,12 +69,17 @@ func skillsUsageText(family string) string {
                             workflow is copied into the user overlay first,
                             the seed is never modified
   detach <workflow> <skill>  reverses attach (same copy-on-write rule)
+  export <name>        the entry as a portable bundle (agenty.export/v1, the
+                       markdown inline); --out FILE writes it, stdout by default
+  import FILE          validates a bundle and copy-writes it into the user
+                       catalog; an existing name imports as "<name> (imported)",
+                       never overwriting
 
 Writes always land in ~/.config/agenty/{workflows,skills}/ — the share tree
 is refreshed by install.sh and never edited in place.
 See also: agenty skills <list|show|new|delete|validate>`
 	}
-	return `usage: agenty skills <list|show|new|delete|validate>
+	return `usage: agenty skills <list|show|new|delete|validate|export|import>
 
   list             the catalog: name, source (shipped|user), the extends
                    chain, description
@@ -85,6 +90,11 @@ See also: agenty skills <list|show|new|delete|validate>`
   validate         consistency check — parse errors, missing extends/skill
                    references, unknown tool references, cycles; one line per
                    problem, exit 1
+  export <name>    the entry as a portable bundle (agenty.export/v1, the
+                   markdown inline); --out FILE writes it, stdout by default
+  import FILE      validates a bundle and copy-writes it into the user
+                   catalog; an existing name imports as "<name> (imported)",
+                   never overwriting
 
 Writes always land in ~/.config/agenty/{workflows,skills}/ — the share tree
 is refreshed by install.sh and never edited in place.
@@ -144,6 +154,38 @@ func skillsMain(args []string) {
 		if !ok {
 			os.Exit(1)
 		}
+	case "export":
+		// LOCA-183: the bundle face — stdout by default (pipeable), --out
+		// writes the file and reports where it landed.
+		name, out, ok := exportSplitOut(args[1:])
+		if !ok {
+			skillsUsage("skills")
+		}
+		bundle, err := skillsExportBundle(cat, skillKindSkill, name)
+		if err != nil {
+			skillsCliDie("skills", err)
+		}
+		if out == "" {
+			fmt.Println(string(bundle))
+			return
+		}
+		if err := os.WriteFile(out, append(bundle, '\n'), 0o644); err != nil {
+			skillsCliDie("skills", err)
+		}
+		fmt.Printf("exported skill %q → %s\n", name, out)
+	case "import":
+		if len(args) != 2 {
+			skillsUsage("skills")
+		}
+		raw, err := os.ReadFile(args[1])
+		if err != nil {
+			skillsCliDie("skills", err)
+		}
+		msg, err := skillsImportCore(cat, skillKindSkill, raw)
+		if err != nil {
+			skillsCliDie("skills", err)
+		}
+		fmt.Println(msg)
 	default:
 		skillsUsage("skills")
 	}

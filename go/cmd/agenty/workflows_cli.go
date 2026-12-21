@@ -109,6 +109,38 @@ func workflowsMain(args []string) {
 			skillsCliDie("workflows", err)
 		}
 		fmt.Println(out)
+	case "export":
+		// LOCA-183: the bundle face — stdout by default (pipeable), --out
+		// writes the file and reports where it landed.
+		name, out, ok := exportSplitOut(args[1:])
+		if !ok {
+			workflowsUsage()
+		}
+		bundle, err := skillsExportBundle(cat, skillKindWorkflow, name)
+		if err != nil {
+			skillsCliDie("workflows", err)
+		}
+		if out == "" {
+			fmt.Println(string(bundle))
+			return
+		}
+		if err := os.WriteFile(out, append(bundle, '\n'), 0o644); err != nil {
+			skillsCliDie("workflows", err)
+		}
+		fmt.Printf("exported workflow %q → %s\n", name, out)
+	case "import":
+		if len(args) != 2 {
+			workflowsUsage()
+		}
+		raw, err := os.ReadFile(args[1])
+		if err != nil {
+			skillsCliDie("workflows", err)
+		}
+		msg, err := skillsImportCore(cat, skillKindWorkflow, raw)
+		if err != nil {
+			skillsCliDie("workflows", err)
+		}
+		fmt.Println(msg)
 	default:
 		workflowsUsage()
 	}

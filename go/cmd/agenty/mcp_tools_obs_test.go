@@ -372,16 +372,26 @@ func TestMCPToolRegistrySurface(t *testing.T) {
 		t.Fatalf("mcpDefaultRegistry: %v", err)
 	}
 	list := reg.list()
+	// The full v1 surface: LOCA-192's six observability/catalog reads plus
+	// LOCA-193's seven flow-authoring tools — the pin grows with every
+	// outcome that lands a tool, and nothing else may ride along.
 	wantNames := []string{
 		"agenty_status",
+		"flows_compile",
+		"flows_delete",
+		"flows_export",
+		"flows_list",
+		"flows_save",
+		"flows_show",
 		"skills_list",
 		"skills_show",
 		"workflows_compose",
 		"workflows_list",
+		"workflows_new",
 		"workflows_show",
 	}
 	if len(list) != len(wantNames) {
-		t.Fatalf("registry holds %d tools (%v), want exactly the %d LOCA-192 tools",
+		t.Fatalf("registry holds %d tools (%v), want exactly the %d v1 tools",
 			len(list), toolNames(list), len(wantNames))
 	}
 	for i, w := range wantNames {
@@ -396,12 +406,42 @@ func TestMCPToolRegistrySurface(t *testing.T) {
 	}
 	// The name-taking tools publish the name argument; the no-arg tools
 	// publish an empty property set (tools/list carries input schemas).
-	for _, named := range []string{"skills_show", "workflows_show", "workflows_compose"} {
+	for _, named := range []string{"skills_show", "workflows_show", "workflows_compose",
+		"flows_show", "flows_delete", "flows_compile", "flows_export"} {
 		e, _ := reg.get(named)
 		req, _ := e.InputSchema["required"].([]any)
 		if len(req) != 1 || req[0] != "name" {
 			t.Errorf("%q input schema required = %v, want [name]", named, e.InputSchema["required"])
 		}
+	}
+	// The two multi-argument tools publish exactly their arguments, and
+	// flows_save's scope is the two-scope enum (the tools/list contract).
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"flows_save", []string{"name", "graph"}},
+		{"workflows_new", []string{"name", "markdown"}},
+	} {
+		e, _ := reg.get(tc.name)
+		req, _ := e.InputSchema["required"].([]any)
+		if len(req) != len(tc.want) {
+			t.Errorf("%q input schema required = %v, want %v", tc.name, e.InputSchema["required"], tc.want)
+			continue
+		}
+		for i, w := range tc.want {
+			if req[i] != w {
+				t.Errorf("%q input schema required = %v, want %v", tc.name, e.InputSchema["required"], tc.want)
+				break
+			}
+		}
+	}
+	save, _ := reg.get("flows_save")
+	props, _ := save.InputSchema["properties"].(map[string]any)
+	scope, _ := props["scope"].(map[string]any)
+	enum, _ := scope["enum"].([]string) // the schema is the Go value tools/list marshals
+	if len(enum) != 2 || enum[0] != FlowScopeProject || enum[1] != FlowScopeGlobal {
+		t.Errorf("flows_save scope enum = %v, want [project global]", scope["enum"])
 	}
 }
 

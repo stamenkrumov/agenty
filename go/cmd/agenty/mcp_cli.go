@@ -29,9 +29,11 @@ func mcpUsageText() string {
 
 Serves in v1: initialize, notifications/initialized, tools/list, tools/call,
 ping (protocol version 2025-06-18). Stdio only: no network listener, no
-port, no auth. Tools served now (observability & catalog reads):
+port, no auth. Tools served in v1 — observability & catalog reads:
 agenty_status, skills_list, skills_show, workflows_list, workflows_show,
-workflows_compose; flow authoring follows. docs/MCP-SERVER.md is the guide.
+workflows_compose; flow authoring: flows_list, flows_show, flows_save,
+flows_delete, flows_compile, flows_export, workflows_new.
+docs/MCP-SERVER.md is the guide.
 
 Flags:
   -h, --help    show this help`

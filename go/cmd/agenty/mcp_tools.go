@@ -15,8 +15,8 @@ package main
 //
 // The registry fills in with the story's outcomes: the observability/
 // catalog-read tools landed in LOCA-192 (mcp_tools_obs.go) and the
-// flow-authoring tools land in LOCA-193 — both ride this machinery
-// (register + one handler per tool). The synthetic tools in
+// flow-authoring tools in LOCA-193 (mcp_tools_flows.go) — both ride this
+// machinery (register + one handler per tool). The synthetic tools in
 // mcp_server_test.go prove the mechanism.
 
 import (
@@ -85,13 +85,17 @@ func (r *mcpToolRegistry) list() []mcpTool {
 }
 
 // mcpDefaultRegistry builds the registry `agenty mcp` serves: the
-// observability/catalog reads of LOCA-192 (mcp_tools_obs.go); LOCA-193's
-// flow-authoring tools register alongside them. The entries are static, so
-// a registration fault is a startup bug — it comes back as an error the CLI
-// dies on readably (mcp_cli.go) rather than a half-built surface.
+// observability/catalog reads of LOCA-192 (mcp_tools_obs.go) and the
+// flow-authoring tools of LOCA-193 (mcp_tools_flows.go). The entries are
+// static, so a registration fault is a startup bug — it comes back as an
+// error the CLI dies on readably (mcp_cli.go) rather than a half-built
+// surface.
 func mcpDefaultRegistry() (*mcpToolRegistry, error) {
 	r := newMCPToolRegistry()
 	if err := registerObservabilityTools(r); err != nil {
+		return nil, err
+	}
+	if err := registerFlowAuthoringTools(r); err != nil {
 		return nil, err
 	}
 	return r, nil

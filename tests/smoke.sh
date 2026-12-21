@@ -5171,6 +5171,39 @@ else
   (( mcp191_fail == 0 )) && ok "agenty MCP server core pinned (LOCA-191)"
 fi
 
+echo "== watcher daemon lock keep-alive (LOCA-192) =="
+# The flock guarding "another watcher is already running" must stay held for
+# the daemon's whole life. Go's os.File finalizer closes the descriptor when
+# the object becomes unreachable, and the acquisition local goes dead right
+# after the flock — measured live (2026-12-21, LOCA-192): the fd existed at
+# startup, was gone within 12 seconds, daemon still running — the guard had
+# been silently inert since the Go port. The keep-alive field
+# (watcher.lockFH, parked by lockWatcherDaemon) holds the descriptor for the
+# daemon's lifetime; the hermetic test replays the acquisition, forces the
+# collection cycle and pins the lock still held. Same convention as the MCP
+# section: not behind the watcher-suite skip flag — one test, warm GOCACHE,
+# fast on the commit path. Red until the fix lands (TDD): without the
+# helper and the field the named test does not compile.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "watcher daemon lock keep-alive" "no Go toolchain reachable"
+else
+  DLK_LOG="$(mktemp)"
+  dlk192_fail=0
+  if ! ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+           "$SMOKE_GO" test ./cmd/agenty/ -run 'TestDaemonLock' -count=1 -v ) >"$DLK_LOG" 2>&1; then
+    bad "watcher daemon lock keep-alive: go test failed — $(tail -5 "$DLK_LOG" | tr '\n' ';')"
+    dlk192_fail=1
+  fi
+  if grep -q -- "--- PASS: TestDaemonLockSurvivesGC" "$DLK_LOG"; then
+    ok "watcher daemon lock keep-alive: TestDaemonLockSurvivesGC"
+  else
+    bad "watcher daemon lock keep-alive: TestDaemonLockSurvivesGC missing or not passing"
+    dlk192_fail=1
+  fi
+  rm -f "$DLK_LOG"
+  (( dlk192_fail == 0 )) && ok "watcher daemon lock keep-alive pinned (LOCA-192)"
+fi
+
 echo "== setup wizard engine (LOCA-49) =="
 # LOCA-49: the `agenty setup` wizard core — step engine, resumable state
 # (~/.local/state/agenty/setup.json), flock guard, non-TTY never-prompts

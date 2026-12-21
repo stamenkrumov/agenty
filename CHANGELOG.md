@@ -25,6 +25,15 @@ task explicitly states it.
   origins; the smoke MCP section grows the test-name pin list and
   checks all six tools in a real pipe handshake. Flow-authoring tools
   follow in LOCA-193.
+- **Watcher daemon lock keep-alive (LOCA-192).** The new `agenty_status`
+  daemon-liveness probe exposed a long-standing defect: Go's `os.File`
+  finalizer closes the descriptor when the object becomes unreachable, and
+  the daemon's lock-acquisition local goes dead right after the flock — the
+  GC closed the lock fd within seconds of every start (measured live: fd at
+  t=0, gone by t=12s, daemon still running), silently releasing the
+  "another watcher is already running" guard. The descriptor is now parked
+  in the watcher for the daemon's whole life, pinned by a hermetic
+  GC-survival test.
 
 ## 0.89.0 — 2026-12-21
 

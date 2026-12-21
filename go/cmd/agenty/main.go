@@ -575,13 +575,19 @@ func registerFolders(folders []string) {
 	}
 }
 
-// runDaemon is the oracle's daemon tail (watch.sh 2383–2408): flock the lock
-// file, list the holders when another watcher owns it, trap TERM/INT, probe
-// the engine ceiling once, log the startup line and loop one_pass.
-func runDaemon(w *watcher) {
-	// exec 9>"$LOCK_FILE"; flock -n 9. Go's os.OpenFile sets FD_CLOEXEC, so
-	// spawned children never inherit the lock (the oracle needs 9>&- for the
-	// same reason — the VODO-130 fix).
+// lockWatcherDaemon acquires the daemon's lock file: flock it; when another
+// watcher owns it, list the holders and die; on success park the descriptor
+// in w.lockFH so the GC keeps it alive for the daemon's whole life. The park
+// is load-bearing (LOCA-192): the acquisition local goes dead right after the
+// flock, and Go's os.File finalizer closes the descriptor when the object
+// becomes unreachable — measured live 2026-12-21 the fd existed at startup
+// and was gone within 12 seconds, silently releasing the "another watcher is
+// already running" guard.
+//
+// exec 9>"$LOCK_FILE"; flock -n 9. Go's os.OpenFile sets FD_CLOEXEC, so
+// spawned children never inherit the lock (the oracle needs 9>&- for the
+// same reason — the VODO-130 fix).
+func lockWatcherDaemon(w *watcher) {
 	lock, err := os.OpenFile(w.cfg.LockFile, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
 	if err != nil {
 		die("cannot open lock file: " + w.cfg.LockFile)
@@ -624,6 +630,14 @@ func runDaemon(w *watcher) {
 		}
 		die(fmt.Sprintf("another watcher is already running (lock: %s) — lock holders: %s", w.cfg.LockFile, hs))
 	}
+	w.lockFH = lock
+}
+
+// runDaemon is the oracle's daemon tail (watch.sh 2383–2408): flock the lock
+// file, list the holders when another watcher owns it, trap TERM/INT, probe
+// the engine ceiling once, log the startup line and loop one_pass.
+func runDaemon(w *watcher) {
+	lockWatcherDaemon(w)
 
 	// LOCA-175: heal the per-restart prompt-file residue before anything
 	// else — the flock above proves the previous run is gone, so its

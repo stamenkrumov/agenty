@@ -26,6 +26,15 @@ type projPrio struct {
 type watcher struct {
 	cfg cfg
 
+	// lockFH keeps the daemon's lock-file descriptor alive for the daemon's
+	// whole life (LOCA-192). Go's os.File finalizer closes the descriptor
+	// when the object becomes unreachable, and runDaemon's acquisition local
+	// has no use after the flock — without this stored reference the GC
+	// closed the fd seconds after every start and silently released the
+	// "another watcher is already running" guard (measured live 2026-12-21:
+	// fd present at t=0, gone by t=12s, daemon still running).
+	lockFH *os.File
+
 	// per-run runtime state (one_pass scope)
 	vllmUp   int
 	vllmBusy int

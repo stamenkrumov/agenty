@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.91.0 — 2026-12-21
+
+- **MCP flow-authoring tools (LOCA-193).** The authoring half of the MCP
+  server story (LOCA-189, `docs/PLAN-mcp-server.md` §3.2): the served
+  registry grows from the six read tools to thirteen. `flows_list` and
+  `flows_show` cover both flow scopes (project + global) with origin
+  markers, `show` returning the graph JSON plus the schema validator's
+  findings; `flows_save` creates or updates a flow in either scope and
+  refuses an invalid graph with the validator's path+reason findings,
+  writing nothing; `flows_delete` removes user copies only — seeds are
+  never edited in place (copy-on-write rides along untouched, and scopes
+  resolve through the builder core's env knobs); `flows_compile` renders
+  the graph as compiled workflow markdown (frontmatter + ordered step
+  bodies + the verdict-protocol section + attached skills) with the
+  validation verdict; `flows_export` returns the portable
+  `agenty.export/v1` bundle JSON; and `workflows_new` lands a compiled
+  (or hand-written) workflow in the user catalog — the last step of the
+  worker throw-away-flow loop. Hermetic tests pin the acceptance round
+  trip (save → show → compile → land), the invalid-graph refusal and the
+  seed refusal; the smoke MCP section grows the test-name pin list and
+  checks all thirteen tools in a real pipe handshake.
+
 ## 0.90.0 — 2026-12-21
 
 - **MCP observability & catalog tools (LOCA-192).** The second outcome of

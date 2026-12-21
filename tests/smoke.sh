@@ -6492,8 +6492,10 @@ fi
 echo "== workflow builder core (LOCA-179) =="
 # LOCA-179 (story LOCA-177, docs/PLAN-workflow-builder.md §3.2–§3.3): the
 # builder core every face shares — the two storage scopes (project
-# <repo>/.agenty/flows, global ~/.config/agenty/flows, env overrides) with
-# their origin markers, list/show/new/delete under the seed-never-edited rule,
+# <confDir>/projects/<key>/flows — LOCA-185 moved it out of the checkout so
+# creating a flow never dirties a repo — and global ~/.config/agenty/flows,
+# env overrides) with their origin markers, list/show/new/delete under the
+# seed-never-edited rule,
 # the verdict-line parser (strict JSON, exactly one line — happy path,
 # unparseable, off-label), the compiler pinned byte-for-byte by a golden file
 # AND proven to compose through the catalog engine unchanged (the compiled
@@ -6518,6 +6520,8 @@ else
     bcc_fail=1
   fi
   for bcc_tn in TestBuilderCoreScopes \
+                TestBuilderCoreProjectScopeLocation \
+                TestBuilderCoreProjectScopeUnconfigured \
                 TestBuilderCoreCRUD \
                 TestBuilderCoreSeedNeverEdited \
                 TestBuilderCoreVerdictParse \

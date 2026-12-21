@@ -25,6 +25,8 @@ package main
 // the semantics tested today.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -53,27 +55,79 @@ type flowScope struct {
 	Dir   string // "" = not configured (no HOME, or an empty override)
 }
 
+// agentyConfDir resolves the config dir: AGENTY_CONFIG_DIR when set, else
+// ~/.config/agenty. "" when neither is available (no HOME) — every caller
+// treats that as "scope unconfigured", the catalog's own rule.
+func agentyConfDir() string {
+	if confDir := os.Getenv("AGENTY_CONFIG_DIR"); confDir != "" {
+		return confDir
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		return filepath.Join(home, ".config", "agenty")
+	}
+	return ""
+}
+
+// flowsProjectKey derives the project-scope key for one absolute project
+// path: a readable basename prefix plus the first 8 hex chars of the path's
+// sha256 — the same truncation the watcher state files use (state.go), so
+// two checkouts that share a basename still get distinct directories. The
+// basename is lowercased and every non-[a-z0-9] rune becomes a single '-'
+// (runs collapsed, edges trimmed); it is capped at 40 chars because the hash
+// suffix — not the prefix — is what makes the key unique.
+func flowsProjectKey(absPath string) string {
+	base := filepath.Base(absPath)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		base = "root"
+	}
+	var b strings.Builder
+	lastDash := true // starts "trimmed" so leading separators are dropped
+	for _, r := range strings.ToLower(base) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	key := strings.TrimRight(b.String(), "-")
+	if key == "" {
+		key = "root"
+	}
+	if len(key) > 40 {
+		key = key[:40]
+	}
+	sum := sha256.Sum256([]byte(absPath))
+	return key + "-" + hex.EncodeToString(sum[:])[:8]
+}
+
 // flowsScopes resolves the scopes, project scope first (the nearer scope is
 // the override, like user-vs-shipped in the catalogs). Env overrides:
 // AGENTY_FLOWS_DIR (project) and AGENTY_FLOWS_GLOBAL_DIR (global); the
-// defaults are <cwd>/.agenty/flows and <confDir>/flows, where confDir follows
-// the catalog's own resolution (AGENTY_CONFIG_DIR, else ~/.config/agenty).
+// defaults are <confDir>/projects/<key>/flows and <confDir>/flows, where
+// confDir follows the catalog's own resolution (AGENTY_CONFIG_DIR, else
+// ~/.config/agenty) and <key> is flowsProjectKey(cwd).
+//
+// LOCA-185: the project scope used to be <cwd>/.agenty/flows — inside the
+// checkout, so every flow created in a worker-managed repo left an untracked
+// .agenty/ behind. It now lives under the config dir, keyed by the project's
+// absolute path: creating a flow never dirties a tree. With no config dir to
+// key by (no HOME, no AGENTY_CONFIG_DIR) the project scope is unconfigured
+// (""), the same shape the global scope uses — AGENTY_FLOWS_DIR remains the
+// escape hatch.
 func flowsScopes() []flowScope {
 	proj := os.Getenv("AGENTY_FLOWS_DIR")
 	if proj == "" {
 		if cwd, err := os.Getwd(); err == nil {
-			proj = filepath.Join(cwd, ".agenty", "flows")
+			if confDir := agentyConfDir(); confDir != "" {
+				proj = filepath.Join(confDir, "projects", flowsProjectKey(cwd), "flows")
+			}
 		}
 	}
 	glob := os.Getenv("AGENTY_FLOWS_GLOBAL_DIR")
 	if glob == "" {
-		confDir := os.Getenv("AGENTY_CONFIG_DIR")
-		if confDir == "" {
-			if home := os.Getenv("HOME"); home != "" {
-				confDir = filepath.Join(home, ".config", "agenty")
-			}
-		}
-		if confDir != "" {
+		if confDir := agentyConfDir(); confDir != "" {
 			glob = filepath.Join(confDir, "flows")
 		}
 	}

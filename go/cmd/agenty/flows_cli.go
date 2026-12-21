@@ -37,8 +37,10 @@ func flowsUsageText() string {
                       --scope project|global (default global); an existing
                       name imports as "<name> (imported)", never overwriting
 
-Flows live in <repo>/.agenty/flows/ (project scope) and ~/.config/agenty/flows/
-(global scope); AGENTY_FLOWS_DIR / AGENTY_FLOWS_GLOBAL_DIR override the dirs.
+Flows live under the config dir: ~/.config/agenty/projects/<key>/flows/
+(project scope — <key> identifies the project's directory, its basename plus
+a path hash) and ~/.config/agenty/flows/ (global scope); AGENTY_FLOWS_DIR /
+AGENTY_FLOWS_GLOBAL_DIR override the dirs.
 See also: agenty workflows <list|show|compose|new|delete|attach|detach>`
 }
 

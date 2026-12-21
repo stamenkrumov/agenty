@@ -48,11 +48,13 @@ that composes into the framework's existing prompt format:
   localhost port and opens the browser (the `agenty panel` precedent: own
   port, own sign-in boundary, clean SIGTERM/SIGINT stop; default port 8422 —
   panel is 8420, the UI 8421).
-- **Scopes** — flows save as JSON files either **project-level** (a directory
-  inside the project, `<repo>/.agenty/flows/`, overridable with
-  `AGENTY_FLOWS_DIR`) or **machine-global** (`~/.config/agenty/flows/`,
-  overridable with the same variable's counterpart), mirroring the
-  seed/user-catalog split the skill and workflow catalogs already use.
+- **Scopes** — flows save as JSON files either **project-level** (under the
+  config dir, `<confDir>/projects/<key>/flows/`, keyed by the project's path
+  and overridable with `AGENTY_FLOWS_DIR` — LOCA-185 moved it out of the
+  checkout so creating a flow never dirties a repo) or **machine-global**
+  (`~/.config/agenty/flows/`, overridable with the same variable's
+  counterpart), mirroring the seed/user-catalog split the skill and workflow
+  catalogs already use.
 - **Export & share** — any flow, and also any workflow or skill, exports to a
   single portable JSON bundle (`agenty flows export`, `agenty workflows
   export`, `agenty skills export`) and imports back with validation — the
@@ -106,7 +108,7 @@ A versioned JSON document:
 Load / save / list / validate / compile, shared by every face:
 
 - **Storage**: global `~/.config/agenty/flows/` and project
-  `<repo>/.agenty/flows/` (env overrides `AGENTY_FLOWS_DIR` for the project
+  `<confDir>/projects/<key>/flows/` (env overrides `AGENTY_FLOWS_DIR` for the project
   scope, `AGENTY_FLOWS_GLOBAL_DIR` for global); `list` shows both scopes with
   an origin marker, `show` prints the graph summary, `new`/`delete` manage the
   user copies — the shipped-seed rule from `workflows_cli.go` applies: seeds

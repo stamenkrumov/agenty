@@ -170,6 +170,16 @@ func main() {
 		builderMain(args[1:])
 		return
 	}
+	// LOCA-191: same Go-only precedent — the agenty MCP server (story
+	// LOCA-189, docs/PLAN-mcp-server.md §2) is the framework's protocol
+	// face: `agenty mcp` runs the stdio JSON-RPC 2.0 server that exposes
+	// the operational surface as tools; the bash oracle and the parity
+	// harnesses keep ignoring `agenty mcp`, and the usage text above stays
+	// oracle-verbatim (mcp has its own help, never a usageText line).
+	if len(args) > 0 && args[0] == "mcp" {
+		mcpMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.89.0 — 2026-12-21
+
+- **MCP server core: `agenty mcp` (LOCA-191).** The first outcome of the
+  MCP server story (LOCA-189, `docs/PLAN-mcp-server.md`). `agenty mcp` is
+  a stdio Model Context Protocol server — line-delimited JSON-RPC 2.0 on
+  stdin/stdout, Go standard library only (`go.mod` stays dependency-free).
+  v1 serves `initialize` (protocol-version negotiation, pin 2025-06-18),
+  `notifications/initialized`, `tools/list`, `tools/call` and `ping`. The
+  error contract keeps the two shapes distinct: a malformed request gets a
+  spec-shaped JSON-RPC error, while a failing, panicking or unknown tool
+  returns an `isError: true` result with a human-readable message — never a
+  protocol error, never a stack trace. The tool registry ships empty for
+  now; the observability/catalog reads (LOCA-192) and the flow-authoring
+  tools (LOCA-193) register onto this machinery, and the worker injection +
+  operator registration snippets (LOCA-194) make the server reachable for
+  both audiences. Hermetic protocol tests (in-process synthetic client) and
+  a CLI-level handshake pin run as part of `tests/smoke.sh`.
+
 ## 0.88.2 — 2026-12-21
 
 - **Story: the agenty MCP server is planned (LOCA-189).** The framework's

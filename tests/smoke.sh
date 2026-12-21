@@ -5038,6 +5038,113 @@ else
   (( scm_fail == 0 )) && ok "spawn MCP allowlist merge pinned (LOCA-168)"
 fi
 
+echo "== agenty MCP server core (LOCA-191) =="
+# LOCA-191 (O1 of story LOCA-189, docs/PLAN-mcp-server.md §2/§4): the
+# protocol foundation of the agenty MCP server — `agenty mcp` serves
+# line-delimited JSON-RPC 2.0 on stdio (initialize with version negotiation,
+# notifications/initialized, tools/list, tools/call, ping), stdlib only.
+# The error contract is pinned in both shapes: a malformed request gets a
+# spec-shaped JSON-RPC error; a failing or unknown tool gets a successful
+# response carrying isError: true — never a protocol error, never a stack
+# trace. Pinned against a synthetic IN-PROCESS client (throwaway registries,
+# no daemon, no network) plus a CLI-level run of the built binary: --help
+# renders its own usage, an unknown flag dies non-zero, and a real handshake
+# completes over a pipe (the notification gains no response). The
+# dependency-free invariant rides the same check: go.mod carries no require
+# block, and the test run below is GOPROXY=off — a new module dependency
+# would fail the build here. Not behind the watcher-suite skip flag (same
+# convention as the skills-catalog go-test sections): one package,
+# -run-filtered, warm GOCACHE — fast on the commit path. Red until the core
+# lands (TDD): with no mcp_server.go the named tests do not exist.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "agenty MCP server core" "no Go toolchain reachable"
+else
+  MCP191_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestMCP' -count=1 -v ) >"$MCP191_LOG" 2>&1; then
+    mcp191_go_rc=0
+  else
+    mcp191_go_rc=1
+  fi
+  mcp191_fail=0
+  if (( mcp191_go_rc != 0 )); then
+    bad "agenty MCP server core: go test failed — $(tail -5 "$MCP191_LOG" | tr '\n' ';')"
+    mcp191_fail=1
+  fi
+  for mcp191_tn in TestMCPServerInitializeHandshake \
+                   TestMCPServerProtocolVersionNegotiation \
+                   TestMCPServerUnknownTool \
+                   TestMCPServerToolHandlerError \
+                   TestMCPServerToolPanicRecovered \
+                   TestMCPServerMalformedRequests \
+                   TestMCPServerToolsCallInvalidParams \
+                   TestMCPServerEmptyRegistryListsEmpty \
+                   TestMCPRegistryContract; do
+    if grep -q -- "--- PASS: $mcp191_tn" "$MCP191_LOG"; then
+      ok "agenty MCP server core: $mcp191_tn"
+    else
+      bad "agenty MCP server core: $mcp191_tn missing or not passing (red until the core lands)"
+      mcp191_fail=1
+    fi
+  done
+  rm -f "$MCP191_LOG"
+  # The dependency-free invariant: go.mod stays module+go directives only.
+  if grep -q '^require' "$ROOT/go/go.mod"; then
+    bad "agenty MCP server core: go.mod gained a require block (stdlib-only rule)"
+    mcp191_fail=1
+  fi
+  # CLI level against the built binary: its own help, the unknown-flag
+  # refusal, and a real handshake over a pipe (parity world: env -i,
+  # throwaway HOME, no real config).
+  smoke_sandbox MCP191_SB
+  if ! ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+           "$SMOKE_GO" build -o "$MCP191_SB/agenty" ./cmd/agenty ) >"$MCP191_SB/build.log" 2>&1; then
+    bad "agenty MCP server core: go build failed — $(sed -n '1,5p' "$MCP191_SB/build.log" | tr '\n' ';')"
+    mcp191_fail=1
+  else
+    if "$MCP191_SB/agenty" mcp --help >"$MCP191_SB/help.log" 2>&1 && grep -qF "usage: agenty mcp" "$MCP191_SB/help.log"; then
+      ok "agenty MCP server core: --help renders its own usage"
+    else
+      bad "agenty MCP server core: --help missing its own usage"
+      mcp191_fail=1
+    fi
+    if "$MCP191_SB/agenty" mcp --bogus >"$MCP191_SB/bogus.log" 2>&1; then
+      bad "agenty MCP server core: unknown flag exited 0"
+      mcp191_fail=1
+    elif ! grep -qF "unknown option" "$MCP191_SB/bogus.log"; then
+      bad "agenty MCP server core: unknown flag gave no readable refusal"
+      mcp191_fail=1
+    else
+      ok "agenty MCP server core: unknown flag refused readably"
+    fi
+    printf '%s\n' \
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
+      '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+      '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+      '{"jsonrpc":"2.0","id":3,"method":"ping"}' \
+      | env -i HOME="$MCP191_SB/home" PATH="/usr/bin:/bin" "$MCP191_SB/agenty" mcp \
+        >"$MCP191_SB/handshake.log" 2>&1
+    mcp191_hs_rc=$?
+    if (( mcp191_hs_rc != 0 )); then
+      bad "agenty MCP server core: handshake exited $mcp191_hs_rc"
+      mcp191_fail=1
+    else
+      mcp191_lines="$(grep -c . "$MCP191_SB/handshake.log")"
+      if (( mcp191_lines != 3 )) \
+         || ! grep -qF '"protocolVersion":"2025-06-18"' "$MCP191_SB/handshake.log" \
+         || ! grep -qF '"name":"agenty"' "$MCP191_SB/handshake.log" \
+         || ! grep -qF '"tools":[]' "$MCP191_SB/handshake.log" \
+         || ! grep -q '"id":3' "$MCP191_SB/handshake.log"; then
+        bad "agenty MCP server core: handshake incomplete — $mcp191_lines responses (want 3: the notification gains none), shapes: $(head -4 "$MCP191_SB/handshake.log" | tr '\n' ';')"
+        mcp191_fail=1
+      else
+        ok "agenty MCP server core: handshake over a pipe — initialize, tools/list, ping; notification unanswered"
+      fi
+    fi
+  fi
+  (( mcp191_fail == 0 )) && ok "agenty MCP server core pinned (LOCA-191)"
+fi
+
 echo "== setup wizard engine (LOCA-49) =="
 # LOCA-49: the `agenty setup` wizard core — step engine, resumable state
 # (~/.local/state/agenty/setup.json), flock guard, non-TTY never-prompts

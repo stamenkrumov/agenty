@@ -116,6 +116,8 @@ agenty flows export review-then-fix --out review.json
                                        # (agenty.export/v1; same for
                                        # workflows and skills)
 agenty builder          # the standalone workflow builder (localhost:8422)
+agenty mcp              # the MCP server for agents — register it with your
+                        # own agent; guide: docs/MCP-SERVER.md
 ```
 
 Everything the wrapper does not recognize is forwarded verbatim to the
@@ -155,6 +157,17 @@ SMTP mail. Both channels deliver the events your filter list names,
 configured together on the Notifications settings screen; every event is
 audited there, so nothing depends on a channel being on. Design:
 `docs/DESIGN.md` §18; the screen: `docs/WEB-UI.md`.
+
+### The agenty MCP server (`agenty mcp`) — agents, structured
+
+The framework's structured face for AI agents: a stdio MCP server (no port,
+no auth) serving thirteen tools over the watcher's state, the skill/workflow
+catalog and the flow builder — observability reads (*"is the watcher
+healthy?"*), catalog reads, and flow authoring (draft → compile → land a
+workflow: the worker's throw-away loop). Worker sessions get it injected
+automatically at spawn; operators register it once with
+`agenty mcp --print-config`. Full guide: `docs/MCP-SERVER.md` — its tool
+table is drift-checked against the served registry on every commit.
 
 ## How the work flows
 

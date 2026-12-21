@@ -5245,6 +5245,97 @@ else
   (( mic194_fail == 0 )) && ok "agenty MCP integration pinned (LOCA-194)"
 fi
 
+echo "== agenty MCP docs drift (LOCA-195) =="
+# LOCA-195 (outcome 5 of story LOCA-189, docs/PLAN-mcp-server.md §6.5):
+# docs/MCP-SERVER.md is the user guide every --print-config snippet and the
+# usage text point at — and the framework's rule (docs describe the running
+# system) makes a missing guide a defect. This section is the anti-rot
+# guard: it runs the built binary's handshake (tools/list — the same pipe
+# run as the core section), extracts every served tool name and its
+# inputSchema property keys, and compares BOTH directions against the
+# table between the mcp-tool-table sentinels in the doc: a served tool
+# with no doc row fails; a doc row for an unserved tool fails; a row that
+# omits a property the tool takes fails. A tool cannot be added, renamed
+# or re-argumented without the guide moving in the same commit.
+# Hermetic: throwaway HOME, no daemon, no network, no live config. Same
+# convention as the MCP core/integration sections — not behind the
+# watcher-suite skip flag (warm GOCACHE, one build, fast on the commit
+# path). Red until the doc lands (TDD): a missing
+# docs/MCP-SERVER.md fails the sentinel check first.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "agenty MCP docs drift" "no Go toolchain reachable"
+else
+  smoke_sandbox MCP195_SB
+  mkdir -p "$MCP195_SB/home"
+  mcp195_fail=0
+  if ! ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+           "$SMOKE_GO" build -o "$MCP195_SB/agenty" ./cmd/agenty ) >"$MCP195_SB/build.log" 2>&1; then
+    bad "agenty MCP docs drift: go build failed — $(sed -n '1,5p' "$MCP195_SB/build.log" | tr '\n' ';')"
+    mcp195_fail=1
+  else
+    printf '%s\n' \
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
+      '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+      '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+      | env -i HOME="$MCP195_SB/home" PATH="/usr/bin:/bin" "$MCP195_SB/agenty" mcp \
+        >"$MCP195_SB/tools.log" 2>&1
+    # The served surface as data: tool name + its inputSchema property keys
+    # (sorted, comma-joined; empty for the argument-less tools).
+    mcp195_reg="$(jq -r 'select(.id == 2) | .result.tools[]? | "\(.name)\t\((.inputSchema.properties // {}) | keys | join(","))"' "$MCP195_SB/tools.log" 2>/dev/null || true)"
+    if [[ -z "$mcp195_reg" ]]; then
+      bad "agenty MCP docs drift: tools/list carried no tools — $(tail -2 "$MCP195_SB/tools.log" | tr '\n' ';')"
+      mcp195_fail=1
+    fi
+    # The doc's table: the section between the sentinels.
+    mcp195_doc="$ROOT/docs/MCP-SERVER.md"
+    mcp195_section=""
+    if [[ ! -f "$mcp195_doc" ]]; then
+      bad "agenty MCP docs drift: docs/MCP-SERVER.md is missing — every --print-config snippet and the usage text point at it"
+      mcp195_fail=1
+    else
+      mcp195_section="$(awk '/<!-- mcp-tool-table:start -->/{f=1;next} /<!-- mcp-tool-table:end -->/{f=0} f' "$mcp195_doc")"
+      if [[ -z "$mcp195_section" ]]; then
+        bad "agenty MCP docs drift: docs/MCP-SERVER.md has no tool table between its mcp-tool-table sentinels"
+        mcp195_fail=1
+      fi
+    fi
+    if (( mcp195_fail == 0 )); then
+      # Direction 1 — every served tool is documented with its real input
+      # schema: a row per tool, every inputSchema property backticked on
+      # that row.
+      while IFS=$'\t' read -r mcp195_name mcp195_props; do
+        [[ -z "$mcp195_name" ]] && continue
+        mcp195_row="$(printf '%s\n' "$mcp195_section" | grep -F '| `'"$mcp195_name"'` |' | head -1)"
+        if [[ -z "$mcp195_row" ]]; then
+          bad "agenty MCP docs drift: the server serves '$mcp195_name' but docs/MCP-SERVER.md's table has no row for it"
+          mcp195_fail=1
+          continue
+        fi
+        if [[ -n "$mcp195_props" ]]; then
+          IFS=',' read -ra mcp195_plist <<< "$mcp195_props"
+          for mcp195_p in "${mcp195_plist[@]}"; do
+            if ! printf '%s' "$mcp195_row" | grep -qF '`'"$mcp195_p"'`'; then
+              bad "agenty MCP docs drift: '$mcp195_name' takes '$mcp195_p' but its table row does not document it"
+              mcp195_fail=1
+            fi
+          done
+        fi
+      done <<< "$mcp195_reg"
+      # Direction 2 — every documented tool is served (a rename or removal
+      # without a doc update is drift too).
+      mcp195_docnames="$(printf '%s\n' "$mcp195_section" | awk -F'|' '/^[[:space:]]*\| `/{n=$2; gsub(/[ `]/,"",n); if (n != "") print n}')"
+      while IFS= read -r mcp195_dn; do
+        [[ -z "$mcp195_dn" ]] && continue
+        if ! printf '%s\n' "$mcp195_reg" | cut -f1 | grep -qxF "$mcp195_dn"; then
+          bad "agenty MCP docs drift: docs/MCP-SERVER.md documents '$mcp195_dn' but the server does not serve it (renamed or removed without a doc update?)"
+          mcp195_fail=1
+        fi
+      done <<< "$mcp195_docnames"
+    fi
+  fi
+  (( mcp195_fail == 0 )) && ok "agenty MCP docs drift pinned (LOCA-195)"
+fi
+
 echo "== watcher daemon lock keep-alive (LOCA-192) =="
 # The flock guarding "another watcher is already running" must stay held for
 # the daemon's whole life. Go's os.File finalizer closes the descriptor when

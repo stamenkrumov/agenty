@@ -8,6 +8,16 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.94.2 — 2026-12-21
+
+- **Apache-2.0 license grant (LOCA-197).** The repository now carries a
+  `LICENSE` file with the canonical Apache-2.0 text — the operator's
+  choice, recorded in the LOCA-197 thread — and the README gains a
+  License section naming it, so the grant is visible from both the
+  file and the front door. A new smoke-suite check asserts the LICENSE
+  exists with the Apache-2.0 text and the README references it. First
+  outcome of the open-source release preparation (LOCA-188).
+
 ## 0.94.1 — 2026-12-21
 
 - **Sanitize operator-private seed data (LOCA-198).** Fresh installs no

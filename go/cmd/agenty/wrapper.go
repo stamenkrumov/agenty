@@ -870,6 +870,13 @@ func wrapperMain(args []string) {
 		if mcpConfig != "" {
 			lean := filepath.Join(wEnvStrC("AGENTY_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config", "agenty")), "mcp-keep.lean.json")
 			adds := mergeDeclaredServersForSpawn(mcpConfig, agentMcpServersFile(currentAgent()), wWarn)
+			// LOCA-194: the built-in `agenty` entry rides the SAME step (plan
+			// §4/§5) — worker sessions (LC_WORKER=1) get the status/authoring
+			// tools with zero operator setup; AGENTY_MCP=off stays the kill
+			// switch for all injection; the write path never overwrites an
+			// operator-registered "agenty" entry. Why built-in rather than seed
+			// config: mcpBuiltinServerAdds below.
+			adds = append(adds, mcpBuiltinServerAdds()...)
 			srcNewer := true
 			if fi, err := os.Stat(lean); err == nil {
 				if si, err2 := os.Stat(mcpConfig); err2 == nil {
@@ -1537,6 +1544,55 @@ func mergeDeclaredServersForSpawn(srcPath, regFile string, warn func(string)) []
 		warn(fmt.Sprintf("declared tool server %q is registered nowhere — the session still spawns, the tool is unavailable", name))
 	}
 	return adds
+}
+
+// ---------------------------------------------------------------------------
+// Built-in agenty entry (LOCA-194, plan §4/§5) — worker injection
+// ---------------------------------------------------------------------------
+
+// mcpBuiltinInjectOn is the injection gate. The injection targets worker
+// sessions — the ones a watcher (or any automation) spawns with LC_WORKER=1,
+// the framework's existing marker for a watcher-spawned session (actions.go
+// runAgenty, the watchers.go custom engine, the bash watcher's
+// `env LC_WORKER=1`). Interactive and parity-harness runs (LC_WORKER unset
+// or not "1") get nothing: the byte-diff parity harness scrubs LC_WORKER
+// from every compared scenario, so the frozen oracle path stays frozen — the
+// same discipline the declared merge's catalog gate carries. AGENTY_MCP=off
+// is the kill switch for ALL injection: the spawn's config-resolution step
+// already passes no MCP config at all when it is set, and the gate re-checks
+// it here so the kill switch is pinned in one place (and testable) instead
+// of living only in the caller's structure.
+func mcpBuiltinInjectOn() bool {
+	return os.Getenv("LC_WORKER") == "1" && wEnvStrC("AGENTY_MCP", "on") != "off"
+}
+
+// mcpBuiltinServerAdds is the built-in entry itself — one server,
+// {"command": "agenty", "args": ["mcp"]} — riding the same merge step and
+// lean write as the declared servers, so it inherits the config-resolution
+// order (AGENTY_MCP_CONFIG → .agenty-mcp.json → global mcp-keep.json) and
+// the write path's no-overwrite semantics: an operator-registered "agenty"
+// entry in the source config wins; the built-in only lands when absent.
+//
+// Why built-in rather than seed config: the entry must reach every worker
+// session with zero operator setup — a seed-config entry would depend on a
+// file that may not exist and would be one more thing to keep in sync.
+// Built-in, the framework owns it, the existing kill switch governs it, and
+// the entry stays minimal: the v1 tool list rides the server itself, not the
+// config (command + args is all a stdio server entry carries).
+func mcpBuiltinServerAdds() []mcpServerAdd {
+	if !mcpBuiltinInjectOn() {
+		return nil
+	}
+	return []mcpServerAdd{{
+		name: "agenty",
+		val: &oValue{kind: 0, object: &oObject{
+			keys: []string{"command", "args"},
+			vals: []*oValue{
+				{kind: 2, str: "agenty"},
+				{kind: 1, array: []*oValue{{kind: 2, str: "mcp"}}},
+			},
+		}},
+	}}
 }
 
 // ---- order-preserving JSON (python json.load/dump fidelity) ----

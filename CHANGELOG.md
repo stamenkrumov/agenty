@@ -8,6 +8,29 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.92.0 — 2026-12-21
+
+- **MCP integration — worker injection + operator registration (LOCA-194).**
+  The fourth outcome of the MCP server story (LOCA-189,
+  `docs/PLAN-mcp-server.md` §4/§5) — the two registration paths that make
+  `agenty mcp` real for its audiences. **Workers, automatically:** the
+  spawn-time lean merge now appends a built-in `agenty` server entry
+  (`command: agenty`, `args: ["mcp"]`) for every watcher-spawned session
+  (`LC_WORKER=1`, the framework's existing marker), so worker sessions get
+  the status/authoring tools with zero operator setup. The entry rides the
+  same merge step and write path as the declared servers — config-resolution
+  order inherited, never overwrites an operator-registered entry — and the
+  existing `AGENTY_MCP=off` stays the kill switch for all injection.
+  Interactive and parity-harness runs get nothing: the byte-diff harness
+  scrubs `LC_WORKER`, so the frozen oracle path stays byte-identical.
+  **Operators, copy-paste:** `agenty mcp --print-config` prints a
+  ready-to-paste registration snippet for the resolved agent — claude-code
+  (the `claude mcp add` line, the project `.mcp.json`, the user-config
+  `mcpServers` entry at the adapter's declared registration file) and
+  opencode (its config file); any other agent degrades with a readable note
+  that still carries the agent-agnostic command+args facts. The mcp usage
+  text documents the new flag.
+
 ## 0.91.0 — 2026-12-21
 
 - **MCP flow-authoring tools (LOCA-193).** The authoring half of the MCP

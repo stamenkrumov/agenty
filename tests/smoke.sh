@@ -5189,6 +5189,62 @@ else
   (( mcp191_fail == 0 )) && ok "agenty MCP server core pinned (LOCA-191)"
 fi
 
+echo "== agenty MCP integration (LOCA-194) =="
+# LOCA-194 (outcome 4 of story LOCA-189, docs/PLAN-mcp-server.md §4/§5):
+# the two registration paths that make `agenty mcp` real for its audiences.
+# Worker injection: the spawn-time lean merge appends the built-in `agenty`
+# server entry (command agenty, args ["mcp"]) for watcher-spawned sessions
+# (LC_WORKER=1 — the framework's existing marker); AGENTY_MCP=off stays the
+# kill switch for all injection; the entry rides the LOCA-168 merge's write
+# path and never overwrites an operator-registered entry. The gate pins the
+# gate matrix, the entry shape, the lean-write ride-along, the no-overwrite
+# rule, coexistence with the declared merge, and the parity-safety pin (gate
+# off → the merged write stays byte-identical to writeLeanMCP — the byte-diff
+# harness scrubs LC_WORKER, so the frozen oracle path cannot drift).
+# Operator face: `agenty mcp --print-config` prints a ready-to-paste
+# registration snippet for the resolved agent — claude-code's three forms
+# (the claude mcp add line, the project .mcp.json, the user-config
+# mcpServers entry at the adapter's DECLARED registration file) and
+# opencode's config file — and any other agent degrades with a readable note
+# that still carries the agent-agnostic command+args facts. Fixture configs
+# only, hermetic by construction — throwaway HOME, no daemon, no network.
+# Same convention as the MCP core section: not behind the watcher-suite skip
+# flag — one package, -run-filtered, warm GOCACHE, fast on the commit path.
+# Red until the integration lands (TDD): the named tests do not exist
+# without it.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "agenty MCP integration" "no Go toolchain reachable"
+else
+  MIC194_LOG="$(mktemp)"
+  mic194_fail=0
+  if ! ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+           "$SMOKE_GO" test ./cmd/agenty/ -run 'TestMcpBuiltin|TestSpawnMcpInject|TestMcpRegistrationSnippet|TestMcpPrintConfig|TestMcpUsageMentions|TestMcpMainPrintConfig' -count=1 -v ) >"$MIC194_LOG" 2>&1; then
+    bad "agenty MCP integration: go test failed — $(tail -5 "$MIC194_LOG" | tr '\n' ';')"
+    mic194_fail=1
+  fi
+  for mic194_tn in TestMcpBuiltinInjectGate \
+                   TestMcpBuiltinServerAddsShape \
+                   TestSpawnMcpInjectRidesLeanWrite \
+                   TestSpawnMcpInjectNeverOverwrites \
+                   TestSpawnMcpInjectWithDeclaredAdds \
+                   TestSpawnMcpInjectParitySilence \
+                   TestMcpRegistrationSnippetClaudeCode \
+                   TestMcpRegistrationSnippetOpenCode \
+                   TestMcpRegistrationSnippetDegradesReadably \
+                   TestMcpPrintConfigUsesResolvedAgent \
+                   TestMcpUsageMentionsPrintConfig \
+                   TestMcpMainPrintConfigDispatch; do
+    if grep -q -- "--- PASS: $mic194_tn" "$MIC194_LOG"; then
+      ok "agenty MCP integration: $mic194_tn"
+    else
+      bad "agenty MCP integration: $mic194_tn missing or not passing (red until the integration lands)"
+      mic194_fail=1
+    fi
+  done
+  rm -f "$MIC194_LOG"
+  (( mic194_fail == 0 )) && ok "agenty MCP integration pinned (LOCA-194)"
+fi
+
 echo "== watcher daemon lock keep-alive (LOCA-192) =="
 # The flock guarding "another watcher is already running" must stay held for
 # the daemon's whole life. Go's os.File finalizer closes the descriptor when

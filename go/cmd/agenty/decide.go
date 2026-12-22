@@ -1155,7 +1155,13 @@ func (w *watcher) passProject(proj string) {
 			// noted once per session episode so a fast poll does not spam
 			// watch.log; the note clears when the session is truly gone
 			// (NONE — tmux has-session is direct evidence).
-			if a := currentAgent(); a.ProcRe == nil {
+			// LOCA-222: the adapter judged is the SESSION's own — the marker
+			// pin when one exists, else the global selection (today's
+			// behavior). A selection switch must not flip a live session's
+			// judgment: the 2026-12-22 incident reclaimed three healthy
+			// sessions minutes after `agenty agents select` moved the
+			// selection away from the agent they were spawned under.
+			if a := w.sessionAgent(proj); a.ProcRe == nil {
 				if w.stGet(sf, "zombie_skip_noted", "0") != "1" {
 					if w.dry == 1 {
 						nextAction = "zombie reclaim skipped — no proc-pattern, liveness cannot be judged"
@@ -1297,9 +1303,13 @@ func (w *watcher) passProject(proj string) {
 		// honest and operator-visible: a genuinely dead but lingering
 		// session under a degraded adapter has no automatic recovery — the
 		// log line says why, and the operator kills it.
-		if st == "EXITED" && currentAgent().ProcRe == nil {
+		// LOCA-222: the judgment is the SESSION's agent (the marker pin when
+		// one exists, else the global selection — today's behavior), so a
+		// selection switch cannot make a live session look unjudgeable.
+		judged := w.sessionAgent(proj)
+		if st == "EXITED" && judged.ProcRe == nil {
 			if w.dry != 1 && w.stGet(sf, "spawn_skip_noted", "0") != "1" {
-				w.log(base, fmt.Sprintf("replacement spawn skipped for %s — agent %q declares no proc-pattern; liveness cannot be judged, leaving the session alone", sess, currentAgent().Binary))
+				w.log(base, fmt.Sprintf("replacement spawn skipped for %s — agent %q declares no proc-pattern; liveness cannot be judged, leaving the session alone", sess, judged.Binary))
 				w.stSet(sf, "spawn_skip_noted", "1")
 			}
 			nextAction = "replacement spawn skipped — no proc-pattern, liveness cannot be judged"
@@ -1828,8 +1838,20 @@ func (w *watcher) printStatus() {
 		if pr == strconv.Itoa(maxp) {
 			pr += "$"
 		}
+		sessField := w.dSess[p]
+		// LOCA-222: a config-driven spawn pins its agent in the marker; show
+		// the recorded identity so "under which agent is this session judged"
+		// is auditable from the table itself. Legacy/unpinned rows render
+		// exactly as before (the parity fixtures' shape).
+		if sessField != "" && sessField != "-" {
+			if m := w.markerForProject(p); m != "" {
+				if id := markerField(m, "agent"); id != "" {
+					sessField += " [agent=" + id + "]"
+				}
+			}
+		}
 		fmt.Printf("%-14s %-5s %-9s %-24s %-36s %s\n",
-			filepath.Base(p), pr, w.dState[p], w.dSess[p], w.dHandoff[p], w.dNext[p])
+			filepath.Base(p), pr, w.dState[p], sessField, w.dHandoff[p], w.dNext[p])
 	}
 	if len(w.dState) == 0 {
 		fmt.Printf("(no projects discovered — scanning: %s)\n", w.cfg.ScanDirs)

@@ -89,9 +89,11 @@ func (w *watcher) tmuxDisplay(sess, format string) string {
 // claude-code default keeps the old `(^|[^A-Za-z0-9_])claude\(` byte-for-byte).
 // An adapter that declares no proc-pattern has nothing to match: false,
 // never a guess.
-func (w *watcher) pstreeHasAgentProc(pid string) bool {
-	a := currentAgent()
-	if a.ProcRe == nil {
+//
+// LOCA-222: the adapter is the CALLER's choice — the session's own pinned
+// agent (sessionState), not whatever the global selection points at today.
+func (w *watcher) pstreeHasAgentProc(pid string, a *agentAdapter) bool {
+	if a == nil || a.ProcRe == nil {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -170,9 +172,17 @@ func (w *watcher) paneAgentProcAlive(sess string) bool {
 
 // sessionState mirrors session_state(): sets the session state and name.
 // Returns (state, sess) with state ∈ NONE|EXITED|RUNNING.
+//
+// LOCA-222: liveness is judged under the agent the SESSION was spawned with
+// — the marker's agent pin when one exists (a config-driven spawn), else the
+// global selection (today's behavior; legacy markers, unseeded machines).
+// The 2026-12-22 incident: a selection switch made every live session of
+// the previous agent match nothing → EXITED → the zombie reclaim
+// mass-killed them.
 func (w *watcher) sessionState(proj string) (string, string) {
 	sess := ""
-	if marker := w.markerForProject(proj); marker != "" {
+	marker := w.markerForProject(proj)
+	if marker != "" {
 		sess = markerField(marker, "session")
 	}
 	if sess == "" {
@@ -182,10 +192,35 @@ func (w *watcher) sessionState(proj string) (string, string) {
 		return "NONE", sess
 	}
 	pid := w.tmuxListPanesFirst(sess)
-	if pid != "" && w.pstreeHasAgentProc(pid) {
+	if pid != "" && w.pstreeHasAgentProc(pid, sessionAgentFor(marker)) {
 		return "RUNNING", sess
 	}
 	return "EXITED", sess
+}
+
+// sessionAgentFor resolves the agent a session's marker pins: the id the
+// spawning adapter recorded, looked up in the registry trees. markerPath is
+// the marker FILE's path (the markerForProject convention — "" = no marker).
+// An unknown pin (the plugin tree lost the adapter) or no pin at all — a
+// legacy marker, an unseeded machine — falls back to the global selection
+// (currentAgent), today's behavior exactly. Observation never dies on a
+// stale marker: the fallback is honest — the session is judged under what
+// the machine currently knows.
+func sessionAgentFor(markerPath string) *agentAdapter {
+	if markerPath != "" {
+		if id := markerField(markerPath, "agent"); id != "" {
+			if a, ok := agentByID(id); ok {
+				return a
+			}
+		}
+	}
+	return currentAgent()
+}
+
+// sessionAgent is the marker-file form for callers that only have the
+// project path (the reclaim and replacement-spawn guards).
+func (w *watcher) sessionAgent(proj string) *agentAdapter {
+	return sessionAgentFor(w.markerForProject(proj))
 }
 
 // paneIdle mirrors pane_idle(): rc 0 ⇔ the REPL sits at an EMPTY input box

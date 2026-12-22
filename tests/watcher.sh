@@ -703,6 +703,21 @@ make_zombie_session() { # $1=proj $2=started_epoch → echoes session name
   printf '%s' "$sess"
 }
 
+# A RUNNING session whose pane runs PLAIN python3 (fake-sleep.py) — the
+# process a stub adapter's proc-pattern matches. The marker is the bare
+# three-field form: these are the LEGACY sessions the agent-pin fallback
+# (LOCA-222) judges under the global selection.
+make_python_session() { # $1=proj $2=started_epoch → echoes the session name
+  local proj="$1" started="$2" sess i
+  sess=$(write_marker "$proj" "$started")
+  tmux_iso new-session -d -s "$sess" -c "$proj" "trap '' INT; exec python3 $SUITE/fake-sleep.py"
+  for i in $(seq 1 30); do
+    tmux_iso list-panes -t "$sess" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
+    sleep 0.2
+  done
+  printf '%s' "$sess"
+}
+
 # Conversation dir with one .jsonl (claude logs live under $HOME/.claude/
 # projects/<proj-with-slashes-as-dashes>/). Echoes the fingerprint the watcher
 # computes (conv_dir_fingerprint: "<size> <name>" lines, sorted).
@@ -1062,6 +1077,34 @@ EOF
   esac
 }
 
+# Two stub adapters for the LOCA-222 scenarios: stub-alpha's proc-pattern
+# matches a python3 pane (the stub REPL's process); stub-beta declares a
+# pattern NOTHING in any sandbox ever matches. Both binaries are the suite's
+# stub-agent (PATH-resolvable — availability is a LookPath check). $1 is the
+# SELECTED id, so a scenario spawns under one and switches to the other.
+make_two_agent_registry() { # $1=selected-id
+  local sel="$1" base="$SB/home/.config/agenty/agents"
+  mkdir -p "$SB/home/.agents-shipped" "$base/stub-alpha" "$base/stub-beta"
+  printf '{"candidates":["stub-alpha","stub-beta"],"selected":"%s"}\n' "$sel" \
+    > "$SB/home/.config/agenty/agents.json"
+  cat > "$base/stub-alpha/meta.json" <<'EOF'
+{
+  "id": "stub-alpha",
+  "display-name": "Stub Alpha",
+  "binary": "stub-agent",
+  "proc-pattern": "(?m)(^|[^A-Za-z0-9_])python3\\("
+}
+EOF
+  cat > "$base/stub-beta/meta.json" <<'EOF'
+{
+  "id": "stub-beta",
+  "display-name": "Stub Beta",
+  "binary": "stub-agent",
+  "proc-pattern": "(?m)(^|[^A-Za-z0-9_])stub-beta-proc\\("
+}
+EOF
+}
+
 # The stub adapter's conversation dir with one seeded .jsonl — the baseline
 # fingerprint Monitor C's did-work check compares against. Echoes the
 # fingerprint exactly like make_conv_dir does for claude.
@@ -1304,6 +1347,33 @@ run_watch_go() { # $1=out-file, rest = env overrides
     "$@" "$GO_BIN" watch --once > "$out" 2>&1 || rc=$?
   if (( rc != 0 )); then
     bad "go watcher --once exited $rc (output: $out)"
+    tail -n 5 "$out" | sed 's/^/    | /'
+  fi
+  return 0
+}
+
+# The GO --status runner (LOCA-222): the read-only status scan under the same
+# isolation as run_watch_go — S61 asserts the decision table shows a session's
+# pinned agent identity, which only the Go binary can render (the bash oracle
+# has no agent-adapter support at all).
+run_status_go() { # $1=out-file, rest = env overrides
+  local out="$1" rc=0
+  shift
+  env -i PATH="$SUITE/stubbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
+    AGENTY_BIN="$SUITE/bin-stub-repl" \
+    AGENTY_AGENTS_DIR="$SB/home/.agents-shipped" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap.json" \
+    WATCH_SCAN_DIRS="$SB/projects" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_ROTATE_COOLDOWN=0 WATCH_ROTATE_GRACE=0 WATCH_SPAWN_COOLDOWN=0 \
+    WATCH_DONE_COOLDOWN=0 WATCH_BOARD_EMPTY_COOLDOWN=900 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE=-p \
+    "$@" "$GO_BIN" watch --status > "$out" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    bad "go watcher --status exited $rc (output: $out)"
     tail -n 5 "$out" | sed 's/^/    | /'
   fi
   return 0
@@ -5437,6 +5507,103 @@ m33_no_git_repo_keeps_finding() {
   assert_out "$report" "git-bump drops: none this pass" "M33: no drops this pass"
 }
 
+# S61 — LOCA-222: a session's liveness is judged under the agent IT was
+# spawned with, not under whoever the selection points at today. The incident
+# (2026-12-22 19:11): `agenty agents select opencode` — a sanctioned op —
+# made every live claude-code session match the NEW agent's proc-pattern;
+# all judged EXITED, and Monitor B's zombie reclaim mass-killed them (the
+# verification session among them). The spawn marker now pins the agent
+# (agent=<id>, written on config-driven spawns); this scenario spawns under
+# stub-alpha, switches the selection to stub-beta — whose proc-pattern
+# nothing in any sandbox matches — and pins that the session SURVIVES, is
+# never reclaimed, and shows its identity in --status. The spawn cooldown is
+# pinned on pass 2 so a same-name replacement cannot mask the reclaim (the
+# derived session name is deterministic per project — a replacement would
+# recreate the very name the asserts watch).
+s61_agent_pin_survives_selection_switch() {
+  echo "== S61 agent pin — a live session survives a selection switch (LOCA-222) =="
+  if ! ensure_go_bin; then skipnote "s61_agent_pin_survives_selection_switch" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s61
+  local proj now rec sess
+  proj=$(new_project alpha); now=$(date +%s)
+  # Discovery is a marker sweep (find -name .agenty-session): a bare project
+  # dir is invisible — the s39 shape writes the marker so pass 1 can see the
+  # project and spawn into it (the stub REPL wrapper rewrites it on spawn).
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_two_agent_registry stub-alpha
+  rec="$SB/prompts-received.log"
+  make_stub_repl record 0 "$rec" ""
+  # ---- pass 1: the spawn under stub-alpha (selection = alpha)
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE=
+  sess=$(sed -n 's/^session=//p' "$proj/.agenty-session")
+  assert_sess_alive "$sess" "the stub REPL session is alive after the spawn"
+  # The REAL wrapper writes agent=<id> into the marker on config-driven
+  # spawns (sessionMarkerBody); the stub wrapper writes the bare marker, so
+  # the scenario pins it here — the mechanism under test is the watcher-side
+  # pin resolution, not who wrote the line.
+  printf 'agent=stub-alpha\n' >> "$proj/.agenty-session"
+  # ---- the sanctioned switch: selection moves to stub-beta
+  printf '{"candidates":["stub-alpha","stub-beta"],"selected":"stub-beta"}\n' \
+    > "$SB/home/.config/agenty/agents.json"
+  # ---- pass 2: the SAME live session under the new selection. Pre-fix the
+  # pin does not exist: beta's pattern matches nothing → EXITED → reclaim.
+  # Post-fix the pin judges the session under alpha's pattern → RUNNING.
+  run_watch_go "$SB/out2.txt" WATCH_NEW_SESSION_MODE= WATCH_SPAWN_COOLDOWN=3600
+  assert_sess_alive "$sess" "the session survives the selection switch (judged under its own agent's pattern)"
+  assert_nolog "reclaimed zombie session" "no zombie reclaim fired against the pinned session"
+  # ---- the decision table shows the session's agent identity (criterion 3)
+  run_status_go "$SB/status.txt"
+  assert_out "$SB/status.txt" "[agent=stub-alpha]" "--status shows the session's recorded agent identity"
+}
+
+# S62 — LOCA-222's legacy-marker rule: a marker WITHOUT an agent pin keeps
+# today's behavior exactly — judged under the globally selected agent, never
+# crashing, never mis-judging. Part A: bare marker + a selection whose
+# pattern the pane MATCHES → RUNNING → survives (a legacy session of the
+# selected agent is never mis-judged; the status row stays suffix-free, so
+# the parity fixtures' output shape is untouched). Part B: bare marker + a
+# selection whose pattern the pane does NOT match → EXITED → reclaimed as
+# today — the residual risk the pin exists to remove for future spawns, and
+# the documented fallback, not a regression.
+s62_legacy_marker_falls_back_to_selection() {
+  echo "== S62 legacy markers — no pin falls back to the global selection (LOCA-222) =="
+  if ! ensure_go_bin; then skipnote "s62_legacy_marker_falls_back_to_selection" "$GO_BUILD_NOTE"; return 0; fi
+  # ---- part A: the legacy session's agent IS the selected one → survives
+  new_sandbox s62a
+  local proj sess now
+  proj=$(new_project legacy); now=$(date +%s)
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_two_agent_registry stub-alpha
+  sess=$(make_python_session "$proj" $((now - 600)))
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE= WATCH_SPAWN_COOLDOWN=3600
+  assert_sess_alive "$sess" "a legacy marker judged under a MATCHING selection survives"
+  assert_nolog "reclaimed zombie session" "no reclaim fired against the matching legacy session"
+  run_status_go "$SB/status.txt"
+  assert_no_out "$SB/status.txt" "[agent=" "the legacy row renders without an identity suffix (parity-safe)"
+  # ---- part B: the legacy session's agent is NOT the selected one → the
+  # fallback judges it EXITED and reclaims, exactly as today. The board is
+  # EMPTY so the reclaim stays the only decision: with work on the board the
+  # same pass would follow the reclaim with a replacement PULL spawn, and
+  # the stub wrapper recreates the VERY derived name the assert watches —
+  # masking the reclaim (the spawn-cooldown pin cannot block it here: a
+  # fresh sandbox has no prior spawn record for the cooldown to key on).
+  new_sandbox s62b
+  proj=$(new_project legacy)
+  write_metrics 0 0
+  board_fixtures empty
+  write_boardmap "$proj"
+  make_two_agent_registry stub-beta
+  sess=$(make_python_session "$proj" $((now - 600)))
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE= WATCH_SPAWN_COOLDOWN=3600
+  assert_sess_gone "$sess" "a legacy marker judged under a MISMATCHED selection is reclaimed as today"
+  assert_log "reclaimed zombie session" "the fallback reclaim is logged"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -5497,6 +5664,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s58_digest_built_from_board_and_git
   s59_digest_ttl_and_kill_switch
   s60_fast_turn_single_delivery
+  s61_agent_pin_survives_selection_switch
+  s62_legacy_marker_falls_back_to_selection
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

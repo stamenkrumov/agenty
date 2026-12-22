@@ -148,6 +148,28 @@ func resolveLaunchAgent() (*agentAdapter, bool) {
 	return &a, true
 }
 
+// agentByID looks an adapter up in the loaded registry trees by id — the
+// OBSERVATION side's answer to "which agent was this session spawned with?"
+// (LOCA-222). No selection, no availability check: liveness is judged by the
+// adapter's proc-pattern, and a session's identity outlives whatever
+// selection points at today. A registry that cannot load, or an id the trees
+// no longer know (the plugin was removed), reports false — the caller falls
+// back to the global selection; observation never dies on a stale marker.
+func agentByID(id string) (*agentAdapter, bool) {
+	if id == "" {
+		return nil, false
+	}
+	reg, err := agentsLoadRegistry(agentsShippedDir(), filepath.Join(agentsConfDir(), "agents"))
+	if err != nil || reg == nil {
+		return nil, false
+	}
+	a, ok := reg.byID[id]
+	if !ok {
+		return nil, false
+	}
+	return &a, true
+}
+
 // processAgent is the process-wide resolved adapter (observation surfaces);
 // processAgentWarned dedups the warn-once stderr line per distinct problem.
 var processAgent *agentAdapter

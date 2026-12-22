@@ -68,7 +68,7 @@ tmux/process state, vLLM load.
 | Fact | Evidence / consequence |
 |---|---|
 | One tmux session per project, name `ag-<base>-<md5(path)[0:8]>` (LOCA-25, 2026-12-09; pre-rename sessions were `lc-…` and are still recognised during the transition) | wrapper derives it; `--session` override exists |
-| Marker file `.agenty-session` at project root (fallback `~/.local/state/agenty/<hash>.marker`) | lines: `session=`, `project=`, `model=`, `started=` (YYYY-MM-DD HH:MM:SS). Survives after the session dies — useful for project **discovery** |
+| Marker file `.agenty-session` at project root (fallback `~/.local/state/agenty/<hash>.marker`) | lines: `session=`, `project=`, `model=`, `mode=`, `mcp=`, `started=` (YYYY-MM-DD HH:MM:SS), plus `agent=` on config-driven spawns (LOCA-222: the spawning agent's registry id — the watcher judges that session's liveness under ITS OWN agent's proc-pattern, and `--status` shows the identity as `[agent=<id>]`; markers without the line fall back to the global selection). Survives after the session dies — useful for project **discovery** |
 | Marker is gitignored in both known projects | `.gitignore`: vodoravno:65, zasmeni:29 |
 | Inner pane command: `agenty --in-session … ; read -rp '[agenty] press Enter to close the pane…' _` | after `claude` exits the pane parks at that banner — a reliable **exit signal** in captured pane output; the zombie pane (bash + read) keeps the tmux session alive |
 | `agenty` **re-attaches** when the marker's session (or derived name) is alive and ignores extra args | the watcher must `tmux kill-session` **before** re-invoking `agenty`, or the "restart" silently becomes a no-op attach |

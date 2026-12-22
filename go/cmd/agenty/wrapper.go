@@ -496,6 +496,25 @@ const defaultEngineURL = "http://localhost:8000"
 
 // wrapperMain is the `agenty` CLI (bin/agenty:86 onward). args is os.Args[1:]
 // with NO subcommand stripped.
+// sessionMarkerBody is the session marker's wire format (LOCA-222): the six
+// fields every spawn has written since the rename, plus — ONLY when the
+// caller supplies an agent id (a config-driven spawn; wrapperMain passes the
+// resolved agent's id exactly then, the LOCA-68 banner's rule) — an
+// `agent=<id>` line pinning the agent this session was spawned under. The
+// watcher's liveness judgment reads the pin (probe.go sessionAgentFor), so a
+// selection switch can never misjudge the session as dead; markers without
+// the line (legacy, or an unseeded machine — the parity harnesses' world)
+// fall back to the global selection, and the unseeded output stays
+// byte-identical to today.
+func sessionMarkerBody(session, projectRoot, model, mode, mcpTag, agentID string) string {
+	body := fmt.Sprintf("session=%s\nproject=%s\nmodel=%s\nmode=%s\nmcp=%s\n",
+		session, projectRoot, model, mode, mcpTag)
+	if agentID != "" {
+		body += "agent=" + agentID + "\n"
+	}
+	return body + fmt.Sprintf("started=%s\n", time.Now().Format("2006-01-02 15:04:05"))
+}
+
 func wrapperMain(args []string) {
 	// ---- env knobs (bin/agenty:88–136)
 	skipPerms := wFlag1("AGENTY_SKIP_PERMISSIONS", "1")
@@ -1084,8 +1103,15 @@ func wrapperMain(args []string) {
 		}
 	}
 
-	markerBody := fmt.Sprintf("session=%s\nproject=%s\nmodel=%s\nmode=%s\nmcp=%s\nstarted=%s\n",
-		session, projectRoot, model, mode, mcpTag, time.Now().Format("2006-01-02 15:04:05"))
+	// LOCA-222: the agent pin rides ONLY on config-driven spawns — an
+	// unseeded machine (no agents.json: the parity harnesses' world) keeps
+	// today's byte-identical marker, and a seeded machine is exactly the
+	// world the 2026-12-22 selection-switch incident lived in.
+	agentID := ""
+	if configDriven {
+		agentID = agent.ID
+	}
+	markerBody := sessionMarkerBody(session, projectRoot, model, mode, mcpTag, agentID)
 	if err := os.WriteFile(marker, []byte(markerBody), 0o644); err != nil {
 		wDie("cannot write marker " + marker + ": " + err.Error())
 	}

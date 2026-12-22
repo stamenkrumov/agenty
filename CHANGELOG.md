@@ -8,6 +8,28 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.6 — 2026-12-22
+
+- **Capability-less agents no longer receive every task prompt twice
+  (LOCA-221).** The submission verify window could never confirm a prompt
+  for an agent that declares no `conv-log-dir` (opencode is one): with no
+  conversation evidence to find, every window ran out, and the busy guard
+  after it then read a turn that had already **finished** as "the Enter was
+  lost" — the next attempt re-typed the prompt into a session that already
+  had it. The verify window now polls the pane's busy signal **during** the
+  window for such agents: a running turn is proof the Enter landed, so fast
+  turns (1–4 s against the local engine) complete inside the window and the
+  prompt is never re-typed. One shared decision rule drives both spawn
+  surfaces (watcher rotation and interactive wrapper); the conversation
+  channel stays the authority for agents that declare one, so claude-code
+  and pi behave exactly as before (both parity harnesses green). The final
+  "not confirmed" error now states honestly what was missing and what was
+  observed instead of promising a reclaim it cannot see. Verified with a
+  new watcher-suite scenario (a fast turn delivers exactly once), a
+  hardened deterministic test stub, Go unit pins for the poll rule and
+  opencode's busy channel, and a dedicated smoke-suite section; the full
+  gate ran 731 checks, 0 failures.
+
 ## 1.0.5 — 2026-12-22
 
 - **OpenCode adapter verified end to end (LOCA-209, O1 of LOCA-206).**

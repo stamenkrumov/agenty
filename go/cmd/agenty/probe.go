@@ -103,6 +103,71 @@ func (w *watcher) pstreeHasAgentProc(pid string) bool {
 	return a.ProcRe.MatchString(string(out))
 }
 
+// paneAgentProcAlive is the zombie-reclaim kill's second signature
+// (LOCA-223): a DIRECT /proc scan of the pane's process subtree — no
+// external command, no timeout, no pstree to misfire — answering "is an
+// agent process (the adapter's proc-pattern) alive in the pane's tree right
+// now?". The EXITED verdict that triggers a reclaim comes from probes that
+// can fail transiently (a pstree timeout/error, a tmux hiccup); the kill it
+// triggers is destructive, so the kill requires this independent
+// confirmation. An adapter with no proc-pattern never reaches here — the
+// reclaim itself is skipped for it (LOCA-82, decide.go). The
+// "<comm>(<pid>)" render mimics pstree -p's output shape so the adapter's
+// pattern matches exactly the way it does through pstree.
+func (w *watcher) paneAgentProcAlive(sess string) bool {
+	a := currentAgent()
+	if a.ProcRe == nil {
+		return false
+	}
+	panePID := w.tmuxListPanesFirst(sess)
+	if panePID == "" {
+		return false // no pane process to root the scan at — life cannot be confirmed
+	}
+	kidsOf := map[string][]string{}
+	comms := map[string]string{}
+	dirEnts, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, e := range dirEnts {
+		if !e.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		line := strings.SplitN(string(b), "\n", 2)[0]
+		open, closeIdx := strings.Index(line, "("), strings.LastIndex(line, ")")
+		if open < 0 || closeIdx < open {
+			continue
+		}
+		p := e.Name()
+		rest := strings.TrimSpace(line[closeIdx+1:]) // strip "pid (comm) "
+		f := strings.Fields(rest)
+		if len(f) < 2 || !isAllDigits(f[1]) {
+			continue
+		}
+		kidsOf[f[1]] = append(kidsOf[f[1]], p)
+		comms[p] = line[open+1 : closeIdx]
+	}
+	queue := []string{panePID}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		q := queue[0]
+		queue = queue[1:]
+		if seen[q] {
+			continue
+		}
+		seen[q] = true
+		if a.ProcRe.MatchString(comms[q] + "(" + q + ")") {
+			return true
+		}
+		queue = append(queue, kidsOf[q]...)
+	}
+	return false
+}
+
 // sessionState mirrors session_state(): sets the session state and name.
 // Returns (state, sess) with state ∈ NONE|EXITED|RUNNING.
 func (w *watcher) sessionState(proj string) (string, string) {

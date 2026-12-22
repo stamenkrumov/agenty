@@ -1166,6 +1166,19 @@ func (w *watcher) passProject(proj string) {
 				}
 			} else if w.dry == 1 {
 				nextAction = "would reclaim zombie " + sess
+			} else if w.paneAgentProcAlive(sess) {
+				// LOCA-223 (2026-12-22): the EXITED verdict rides on probes
+				// that can fail transiently — a pstree timeout/error, a tmux
+				// hiccup — while the agent is alive. The reclaim's kill is
+				// destructive and irreversible: one misfired pass killed three
+				// live claude sessions (vodorarno/linux-phone/agenty) at
+				// 19:11:34-37, taking a worker's in-flight runner pipeline with
+				// it (exit 137). The kill now requires independent confirmation
+				// — a direct /proc scan of the pane's tree for the adapter's
+				// proc-pattern, no external command, nothing to misfire. s13
+				// stays green: its zombie pane runs `sleep 600`, which the
+				// pattern never matches, so the kill proceeds.
+				w.log(base, fmt.Sprintf("zombie reclaim skipped for %s — agent process alive in the pane tree; the EXITED verdict was a liveness-probe misfire, session left alone (LOCA-223)", sess))
 			} else {
 				w.tmuxKillSession(sess)
 				w.log(base, "reclaimed zombie session "+sess)

@@ -162,7 +162,9 @@ default_model_id() {
 # attach when a TTY is available, otherwise report how to attach later.
 attach_session() {
   local s="$1"
-  if [[ -n "${TMUX:-}" ]] && tmux switch-client -t "$s" 2>/dev/null; then
+  # LOCA-225: automation spawns (LC_WORKER=1 — both watcher spawn paths set
+  # it) must never steal a human's tmux client; only interactive runs switch.
+  if [[ "${LC_WORKER:-}" != "1" && -n "${TMUX:-}" ]] && tmux switch-client -t "$s" 2>/dev/null; then
     exit 0
   elif [[ -t 1 ]]; then
     exec tmux attach-session -t "$s"

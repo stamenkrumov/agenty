@@ -8,6 +8,17 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.2 — 2026-12-22
+
+- **Adapter-verification story plan (LOCA-206).** Before the open-source
+  release, the framework's other agent adapters — OpenCode and Pi — get
+  verified end to end against the local vLLM engine: engine wiring,
+  framework spawn, watcher observation signals and transcript capture, per
+  `docs/PLAN-adapter-verification.md`. The story breaks into outcome tasks
+  (one per adapter, a README pass listing supported adapters and OS support
+  status, and a final verification task); defects found become follow-up
+  bug tasks in the sprint's Todo lane. No behavior change in this release.
+
 ## 1.0.1 — 2026-12-22
 
 - **CI badge repaired (LOCA-205).** Every push showed a red badge from two

@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.94.6 — 2026-12-22
+
+- **Public-readiness pass (LOCA-200).** The repository is now shaped for
+  going public, per the operator's decisions of 2026-12-22. The README is a
+  stranger's first read: a hero with the logo, the CI badge and a screenshot
+  of the web UI's overview screen, guide-style sections, and the internal
+  task ids taken out of the public prose. A new `AGENTS.md` carries the
+  working rules for contributors and agents with every private identifier
+  removed; the machine-local `CLAUDE.md` (board pins, remote URLs, machine
+  specifics) is git-ignored from here on and never reaches the public tree.
+  The brand mark designed for the UI panel — the Facet tile, an amber
+  diamond with a terminal caret on a warm dark tile — ships as one file on
+  every surface: the panel's brand mark, the favicon, the README logo and
+  the source for the repo icon, plus a social preview PNG for the repo page.
+  The smoke suite gains checks for the private-tree boundary, the mark on
+  every surface, and the hero assets, so a later edit cannot silently drop
+  any of it.
+
 ## 0.94.5 — 2026-12-22
 
 - **Git remote reconciliation (LOCA-204).** The local git config no longer

@@ -23,3 +23,9 @@ config/mcp-keep.lean.json
 # go/ landing the binary in git). The old /go/agenty-watch guard is gone:
 # that directory no longer exists — the watcher sources live in go/cmd/agenty/.
 /go/agenty
+
+# 2026-12-22 (LOCA-200, operator decision): CLAUDE.md carries the operator's
+# private board pins and machine specifics. It stays on this machine (the
+# worker sessions read it from disk) but must never reach the public tree —
+# the public instructions file is AGENTS.md, sanitized of all private data.
+/CLAUDE.md

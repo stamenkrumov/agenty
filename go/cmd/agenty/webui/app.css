@@ -52,13 +52,15 @@ a { color: var(--color-accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code, pre, .mono { font-family: var(--font-mono); }
 
-/* LOCA-102 (doop frame 32): the mark is the frame's amber diamond — the
-   same amber wordmark identity the CLI banner carries, so the two faces
-   read as one product. Flat, like the design's mark. */
+/* LOCA-200 (doop frame 54): the mark is the Facet tile — the amber diamond
+   with the terminal caret knocked out, on the warm near-black ground — the
+   same mark the README logo, the favicon and the repo icon carry, so the
+   panel, the CLI banner and the public face read as one product. The SVG
+   is served at /ui/brand.svg (a byte copy of assets/agenty-icon.svg); the
+   knockout is the tile's own ground, so it reads correctly on any surface. */
 .brand-mark {
-  display: inline-block; width: 14px; height: 14px; margin-right: 8px;
-  background: var(--color-accent); border-radius: 3px;
-  transform: rotate(45deg);
+  display: inline-block; width: 16px; height: 16px; margin-right: 8px;
+  background: url("/ui/brand.svg") center / contain no-repeat;
 }
 
 /* ------------------------------------------------------------------ login */

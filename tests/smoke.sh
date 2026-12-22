@@ -451,6 +451,124 @@ else
 fi
 [[ $community_fail -eq 0 ]] && ok "all community health files present and substantive (LOCA-199)"
 
+echo "== README public-readiness (LOCA-200) =="
+# Open-source release preparation (outcome 4/6, LOCA-200): the README is the
+# stranger's first read — it must carry the community sections (Contributing,
+# Security, linking the LOCA-199 files) and spell out the requirement split
+# (Paca board required — the board integration is Paca-specific today; doop
+# optional). It must also stay free of operator-private data itself (the
+# LOCA-198 check covers config/templates; this covers the README). A dropped
+# section or a re-added personal path must fail the gate. Red until the
+# sections land (TDD, written first).
+readme_fail=0
+if grep -qiE '^#+.*contributing' "$ROOT/README.md" && grep -q 'CONTRIBUTING.md' "$ROOT/README.md"; then
+  ok "README.md carries a Contributing section linking CONTRIBUTING.md"
+else
+  bad "README.md lacks a Contributing section linking CONTRIBUTING.md (LOCA-200)"
+  readme_fail=1
+fi
+if grep -qiE '^#+.*security' "$ROOT/README.md" && grep -q 'SECURITY.md' "$ROOT/README.md"; then
+  ok "README.md carries a Security section linking SECURITY.md"
+else
+  bad "README.md lacks a Security section linking SECURITY.md (LOCA-200)"
+  readme_fail=1
+fi
+REQ_TEXT="$(sed -n '/^## Requirements/,/^## [^R]/p' "$ROOT/README.md")"
+# Proximity match (same sentence, no period between): the note must call
+# Paca required and doop optional — a loose keyword grep would pass on the
+# old text ("Optionally, a Go toolchain" lives in the same section).
+if grep -qiE '(paca[^.]*required|required[^.]*paca)' <<<"$REQ_TEXT" \
+  && grep -qiE '(doop[^.]*optional|optional[^.]*doop)' <<<"$REQ_TEXT"; then
+  ok "README.md Requirements spell out the Paca-required / doop-optional split"
+else
+  bad "README.md Requirements lack the Paca/doop requirement note (LOCA-200)"
+  readme_fail=1
+fi
+if ! grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|/home/i' "$ROOT/README.md"; then
+  ok "README.md carries no board UUIDs or /home/i paths"
+else
+  bad "README.md carries operator-private data (LOCA-200)"
+  readme_fail=1
+fi
+[[ $readme_fail -eq 0 ]] && ok "README is public-ready: community sections + requirement note + no private data (LOCA-200)"
+
+echo "== public instructions + private tree boundary (LOCA-200) =="
+# Operator decision (2026-12-22, on LOCA-200): CLAUDE.md carries the board pins
+# and machine specifics, so it stays on the machine and never reaches the public
+# tree; AGENTS.md is the public instructions file — the same rules, sanitized of
+# every private identifier. A re-tracked CLAUDE.md or an AGENTS.md that grows a
+# board UUID must fail the gate. Red until the boundary lands (TDD).
+if git -C "$ROOT" ls-files --error-unmatch CLAUDE.md >/dev/null 2>&1; then
+  bad "CLAUDE.md is still tracked — it must stay out of the public tree (LOCA-200)"
+else
+  ok "CLAUDE.md is untracked (machine-local by operator decision)"
+fi
+if grep -q '^/CLAUDE\.md$' "$ROOT/.gitignore"; then
+  ok ".gitignore keeps CLAUDE.md out of the tree"
+else
+  bad ".gitignore lacks the /CLAUDE.md entry (LOCA-200)"
+fi
+if [[ -s "$ROOT/AGENTS.md" ]]; then
+  ok "AGENTS.md exists — the public instructions file"
+  if ! grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|/home/i|stamenkrumov' "$ROOT/AGENTS.md"; then
+    ok "AGENTS.md carries no board UUIDs, home paths or remote-owner names"
+  else
+    bad "AGENTS.md carries operator-private data (LOCA-200)"
+  fi
+  agents_fail=0
+  for sec in 'Board and the per-task loop' 'Git flow' 'Verification gate' 'Deploy'; do
+    grep -q "^## $sec" "$ROOT/AGENTS.md" || { bad "AGENTS.md lacks the '$sec' section"; agents_fail=1; }
+  done
+  [[ $agents_fail -eq 0 ]] && ok "AGENTS.md carries the process substance (loop, git flow, gate, deploy)"
+else
+  bad "AGENTS.md missing — the public instructions file (LOCA-200)"
+fi
+
+echo "== brand mark — Facet tile (LOCA-200) =="
+# One mark on every surface: the repo asset (README logo + favicon source), the
+# shell's embedded copy (byte-identical, so the panel and the public face never
+# drift), and the social-preview raster for the repo icon. Red until the assets
+# land (TDD).
+brand_fail=0
+for f in assets/agenty-icon.svg assets/social-preview.png go/cmd/agenty/webui/brand.svg; do
+  if [[ -s "$ROOT/$f" ]]; then
+    ok "$f present"
+  else
+    bad "$f missing (LOCA-200)"; brand_fail=1
+  fi
+done
+if cmp -s "$ROOT/assets/agenty-icon.svg" "$ROOT/go/cmd/agenty/webui/brand.svg"; then
+  ok "webui/brand.svg is the byte copy of assets/agenty-icon.svg"
+else
+  bad "webui/brand.svg drifted from assets/agenty-icon.svg (LOCA-200)"; brand_fail=1
+fi
+if head -c 8 "$ROOT/assets/social-preview.png" | grep -q 'PNG'; then
+  ok "social-preview.png is a real PNG raster"
+else
+  bad "social-preview.png is not a PNG (LOCA-200)"; brand_fail=1
+fi
+if grep -q 'brand\.svg' "$ROOT/go/cmd/agenty/webui/index.html" \
+   && grep -q '/ui/brand\.svg' "$ROOT/go/cmd/agenty/webui/app.css" \
+   && grep -q 'webui/brand\.svg' "$ROOT/go/cmd/agenty/panel_ui.go"; then
+  ok "the shell serves the mark (favicon link, brand-mark CSS, asset route)"
+else
+  bad "the shell does not serve the mark (LOCA-200)"; brand_fail=1
+fi
+[[ $brand_fail -eq 0 ]] && ok "brand mark wired on every surface (LOCA-200)"
+
+echo "== README hero — logo, screenshot, CI badge (LOCA-200) =="
+# Operator ask (2026-12-22): the README leads with the logo and a screenshot of
+# the UI mode, and wears the CI badge the LOCA-201 workflow earns. The image
+# files must exist in-repo, not hotlink anywhere. Red until the hero lands.
+hero_fail=0
+for f in assets/agenty-icon.svg assets/ui-screenshot.png; do
+  [[ -s "$ROOT/$f" ]] || { bad "README hero asset missing: $f (LOCA-200)"; hero_fail=1; }
+done
+grep -q 'assets/agenty-icon\.svg' "$ROOT/README.md" || { bad "README does not show the logo (LOCA-200)"; hero_fail=1; }
+grep -q 'assets/ui-screenshot\.png' "$ROOT/README.md" || { bad "README does not show the UI screenshot (LOCA-200)"; hero_fail=1; }
+grep -q 'actions/workflows/ci\.yml/badge\.svg' "$ROOT/README.md" || { bad "README lacks the CI badge (LOCA-200)"; hero_fail=1; }
+[[ $hero_fail -eq 0 ]] && ok "README hero: logo + UI screenshot + CI badge, all in-repo (LOCA-200)"
+
 echo "== operator-message inbox sentence (LOCA-133) =="
 # The prompt-level backstop of the mid-turn injection pipeline (plan
 # docs/PLAN-session-chat-ui.md §2.4): the operator-messages skill seed (the
@@ -6518,14 +6636,15 @@ if grep -q "fail closed\|fail-closed\|warn-and-allow" "$UIWEB/index.html" "$UIWE
 else
   ok "no mechanism history in the web copy"
 fi
-# The brand mark is the CLI banner's mark: the banner is the amber wordmark
-# on the dark ground (R3), so the shell's brand rows carry the same amber
-# wordmark under the frame-32 diamond — one product across both faces.
-if awk '/^\.brand-mark \{/,/\}/' "$UIWEB/app.css" | grep -q "rotate(45deg)" \
-   && awk '/^\.brand-mark \{/,/\}/' "$UIWEB/app.css" | grep -q "var(--color-accent)"; then
-  ok "brand mark is the frame-32 amber diamond"
+# The brand mark is the Facet tile (LOCA-200, doop frame 54): the amber diamond
+# with the terminal caret knocked out, on the near-black ground — the same mark
+# the README logo, the favicon and the repo icon carry. The shell's brand rows
+# load it from /ui/brand.svg; the amber wordmark identity (R3) stays beside it,
+# so both faces still read as one product.
+if awk '/^\.brand-mark \{/,/\}/' "$UIWEB/app.css" | grep -q "/ui/brand.svg"; then
+  ok "brand mark is the Facet tile served from /ui/brand.svg"
 else
-  bad "brand mark deviates from the frame-32 amber diamond"
+  bad "brand mark deviates from the Facet tile (LOCA-200)"
 fi
 if awk '/^\.login-brand \{/,/\}/' "$UIWEB/app.css" | grep -q "var(--color-accent)" \
    && awk '/^\.sb-logo \{/,/\}/' "$UIWEB/app.css" | grep -q "var(--color-accent)"; then

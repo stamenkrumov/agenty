@@ -12,7 +12,7 @@ network warning, 31 · `agenty ui` — help, 32 · UI mode — sign-in & guidanc
 What the terminal shows today is one log-style line:
 
     agenty ui listening on 127.0.0.1:8421 (settings from cli; session TTL
-    480m; config dir /home/i/.config/agenty; TLS: no; PAM oracle:
+    480m; config dir /home/<user>/.config/agenty; TLS: no; PAM oracle:
     /usr/bin/sudo)
 
 That line answers questions the operator did not ask (where the settings

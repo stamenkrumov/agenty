@@ -166,6 +166,11 @@ func (p *panel) handleUI(w http.ResponseWriter, r *http.Request) {
 		p.serveAsset(w, "webui/app.css", "text/css; charset=utf-8")
 	case "app.js":
 		p.serveAsset(w, "webui/app.js", "application/javascript; charset=utf-8")
+	case "brand.svg":
+		// LOCA-200: the Facet mark (doop frame 54) — brand mark, favicon and
+		// anything else that needs the logo inside the shell. Public like the
+		// shell document: the mark carries no secrets.
+		p.serveAsset(w, "webui/brand.svg", "image/svg+xml")
 	default:
 		if uiScreens[name] {
 			p.renderShell(w, name)

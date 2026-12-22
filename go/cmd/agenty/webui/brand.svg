@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="agenty">
+  <!-- The Facet mark (doop canvas "agenty — settings panel", frame 54): the
+       amber diamond with the terminal caret knocked out of it, on the warm
+       near-black tile. The knockout is the tile's own ground, so the mark is
+       correct on any surface — light README theme, dark panel, browser tab.
+       webui/brand.svg is a byte copy served by the panel/ui shell; keep the
+       two in sync (tests/smoke.sh checks they match). -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#100f0d" stroke="#2e2b23" stroke-width="1.5"/>
+  <g transform="rotate(45 32 32)"><rect x="20" y="20" width="24" height="24" rx="4" fill="#e8a33d"/></g>
+  <path d="M28 25.5 L36 32 L28 38.5" fill="none" stroke="#100f0d" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

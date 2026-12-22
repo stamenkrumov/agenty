@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{if eq .Face "ui"}}agenty ui{{else}}agenty — settings panel{{end}}</title>
 <link rel="stylesheet" href="/ui/app.css">
+<!-- LOCA-200: the Facet mark as the tab icon (doop frame 54) — same file the
+     panel brand mark uses, served unauthenticated like the shell itself. -->
+<link rel="icon" type="image/svg+xml" href="/ui/brand.svg">
 </head>
 <body data-screen="{{.Screen}}" data-face="{{.Face}}" data-hostname="{{.Hostname}}"
       data-buildrev="{{.BuildRev}}"

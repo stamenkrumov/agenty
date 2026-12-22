@@ -8,6 +8,25 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.0 — 2026-12-22
+
+- **First public release (LOCA-202).** agenty 1.0.0 is the cut the repository
+  goes public as. The 0.94.x preparation line landed every outcome this
+  release needed: the Apache-2.0 license, seed configurations sanitized of
+  operator data, community health files (CONTRIBUTING, CODE_OF_CONDUCT,
+  SECURITY), the README public-readiness pass, and a secret-free CI workflow
+  that runs the smoke suite on every push. The remote layout was reconciled
+  onto the single `public` remote (github.com/stamenkrumov/agenty): pushes
+  authenticate through the gh credential helper, and no credential appears in
+  any remote URL or CI config. History is published as-is — the pre-public
+  audit found no secrets in any commit, so nothing was rewritten.
+  The release itself: agenty opens tmux-hosted agent sessions against a local
+  OpenAI-compatible engine and rotates them around Paca task boards — adopt a
+  task, work it to a strict Done gate, hand off, repeat — with a watcher
+  daemon, a skills catalog, a web UI and an MCP server around the same core.
+  The framework ships as a single Go binary; `./install.sh` deploys it in
+  copy mode and `tests/smoke.sh` is the verification gate.
+
 ## 0.94.6 — 2026-12-22
 
 - **Public-readiness pass (LOCA-200).** The repository is now shaped for

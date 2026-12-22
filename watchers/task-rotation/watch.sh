@@ -753,6 +753,32 @@ session_state() {
   return 0
 }
 
+# pane_agent_proc_alive $sess → rc 0 when an agent-matching process is alive
+# in the pane's process subtree (LOCA-223). A direct /proc walk — no pstree,
+# nothing to misfire — the second signature the zombie-reclaim kill requires
+# before it destroys anything. Mirrors paneAgentProcAlive in
+# go/cmd/agenty/probe.go; same hardcoded claude pattern as session_state's
+# pstree check (this oracle runs with the shipped claude-code default).
+pane_agent_proc_alive() {
+  local sess="$1" pid q kid c found=0
+  local -a queue
+  local -A seen
+  pid=$(tmux list-panes -t "$sess" -F '#{pane_pid}' 2>/dev/null | head -n 1)
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  queue=("$pid")
+  while ((${#queue[@]})); do
+    q="${queue[0]}"; queue=("${queue[@]:1}")
+    [[ -n "${seen[$q]:-}" ]] && continue
+    seen[$q]=1
+    c=$(cat "/proc/$q/comm" 2>/dev/null) || c=""
+    if [[ -n "$c" ]] && printf '%s(%s)' "$c" "$q" | grep -qE '(^|[^A-Za-z0-9_])claude\(' 2>/dev/null; then
+      found=1; break
+    fi
+    for kid in $(pgrep -P "$q" 2>/dev/null); do queue+=("$kid"); done
+  done
+  (( found ))
+}
+
 # handoff_info $project → H_PRESENT H_HASH H_MTIME
 handoff_info() {
   local f="$1/${WATCH_HANDOFF_NAME}"
@@ -2730,6 +2756,11 @@ pass_project() {
     if [[ "$st" == "EXITED" ]]; then
       if (( DRY )); then
         NEXT_ACTION["$proj"]="would reclaim zombie $sess"
+      elif pane_agent_proc_alive "$sess"; then
+        # LOCA-223: independent /proc confirmation found a live agent process
+        # in the pane's tree — the EXITED verdict was a probe misfire; the
+        # kill is withheld and the session is left alone.
+        log "$base" "zombie reclaim skipped for $sess — agent process alive in the pane tree; the EXITED verdict was a liveness-probe misfire, session left alone (LOCA-223)"
       else
         tmux kill-session -t "$sess" 2>/dev/null || true
         log "$base" "reclaimed zombie session $sess"

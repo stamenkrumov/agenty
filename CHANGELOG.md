@@ -8,6 +8,33 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.7 — 2026-12-22
+
+- **Zombie reclaim no longer kills a session whose agent is still alive
+  (LOCA-223).** The EXITED verdict that triggers the reclaim rides on probes
+  that can fail transiently — a pstree timeout or error, a tmux hiccup — and
+  the reclaim acted on that verdict alone, killing the pane's process tree
+  with the agent still running (exit 137; the 2026-12-22 fleet incident lost
+  three live sessions this way). The destructive kill now requires an
+  independent second signature: a direct /proc scan of the pane's process
+  subtree — no external command to time out or misfire — matching the
+  selected adapter's proc-pattern against a "<comm>(<pid>)" render of every
+  descendant, the same output shape pstree -p feeds the matcher. When the
+  scan confirms a live agent, the kill is withheld and the log records the
+  misfire; a true zombie (pane tree matching nothing, e.g. a bare shell or
+  `sleep`) is still reclaimed — the suite's zombie scenario stays green.
+  Mirrored in the bash oracle with byte-identical log strings to keep the
+  parity contract.
+- **Automation spawns no longer steal the tmux client of a session a human
+  is watching (LOCA-225).** `attachSession` switched the tmux client whenever
+  TMUX was set — a watcher or worker started inside a watched session
+  inherited TMUX and dragged the human's screen to the new session mid-task
+  (reproduced in vivo: the 20:19 e2e spawn from inside the worker's session).
+  The switch is now skipped under `LC_WORKER=1`, the automation marker both
+  spawn paths already set (the same gating the model-pick prompt uses);
+  interactive runs keep switching exactly as before. Both fixes verified with
+  the full gate: 731 checks, 0 failures.
+
 ## 1.0.6 — 2026-12-22
 
 - **Capability-less agents no longer receive every task prompt twice

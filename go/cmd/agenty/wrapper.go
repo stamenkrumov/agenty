@@ -462,7 +462,15 @@ func sessionAlive(name string) bool {
 // client if possible, otherwise attach when a TTY is available, otherwise
 // report how to attach later. Never returns: every path exits or execs.
 func attachSession(s string) {
-	if os.Getenv("TMUX") != "" && tmuxRun("switch-client", "-t", s) == nil {
+	// LOCA-225: automation spawns (LC_WORKER=1 — both watcher spawn paths
+	// set it) must never steal a human's tmux client: switch-client yanks
+	// the client of the pane the spawn ran from, so a watcher or worker
+	// started inside a session the human is watching drags their screen to
+	// the new session mid-work. Interactive runs (a human's own terminal,
+	// LC_WORKER unset) keep the switch — the same gating as the model-pick
+	// prompt; the attach branch needs no gate (automation never has a TTY
+	// on stdout).
+	if os.Getenv("LC_WORKER") != "1" && os.Getenv("TMUX") != "" && tmuxRun("switch-client", "-t", s) == nil {
 		os.Exit(0)
 	}
 	if wTTY(os.Stdout) {

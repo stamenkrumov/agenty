@@ -238,6 +238,44 @@ func (w *watcher) paneState(sess string) (ready, busy bool) {
 }
 
 // ---------------------------------------------------------------------------
+// submission-verify window poll rule (LOCA-221)
+// ---------------------------------------------------------------------------
+
+// subPollVerdict is what ONE poll of a submission verify window decides.
+type subPollVerdict int
+
+const (
+	subPollContinue subPollVerdict = iota // no evidence yet — keep polling
+	subPollVerified                       // conversation evidence: the prompt message is in the conv log
+	subPollBusy                           // busy signal with no conv channel: a turn is running → submitted
+)
+
+// subPoll decides one poll of a submission verify window from its evidence
+// (LOCA-221): convFresh is the conversation check's answer, busy is the
+// pane's busy signal (paneIndicators), convCapable says whether the adapter
+// declares a conv-log-dir at all.
+//
+// The busy signal counts as submission evidence ONLY for capability-less
+// adapters: their verify has no conversation channel, so a running turn is
+// the only proof the Enter was received — without this, a fast turn (the
+// local engine answers in 1–4 s) finishes inside the window, the persistent
+// idle footer reads as "Enter lost" at the post-window guard, and the retry
+// loop re-types the prompt into a session that already has it (opencode
+// received every task prompt twice, observed 2026-12-22). For an adapter
+// WITH a conv channel the conversation stays the authority: a busy pane
+// mid-turn is expected before the conv entry lands, and breaking there
+// would replace a verified submission with an inferred one.
+func subPoll(convFresh, busy, convCapable bool) subPollVerdict {
+	if convFresh {
+		return subPollVerified
+	}
+	if !convCapable && busy {
+		return subPollBusy
+	}
+	return subPollContinue
+}
+
+// ---------------------------------------------------------------------------
 // mcp_wait_settled + paca_log_epoch (watch.sh 1006–1056)
 // ---------------------------------------------------------------------------
 
@@ -704,9 +742,12 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	// gap). ONE line per spawn, before the attempts: the capability gap is a
 	// spawn fact, not a per-iteration one — inside the loop (30 polls × up to
 	// 3 attempts) a line would be spam, and convPromptFresh's comment points
-	// here. The busy-REPL guard stays the safety net either way.
+	// here. LOCA-221 gave the window a second evidence channel for exactly
+	// this shape — the pane's busy signal, polled IN the window (subPoll);
+	// the post-window busy-REPL guard stays the safety net either way.
 	verifyAgent := currentAgent()
-	if verifyAgent.ConvLogDir == "" {
+	convCapable := verifyAgent.ConvLogDir != ""
+	if !convCapable {
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", label, verifyAgent.Binary))
 	}
 	subOK, subBusy, subDead := false, false, false
@@ -758,14 +799,37 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 			time.Sleep(500 * time.Millisecond)
 		}
 		w.tmux("send-keys", "-t", newSess, "Enter")
+		subBusyWindow := false
 		for j := 0; j < 30; j++ { // ~15 s bound per attempt
-			if w.convPromptFresh(projEsc, promptOne, baseline, w.cfg.VerifyFreshWindow) {
+			// LOCA-221: a capability-less adapter has no conversation channel,
+			// so the pane's busy signal is the ONLY evidence a turn ever ran —
+			// poll it IN the window (subPoll's rule). For a conv-capable
+			// adapter this stays zero extra tmux calls: the conversation is
+			// the authority and the call sequence is byte-identical to before.
+			busy := false
+			if !convCapable {
+				_, busy = w.paneState(newSess)
+			}
+			switch subPoll(w.convPromptFresh(projEsc, promptOne, baseline, w.cfg.VerifyFreshWindow), busy, convCapable) {
+			case subPollVerified:
 				subOK = true
+			case subPollBusy:
+				subBusyWindow = true
+			}
+			if subOK || subBusyWindow {
 				break
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
 		if subOK {
+			break
+		}
+		if subBusyWindow {
+			// LOCA-221: the busy signal was seen DURING the window — the turn
+			// is running, the Enter was received; same LOCA-11 treatment as
+			// the post-window guard, caught before the window can expire.
+			subBusy = true
+			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] REPL is BUSY during the verify window (turn running) — treating the prompt as submitted, not re-typing into a working session (duplicate-prompt guard, LOCA-11/221)", label))
 			break
 		}
 		// LOCA-11 busy-REPL guard: the verify window expired but the REPL is
@@ -788,13 +852,17 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 		// LOCA-174: the distinct agent-exit diagnosis is already logged —
 		// never the "idling at the input box" ERROR for a dead agent.
 	} else if !subBusy {
-		if verifyAgent.ConvLogDir == "" {
-			// LOCA-67: honest failure wording for a capability-less adapter —
-			// the default message below promises a stuck-guard reclaim, but
-			// with no conversation evidence NO guard can see this session's
-			// submission (the stuck guard fails open on it), so the claim
-			// would be false for exactly the adapters that hit this branch.
-			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] ERROR: prompt not confirmed submitted after 3 attempts — agent %q declares no conversation-log dir, so the submission has no verifiable evidence; inspect the session manually", label, verifyAgent.Binary))
+		if !convCapable {
+			// LOCA-67/221: honest failure wording for a capability-less
+			// adapter — the default message below promises a stuck-guard
+			// reclaim, but with no conversation evidence NO guard can see this
+			// session's submission (the stuck guard fails open on it), so the
+			// claim would be false for exactly the adapters that hit this
+			// branch. LOCA-221: the line states what was OBSERVED — no conv
+			// channel and no busy signal in any window — instead of asserting
+			// the prompt was never delivered: a turn too brief to poll could
+			// have carried it.
+			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] ERROR: prompt not confirmed submitted after 3 attempts — agent %q declares no conversation-log dir and no busy signal was seen in any verify window; the prompt may sit unsubmitted in the input box or may already have been delivered — inspect the session manually", label, verifyAgent.Binary))
 		} else {
 			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] ERROR: prompt not confirmed submitted after 3 attempts — session may be idling at the input box; the stuck-session guard (Monitor A) will reclaim it", label))
 		}

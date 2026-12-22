@@ -8,6 +8,23 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.1 — 2026-12-22
+
+- **CI badge repaired (LOCA-205).** Every push showed a red badge from two
+  independent test-fixture bugs. The suite's rule guards grepped the repo's
+  CLAUDE.md unconditionally, but since the public-readiness pass that file is
+  machine-local (gitignored), so a fresh checkout — exactly what CI runs —
+  failed four guards; a guard now skips a source that is absent and
+  untracked, and still fails a source that is tracked but missing. The tmux
+  fixtures built their fake agent as a copy of /bin/sleep renamed to the
+  agent's name; GitHub's runner image ships /bin/sleep as a multi-call
+  coreutils binary that dispatches on the program name, so the renamed copy
+  died instantly and every fixture session collapsed on the runner host
+  (while staying green in containers with GNU sleep); the fixture is now a
+  renamed python3 copy — single-purpose, rename-safe on every host, and
+  already a suite dependency. Both fixes are test-side only: no framework
+  behavior changed.
+
 ## 1.0.0 — 2026-12-22
 
 - **First public release (LOCA-202).** agenty 1.0.0 is the cut the repository

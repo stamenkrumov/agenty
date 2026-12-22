@@ -251,10 +251,22 @@ if [[ ! -s "$SUITE/port" ]]; then
 fi
 BASE_URL="http://127.0.0.1:$(cat "$SUITE/port")"
 
-# fake `claude`: a copy of /bin/sleep under that exact name (session_state
-# detects RUNNING via pstree matching a process named `claude`) — same trick
-# as tests/watcher.sh.
-cp /bin/sleep "$SUITE/bin-claude"
+# fake `claude`: a renamed copy of python3 (session_state detects RUNNING via
+# pstree matching a process named `claude`) — the same fixture as
+# tests/watcher.sh. It used to be a copy of /bin/sleep, but GitHub's
+# ubuntu-latest image ships /bin/sleep as a MULTI-CALL coreutils binary that
+# dispatches on the invoked program name, so the renamed copy died at once on
+# the runner host (LOCA-205, 2026-12-22 — full note in tests/watcher.sh).
+# python3 is single-purpose (rename-safe on every host) and a preflight hard
+# dependency of this suite; fake-sleep.py ignores SIGINT itself (the pane's
+# `trap '' INT` covers the interpreter startup window; an ignored disposition
+# survives exec(2)) and sleeps the scenario lifetime, replacing `sleep 600`.
+cp "$(command -v python3)" "$SUITE/bin-claude"
+cat > "$SUITE/fake-sleep.py" <<'EOF'
+import signal, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+time.sleep(600)
+EOF
 cat > "$SUITE/bin-agenty-stub" <<EOF
 #!/usr/bin/env bash
 printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
@@ -348,7 +360,7 @@ git -C "$projB" -c user.email=stub@test -c user.name=stub commit -qm seed >/dev/
 startedB=$((now - 1200))
 sessB=$(write_marker "$projB" "$startedB")
 printf '# HANDOFF — beta\n\nPhase 0 parity fixture.\n' > "$projB/HANDOFF.md"
-tmux_iso new-session -d -s "$sessB" -c "$projB" "trap '' INT; exec $SUITE/bin-claude 600"
+tmux_iso new-session -d -s "$sessB" -c "$projB" "trap '' INT; exec $SUITE/bin-claude $SUITE/fake-sleep.py"
 for _ in $(seq 1 30); do
   tmux_iso list-panes -t "$sessB" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
   sleep 0.2
@@ -657,7 +669,7 @@ sessD=$(write_marker "$projD" "$startedD")
 # HANDOFF.md written AFTER the marker → fresh (H_MTIME > started); its hash
 # is seeded as prev_handoff_hash (stable), consumed_hash is absent.
 printf '# HANDOFF — delta\n\nAutopark churn-guard fixture.\n' > "$projD/HANDOFF.md"
-tmux_iso new-session -d -s "$sessD" -c "$projD" "trap '' INT; exec $SUITE/bin-claude 600"
+tmux_iso new-session -d -s "$sessD" -c "$projD" "trap '' INT; exec $SUITE/bin-claude $SUITE/fake-sleep.py"
 for _ in $(seq 1 30); do
   tmux_iso list-panes -t "$sessD" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
   sleep 0.2
@@ -689,7 +701,7 @@ reset_d() {
   seed_d_state
   : > "$REQ_LOG"
   tmux_iso kill-session -t "$sessD" 2>/dev/null || true
-  tmux_iso new-session -d -s "$sessD" -c "$projD" "trap '' INT; exec $SUITE/bin-claude 600"
+  tmux_iso new-session -d -s "$sessD" -c "$projD" "trap '' INT; exec $SUITE/bin-claude $SUITE/fake-sleep.py"
   for _ in $(seq 1 30); do
     tmux_iso list-panes -t "$sessD" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
     sleep 0.2
@@ -843,7 +855,7 @@ reset_e() { # $1=started_epoch — restore the shared baseline, re-marker/re-see
   seed_e_state "$1"
   : > "$REQ_LOG"
   tmux_iso kill-session -t "$sessE" 2>/dev/null || true
-  tmux_iso new-session -d -s "$sessE" -c "$projE" "trap '' INT; exec $SUITE/bin-claude 600"
+  tmux_iso new-session -d -s "$sessE" -c "$projE" "trap '' INT; exec $SUITE/bin-claude $SUITE/fake-sleep.py"
   for _ in $(seq 1 30); do
     tmux_iso list-panes -t "$sessE" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
     sleep 0.2
@@ -962,7 +974,8 @@ keep_after_e="$(wc -c < "$KEEP_LOG")"
 # stays untouched (recovery is a local-only path).
 #
 # The pane runs fake-repl-f.sh: it prints a static idle display, then execs
-# the sleep copy named bin-claude so session_state's pstree grep sees RUNNING
+# the bin-claude fixture (a renamed python3 copy) so session_state's pstree
+# grep sees RUNNING
 # (a bare python/bash pane would read as EXITED — zombie reclaim, not Monitor
 # C; the same bin-claude trick fixtures B/D/E use). Nothing is ever typed
 # into this pane (the gate is closed), so no input loop is needed — unlike
@@ -1011,7 +1024,7 @@ jq -n --arg z "$projF" '{($z):"pid-test"}' > "$SB/boardmap-f.json"
 #            capture (grep 'tasks? done|✔|⏳|✳|◼|◻') picks up the glyph lines.
 # Both layouts are exactly 24 lines with NO trailing newline — the cursor
 # must never move past the last line, or tmux scrolls the pane and shifts
-# the layout by one. bin-claude (the sleep copy) keeps session_state's
+# the layout by one. bin-claude (the python3 copy) keeps session_state's
 # pstree grep on RUNNING in both modes.
 cat > "$SUITE/fake-repl-f.sh" <<EOF
 #!/usr/bin/env bash
@@ -1029,7 +1042,7 @@ else
   printf '\n%.0s' {1..9}
   printf '❯ \n\n⏵⏵ bypass permissions on · shift+tab to cycle'
 fi
-exec "$SUITE/bin-claude" 600
+exec "$SUITE/bin-claude" "$SUITE/fake-sleep.py"
 EOF
 chmod +x "$SUITE/fake-repl-f.sh"
 
@@ -1525,8 +1538,8 @@ hb1=$(basename "$projH1" | tr -cd 'A-Za-z0-9_-'); h1=$(printf '%s' "$projH1" | m
 sessH1="ag-${hb1}-${h1}"    # the new derivation
 hb2=$(basename "$projH2" | tr -cd 'A-Za-z0-9_-'); h2=$(printf '%s' "$projH2" | md5sum | cut -c1-8)
 sessH2="lc-${hb2}-${h2}"    # the pre-rename form (transitional)
-tmux_iso new-session -d -s "$sessH1" -c "$projH1" "trap '' INT; exec $SUITE/bin-claude 600"
-tmux_iso new-session -d -s "$sessH2" -c "$projH2" "trap '' INT; exec $SUITE/bin-claude 600"
+tmux_iso new-session -d -s "$sessH1" -c "$projH1" "trap '' INT; exec $SUITE/bin-claude $SUITE/fake-sleep.py"
+tmux_iso new-session -d -s "$sessH2" -c "$projH2" "trap '' INT; exec $SUITE/bin-claude $SUITE/fake-sleep.py"
 for _ in $(seq 1 30); do
   tmux_iso list-panes -t "$sessH1" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' \
     && tmux_iso list-panes -t "$sessH2" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
@@ -1613,7 +1626,7 @@ fi
 projI="$SB/outside/epsilon"
 mkdir -p "$projI"
 sessI="ag-$(basename "$projI" | tr -cd 'A-Za-z0-9_-')-$(printf '%s' "$projI" | md5sum | cut -c1-8)"
-tmux_iso new-session -d -s "$sessI" -c "$projI" "trap '' INT; exec $SUITE/bin-claude 600"
+tmux_iso new-session -d -s "$sessI" -c "$projI" "trap '' INT; exec $SUITE/bin-claude $SUITE/fake-sleep.py"
 for _ in $(seq 1 30); do
   tmux_iso list-panes -t "$sessI" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
   sleep 0.2

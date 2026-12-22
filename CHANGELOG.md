@@ -8,6 +8,18 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.3 — 2026-12-22
+
+- **Agenty MCP awareness for worker sessions (LOCA-207).** The agenty MCP
+  server was already registered for every watcher-spawned session (the
+  built-in entry injected at spawn, LOCA-194) — worker sessions now also
+  receive an awareness note in their prompt (the new `agenty-mcp` skill,
+  attached to the worker and worker-resume workflows): the server is
+  registered for them, and its authoring tools can create custom and
+  single-use workflows for complex tasks. The note is pinned into both
+  frozen prompt-lineage anchors and guarded by a new seed test, so the
+  awareness cannot silently disappear; `docs/MCP-SERVER.md` documents it.
+
 ## 1.0.2 — 2026-12-22
 
 - **Adapter-verification story plan (LOCA-206).** Before the open-source

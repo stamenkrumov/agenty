@@ -8,6 +8,32 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 0.94.5 — 2026-12-22
+
+- **Git remote reconciliation (LOCA-204).** The local git config no longer
+  matched what the docs described. The placeholder `origin` remote — an
+  unfilled template URL whose credential part was the literal string `USER`,
+  so no real secret was ever in the live config — is removed, along with its
+  stale tracking ref and the dead `branch.feature/*` tracking entries that
+  pointed at it. The one remaining remote is `public`
+  (github.com/stamenkrumov/agenty), the push remote `main` tracks; pushes
+  authenticate through the gh credential helper, never an embedded credential
+  in a remote URL. CLAUDE.md's Git Flow and Nomenclature sections now
+  describe that real layout, and the operator's public-home confirmation
+  (the repo is theirs, private until they decide to open it) is recorded on
+  LOCA-202.
+
+## 0.94.4 — 2026-12-22
+
+- **CI workflow (LOCA-201).** The repository now runs the hermetic
+  verification gate on every push and PR to `main`: a GitHub Actions
+  workflow (`.github/workflows/ci.yml`) with two secret-free jobs — the
+  normal runner (Go toolchain present, the parity harnesses run) and a
+  minimal Go-free container leg (the parity harnesses must SKIP cleanly
+  without a toolchain; the run doubles as the clean-environment
+  CI-compatibility proof). Fifth outcome of the open-source release
+  preparation (LOCA-188).
+
 ## 0.94.3 — 2026-12-21
 
 - **Community health files (LOCA-199).** The repository now carries

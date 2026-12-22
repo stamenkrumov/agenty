@@ -116,8 +116,8 @@ echo "== nomenclature hygiene (LOCA-14 rename, LOCA-5 checkout move) =="
 # (historical notes about the checkout move). LOCA-14 left the checkout path
 # exempt while the repo directory stayed unrenamed (an operator decision
 # then pending); LOCA-5 made that decision — the repo lives at
-# ~/work/agenty with a Bitbucket remote — so the exemption is gone and an
-# untagged reference to the old checkout path fails here like any other
+# ~/work/agenty — so the exemption is gone and an untagged reference to the
+# old checkout path fails here like any other
 # stray old-name string.
 OLD_PAT='local-claude|LOCAL_CLAUDE'        # LOCA-14: the pre-rename framework name
 legacy="$(git ls-files -z | xargs -0 -r grep -nIE "$OLD_PAT" 2>/dev/null | grep -v '^CHANGELOG\.md:' | grep -vE 'LOCA-(14|5)' || true)"

@@ -147,10 +147,10 @@ func TestSkillsSeedsValidate(t *testing.T) {
 // skillsSeedOrders maps each worker workflow to its ordered attached skills —
 // the LOCA-157 extraction map: the workflow's base body is the template's
 // session-intent paragraph, and these skills carry the remaining sections in
-// template order. The twelve sections shared by both templates are one skill
-// each; the numbered-rules block differs between pull and resume (steps 1,
-// 2 and 6) and stays a separate, whole skill per variant — byte-identity
-// first, DRY second.
+// template order. The thirteen sections shared by both templates are one
+// skill each; the numbered-rules block differs between pull and resume
+// (steps 1, 2 and 6) and stays a separate, whole skill per variant —
+// byte-identity first, DRY second.
 //
 // LOCA-160 extends the shared span set with the five process areas the
 // LOCA-159 skeleton re-cut left without a skill home — context-window
@@ -163,14 +163,20 @@ func TestSkillsSeedsValidate(t *testing.T) {
 // context-discipline cluster (after context-window): the per-project
 // context digest the watcher builds, mirrored paragraph-for-paragraph into
 // both frozen anchors in the same commit.
+//
+// LOCA-207 inserts agenty-mcp into the tool/capability cluster (after
+// design-tool): the awareness note that the built-in agenty MCP server is
+// registered for the session and its authoring tools can create custom and
+// single-use workflows for complex tasks — mirrored paragraph-for-paragraph
+// into both frozen anchors in the same commit (the LOCA-190 pattern).
 var skillsSeedOrders = map[string][]string{
 	"worker": {"communication-style", "context-economy", "context-window",
 		"project-context", "docs-state", "operator-messages", "design-tool",
-		"mutation-suspension", "test-quality", "story-procedure",
+		"agenty-mcp", "mutation-suspension", "test-quality", "story-procedure",
 		"code-review-workflow", "dependency-hygiene", "work-process-pull"},
 	"worker-resume": {"communication-style", "context-economy", "context-window",
 		"project-context", "docs-state", "operator-messages", "design-tool",
-		"mutation-suspension", "test-quality", "story-procedure",
+		"agenty-mcp", "mutation-suspension", "test-quality", "story-procedure",
 		"code-review-workflow", "dependency-hygiene", "work-process-resume"},
 }
 
@@ -232,6 +238,41 @@ func TestSkillsSeedsWorkerAttachesSkills(t *testing.T) {
 		}
 		if strings.Join(doc.Skills, ",") != strings.Join(skills, ",") {
 			t.Fatalf("%s: attached skills = %v, want %v", wf, doc.Skills, skills)
+		}
+	}
+}
+
+// TestSkillsSeedsAgentyMcpAwareness — LOCA-207: every worker session
+// receives the agenty-MCP awareness note — the built-in server is
+// registered for the session (LOCA-194 injection), and its authoring tools
+// can create custom and single-use workflows for complex tasks. The
+// byte-identity pins would stay green if the note were dropped from the
+// skill AND both frozen anchors in the same commit, so the behavior itself
+// is pinned here: the composed worker and worker-resume prompts each carry
+// the note exactly once, and the note names the authoring chain
+// (flows_compile → workflows_new) and the guide a session needs to act on
+// it.
+func TestSkillsSeedsAgentyMcpAwareness(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	sdoc, err := c.skillsResolve(skillKindSkill, "agenty-mcp")
+	if err != nil {
+		t.Fatalf("resolve skill agenty-mcp: %v", err)
+	}
+	if !strings.Contains(sdoc.Body, "AGENTY MCP") {
+		t.Error("agenty-mcp skill body lacks the awareness anchor 'AGENTY MCP'")
+	}
+	for wf := range skillsSeedTemplates {
+		got, err := c.Compose(wf)
+		if err != nil {
+			t.Fatalf("Compose(%q): %v", wf, err)
+		}
+		if n := strings.Count(got, "AGENTY MCP —"); n != 1 {
+			t.Errorf("Compose(%q) carries the agenty-mcp note %d times, want exactly 1", wf, n)
+		}
+		for _, anchor := range []string{"flows_compile", "workflows_new", "docs/MCP-SERVER.md"} {
+			if !strings.Contains(got, anchor) {
+				t.Errorf("Compose(%q) lacks the authoring anchor %q — the note must tell the session what it can do with the server", wf, anchor)
+			}
 		}
 	}
 }

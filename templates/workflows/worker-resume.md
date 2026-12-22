@@ -9,6 +9,7 @@ skills:
 - docs-state
 - operator-messages
 - design-tool
+- agenty-mcp
 - mutation-suspension
 - test-quality
 - story-procedure

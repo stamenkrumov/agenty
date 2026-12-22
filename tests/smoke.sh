@@ -4934,7 +4934,8 @@ else
                 TestSkillsSeedsSingleEmpty \
                 TestSkillsSeedsValidate \
                 TestSkillsSeedsPartitionTemplates \
-                TestSkillsSeedsWorkerAttachesSkills; do
+                TestSkillsSeedsWorkerAttachesSkills \
+                TestSkillsSeedsAgentyMcpAwareness; do
     if grep -q -- "--- PASS: $scs_tn" "$SCS_LOG"; then
       ok "skills catalog seeds: $scs_tn"
     else

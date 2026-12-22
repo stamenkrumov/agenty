@@ -32,7 +32,11 @@ the CLI already has (`agenty watch --status`, `agenty skills list`,
   the same way. Malformed requests get spec-shaped JSON-RPC errors.
 - **Registration:** `command: agenty`, `args: ["mcp"]` — the same two facts
   for every agent. Worker sessions get the entry injected at spawn time
-  (`LC_WORKER=1`); operators register it once by hand (§2).
+  (`LC_WORKER=1`); operators register it once by hand (§2). Worker-session
+  prompts also carry an awareness note — the `agenty-mcp` skill attached to
+  the worker and worker-resume workflows (LOCA-207) — so sessions know the
+  server is registered for them and that its authoring tools can create
+  custom and single-use workflows for complex tasks.
 
 ### The v1 tool surface
 

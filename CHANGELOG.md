@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.4 — 2026-12-22
+
+- **Worker-type ↔ workflow relation story plan (LOCA-208).** A story plan
+  that makes the framework's implicit worker↔workflow relation explicit: a
+  **worker type** is a named kind of worker that owns one or more linked
+  catalog workflows which fully define its behavior. Today the rotation
+  watcher hardcodes its two workflows, custom watchers reference workflows
+  through a separate mechanism, and two catalog workflows (`maintenance`,
+  `single`) are wired to nothing; the plan turns the relation into a
+  data-driven registry the spawn machinery resolves through, preserving
+  existing behavior 100%. The story breaks into outcome tasks (registry +
+  spawn migration, remaining-surface unification, a CLI surface, a Web UI
+  surface, a docs pass, and a final verification task); no behavior change
+  in this release.
+
 ## 1.0.3 — 2026-12-22
 
 - **Agenty MCP awareness for worker sessions (LOCA-207).** The agenty MCP

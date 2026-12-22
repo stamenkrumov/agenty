@@ -1137,8 +1137,15 @@ while True:
             f.write(json.dumps({"type": "user",
                                 "message": {"content": line},
                                 "timestamp": ts}) + "\n")
-    show(BUSY)
-    time.sleep(busy)
+    # LOCA-221: busy=0 means "the turn completes instantly" — flashing the BUSY
+    # screen and returning to IDLE at once would give the submission window's
+    # in-window busy poll a microsecond race (a capture landing inside the
+    # flash reads busy falsely and breaks the S35 never-busy pin). With
+    # busy=0 the BUSY screen is never shown: "no turn evidence" stays
+    # deterministic for the scenarios that pin it (S33/S34/S35).
+    if busy > 0:
+        show(BUSY)
+        time.sleep(busy)
 PYEOF
   cat > "$SUITE/bin-stub-repl" <<EOF
 #!/usr/bin/env bash
@@ -5253,6 +5260,50 @@ s59_digest_ttl_and_kill_switch() {
     || bad "S59: WATCH_CONTEXT=off still wrote $dpath"
 }
 
+# S60 — LOCA-221: the fast-turn double delivery on a capability-less adapter.
+# The readyonly stub (ready/proc/idle declared, NO conv-log-dir — opencode's
+# shape) gets a fake turn that finishes INSIDE the 15 s verify window
+# (busy=3). Old code: no pane signal was polled during the window, so by the
+# post-window guard the REPL was back at its idle footer, the guard read
+# "Enter lost", and attempt 3 re-typed the prompt into a session that already
+# had it — opencode received every task prompt twice (2026-12-22: two
+# identical user messages 30 s apart in opencode.db). The fix polls the busy
+# signal IN the window (subPoll's rule: busy is submission evidence only
+# without a conv channel); the running turn proves the Enter landed and the
+# prompt is delivered exactly once. Companion to S35 (never-busy → the
+# honest failure line), same fixture family.
+s60_fast_turn_single_delivery() {
+  echo "== S60 capability-less adapter + fast turn → busy-during-window, prompt delivered ONCE (LOCA-221) =="
+  if ! ensure_go_bin; then skipnote "s60_fast_turn_single_delivery" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s60
+  local proj now rec n
+  proj=$(new_project alpha); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_stub_registry readyonly
+  rec="$SB/prompts-received.log"
+  # busy=3: the fake turn runs 3 s — well inside the 15 s verify window — so
+  # the in-window busy poll sees "stub-working" and the loop stops at attempt 1.
+  make_stub_repl record 3 "$rec" ""
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE=
+  assert_out "$SB/out.txt" "spawned PULL" "decision: PULL spawn on the readyonly stub"
+  assert_log "submission verify skipped" "no conv-log-dir → the once-per-spawn skip line still fires (LOCA-67)"
+  assert_log "during the verify window" "the busy-during-window verdict is logged"
+  assert_log "LOCA-11/221" "the verdict names both guards (LOCA-11 + the LOCA-221 fix)"
+  assert_log "treating the prompt as submitted" "LOCA-11 wording on the new channel"
+  assert_nolog "attempt 2/3" "no retry after a busy-during-window verdict"
+  assert_nolog "prompt not confirmed submitted" "no false failure — the prompt WAS delivered"
+  assert_nolog "typed + VERIFIED" "nothing claims conv verification for a capability-less adapter"
+  n=$(wc -l < "$rec" 2>/dev/null || echo 0)
+  if [[ "$n" == 1 ]] && grep -qF "Check this project" "$rec"; then
+    ok "the PULL prompt reached the stub REPL exactly once"
+  else
+    bad "expected the prompt once, got $n received line(s) in $rec"
+  fi
+}
+
 # --------------------------------------------- git-bump cross-check (LOCA-190)
 # The maintenance watcher's currency findings gain a git cross-check: a
 # coordinate a commit inside the window already bumped in the ecosystem's
@@ -5445,6 +5496,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s57_done_pull_skipped_when_unmapped
   s58_digest_built_from_board_and_git
   s59_digest_ttl_and_kill_switch
+  s60_fast_turn_single_delivery
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

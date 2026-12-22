@@ -6361,6 +6361,36 @@ else
   rm -f "$msgdrain_log"
 fi
 
+echo "== submission verify poll rule (LOCA-221) =="
+# The 2026-12-22 double delivery: a capability-less adapter (no conv-log-dir)
+# has no conversation evidence, its verify window always ran out, and the
+# post-window guard then judged a turn that had already FINISHED as "Enter
+# lost" — the retry re-typed the prompt into a session that already had it
+# (opencode received every task prompt twice; two identical user messages
+# 30 s apart in opencode.db). The fix pins as a pure unit rule
+# (TestSubmission221*): the per-poll decision (subPoll — the busy signal
+# counts as submission evidence ONLY when there is no conv channel) and the
+# shipped opencode adapter's busy channel (the recorded mid-work pane reads
+# BUSY). The behavioral gate is tests/watcher.sh S60 (single delivery on a
+# fast turn) + S35 (never-busy → the honest failure line); this section is
+# the gate's fast unit side. SKIPs cleanly with no toolchain reachable, like
+# the message-drain section above. Red before the fix (TDD, written before
+# it): the file check catches the pins never landing.
+if [[ ! -f go/cmd/agenty/actions_test.go ]]; then
+  bad "go/cmd/agenty/actions_test.go missing — LOCA-221's poll rule has no unit pins"
+elif [[ -z "$SMOKE_GO" ]]; then
+  skip "submission verify poll rule" "no Go toolchain reachable"
+else
+  subpoll_log="$(mktemp)"
+  if (cd go && "$SMOKE_GO" test ./cmd/agenty/ -run 'TestSubmission221' -count=1) >"$subpoll_log" 2>&1; then
+    ok "verify window counts busy as submission evidence only without a conv channel"
+  else
+    bad "submission verify poll rule failed:"
+    sed -n '1,12p' "$subpoll_log" | sed 's/^/  | /'
+  fi
+  rm -f "$subpoll_log"
+fi
+
 echo "== watcher behavior suite (tests/watcher.sh) =="
 # LOCA-10: hermetic behavioral suite for the task-rotation watcher (its own
 # sandboxes, stub board/metrics server, private tmux server — never the live

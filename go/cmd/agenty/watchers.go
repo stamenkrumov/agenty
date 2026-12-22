@@ -603,6 +603,19 @@ func cwReplReady(sess string) bool {
 	return ok && a.ReadyRe.MatchString(out)
 }
 
+// cwPaneState is the custom-watcher sibling of paneState (LOCA-221): ONE
+// capture-pane, the adapter's (ready, busy) indicators — the submission
+// window's in-window busy channel on the cw surface. A failed capture is
+// (false, false): never ready, never busy.
+func cwPaneState(sess string) (ready, busy bool) {
+	a := currentAgent()
+	out, ok := cwTmuxCapture(sess)
+	if !ok {
+		return false, false
+	}
+	return paneIndicators(a, out)
+}
+
 // cwLiveSessions lists the tmux sessions this watcher holds (the agcw-<name>-
 // namespace). No tmux server → none, deterministically. The suffix after the
 // prefix must be the spawn epoch (all digits): a longer watcher name sharing
@@ -823,9 +836,14 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	cwLog(c, d.Name, fmt.Sprintf("spawn prompt flattened to %d chars from %s", len(promptOne), d.Prompt), false)
 	// LOCA-67 AC#3: the same honest skip line as spawnInteractive — a skipped
 	// verify is LOGGED once per spawn, never silent (an adapter declaring no
-	// conv-log-dir gives the verify loop no evidence to check).
-	if currentAgent().ConvLogDir == "" {
-		cwLog(c, d.Name, fmt.Sprintf("spawn submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", currentAgent().Binary), false)
+	// conv-log-dir gives the verify loop no evidence to check). LOCA-221: the
+	// window's second evidence channel for this shape is the pane's busy
+	// signal, polled IN the window (subPoll) — same rule, same wording family
+	// as the rotation surface.
+	cwVerifyAgent := currentAgent()
+	cwConvCapable := cwVerifyAgent.ConvLogDir != ""
+	if !cwConvCapable {
+		cwLog(c, d.Name, fmt.Sprintf("spawn submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", cwVerifyAgent.Binary), false)
 	}
 	subOK, lastSendOK := false, true
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -868,15 +886,36 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 			time.Sleep(500 * time.Millisecond)
 		}
 		cwTmux("send-keys", "-t", sess, "Enter")
+		subBusyWindow := false
 		for j := 0; j < 30; j++ { // ~15 s bound per attempt
-			if cwConvPromptFresh(projEsc, promptOne, baseline, c.VerifyFreshWindow) {
+			// LOCA-221: the in-window busy channel — for a capability-less
+			// adapter the pane's busy signal is the only evidence a turn ever
+			// ran (subPoll's rule); a conv-capable adapter makes zero extra
+			// tmux calls, exactly as before.
+			busy := false
+			if !cwConvCapable {
+				_, busy = cwPaneState(sess)
+			}
+			switch subPoll(cwConvPromptFresh(projEsc, promptOne, baseline, c.VerifyFreshWindow), busy, cwConvCapable) {
+			case subPollVerified:
 				subOK = true
+			case subPollBusy:
+				subBusyWindow = true
+			}
+			if subOK || subBusyWindow {
 				break
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
 		if subOK {
 			cwLog(c, d.Name, fmt.Sprintf("spawn attempt %d: prompt submitted (verified in the conversation)", attempt), false)
+			return
+		}
+		if subBusyWindow {
+			// LOCA-221: busy seen DURING the window — the turn is running, the
+			// Enter was received; same LOCA-11 treatment, caught before the
+			// window can expire.
+			cwLog(c, d.Name, fmt.Sprintf("spawn attempt %d: REPL is BUSY during the verify window (turn running) — treating the prompt as submitted (duplicate-prompt guard, LOCA-11/221)", attempt), false)
 			return
 		}
 		// LOCA-11 busy-REPL guard: the verify window expired but the REPL is
@@ -887,7 +926,14 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 			return
 		}
 	}
-	cwLog(c, d.Name, "spawn: prompt submission not confirmed after 3 attempts — inspect the session", false)
+	if !cwConvCapable {
+		// LOCA-67/221: the capability-blind honest failure — names the missing
+		// channel and what was observed, never promises a guard that cannot
+		// see this adapter (same wording family as spawnInteractive's).
+		cwLog(c, d.Name, fmt.Sprintf("spawn: prompt not confirmed submitted after 3 attempts — agent %q declares no conversation-log dir and no busy signal was seen in any verify window; inspect the session manually", cwVerifyAgent.Binary), false)
+	} else {
+		cwLog(c, d.Name, "spawn: prompt submission not confirmed after 3 attempts — inspect the session", false)
+	}
 }
 
 // cwSendChunked mirrors send_text_chunked(): word-aligned chunks under the

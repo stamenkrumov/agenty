@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.8 — 2026-12-23
+
+- **A session is judged under the agent it was spawned with (LOCA-222).**
+  On 2026-12-22 19:11 `agenty agents select opencode` — a sanctioned op —
+  made every live claude-code session fail the NEW agent's process pattern;
+  all were judged exited and the zombie reclaim mass-killed three healthy
+  sessions, including the verification session. Config-driven spawns now
+  record the spawning agent in the session marker (`agent=<id>`), and the
+  liveness decisions — session state, zombie reclaim, replacement spawn —
+  read that pin; a marker without a pin (every existing session) keeps the
+  old global-selection behavior, and a pin the registry no longer knows
+  degrades the same way instead of failing. `agenty watch --status` shows
+  the recorded identity as `[agent=<id>]` on pinned rows. Verified with a
+  red-first watcher scenario reproducing the incident hermetically, a
+  legacy-fallback scenario pinning both directions, Go unit pins for the
+  marker wire format and pin resolution, and the full smoke suite (731
+  checks green).
+
 ## 1.0.6 — 2026-12-22
 
 - **Capability-less agents no longer receive every task prompt twice

@@ -170,3 +170,100 @@ Per adapter, on this machine, against the live engine:
 - Version drift: opencode and pi are fast-moving CLIs; the report records
   the exact versions verified (`opencode 1.19.6`, `pi 1.10.0`,
   `claude 2.1.337` at plan time) so a later failure has a baseline.
+
+## O1 findings report — opencode adapter verified end to end (LOCA-209)
+
+- **Date:** 2026-12-22 · **opencode:** 1.19.6 · **engine:**
+  `http://localhost:8000` serving `local-inference-lab/Qwen4-35B-A3B-NVFP4`
+- **Verdict:** the opencode adapter works end to end through the framework's
+  own machinery. Two defects found and filed: **LOCA-221** (prompt delivered
+  twice) and **LOCA-222** (selection switch kills other agents' sessions).
+  Both are in this sprint's Todo lane; O4's re-run accounts for them.
+
+### Layer 1 — engine wiring: PASS
+
+opencode has no `env-roles`; the framework injects no engine endpoint. The
+native config path works and is the documented requirement — this is the
+exact wiring (`~/.config/opencode/opencode.json`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openai/local-inference-lab/Qwen4-35B-A3B-NVFP4",
+  "provider": {
+    "openai": {
+      "name": "Local vLLM",
+      "options": { "baseURL": "http://localhost:8000/v1", "apiKey": "vllm" },
+      "models": {
+        "local-inference-lab/Qwen4-35B-A3B-NVFP4": { "name": "Qwen4-35B-A3B" }
+      }
+    }
+  }
+}
+```
+
+The local engine's auth is a fixed dummy key (`vllm`), so any non-empty value
+satisfies it. Proof at two levels: opencode's own log shows
+`loading path=…/opencode.json` and the model call streaming through
+`providerID=openai modelID=local-inference-lab/Qwen4-35B-A3B-NVFP4`; the TUI
+footer shows `Local vLLM` / `Qwen4-35B-A3B`. Whether the framework should grow
+`env-roles` for opencode (so the engine URL/key arrive without hand config)
+remains a design question for a follow-up, as the plan states.
+
+### Layer 2 — spawn: PASS
+
+`agenty agents select opencode` + a framework session spawn (custom watcher
+`opencode-e2e`, throwaway dir): wrapper → tmux → ready-pattern `ctrl+p
+commands` matched → prompt-mode file delivery. The spawn is clean; the only
+defect is in submission *confirmation* (LOCA-221, layer 3).
+
+### Layer 3 — turn + observation: PASS with one defect (LOCA-221)
+
+A real prompt got a real model answer (`OPENCODE-E2E-OK`, token records in
+the session store). Signal characterization for the adapter:
+
+- **Busy marker `esc interrupt` is real and mid-turn** — opencode's TUI shows
+  `esc interrupt` next to the progress footer while generating; the pane
+  timeline captured it during a 3.9 s turn.
+- **The ready pattern `ctrl+p commands` is persistent chrome** — it is on
+  screen mid-turn and at idle alike, so ready alone cannot distinguish the
+  two; only the busy marker can.
+
+**Defect (LOCA-221):** without a `conv-log-dir` the submission verify can
+never succeed, and the busy guard is consulted once, after the 15 s window —
+so a fast turn (this engine answers in 1–4 s) looks idle at check time and the
+loop re-types, delivering the prompt **twice**. Reproduced under control
+(20:19 run: two identical user messages in the session store, 30 s apart; the
+final log line falsely reports "not confirmed after 3 attempts"). The fix
+direction — poll the busy signal during the window — is in the bug task.
+claude-code and pi declare `conv-log-dir` and are unaffected.
+
+### Layer 4 — transcript capture: PASS (SQLite, by design)
+
+opencode keeps its conversation in SQLite — `~/.local/share/opencode/opencode.db`
+(tables `session` / `message` / `part`; message bodies are JSON in `data`, so
+queries need `json_extract(m.data,'$.role')`). The adapter meta declares no
+`conv-log-dir`, and that is accurate: the framework treats it as "a shipped
+fact, not a gap" and skips transcript reading honestly with logged lines. The
+plan's open question resolves as **"works via the SQLite store"** — no bug
+task; the store's location is now documented here as the reference for anyone
+auditing an opencode session after the fact.
+
+### Method notes (for LOCA-210, pi)
+
+Selection switching is **unsafe with the daemon running** until LOCA-222 is
+fixed: with opencode selected, the daemon judged three healthy claude-code
+sessions EXITED and reclaimed them (observed 19:11:34–37). The safe procedure
+used here: `systemctl --user stop agenty-watch` for the test window → run the
+verification → restore selection to claude-code → restart the daemon. The
+watcher daemon's state is file-based, so stopping it disturbs nothing; live
+sessions are untouched.
+
+### Restore + cleanup (per plan §Verification step 6)
+
+`selected` restored to `claude-code` (19:38); test session killed; custom
+watcher `opencode-e2e` removed (`agenty watchers remove`); `/tmp` throwaway
+dirs deleted; daemon active and healthy (`watch --status` renders, live
+sessions RUNNING). Evidence artifacts kept in `.mcp/loca209-*` and the
+watcher state dir for audit; the operator's `opencode.json` stays in place as
+the documented wiring.

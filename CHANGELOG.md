@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.5 — 2026-12-22
+
+- **OpenCode adapter verified end to end (LOCA-209, O1 of LOCA-206).**
+  The opencode adapter now has a recorded end-to-end verification against
+  the local vLLM engine: engine wiring through opencode's native provider
+  config (the exact wiring is documented in
+  `docs/PLAN-adapter-verification.md` — the framework injects nothing for
+  this adapter), framework spawn, busy/idle signal characterization, and
+  transcript capture (opencode keeps its conversation in SQLite at
+  `~/.local/share/opencode/opencode.db`; the adapter's missing `conv-log-dir`
+  is a shipped fact, not a gap). Two defects found under control and filed
+  as bug tasks: **LOCA-221** — without a `conv-log-dir` the submission
+  verify can never succeed and the busy guard misses fast turns, so the
+  prompt is delivered twice and the log misreports submission status;
+  **LOCA-222** — switching agent selection makes the daemon judge other
+  agents' live sessions EXITED and reclaim them, so adapter verification
+  must stop the daemon for its test window until fixed. No framework code
+  changes in this release; the findings report is appended to the plan
+  document.
+
 ## 1.0.4 — 2026-12-22
 
 - **Worker-type ↔ workflow relation story plan (LOCA-208).** A story plan

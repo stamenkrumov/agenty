@@ -153,6 +153,22 @@ else
   bad "stale penpot references in docs (tag historical lines LOCA-13 or LOCA-21): $(echo "$penpot_docs" | head -2 | cut -c1-120 | tr '\n' ' ')"
 fi
 
+# LOCA-205: the per-source rule guards below (design-tool, task-pick,
+# comment-thread, documentation-state) each grep this repo's own CLAUDE.md —
+# but since LOCA-200 that file is MACHINE-LOCAL (gitignored; the boundary
+# check further down enforces it stays out of the public tree), so a fresh
+# tree and CI never see it and an unconditional grep failed the whole gate
+# there ("grep: CLAUDE.md: No such file or directory" — the red badge on
+# every push until LOCA-205). A source that is absent AND untracked is
+# skipped (nothing to guard; the tracked sources keep their full guard and
+# carry the rule everywhere the tree ships); an absent but TRACKED source
+# still fails (a broken checkout must not pass). On the operator's box
+# CLAUDE.md exists and keeps its full guard.
+rule_guard_absent() { # $1=path → rc 0 when the file is absent and untracked
+  [[ -f "$1" ]] && return 1
+  ! git -C "$ROOT" ls-files --error-unmatch "$1" >/dev/null 2>&1
+}
+
 echo "== design-tool prompts (LOCA-38) =="
 # The framework's design tool is doop (it replaced penpot on 2026-12-07,
 # LOCA-13). LOCA-38: EVERY system-prompt source must state that and carry
@@ -170,6 +186,10 @@ echo "== design-tool prompts (LOCA-38) =="
 dt_fail=0
 for f in templates/CLAUDE.skeleton.md CLAUDE.md \
          go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
+  if rule_guard_absent "$f"; then
+    skip "design-tool rule: $f" "absent + untracked (machine-local per LOCA-200)"
+    continue
+  fi
   if grep -qiE 'doop' "$f" && grep -qF 'before implementing' "$f"; then
     ok "design-tool rule present: $f"
   else
@@ -239,6 +259,10 @@ sel_marker="then oldest by date"
 for f in CLAUDE.md templates/CLAUDE.skeleton.md \
          templates/skills/work-process-pull.md templates/skills/work-process-resume.md \
          go/cmd/agenty/prompts.go; do
+  if rule_guard_absent "$f"; then
+    skip "task-pick priority rule: $f" "absent + untracked (machine-local per LOCA-200)"
+    continue
+  fi
   if grep -qF "$sel_marker" "$f"; then
     ok "task-pick priority rule present: $f"
   else
@@ -328,6 +352,10 @@ for f in CLAUDE.md templates/CLAUDE.skeleton.md \
          templates/prompt-pull.md templates/prompt-continue.md \
          templates/skills/work-process-pull.md templates/skills/work-process-resume.md \
          go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
+  if rule_guard_absent "$f"; then
+    skip "comment-thread rule: $f" "absent + untracked (machine-local per LOCA-200)"
+    continue
+  fi
   if grep -qF "$ct_marker" "$f"; then
     ok "comment-thread rule present: $f"
   else
@@ -370,6 +398,10 @@ doc_marker="must reflect the current project state"
 for f in CLAUDE.md templates/CLAUDE.skeleton.md \
          templates/skills/docs-state.md go/cmd/agenty/prompts.go \
          watchers/task-rotation/watch.sh; do
+  if rule_guard_absent "$f"; then
+    skip "documentation-state rule: $f" "absent + untracked (machine-local per LOCA-200)"
+    continue
+  fi
   if grep -qF "$doc_marker" "$f"; then
     ok "documentation-state rule present: $f"
   else

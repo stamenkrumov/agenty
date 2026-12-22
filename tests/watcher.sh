@@ -327,10 +327,32 @@ BASE_URL="http://127.0.0.1:$PORT"
 # --------------------------------------------------------- fake `claude`
 # session_state detects RUNNING via `pstree -p <pane_pid>` matching a process
 # named exactly `claude` (DESIGN.md: the real claude is a native binary whose
-# comm is `claude`). A copy of /bin/sleep named `claude` reproduces that
-# exactly; `sleep 600` keeps it alive for the scenario.
-cp /bin/sleep "$SUITE/bin-claude"
+# comm is `claude`). The fixture must be a REAL binary whose comm ends in
+# `claude`, must ignore SIGINT (the gentle-stop stage) and must live for the
+# scenario.
+#
+# It used to be a copy of /bin/sleep renamed `bin-claude` — fine wherever
+# sleep is the real single-purpose coreutils binary. GitHub's ubuntu-latest
+# image ships /bin/sleep as an ~11.8 MB MULTI-CALL coreutils binary that
+# dispatches on the invoked program name: the renamed copy exited at once
+# with "coreutils: unknown program 'bin-claude'", killing every fixture pane
+# within ~0.5s — the watcher saw STATE=NONE and all session scenarios failed
+# on the runner host while the same suite stayed green in containers where
+# /bin/sleep is the real binary (LOCA-205, 2026-12-22, CI runs
+# 50919203885..51018796119; fix form verified on the runner via diagnostic
+# run 51047595232, on a throwaway branch deleted after the fix landed).
+# python3 is single-purpose (rename-safe on every host), already a hard suite
+# dependency (preflight), and the copy keeps comm `bin-claude` for the pstree
+# detection. fake-sleep.py ignores SIGINT itself (the pane's `trap '' INT`
+# covers the interpreter startup window; an ignored disposition survives
+# exec(2)) and sleeps the scenario lifetime, replacing `sleep 600`.
+cp "$(command -v python3)" "$SUITE/bin-claude"
 FAKE_CLAUDE="$SUITE/bin-claude"
+cat > "$SUITE/fake-sleep.py" <<'EOF'
+import signal, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+time.sleep(600)
+EOF
 
 # Stub wrapper: records every invocation (cwd + args) instead of starting a
 # session. The watcher calls it as:  agenty-stub [-p <prompt>]
@@ -648,7 +670,7 @@ write_marker() { # $1=proj $2=started_epoch → echoes the session name
 }
 
 # A RUNNING session: tmux session with the derived framework name whose pane
-# runs the fake `claude` (sleep copy). Waits for the pane pid to exist.
+# runs the fake `claude` (python3 copy). Waits for the pane pid to exist.
 # The pane shell traps and IGNORES SIGINT before exec'ing the fake claude:
 # the real claude survives the watcher's gentle-stop C-c (it interrupts the
 # turn, the process lives on), and the C-c → grace → kill rotation machine
@@ -660,7 +682,7 @@ write_marker() { # $1=proj $2=started_epoch → echoes the session name
 make_running_session() { # $1=proj $2=started_epoch → echoes session name
   local proj="$1" started="$2" sess i
   sess=$(write_marker "$proj" "$started")
-  tmux_iso new-session -d -s "$sess" -c "$proj" "trap '' INT; exec $FAKE_CLAUDE 600"
+  tmux_iso new-session -d -s "$sess" -c "$proj" "trap '' INT; exec $FAKE_CLAUDE $SUITE/fake-sleep.py"
   for i in $(seq 1 30); do
     tmux_iso list-panes -t "$sess" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
     sleep 0.2
@@ -945,7 +967,7 @@ make_drain_session() { # $1=proj $2=started_epoch $3=mode(wrap|silent|midturn) $
   # hard way, 2026-12-18). S18/S19 never hit it: their session is created
   # by the wrapper INSIDE the env -i watcher.
   tmux_iso new-session -d -s "$sess" -c "$proj" \
-    "trap '' INT; stty -echo 2>/dev/null; $FAKE_CLAUDE 600 & exec env HOME=\"$SB/home\" python3 $SUITE/fake-repl.py $mode $busy $rec"
+    "trap '' INT; stty -echo 2>/dev/null; $FAKE_CLAUDE $SUITE/fake-sleep.py & exec env HOME=\"$SB/home\" python3 $SUITE/fake-repl.py $mode $busy $rec"
   for i in $(seq 1 30); do
     tmux_iso list-panes -t "$sess" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
     sleep 0.2
@@ -1991,7 +2013,7 @@ s23_session_prefix_migration() {
   base=$(basename "$projA" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base=root
   h=$(printf '%s' "$projA" | md5sum | cut -c1-8)
   sessA="ag-${base}-${h}"
-  tmux_iso new-session -d -s "$sessA" -c "$projA" "trap '' INT; exec $FAKE_CLAUDE 600"
+  tmux_iso new-session -d -s "$sessA" -c "$projA" "trap '' INT; exec $FAKE_CLAUDE $SUITE/fake-sleep.py"
   for i in $(seq 1 30); do
     tmux_iso list-panes -t "$sessA" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
     sleep 0.2
@@ -2002,7 +2024,7 @@ s23_session_prefix_migration() {
   base=$(basename "$projB" | tr -cd 'A-Za-z0-9_-'); [[ -n "$base" ]] || base=root
   h=$(printf '%s' "$projB" | md5sum | cut -c1-8)
   sessB="lc-${base}-${h}"
-  tmux_iso new-session -d -s "$sessB" -c "$projB" "trap '' INT; exec $FAKE_CLAUDE 600"
+  tmux_iso new-session -d -s "$sessB" -c "$projB" "trap '' INT; exec $FAKE_CLAUDE $SUITE/fake-sleep.py"
   for i in $(seq 1 30); do
     tmux_iso list-panes -t "$sessB" -F '#{pane_pid}' 2>/dev/null | grep -qE '^[0-9]+$' && break
     sleep 0.2

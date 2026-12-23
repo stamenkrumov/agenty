@@ -712,8 +712,11 @@ func transcriptResultText(v any) string {
 // transcriptToolSummary is the tool_use event's one-line input summary —
 // the UI chip's label. Per-tool keys where the agent's schemas are known
 // (Bash command, file tools' file_path, search tools' pattern, Task's
-// description); anything else falls back to the compact JSON of the input,
-// so an unknown tool still shows something honest. Capped to one line.
+// description; pi's lowercase bash command and read/edit/write path —
+// LOCA-238, confirmed against the real tool definitions in
+// ~/.pi/agent/sessions/); anything else falls back to the compact JSON of
+// the input, so an unknown tool still shows something honest. Capped to
+// one line.
 func transcriptToolSummary(name string, input any) string {
 	m, _ := input.(map[string]any)
 	str := func(key string) string {
@@ -743,6 +746,12 @@ func transcriptToolSummary(name string, input any) string {
 				return fmt.Sprintf("%d todos", len(todos))
 			}
 		}
+	// pi's tools (LOCA-238): lowercase names, pi's own argument keys —
+	// bash takes command, read/edit/write take path.
+	case "bash":
+		s = firstLine(str("command"))
+	case "read", "write", "edit":
+		s = str("path")
 	}
 	if s == "" && m != nil {
 		// Unknown tool (or a known one without its key): the compact JSON,

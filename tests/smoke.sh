@@ -5184,7 +5184,8 @@ else
                 TestSkillsSeedsPartitionTemplates \
                 TestSkillsSeedsWorkerAttachesSkills \
                 TestSkillsSeedsAgentyMcpAwareness \
-                TestSkillsSeedsWorkerTypeLinks; do
+                TestSkillsSeedsWorkerTypeLinks \
+                TestSkillsSeedsWorkerTypesShippedSet; do
     if grep -q -- "--- PASS: $scs_tn" "$SCS_LOG"; then
       ok "skills catalog seeds: $scs_tn"
     else

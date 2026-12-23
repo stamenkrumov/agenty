@@ -24,6 +24,16 @@ package main
 // the agent adapter (agents/<id>/meta.json) stays the separate "how to run"
 // layer, and no workflow is bound to an agent.
 //
+// Spawn-surface scope (LOCA-215, O2 decisions, PLAN §O2 decisions): the
+// registry governs the framework's OWN spawn kinds — those whose "which
+// workflow" used to be a Go constant. Operator-defined custom watchers are
+// NOT registered here: their conf carries the workflow reference directly
+// (PROMPT=workflow:<name>), and routing it through the registry would change
+// observable behavior — the decision and rationale live at cwPromptBytes in
+// watchers.go. Likewise `maintenance` / `single` stay catalog-only extension
+// points: a worker type ships WITH its spawn surface (pinned by
+// TestSkillsSeedsWorkerTypesShippedSet), never ahead of one.
+//
 // File format — markdown, frontmatter ONLY (a worker type composes nothing;
 // a body is an error, not inert text):
 //

@@ -96,7 +96,8 @@ refactor it is a registry lookup returning the same string.
   them. O2 decides, without changing observable behavior, whether to define these
   as worker types now (harmless metadata over catalog entries that already exist)
   or leave them as catalog-only extension points. Wiring a *new* spawn for them
-  is a feature, explicitly out of this refactor's scope.
+  is a feature, explicitly out of this refactor's scope. *(Decided 2026-12-23 —
+  see §O2 decisions: they stay catalog-only extension points.)*
 
 ## Design decisions
 
@@ -121,6 +122,36 @@ refactor it is a registry lookup returning the same string.
 3. **No new spawn behavior.** The refactor changes *how* a workflow is chosen,
    never *whether* a session spawns or *what* it composes. `maintenance`/`single`
    stay unwired; O2 documents or metadata-defines them but does not spawn them.
+
+## O2 decisions (LOCA-215, recorded 2026-12-23)
+
+The two open questions this plan left to O2 are decided; neither changes
+observable behavior.
+
+1. **Custom watchers stay direct catalog references — documented against the
+   model, not unified through the registry.** The registry exists because the
+   framework's built-in spawn kinds could not express "which workflow" in
+   data (it was the `workflowPromptPull` / `workflowPromptResume` constants,
+   retired by O1). A custom watcher's conf already carries its reference
+   (`PROMPT=workflow:<name>`) — there is no hardcoded knowledge to migrate.
+   Unifying would change behavior: a registry hop needs a type entry per
+   watcher (a new conf surface) or synthesized entries (new behavior), and it
+   would pull watchers into the declared-servers merge that walks the
+   worker-type union — re-composing prompts whose workflows declare servers.
+   Both faces share the catalog engine (`Compose`): the registry governs
+   framework-defined spawn kinds, the conf governs operator-defined ones.
+   The decision is pinned in code at `cwPromptBytes` (watchers.go); the
+   existing `TestCWWorkflowPromptBytes` proves resolution works on a
+   workflow-only catalog, so a silent registry hop would fail it.
+
+2. **`maintenance` / `single` stay catalog-only extension points — no worker
+   types ship for them.** A worker type means "the kind of worker session a
+   spawn surface resolves through"; a type with no surface is metadata nothing
+   resolves, which the CLI/panel would have to qualify ("serves no spawn") —
+   a concept the strict format lacks. The model's extensibility story is
+   preserved: when a surface is wired, its type ships with it (data, not Go
+   edits). `TestSkillsSeedsWorkerTypesShippedSet` pins the shipped set to
+   exactly `task-rotation`.
 
 ## Components (affected — each migrated in an outcome task)
 

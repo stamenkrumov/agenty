@@ -717,6 +717,23 @@ const cwWorkflowPromptPrefix = "workflow:"
 // restart), a path reads the file exactly as before. A failed or empty
 // compose is an ERROR: the caller refuses the spawn (logged as "spawn
 // FAILED", retried per RETRY_MIN) — an empty prompt never reaches a session.
+//
+// LOCA-215 (O2 of story LOCA-208, docs/PLAN-worker-workflow-relation.md)
+// decided this surface STAYS a direct catalog reference, documented against
+// the worker-type model rather than unified through it. The registry exists
+// because the framework's built-in spawn kinds could not express "which
+// workflow" in data — it was the workflowPromptPull/workflowPromptResume Go
+// constants (retired by LOCA-214); a custom watcher's conf already carries
+// its reference, so there is no hardcoded knowledge to migrate. Unifying
+// would change observable behavior: a registry hop needs a type entry per
+// watcher (a new conf surface) or synthesized entries (new behavior), and it
+// would pull watchers into the declared-servers merge that walks the
+// worker-type union (wrapper.go), re-composing prompts whose workflows
+// declare servers. The two faces share the catalog engine — both compose
+// through Compose; the registry governs FRAMEWORK-defined spawn kinds, the
+// conf governs operator-defined ones. TestCWWorkflowPromptBytes pins the
+// mechanism on a workflow-only catalog (no worker registry), so a silent
+// registry hop would fail it.
 func cwPromptBytes(d cwDef) ([]byte, error) {
 	if name, ok := strings.CutPrefix(d.Prompt, cwWorkflowPromptPrefix); ok {
 		text, err := skillsCatalogFromEnv().Compose(name)

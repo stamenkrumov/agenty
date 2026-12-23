@@ -4,9 +4,40 @@ All notable changes to the agenty framework.
 
 The version lives in `VERSION` (single source of truth); the deploy step at
 the end of every task makes the machine run exactly this version (see
-CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
-for fixes/small work, `minor` for a meaningful feature, `major` only when a
-task explicitly states it.
+the project's instruction file → Deploy). Increment rules follow the sibling
+projects: `patch` for fixes/small work, `minor` for a meaningful feature,
+`major` only when a task explicitly states it.
+
+## 1.1.0 — 2026-12-23
+
+- **AGENTS.md is the canonical project-instruction file (LOCA-213).** Every
+  supported agent CLI reads `AGENTS.md` natively — Claude Code (≥ 2.1),
+  OpenCode and Pi were each verified empirically on this machine on
+  2026-12-23 — so a managed project carries ONE instruction file and never a
+  parallel `CLAUDE.md`: when both exist the agents diverge (Claude Code reads
+  `CLAUDE.md` and drops `AGENTS.md`; OpenCode and Pi read `AGENTS.md` and drop
+  `CLAUDE.md`), handing different agents different instructions for the same
+  project. The README gains a "Project instruction files" section stating the
+  model; the agenty repo itself stays the LOCA-200 exception (public,
+  sanitized `AGENTS.md` + git-ignored private `CLAUDE.md` overlay with the
+  operator's pins, which Claude sessions read in preference).
+- **The shared skeleton is renamed** `templates/CLAUDE.skeleton.md` →
+  `templates/AGENTS.skeleton.md`: new projects seed their `AGENTS.md` from
+  it, and an existing project whose instruction file is still `CLAUDE.md`
+  migrates by renaming (`git mv CLAUDE.md AGENTS.md` + an internal-reference
+  sweep), with the steps recorded in the skeleton's how-to-apply.
+- **The prompt surfaces are file-agnostic.** The builtin fallback prompts
+  (the `watch.sh` oracle + the verbatim `prompts.go` copies), the work-process
+  skills and the frozen lineage anchors (`templates/prompt-*.md`, re-cut in
+  the same commit per the LOCA-190 pattern, so the byte-identity pin holds)
+  now reference the project's instruction file as `AGENTS.md/CLAUDE.md`
+  instead of naming `CLAUDE.md` alone; the adapter rules and the living docs
+  (README, `docs/DESIGN.md`, `docs/STORY-PROCEDURE.md`, `CONTRIBUTING.md`,
+  `adapters/`) follow the same model.
+- **The suite gains an instruction-file-model guard (LOCA-213):** skeleton
+  naming (new present, old gone), the file-agnostic wording in the builtins
+  and the work-process skills, and the README's model statement; the
+  board-reference guard's marker moves to the new wording.
 
 ## 1.0.14 — 2026-12-23
 

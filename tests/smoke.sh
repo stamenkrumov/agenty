@@ -314,7 +314,7 @@ echo "== design-tool prompts (LOCA-38) =="
 # two must still fail) and byte-for-byte against its Go twin. Red until
 # the prompts carry the rule (TDD, written before the fix).
 dt_fail=0
-for f in templates/CLAUDE.skeleton.md CLAUDE.md \
+for f in templates/AGENTS.skeleton.md CLAUDE.md \
          go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
   if rule_guard_absent "$f"; then
     skip "design-tool rule: $f" "absent + untracked (machine-local per LOCA-200)"
@@ -386,7 +386,7 @@ echo "== task-selection priority rule (LOCA-63) =="
 # side is checked here too. Red until the rule lands (TDD, written first).
 sel_fail=0
 sel_marker="then oldest by date"
-for f in CLAUDE.md templates/CLAUDE.skeleton.md \
+for f in CLAUDE.md templates/AGENTS.skeleton.md \
          templates/skills/work-process-pull.md templates/skills/work-process-resume.md \
          go/cmd/agenty/prompts.go; do
   if rule_guard_absent "$f"; then
@@ -429,7 +429,7 @@ echo "== builtin fallback board-reference wording (LOCA-161) =="
 # side is checked individually: a stale name landing in only one lineage must
 # still fail. Red until the re-word lands (TDD, written first).
 bref_fail=0
-bref_marker="board rules in this project's CLAUDE.md"
+bref_marker="board rules in this project's AGENTS.md/CLAUDE.md"
 bref_gone="Paca Board Workflow"
 for f in go/cmd/agenty/prompts.go; do
   if grep -qF "$bref_gone" "$f"; then
@@ -462,6 +462,53 @@ done
 rm -f "$bref_bc" "$bref_bp"
 [[ $bref_fail -eq 0 ]] && ok "builtins reference the live board rules without a section name (LOCA-161)"
 
+echo "== instruction-file model (LOCA-213) =="
+# AGENTS.md is the canonical project-instruction file for every watcher-managed
+# project (the agents.md standard; read natively by claude-code >=2.1, opencode
+# and pi — verified empirically on this machine 2026-12-23). A project carries
+# AGENTS.md and NEVER a parallel CLAUDE.md: when both exist the agents diverge
+# (claude-code reads CLAUDE.md and drops AGENTS.md; opencode/pi read AGENTS.md
+# and drop CLAUDE.md), so the two-file shape gives different agents different
+# instructions for the same project — drift the docs-state rule calls a defect.
+# The one exception is this repo (LOCA-200, operator decision): public
+# AGENTS.md + git-ignored private CLAUDE.md overlay carrying the operator's
+# pins; claude sessions read the overlay (a superset of the public file).
+# Guarded: the skeleton carries the new name and the old is gone; the live
+# prompt sources (builtins + work-process skills) use the file-agnostic
+# wording and no longer name CLAUDE.md alone; the README states the model.
+# Red until the migration lands (TDD, written first).
+if_fail=0
+if [[ -f templates/AGENTS.skeleton.md ]]; then
+  ok "instruction skeleton present: templates/AGENTS.skeleton.md"
+else
+  bad "templates/AGENTS.skeleton.md missing — the skeleton must carry the AGENTS.md name (LOCA-213)"
+  if_fail=1
+fi
+if [[ -e templates/CLAUDE.skeleton.md ]]; then
+  bad "templates/CLAUDE.skeleton.md still present — renamed in LOCA-213"
+  if_fail=1
+fi
+for f in go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh \
+         templates/skills/work-process-pull.md templates/skills/work-process-resume.md; do
+  if grep -qF 'AGENTS.md/CLAUDE.md' "$f"; then
+    ok "instruction-file wording present: $f"
+  else
+    bad "instruction-file wording missing in $f (must reference AGENTS.md/CLAUDE.md — LOCA-213)"
+    if_fail=1
+  fi
+  if grep -qF "this project's CLAUDE.md" "$f"; then
+    bad "stale CLAUDE.md-only board reference still in $f (LOCA-213)"
+    if_fail=1
+  fi
+done
+if grep -qF 'canonical instruction file' README.md; then
+  ok "README states the instruction-file model"
+else
+  bad "README does not state the AGENTS.md-canonical instruction-file model (LOCA-213)"
+  if_fail=1
+fi
+[[ $if_fail -eq 0 ]] && ok "instruction-file model migrated (LOCA-213)"
+
 echo "== comment-thread rule (LOCA-173) =="
 # The comment-thread rule: a task's description is a snapshot — the operator
 # answers a parked question in the task's comment thread, and may move the
@@ -478,7 +525,7 @@ echo "== comment-thread rule (LOCA-173) =="
 # rule lands (TDD, written before the fix).
 ct_fail=0
 ct_marker="list_task_activities"
-for f in CLAUDE.md templates/CLAUDE.skeleton.md \
+for f in CLAUDE.md templates/AGENTS.skeleton.md \
          templates/prompt-pull.md templates/prompt-continue.md \
          templates/skills/work-process-pull.md templates/skills/work-process-resume.md \
          go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
@@ -525,7 +572,7 @@ echo "== documentation-state rule (LOCA-95) =="
 # Red until the rule lands (TDD, written before the fix).
 doc_fail=0
 doc_marker="must reflect the current project state"
-for f in CLAUDE.md templates/CLAUDE.skeleton.md \
+for f in CLAUDE.md templates/AGENTS.skeleton.md \
          templates/skills/docs-state.md go/cmd/agenty/prompts.go \
          watchers/task-rotation/watch.sh; do
   if rule_guard_absent "$f"; then
@@ -1042,10 +1089,10 @@ echo "== skills catalog naming note (LOCA-155) =="
 # first).
 cat_note_fail=0
 for marker in 'agenty skills' 'agent-native skills are a different thing'; do
-  if grep -qF "$marker" templates/CLAUDE.skeleton.md; then
+  if grep -qF "$marker" templates/AGENTS.skeleton.md; then
     ok "skills catalog naming-note marker present: '$marker'"
   else
-    bad "skills catalog naming-note marker missing in templates/CLAUDE.skeleton.md: '$marker'"
+    bad "skills catalog naming-note marker missing in templates/AGENTS.skeleton.md: '$marker'"
     cat_note_fail=1
   fi
 done
@@ -1103,7 +1150,7 @@ else
 fi
 
 echo "== engineering-ruleset skeleton (LOCA-7, re-cut by LOCA-159) =="
-# templates/CLAUDE.skeleton.md is the shared project ruleset every
+# templates/AGENTS.skeleton.md is the shared project ruleset every
 # watcher-managed project is built from (LOCA-7; docs/ROADMAP.md §2). Since
 # LOCA-159 the skeleton carries ONLY project-specific content: the common
 # development process (board workflow, sprint model, task adoption, the
@@ -1118,7 +1165,7 @@ echo "== engineering-ruleset skeleton (LOCA-7, re-cut by LOCA-159) =="
 # heavy common-process sections must not creep back. (The pre-LOCA-159
 # marker list guarded the old shape; re-cut with the skeleton — TDD, the
 # check is red until the re-cut skeleton lands.)
-skel="templates/CLAUDE.skeleton.md"
+skel="templates/AGENTS.skeleton.md"
 if [[ ! -f "$skel" ]]; then
   bad "skeleton template missing: $skel"
 else

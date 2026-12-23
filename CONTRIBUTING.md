@@ -94,7 +94,7 @@ Every change — human or agent — follows the same short flow:
 
 That is the shape of the flow, not the whole policy: the full internal rules
 (the task-board workflow, the per-task loop and its Done gate, the deploy
-mechanics, the version rules) live in `CLAUDE.md` — the engineering rules the
+mechanics, the version rules) live in the project's `AGENTS.md` — the engineering rules the
 agenty-managed agent sessions follow — and in the skills they compose.
 
 ## Project documentation

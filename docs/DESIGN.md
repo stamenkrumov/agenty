@@ -28,7 +28,7 @@ single-project, context-threshold-driven agent chains via `report.jsonl` +
 The `agenty` wrapper (`~/.local/bin/agenty`) manages one tmux session
 per project, each running Claude Code against a local vLLM model. Per-task
 context-window hygiene is handled by a handoff protocol already defined in each
-project's CLAUDE.md (vodoravno's is the reference):
+project's AGENTS.md (vodoravno's is the reference):
 
 - after **every completed queue task** the session rewrites `HANDOFF.md` at the
   repo root; when the queue is exhausted it **deletes** it;
@@ -45,7 +45,7 @@ Requested: make the per-task session rotation automatic, as part of the
 - **R1** — a monitoring job per project (daemon), for every tmux claude session
   managed by the wrapper;
 - **R2** — the watcher regularly monitors the ongoing session of a project and
-  watches for a **left `HANDOFF.md`** (per the project's CLAUDE.md protocol);
+  watches for a **left `HANDOFF.md`** (per the project's AGENTS.md protocol);
 - **R3** — on detection the watcher **stops the current session** that left the
   handoff and **starts a new one** with a **generic static prompt** telling the
   agent to continue with the handoff;
@@ -56,11 +56,11 @@ Requested: make the per-task session rotation automatic, as part of the
   checks the project's **Paca board via MCP** for new tasks and starts working
   on a **Todo** task, or an **In Progress** task if abandoned — **scoped to the
   current active sprint only** (the product backlog is never pulled) —
-  following the project's CLAUDE.md paca/handoff working instructions.
+  following the project's AGENTS.md paca/handoff working instructions.
 
 Non-goals: the watcher does **no board work itself** — it never talks to Paca,
 needs no API key, and never edits project files. All board/protocol logic stays
-in the agent prompts + CLAUDE.md. The watcher only observes: `HANDOFF.md`,
+in the agent prompts + the project's AGENTS.md. The watcher only observes: `HANDOFF.md`,
 tmux/process state, vLLM load.
 
 ## 2. Facts about the current framework (verified 2026-08-27)
@@ -303,11 +303,11 @@ pane command.
 > LOCA-157 re-cut them onto the rich lineage. **Consistency pass
 > (LOCA-155, 2026-12-19): completed** — the quoted texts and the rule
 > bullets below are the pre-catalog snapshot (the live prompts are whatever
-> the catalog composes), and the live prompts carry the project's CLAUDE.md
+> the catalog composes), and the live prompts carry the project's instruction-file (AGENTS.md/CLAUDE.md)
 > rules — a per-task Git Flow where one is defined, the current-branch rule
 > where none is. No other line of this section claims live behavior.
 
-All specifics resolve at runtime from CLAUDE.md + board + handoff; the paca MCP
+All specifics resolve at runtime from the project's instruction file (AGENTS.md/CLAUDE.md) + board + handoff; the paca MCP
 is already pinned to the project via `~/.claude.json`.
 
 Both prompts carry, beyond the texts below:
@@ -497,7 +497,7 @@ always skipped when picking/adopting; a lane with only an Epic counts as empty).
 This principle is enforced in the worker skills composed at spawn (LOCA-152;
 §7's quoted texts are the pre-catalog snapshot), in the builtin fallback
 prompts (`watch.sh` both `BUILTIN_*_PROMPT` + the Monitor B header comment),
-and in each project's `CLAUDE.md` — the "Paca Board Workflow" section that
+and in each project's `AGENTS.md` — the "Paca Board Workflow" section that
 carried it pre-LOCA-159 is now the "Board pins" section (vodoravno is the
 reference, migrated 2026-12-19).
 

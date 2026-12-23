@@ -8,7 +8,7 @@ things the runner needs at prompt-production time:
    validates against them).
 2. **The tool prose** — `adapters/<id>/rules.md` is what a category's
    `{{TOOLS.<category>}}` placeholder renders into a worker prompt (or into a
-   project's CLAUDE.md at onboarding) when that category resolves to this tool.
+   project's AGENTS.md at onboarding) when that category resolves to this tool.
 
 ## Entry shape — meta.json
 
@@ -72,7 +72,7 @@ redeploy):
   the substring is replaced by rules.md; an unresolved category removes just
   the substring.
 
-The same rules render `templates/CLAUDE.skeleton.md` at onboarding (its
+The same rules render `templates/AGENTS.skeleton.md` at onboarding (its
 `{{TOOLS.design}}` block); the skeleton's Paca Board Workflow section stays
 project-specific in v1 — full board-agnostic prompts are docs/ROADMAP.md §3.
 

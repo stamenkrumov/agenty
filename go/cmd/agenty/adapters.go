@@ -4,7 +4,7 @@ package main
 //
 // adapters/<tool-id>/{meta.json,rules.md} are the SOURCE OF TRUTH for the
 // known tool ids and for the prose each category renders into worker prompts.
-// The templates (templates/prompt-*.md, templates/CLAUDE.skeleton.md) carry
+// The templates (templates/prompt-*.md, templates/AGENTS.skeleton.md) carry
 // {{TOOLS.<category>}} placeholders instead of hardcoded tool prose, and the
 // runners render them at PROMPT-CONSUMPTION time — so a tools.json / MCP
 // server change reaches the next session without a redeploy, and user (or

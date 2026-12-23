@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.7 — 2026-12-23
+
+- **Docs: the safety-layer story plan (LOCA-233).** `docs/PLAN-secure-dangerous-ops.md`
+  defines the framework-level safety control the operator asked for before the
+  open-source release: a boundary model (the git-tracked workspace is the
+  autonomous zone; the framework's own machinery is pre-authorized; everything
+  else on the machine is outside it), an ask-first protocol for destructive
+  operations outside the zone (task comment + park Blocked — the native question
+  channel, which already notifies the operator's enabled channels), a notify-after
+  protocol (resolution comments + the existing event stream), and the single
+  `safe-operations` skill that carries it to every worker spawn. No behavior
+  changes in this release — the plan's outcome tasks (the skill + attachment +
+  smoke pin, the README disclaimer, DESIGN.md §23, and the final verification)
+  are filed in the Open-Source Release sprint's Todo lane.
+
 ## 1.4.6 — 2026-12-23
 
 - **Docs: the adapter story's final verification (LOCA-212).** The README's

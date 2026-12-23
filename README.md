@@ -253,7 +253,10 @@ is warn and allow — a non-loopback bind starts with a loud warning, and
 `agenty ui --local` / `--network <addr>` narrow the scope for a run.
 `agenty ui -d` (`--detach`) runs it as a background session that survives a
 dropped ssh connection; `agenty ui stop` stops it, or reports that none is
-running.
+running. A deploy refreshes a live background session — `install.sh` stops
+it and relaunches it on the new binary; with no session running the step is
+a clean no-op, and an installed `agenty-ui.service` is restarted in the same
+step when it is running.
 
 ```bash
 AGENTY_ENABLE_UI=1 ./install.sh   # seeds + enables agenty-ui.service

@@ -948,6 +948,26 @@ if [[ $UI_OPTIN -eq 1 && $ENABLE -eq 1 && $HAVE_BUS -eq 1 ]]; then
     note "warning: ui enable failed — run: systemctl --user enable --now $UI_SERVICE"
   fi
 fi
+# LOCA-234: the deploy refreshes an installed+ACTIVE ui unit too — a unit
+# left running on the replaced binary has the same stale-panel gap the
+# detached session had (the panel serves the previous version's code and
+# routes until the unit is restarted). Only an active unit is restarted;
+# an installed-but-stopped unit stays stopped — deploying code never starts
+# a service. Independent of the opt-in: the opt-in gates INSTALLING the
+# unit, not refreshing a unit the operator already runs.
+if [[ $HAVE_BUS -eq 1 && -e "$ui_unit_dst" ]]; then
+  if [[ $DRY -eq 1 ]]; then
+    note "would refresh $UI_SERVICE if it is running (systemctl --user restart)"
+  elif systemctl --user is-active --quiet "$UI_SERVICE"; then
+    if systemctl --user restart "$UI_SERVICE" >/dev/null 2>&1; then
+      note "restarted $UI_SERVICE on the deployed binary"
+    else
+      note "warning: restart of $UI_SERVICE failed — run: systemctl --user restart $UI_SERVICE"
+    fi
+  else
+    note "$UI_SERVICE installed but not running — left stopped"
+  fi
+fi
 
 # Dependency-maintenance (LOCA-4) and custom-watcher (LOCA-57) units. Same
 # graceful-skip pattern as the rotation watcher above. Each SERVICE has no
@@ -1035,6 +1055,57 @@ if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
   fi
 elif [[ $ENABLE -eq 1 && $DRY -eq 1 ]]; then
   note "would run: systemctl --user enable agenty-custom.timer"
+fi
+
+# --------------------------------------------- background ui refresh (LOCA-234)
+# A detached `agenty ui -d` session holds the OLD binary's inode: after this
+# script replaces ~/.local/bin/agenty the live panel keeps serving the
+# previous version's code and routes until someone restarts the process by
+# hand (LOCA-234 — observed live: /api/workers 404'd across three deploys).
+# The deploy refreshes it here: a live session — pid record at
+# $HOME/.local/state/agenty/ui/ui.pid plus the --__serve-bg cmdline marker,
+# the same identity gate ui_bg.go applies, so a reused pid is never treated
+# as a session — is stopped and relaunched detached on the just-deployed
+# binary. No session, including a stale record, is a clean no-op: no error,
+# no spawn, and this step never writes the state dir (the binary's own
+# on-sight cleanup owns the record). The unit refresh above covers the
+# opt-in systemd service; this covers the detached session.
+UI_PID_FILE="$HOME/.local/state/agenty/ui/ui.pid"
+UI_SERVE_BG_MARKER="--__serve-bg"
+
+# ui_live_session_pid — echo the pid of a live background ui session, or
+# nothing. Mirrors uiRunningSession: usable pid, signal-0 alive, and the
+# background marker in the process's cmdline.
+ui_live_session_pid() {
+  local pid cl
+  [[ -f "$UI_PID_FILE" ]] || return 1
+  pid="$(cat "$UI_PID_FILE" 2>/dev/null || true)"
+  # trim leading/trailing whitespace only — an internal newline is garbage,
+  # exactly as strconv.Atoi's contract treats it
+  pid="${pid#"${pid%%[![:space:]]*}"}"
+  pid="${pid%"${pid##*[![:space:]]}"}"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  cl="$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+  [[ "$cl" == *"$UI_SERVE_BG_MARKER"* ]] || return 1
+  printf '%s' "$pid"
+}
+
+step "Background ui refresh (LOCA-234)"
+if pid="$(ui_live_session_pid)"; then
+  if [[ $DRY -eq 1 ]]; then
+    note "would stop the background ui session (pid $pid) and relaunch it on the deployed binary"
+  elif (( GO_MODE )); then
+    note "background ui session live (pid $pid) — stopping and relaunching on the deployed binary"
+    "$BIN_DIR/agenty" ui stop || note "warning: ui stop failed — continuing"
+    "$BIN_DIR/agenty" ui -d || note "warning: ui relaunch failed — start it manually: agenty ui -d"
+  else
+    note "warning: background ui session live (pid $pid) — a bash deployment cannot"
+    note "         refresh it (the wrapper has no ui subcommand); by hand:"
+    note "         agenty ui stop && agenty ui -d"
+  fi
+else
+  note "no background ui session — nothing to refresh"
 fi
 
 # ---------------------------------------------------------------------- summary

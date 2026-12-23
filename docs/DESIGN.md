@@ -1110,8 +1110,13 @@ again while one runs is a no-op that confirms the running session;
 `agenty ui stop` stops it or reports that none is running — signalling
 only a process whose command line carries the background marker (a pid the
 kernel reused is never killed) and cleaning a stale record on sight. The
-bind policy, the warning and the sign-in model are unchanged; the
-foreground path registers no record and stops with Ctrl-C as before.
+deploy refreshes the session too (LOCA-234): `install.sh` applies the same
+identity gate, stops a live session and relaunches it detached on the
+just-deployed binary — a stale record reads as no session and the step
+stays a clean no-op — and an installed `agenty-ui.service` is restarted in
+the same step when it is running. The bind policy, the warning and the
+sign-in model are unchanged; the foreground path registers no record and
+stops with Ctrl-C as before.
 
 ### What it steers (and how)
 

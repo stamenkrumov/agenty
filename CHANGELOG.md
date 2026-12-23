@@ -8,6 +8,18 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.10 — 2026-12-23
+
+- **Fix: transcript tool chips speak pi (LOCA-238).** pi's tool calls —
+  lowercase `bash`, `read`, `edit`, `write` carrying pi's own argument keys
+  — fell through to the compact-JSON fallback, so a pi session's chips
+  showed raw input JSON (`{"command":"echo hi"}`) instead of the one-line
+  summary claude-code's tools get. The summary switch now knows pi's known
+  tools: bash shows its command, read/edit/write show their path (keys
+  confirmed against pi's real tool definitions in `~/.pi/agent/sessions/`).
+  The JSON fallback still covers anything unknown, and claude-code's
+  summaries are byte-identical.
+
 ## 1.4.9 — 2026-12-23
 
 - **Fix: the autopark retry valve no longer resurrects a moved task

@@ -1197,6 +1197,12 @@ PYEOF
 # creates the tmux session — the pane runs fake-stub-repl.py. -x 80 -y 24 pins
 # the pane geometry the idle probe's window math assumes.
 printf 'cwd=%s\targs=%s\n' "\$PWD" "\$*" >> "$KEEP_LOG"
+# LOCA-224: the lineage contract — when the watcher hands a respawn an
+# inherited agent pin (AGENTY_AGENT), record it additively so S64 can assert
+# the respawn ran under the pin instead of the selection. Empty → no line,
+# so every pre-224 fixture keeps its exact byte shape (assert_spawn_count
+# greps '^cwd=' only).
+[[ -n "\${AGENTY_AGENT:-}" ]] && printf 'agent=%s\n' "\$AGENTY_AGENT" >> "$KEEP_LOG"
 proj="\$PWD"
 base=\$(basename "\$proj" | tr -cd 'A-Za-z0-9_-'); [[ -n "\$base" ]] || base=root
 h=\$(printf '%s' "\$proj" | md5sum | cut -c1-8)
@@ -5674,6 +5680,111 @@ s63_hung_probe_does_not_stall_loop() {
   assert_sess_gone "$sess" "the zombie session was reclaimed — the pass acted, not merely survived"
 }
 
+# S64 — LOCA-224 lineage inheritance: a RESPAWN of a pinned session must
+# inherit that pin, not re-resolve the agent against the selection. The
+# operator's requirement: a session keeps running with the agent it was
+# started with, even if the selection changed mid-run. The done-marker
+# rotation below is one of the six respawn sites; the pin travels to the
+# wrapper as AGENTY_AGENT and the stub records it (the wrapper-side honoring
+# of the override is unit-pinned in TestResolveAgentOverride).
+s64_respawn_inherits_agent_pin() {
+  echo "== S64 respawn inherits the session's agent pin (LOCA-224) =="
+  if ! ensure_go_bin; then skipnote "s64_respawn_inherits_agent_pin" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s64
+  local proj now sess dsha
+  proj=$(new_project lineage); now=$(date +%s)
+  # A RUNNING session judged under the stub registry: the pane's comm is
+  # python3 — exactly what stub-alpha's proc-pattern matches (the s62 shape).
+  sess=$(make_python_session "$proj" $((now - 3600)))
+  # The REAL wrapper writes agent=<id> on config-driven spawns (LOCA-222);
+  # the stub writes the bare marker, so the scenario pins it here — the same
+  # move s61 makes. Without the pin this scenario would be a plain legacy
+  # rotation (s62's shape), not a lineage test.
+  printf 'agent=stub-alpha\n' >> "$proj/.agenty-session"
+  # The done-marker rotation shape (s11): pass 1 stages the gentle stop,
+  # pass 2 kills + respawns — the respawn is the spawn under observation.
+  printf 'done=%s\nlast_task=LOCA-X\nreason=queue exhausted\n' "$(date '+%F %T')" > "$proj/.agenty-done"
+  dsha=$(sha256sum "$proj/.agenty-done" | cut -d' ' -f1)
+  state_init "$proj"
+  state_set "$proj" spawned_marker_started "$(date -d "@$((now - 3600))" +%s)"
+  state_set "$proj" prev_done_hash "$dsha"
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  make_two_agent_registry stub-alpha
+  make_stub_repl record 0 "$SB/prompts-received.log" ""
+  # ---- pass 1: gentle stop staged (the selection is still stub-alpha)
+  run_watch_go "$SB/out1.txt" WATCH_NEW_SESSION_MODE=
+  assert_log "gentle stop: C-c sent" "pass 1: gentle stop staged for the done marker"
+  # ---- the sanctioned switch: the selection moves to stub-beta
+  printf '{"candidates":["stub-alpha","stub-beta"],"selected":"stub-beta"}\n' \
+    > "$SB/home/.config/agenty/agents.json"
+  # ---- pass 2: done consumed → kill + PULL respawn. Pre-fix the respawn
+  # re-resolves the agent against the selection (stub-beta) — the session's
+  # agent changes mid-run, exactly what the operator ruled out. Post-fix the
+  # marker's pin travels: the wrapper receives AGENTY_AGENT=stub-alpha.
+  run_watch_go "$SB/out2.txt" WATCH_NEW_SESSION_MODE=
+  assert_spawn_count 1 "the done rotation respawned exactly once"
+  # Interactive mode types the prompt into the REPL (it is NOT a wrapper
+  # argument), so the prompt lands in the fake REPL's record file — the
+  # s18/s40 assertion shape, not assert_spawn_prompt's KEEP_LOG grep.
+  if grep -qF "Check this project" "$SB/prompts-received.log" 2>/dev/null; then
+    ok "the respawn carried the PULL prompt"
+  else
+    bad "the PULL prompt never reached the respawned REPL"
+    sed 's/^/    | /' "$SB/prompts-received.log" 2>/dev/null | head -n 4
+  fi
+  assert_log "(done marker:" "pass 2: the session was killed under its done marker"
+  if grep -q '^agent=stub-alpha$' "$KEEP_LOG" 2>/dev/null; then
+    ok "the respawn inherited the pin (AGENTY_AGENT=stub-alpha reached the wrapper)"
+  else
+    bad "the respawn did NOT inherit the pin — no 'agent=stub-alpha' record in $KEEP_LOG"
+    sed 's/^/    | /' "$KEEP_LOG" 2>/dev/null | head -n 4
+  fi
+  if grep -q '^agent=stub-beta$' "$KEEP_LOG" 2>/dev/null; then
+    bad "the respawn re-resolved against the new selection (stub-beta) — the pin did not travel"
+  else
+    ok "no stub-beta record — the selection switch never reached the respawn"
+  fi
+  assert_log "respawn inherits pinned agent stub-alpha" "the inheritance is logged"
+}
+
+# S65 — LOCA-224 fail-open: an adapter that declares NO MCP registration file
+# must not turn the required-category gate into a fleet-wide refusal. The
+# incident (2026-12-22, twice): the selection moved to an adapter (the
+# opencode/pi shape) that declares no registration file; the gate resolved
+# "paca: missing" against nothing and refused EVERY new spawn until a human
+# moved the selection back. With no registration file there is nothing to
+# check against — the honest verdict is UNVERIFIABLE: spawns proceed, the
+# skipped check is logged and recorded in the state. The config's own shape
+# verdicts (unreadable / not configured / empty required list) still refuse —
+# those are config errors, not registration verdicts (S29 pins them; the
+# unit tests pin the split).
+s65_tools_gate_fails_open_without_registration() {
+  echo "== S65 tools gate fails open — no registration file, no refusal (LOCA-224) =="
+  if ! ensure_go_bin; then skipnote "s65_tools_gate_fails_open_without_registration" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s65
+  local proj now
+  proj=$(new_project failopen); now=$(date +%s)
+  write_marker "$proj" $((now - 600))
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # The selection declares no mcp-servers-file (the incident's adapter
+  # shape): the required category cannot be resolved against anything.
+  make_two_agent_registry stub-beta
+  jq -n '{categories:{"project-management":["paca"],"design":["doop"]}}' \
+    > "$SB/home/.config/agenty/tools.json"
+  make_stub_repl record 0 "$SB/prompts-received.log" ""
+  run_watch_go "$SB/out.txt" WATCH_NEW_SESSION_MODE=
+  assert_spawn_count 1 "the PULL proceeds — a missing registration file is not a refusal"
+  assert_out "$SB/out.txt" "spawned PULL" "the decision table carries the spawn"
+  assert_nolog "SPAWN REFUSED" "nothing refusal-ish logged"
+  assert_state_empty "$proj" tools_refused "no refusal recorded in the state"
+  assert_state_eq "$proj" tools_unverifiable 1 "the state records the unverifiable gate"
+  assert_log "tools check unverifiable" "the skipped check is logged"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -5737,6 +5848,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s61_agent_pin_survives_selection_switch
   s62_legacy_marker_falls_back_to_selection
   s63_hung_probe_does_not_stall_loop
+  s64_respawn_inherits_agent_pin
+  s65_tools_gate_fails_open_without_registration
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

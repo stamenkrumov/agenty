@@ -263,7 +263,9 @@ func (s *uiServer) handleUiSteer(w http.ResponseWriter, r *http.Request) {
 		// only on a successful launch (the FAILED path sets the cooldown,
 		// never spawned_at), so a before/after read is the honest signal.
 		prevSpawned := wt.stGet(sf, "spawned_at", "0")
-		wt.doSpawn(proj, "rotate", sf, wt.cfg.PromptContinueFile, hHash)
+		// LOCA-224: a UI rotate REPLACES the project's session — the respawn
+		// inherits the lineage pin like every respawn site does.
+		wt.doSpawn(proj, "rotate", sf, wt.cfg.PromptContinueFile, hHash, true)
 		spawned := wt.stGet(sf, "spawned_at", "0") != prevSpawned
 		jsonOut(w, http.StatusOK, map[string]any{"ok": true, "action": "rotate", "base": base, "project": proj,
 			"session": sess, "existed": existed, "graceful": graceful, "spawned": spawned})
@@ -299,7 +301,11 @@ func (s *uiServer) handleUiSteer(w http.ResponseWriter, r *http.Request) {
 			pf = wt.cfg.PromptContinueFile
 		}
 		prevSpawned := wt.stGet(sf, "spawned_at", "0")
-		wt.doSpawn(proj, "ui", sf, pf, hHash)
+		// LOCA-224: the spawn mirrors the daemon's continue-vs-pull choice —
+		// a handoff continuation is a lineage respawn (inherits the pin); a
+		// fresh PULL never inherits (a dead session's stale pin must not
+		// override the selection forever).
+		wt.doSpawn(proj, "ui", sf, pf, hHash, hPresent == 1)
 		spawned := wt.stGet(sf, "spawned_at", "0") != prevSpawned
 		jsonOut(w, http.StatusOK, map[string]any{"ok": true, "action": "spawn", "base": base, "project": proj, "spawned": spawned})
 	}

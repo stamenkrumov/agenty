@@ -131,7 +131,10 @@ func (s *uiServer) handleUiTranscript(w http.ResponseWriter, r *http.Request) {
 	alive := wt.tmuxHasSession(sess)
 	// The reader is concurrency-safe and holds the cursor; `since` needs no
 	// parsing here (advisory — the file header says why).
-	read := s.transcript.Read(currentAgent(), proj)
+	// LOCA-224: the transcript is read under the session's OWN agent — the
+	// conversation log lives under the agent that wrote it, not under today's
+	// selection.
+	read := s.transcript.Read(wt.sessionAgent(proj), proj)
 	if read.Gap != "" {
 		s.uiSurfaceGap(wt, base, proj, sess, read.Gap)
 	}

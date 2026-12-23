@@ -102,6 +102,15 @@ type toolsScanResult struct {
 	NotConfigured bool                 // config exists but carries no categories / no required key
 	Categories    []categoryResolution // sorted by name
 	Refusal       string               // "" when nothing is refused
+	// Unverifiable — LOCA-224: the agent declares NO MCP registration file,
+	// so the required-category check has nothing to resolve against. The
+	// verdict is honest neither way: NOT a refusal (an adapter declaring no
+	// file could otherwise never spawn at all — the 2026-12-22 fleet-wide
+	// stall), and not a pass either (availability is unknown). The spawn
+	// gate fails open on it and the CLI says so; the config's own shape
+	// verdicts (unreadable / not configured / empty required list) stand
+	// regardless of the registration source.
+	Unverifiable bool
 }
 
 // toolsServers reads the MCP server NAMES registered in the agent's
@@ -225,12 +234,54 @@ func toolsScan(regFile, confDir string) toolsScanResult {
 	}
 	switch {
 	case len(pm.Tools) == 0:
+		// An empty required list is a CONFIG error, not a registration
+		// verdict — it refuses with or without a registration file (LOCA-224
+		// fail-open is scoped to "declares no file", never to "resolves
+		// nothing").
 		res.Refusal = fmt.Sprintf("required category '%s' unresolved (empty list) — new sessions refused", toolsRequiredCategory)
 	case pm.Resolved == "":
-		res.Refusal = fmt.Sprintf("required category '%s' unresolved (%s) — new sessions refused",
-			toolsRequiredCategory, toolsPairList(*pm))
+		if regFile == "" {
+			// LOCA-224 fail-open: the agent declares NO MCP registration
+			// file, so nothing can resolve — refusing here would mean the
+			// adapter could never spawn at all. The 2026-12-22 incident:
+			// opencode/pi declare no file, the gate read "paca: missing"
+			// against nothing, and every new spawn fleet-wide was refused
+			// until a human moved the selection back. The honest verdict is
+			// UNVERIFIABLE: the spawn gate skips the check (logged), the CLI
+			// says so — a missing registration file is an absence of
+			// evidence, not evidence of absence.
+			res.Unverifiable = true
+		} else {
+			res.Refusal = fmt.Sprintf("required category '%s' unresolved (%s) — new sessions refused",
+				toolsRequiredCategory, toolsPairList(*pm))
+		}
 	}
 	return res
+}
+
+// toolsScanFor resolves the spawn gate for ONE project (LOCA-224): the scan
+// of the agent that project's session actually runs under — its marker's pin
+// (LOCA-222) when one exists, else the machine selection's scan (`tools`,
+// byte-for-byte). A dangling pin (the registry trees lost the adapter) falls
+// back to the selection too, matching sessionAgentFor's observation fallback:
+// a stale marker never crashes or mis-gates a pass. Results for the same agent
+// are memoized for the pass (onePass resets the map with the w.tools
+// recompute), so the gate never sees two verdicts for one agent in one pass.
+func (w *watcher) toolsScanFor(proj string) toolsScanResult {
+	if pin := w.markerPin(proj); pin != "" {
+		if a, ok := agentByID(pin); ok {
+			if r, hit := w.toolsMemo[pin]; hit {
+				return r
+			}
+			r := toolsScan(agentMcpServersFile(a), w.cfg.PromptDir)
+			if w.toolsMemo == nil {
+				w.toolsMemo = map[string]toolsScanResult{}
+			}
+			w.toolsMemo[pin] = r
+			return r
+		}
+	}
+	return w.tools
 }
 
 // toolsParseCategories validates the "categories" value VERDICT-FOR-VERDICT
@@ -451,6 +502,12 @@ func toolsCmdList(confDir string) {
 			fmt.Printf("%s%s: none available — %s\n", c.Name, mark, toolsStatusList(c))
 		}
 	}
+	if res.Unverifiable {
+		// LOCA-224: the honest note — "none available" above reads as a
+		// verdict about the machine, but with no registration file there is
+		// nothing to check against at all.
+		fmt.Printf("%s\n", dim("note: the agent declares no MCP registration file — availability unverifiable; the spawn gate skips the required-category check"))
+	}
 	if res.Refusal != "" {
 		fmt.Printf("refused: %s\n", red(res.Refusal))
 	}
@@ -488,6 +545,12 @@ func toolsCmdCheck(confDir string, probe bool) {
 			fmt.Printf("%s%s: (empty — optional)\n", c.Name, mark)
 		case c.Resolved != "":
 			fmt.Println(toolsCheckResolvedLine(c, toolsDeclaredFragments(declaredBy, c)))
+		case res.Unverifiable && c.Required:
+			// LOCA-224: with no registration file there is nothing to check
+			// against — UNRESOLVED would read as a verdict about the machine,
+			// so the required category renders the honest absence-of-evidence
+			// verdict instead (and the run stays a pass: the gate fails open).
+			fmt.Printf("%s%s: %s — the agent declares no MCP registration file\n", c.Name, mark, amber("UNVERIFIABLE"))
 		default:
 			fmt.Printf("%s%s: %s (%s)\n", c.Name, mark, red("UNRESOLVED"), toolsPairList(c))
 		}
@@ -496,6 +559,9 @@ func toolsCmdCheck(confDir string, probe bool) {
 				fmt.Println(toolsProbeLine(regFile, id))
 			}
 		}
+	}
+	if res.Unverifiable {
+		fmt.Println(dim("note: the spawn gate skips the required-category check for this agent (spawns are not refused)"))
 	}
 	if res.Refusal != "" {
 		fmt.Println(res.Refusal)

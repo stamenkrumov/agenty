@@ -178,8 +178,10 @@ func (w *watcher) paneAgentExited(sess string) string {
 // data (ready-pattern); the shipped claude-code default keeps the old regex
 // byte-for-byte. An adapter declaring no ready-pattern is never "ready" —
 // honest, never a guess (callers fall through to their typing-anyway paths).
-func (w *watcher) replReady(sess string) bool {
-	a := currentAgent()
+// LOCA-224: judged under the SESSION's own adapter — the ready footer is
+// agent chrome, and the pin the session was spawned with is the one on screen.
+func (w *watcher) replReady(proj, sess string) bool {
+	a := w.sessionAgent(proj)
 	if a.ReadyRe == nil {
 		return false
 	}
@@ -222,8 +224,8 @@ func paneIndicators(a *agentAdapter, out string) (ready, busy bool) {
 // paneState is replReady's LOCA-135 sibling: ONE capture-pane, both signals.
 // The drain gates on it — the footer alone lies mid-turn; the busy markers
 // tell. A failed capture is (false, false): never ready, never busy.
-func (w *watcher) paneState(sess string) (ready, busy bool) {
-	a := currentAgent()
+func (w *watcher) paneState(proj, sess string) (ready, busy bool) {
+	a := w.sessionAgent(proj)
 	out, ok := w.tmux("capture-pane", "-p", "-t", sess)
 	if !ok {
 		return false, false
@@ -324,7 +326,9 @@ func (w *watcher) mcpWaitSettled(proj, sess, label string) {
 	// declaring neither has nothing to wait for: log once and move on — the
 	// only new log line in the settle path, and it can only fire for an
 	// adapter lacking the capability, never for claude-code or the defaults.
-	a := currentAgent()
+	// LOCA-224: the session's own adapter — the settle marker and the cache
+	// directory belong to the agent that is connecting, not to the selection.
+	a := w.sessionAgent(proj)
 	if a.McpCacheDir == "" || a.McpSettleMarker == "" {
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] MCP settle skipped — agent %q declares no MCP log cache; sending the prompt", label, a.Binary))
 		return
@@ -434,8 +438,10 @@ func convFileTail(path string, max int64) ([]byte, error) {
 // whether to strip that wrapper is adapter data (strip-pasted; see
 // promptMatches) and both sides are compared whitespace-normalised.
 // LOCA-135: each iteration's read is bounded by convScanTailMax (convFileTail).
-func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
-	a := currentAgent()
+// LOCA-224: the conversation log is the SESSION's own — the evidence lives
+// under the agent that wrote it (the marker pin when one exists).
+func (w *watcher) convPromptFresh(proj, prompt, base string, win int) bool {
+	a := w.sessionAgent(proj)
 	// LOCA-65/67: an adapter that declares no conv-log-dir has no evidence to
 	// check — "not fresh", silently HERE, because this runs in a 30-iteration
 	// verify loop up to 3× per spawn and a per-iteration line would be spam.
@@ -444,7 +450,7 @@ func (w *watcher) convPromptFresh(projEsc, prompt, base string, win int) bool {
 	if a.ConvLogDir == "" {
 		return false
 	}
-	d := w.convDir(projEsc)
+	d := w.convDir(proj)
 	files, _ := filepath.Glob(filepath.Join(d, "*.jsonl"))
 	type cfile struct {
 		path string
@@ -581,11 +587,17 @@ const spawnExecWall = 5 * time.Minute
 // placeholders rendered from the adapters registry (LOCA-41 — byte-parity
 // with the oracle's tools_render_file, fixture K), trailing newlines
 // stripped as before.
-func (w *watcher) runAgenty(proj string, args []string, pf string, withPrompt bool) (string, int) {
+// agentOverride / spawnAgent — LOCA-224 lineage: a respawn of a pinned
+// session passes the inherited agent id here. spawnAgent is the adapter the
+// prompt renders against (the agent the session actually runs under);
+// agentOverride travels to the wrapper as AGENTY_AGENT so the launch resolve
+// honors the lineage instead of the selection. Both empty/default → today's
+// behavior byte-for-byte (fresh pulls, unseeded machines).
+func (w *watcher) runAgenty(proj string, args []string, pf string, withPrompt bool, agentOverride string, spawnAgent *agentAdapter) (string, int) {
 	cmdArgs := append([]string{}, args...)
 	if withPrompt {
 		b, _ := os.ReadFile(pf)
-		rendered, renderWarn := toolsRenderPrompt(string(b), agentMcpServersFile(currentAgent()), w.cfg.PromptDir)
+		rendered, renderWarn := toolsRenderPrompt(string(b), agentMcpServersFile(spawnAgent), w.cfg.PromptDir)
 		if renderWarn != "" {
 			w.log(filepath.Base(proj), "prompt render: "+renderWarn)
 		}
@@ -594,6 +606,9 @@ func (w *watcher) runAgenty(proj string, args []string, pf string, withPrompt bo
 	cmd := exec.Command(w.cfg.AgentyBin, cmdArgs...)
 	cmd.Dir = proj
 	cmd.Env = append(os.Environ(), "LC_WORKER=1")
+	if agentOverride != "" {
+		cmd.Env = append(cmd.Env, "AGENTY_AGENT="+agentOverride)
+	}
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -652,7 +667,15 @@ func headBytesTr(s string) string {
 // git_base) → GLOBAL_SPAWNED. The DRY branch FALLS THROUGH to the tail — the
 // oracle's `if (( DRY ))` only skips the spawn itself (watch.sh 1535–1681),
 // so a dry run still paces the retry and records the spawn epoch.
-func (w *watcher) doSpawn(proj, label, sf, pf, hHash string) {
+//
+// keepAgent — LOCA-224 lineage: true at the RESPAWN sites (the spawn
+// replaces an existing session of this project), false at the fresh-pull
+// sites. A respawn inherits the agent pin its marker carries and hands it to
+// the wrapper as AGENTY_AGENT: a session keeps running with the agent it was
+// started with, even if the selection changed mid-run. A fresh pull never
+// inherits — a dead session's stale pin must not override the selection
+// forever.
+func (w *watcher) doSpawn(proj, label, sf, pf, hHash string, keepAgent bool) {
 	now := nowEpoch()
 	// (a) RAM guard — runs BEFORE the DRY check, as in the oracle.
 	if avail, ok := memAvailableKB(); ok && avail < w.cfg.MinFreeMemKB {
@@ -671,13 +694,32 @@ func (w *watcher) doSpawn(proj, label, sf, pf, hHash string) {
 		modeShow = "interactive"
 	}
 	w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] via %s %s prompt=%s", label, w.cfg.AgentyBin, modeShow, filepath.Base(pf)))
+	// LOCA-224 lineage resolution — after the spawn's own audit line, before
+	// any invocation, so the prompt renders and the launch resolve both honor
+	// the agent the lineage dictates. A dangling pin (the registry trees lost
+	// the adapter) falls back to the selection — the same honest fallback
+	// observation uses — and says so; observation never dies on a stale
+	// marker, and neither does the lineage.
+	agentOverride := ""
+	spawnAgent := currentAgent()
+	if keepAgent {
+		if pin := w.markerPin(proj); pin != "" {
+			if a, ok := agentByID(pin); ok {
+				agentOverride = pin
+				spawnAgent = a
+				w.log(filepath.Base(proj), fmt.Sprintf("respawn inherits pinned agent %s", pin))
+			} else {
+				w.log(filepath.Base(proj), fmt.Sprintf("pinned agent %s is not registered anymore — respawn falls back to the current selection", pin))
+			}
+		}
+	}
 	if w.dry == 1 {
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] (dry) — not started", label))
 	} else {
 		// The prompt is NOT a CLI argument in interactive mode (mcp_wait_settled
 		// comment, watch.sh 1538–1541): headless (-p) has no REPL to type into
 		// and keeps the arg behavior.
-		out, rc := w.runAgenty(proj, args, pf, mode != "")
+		out, rc := w.runAgenty(proj, args, pf, mode != "", agentOverride, spawnAgent)
 		if rc != 0 {
 			// Failed spawn: do NOT set spawned_at (that would trip the no-op
 			// backoff); only the spawn cooldown paces retries.
@@ -710,16 +752,18 @@ func (w *watcher) doSpawn(proj, label, sf, pf, hHash string) {
 // wait for the MCP settle, wait for the REPL footer, then type + verify the
 // flattened prompt with up to three attempts (LOCA-11 busy-REPL guard).
 func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
-	projEsc := strings.ReplaceAll(proj, "/", "-")
 	// Baseline NOW: the previous session (killed in an earlier rotation stage)
 	// has already written its exit entry; this session has logged nothing yet.
-	baseline := w.convDirFingerprint(projEsc)
+	// LOCA-224: under the session's own adapter — the wrapper wrote the marker
+	// (pin included) before runAgenty returned, so every probe below judges
+	// the pane under the agent that is actually running in it.
+	baseline := w.convDirFingerprint(proj)
 	w.stSet(sf, "conv_baseline", baseline)
 	time.Sleep(5 * time.Second)
 	// LOCA-65: the trust-prompt text is adapter data (trust-prompt); an
 	// adapter declaring none has no trust menu to accept — the check simply
 	// never fires (claude-code default keeps "trust this folder" exactly).
-	trustAgent := currentAgent()
+	trustAgent := w.sessionAgent(proj)
 	if pane, ok := w.tmux("capture-pane", "-p", "-t", newSess); ok && trustAgent.TrustPrompt != "" && strings.Contains(pane, trustAgent.TrustPrompt) {
 		// LOCA-174: the menu's DEFAULT highlight is "No, exit" — a bare Enter
 		// selects it and the agent dies before the REPL/MCP/conv-log exist
@@ -733,7 +777,7 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	w.mcpWaitSettled(proj, newSess, label)
 	ready := false
 	for k := 0; k < 60; k++ { // ~30 s bound
-		if w.replReady(newSess) {
+		if w.replReady(proj, newSess) {
 			ready = true
 			break
 		}
@@ -754,7 +798,9 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	// byte-parity with the oracle's tools_render_file, fixture K); render
 	// warnings are logged, never fail the spawn.
 	pfBytes, _ := os.ReadFile(pf)
-	rendered, renderWarn := toolsRenderPrompt(string(pfBytes), agentMcpServersFile(currentAgent()), w.cfg.PromptDir)
+	// LOCA-224: rendered under the session's own adapter — a respawn's tools
+	// map belongs to the agent the lineage pinned, not to today's selection.
+	rendered, renderWarn := toolsRenderPrompt(string(pfBytes), agentMcpServersFile(w.sessionAgent(proj)), w.cfg.PromptDir)
 	if renderWarn != "" {
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] prompt render: %s", label, renderWarn))
 	}
@@ -769,7 +815,7 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 	// here. LOCA-221 gave the window a second evidence channel for exactly
 	// this shape — the pane's busy signal, polled IN the window (subPoll);
 	// the post-window busy-REPL guard stays the safety net either way.
-	verifyAgent := currentAgent()
+	verifyAgent := w.sessionAgent(proj)
 	convCapable := verifyAgent.ConvLogDir != ""
 	if !convCapable {
 		w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", label, verifyAgent.Binary))
@@ -814,7 +860,7 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 			lastSendOK = okSend
 		}
 		for k := 0; k < 20; k++ { // ~10 s bound per attempt
-			if w.replReady(newSess) {
+			if w.replReady(proj, newSess) {
 				break
 			}
 			if !w.tmuxHasSession(newSess) {
@@ -832,9 +878,9 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 			// the authority and the call sequence is byte-identical to before.
 			busy := false
 			if !convCapable {
-				_, busy = w.paneState(newSess)
+				_, busy = w.paneState(proj, newSess)
 			}
-			switch subPoll(w.convPromptFresh(projEsc, promptOne, baseline, w.cfg.VerifyFreshWindow), busy, convCapable) {
+			switch subPoll(w.convPromptFresh(proj, promptOne, baseline, w.cfg.VerifyFreshWindow), busy, convCapable) {
 			case subPollVerified:
 				subOK = true
 			case subPollBusy:
@@ -859,7 +905,7 @@ func (w *watcher) spawnInteractive(proj, label, sf, pf, newSess string) {
 		// LOCA-11 busy-REPL guard: the verify window expired but the REPL is
 		// NOT at its idle footer — a turn is RUNNING, so the Enter was
 		// received; C-u + re-type would queue a duplicate prompt.
-		if !w.replReady(newSess) && w.tmuxHasSession(newSess) {
+		if !w.replReady(proj, newSess) && w.tmuxHasSession(newSess) {
 			subBusy = true
 			w.log(filepath.Base(proj), fmt.Sprintf("spawn[%s] submission check inconclusive but the REPL is BUSY (turn running) — treating the prompt as submitted, not re-typing into a working session (duplicate-prompt guard, LOCA-11)", label))
 			break
@@ -921,8 +967,8 @@ func convFilesByMtime(dir string) []convFileByMtime {
 
 // convNewestEpoch mirrors the act_epoch find in Monitor C: the newest
 // conversation file's mtime in whole seconds, 0 when there is none.
-func (w *watcher) convNewestEpoch(projEsc string) int64 {
-	fs := convFilesByMtime(w.convDir(projEsc))
+func (w *watcher) convNewestEpoch(proj string) int64 {
+	fs := convFilesByMtime(w.convDir(proj))
 	if len(fs) == 0 {
 		return 0
 	}
@@ -1131,8 +1177,9 @@ func jqLastUser(path string) string {
 // session to verify against ground truth anyway.
 func (w *watcher) writeRecoveryHandoff(proj, sess string, act int64) {
 	base := filepath.Base(proj)
-	projEsc := strings.ReplaceAll(proj, "/", "-")
-	fs := convFilesByMtime(w.convDir(projEsc))
+	// LOCA-224: the dead session's own conversation log — w.convDir reads the
+	// marker pin, which the dying session's marker still carries.
+	fs := convFilesByMtime(w.convDir(proj))
 	newest := ""
 	if len(fs) > 0 {
 		newest = fs[len(fs)-1].path

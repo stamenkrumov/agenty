@@ -271,6 +271,16 @@ func cwSessionName(name string, epoch int64) string {
 // it via AGENTY_MARKER) — its own namespace, invisible to the rotation scan.
 func cwMarkerName(name string) string { return ".agenty-custom-" + name }
 
+// cwAgent resolves the adapter for a custom watcher's sessions (LOCA-224):
+// the agent pin the wrapper wrote into the spawn marker is the session's own
+// — a selection switch mid-run must not change which agent's facts (ready
+// pattern, proc-pattern, conv dir, MCP cache) judge its panes. No marker
+// (a stubbed wrapper, a pre-pin spawn) or a dangling pin falls back to the
+// global selection — sessionAgentFor's honest fallback.
+func cwAgent(d cwDef) *agentAdapter {
+	return sessionAgentFor(filepath.Join(d.Dir, cwMarkerName(d.Name)))
+}
+
 // ---------------------------------------------------------------------------
 // definition loading
 // ---------------------------------------------------------------------------
@@ -591,8 +601,8 @@ func cwTmuxCapture(sess string) (string, bool) { return cwTmux("capture-pane", "
 // cwReplReady mirrors repl_ready(): the interactive idle-input footer is on
 // screen (same adapter regex as the rotation watcher — LOCA-65; an adapter
 // with no ready-pattern is never ready).
-func cwReplReady(sess string) bool {
-	a := currentAgent()
+func cwReplReady(d cwDef, sess string) bool {
+	a := cwAgent(d)
 	if a.ReadyRe == nil {
 		return false
 	}
@@ -604,8 +614,8 @@ func cwReplReady(sess string) bool {
 // capture-pane, the adapter's (ready, busy) indicators — the submission
 // window's in-window busy channel on the cw surface. A failed capture is
 // (false, false): never ready, never busy.
-func cwPaneState(sess string) (ready, busy bool) {
-	a := currentAgent()
+func cwPaneState(d cwDef, sess string) (ready, busy bool) {
+	a := cwAgent(d)
 	out, ok := cwTmuxCapture(sess)
 	if !ok {
 		return false, false
@@ -797,12 +807,13 @@ func cwSpawn(c cfg, d cwDef, now int64) (string, string) {
 // prompt with up to three attempts (the LOCA-11 busy-REPL duplicate-prompt
 // guard included).
 func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
-	projEsc := strings.ReplaceAll(d.Dir, "/", "-")
-	baseline := cwConvFingerprint(projEsc)
+	// LOCA-224: every probe below judges under the session's OWN adapter
+	// (cwAgent — the marker pin the wrapper wrote during the spawn).
+	baseline := cwConvFingerprint(d)
 	time.Sleep(5 * time.Second)
 	// LOCA-65: trust-prompt text is adapter data (see spawnInteractive); an
 	// adapter declaring none has no trust menu to accept.
-	trustAgent := currentAgent()
+	trustAgent := cwAgent(d)
 	if pane, ok := cwTmuxCapture(sess); ok && trustAgent.TrustPrompt != "" && strings.Contains(pane, trustAgent.TrustPrompt) {
 		// LOCA-174: the menu's DEFAULT highlight is "No, exit" — a bare Enter
 		// selects it and the agent dies before the REPL/MCP/conv-log exist
@@ -813,10 +824,10 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 		cwTmux("send-keys", "-t", sess, "Enter")
 		cwLog(c, d.Name, "spawn folder-trust menu: selected 'Yes, I trust this folder' (LOCA-174: a bare Enter takes the highlighted 'No, exit')", false)
 	}
-	cwMcpSettle(d.Dir, startEpoch, func(m string) { cwLog(c, d.Name, "spawn "+m, false) })
+	cwMcpSettle(d, startEpoch, func(m string) { cwLog(c, d.Name, "spawn "+m, false) })
 	ready := false
 	for k := 0; k < 60; k++ { // ~30 s bound
-		if cwReplReady(sess) {
+		if cwReplReady(d, sess) {
 			ready = true
 			break
 		}
@@ -828,7 +839,9 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	if !ready {
 		cwLog(c, d.Name, "spawn REPL not confirmed ready within ~30 s — typing anyway (verify+retry below is the safety net)", false)
 	}
-	rendered, _ := toolsRenderPrompt(promptRaw, agentMcpServersFile(currentAgent()), c.PromptDir)
+	// LOCA-224: rendered under the session's own adapter — the tools map
+	// belongs to the agent the marker pins.
+	rendered, _ := toolsRenderPrompt(promptRaw, agentMcpServersFile(cwAgent(d)), c.PromptDir)
 	promptOne := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(rendered)
 	cwLog(c, d.Name, fmt.Sprintf("spawn prompt flattened to %d chars from %s", len(promptOne), d.Prompt), false)
 	// LOCA-67 AC#3: the same honest skip line as spawnInteractive — a skipped
@@ -837,7 +850,7 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 	// window's second evidence channel for this shape is the pane's busy
 	// signal, polled IN the window (subPoll) — same rule, same wording family
 	// as the rotation surface.
-	cwVerifyAgent := currentAgent()
+	cwVerifyAgent := cwAgent(d)
 	cwConvCapable := cwVerifyAgent.ConvLogDir != ""
 	if !cwConvCapable {
 		cwLog(c, d.Name, fmt.Sprintf("spawn submission verify skipped — agent %q declares no conversation-log dir; the typed prompt cannot be verified (busy-REPL guard stays the safety net)", cwVerifyAgent.Binary), false)
@@ -877,7 +890,7 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 			lastSendOK = okSend
 		}
 		for k := 0; k < 20; k++ { // ~10 s bound per attempt
-			if cwReplReady(sess) || !cwTmuxHas(sess) {
+			if cwReplReady(d, sess) || !cwTmuxHas(sess) {
 				break
 			}
 			time.Sleep(500 * time.Millisecond)
@@ -891,9 +904,9 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 			// tmux calls, exactly as before.
 			busy := false
 			if !cwConvCapable {
-				_, busy = cwPaneState(sess)
+				_, busy = cwPaneState(d, sess)
 			}
-			switch subPoll(cwConvPromptFresh(projEsc, promptOne, baseline, c.VerifyFreshWindow), busy, cwConvCapable) {
+			switch subPoll(cwConvPromptFresh(d, promptOne, baseline, c.VerifyFreshWindow), busy, cwConvCapable) {
 			case subPollVerified:
 				subOK = true
 			case subPollBusy:
@@ -918,7 +931,7 @@ func cwInteractive(c cfg, d cwDef, sess, promptRaw string, startEpoch int64) {
 		// LOCA-11 busy-REPL guard: the verify window expired but the REPL is
 		// NOT at its idle footer — a turn is RUNNING, so the Enter was
 		// received; C-u + re-type would queue a duplicate prompt.
-		if !cwReplReady(sess) && cwTmuxHas(sess) {
+		if !cwReplReady(d, sess) && cwTmuxHas(sess) {
 			cwLog(c, d.Name, fmt.Sprintf("spawn attempt %d: submission check inconclusive but the REPL is BUSY — treating the prompt as submitted (duplicate-prompt guard, LOCA-11)", attempt), false)
 			return
 		}
@@ -981,23 +994,25 @@ func cwSendChunked(sess, txt string, win int) (int, bool) {
 // session's paca MCP log to say "Successfully connected" before typing the
 // prompt. The session's start epoch is the spawn epoch (known exactly — the
 // custom engine sets it), so a predecessor's log never matches.
-func cwMcpSettle(dir string, startEpoch int64, logf func(string)) {
-	esc := strings.ReplaceAll(dir, "/", "-")
+func cwMcpSettle(d cwDef, startEpoch int64, logf func(string)) {
+	esc := strings.ReplaceAll(d.Dir, "/", "-")
 	// LOCA-65: cache location and settle marker are adapter data (see
 	// mcpWaitSettled); an adapter declaring neither has nothing to wait for —
 	// the one new log line here can only fire for that adapter.
-	a := currentAgent()
+	// LOCA-224: the session's own adapter (cwAgent) — the settle log lives
+	// under the agent that is connecting.
+	a := cwAgent(d)
 	if a.McpCacheDir == "" || a.McpSettleMarker == "" {
 		logf(fmt.Sprintf("MCP settle skipped — agent %q declares no MCP log cache; sending the prompt", a.Binary))
 		return
 	}
-	d := filepath.Join(agentMcpCacheDir(a, esc), "mcp-logs-paca")
-	if isDirPath(d) {
+	dir := filepath.Join(agentMcpCacheDir(a, esc), "mcp-logs-paca")
+	if isDirPath(dir) {
 		for i := 0; i < 40; i++ { // ~20 s bound
-			newest := newestJSONL(d)
+			newest := newestJSONL(dir)
 			if newest != "" {
 				fe := pacaLogEpoch(newest)
-				if fe >= startEpoch-3 && fileContains(filepath.Join(d, newest), a.McpSettleMarker) {
+				if fe >= startEpoch-3 && fileContains(filepath.Join(dir, newest), a.McpSettleMarker) {
 					logf("MCP settle: paca connected — safe to type the prompt")
 					return
 				}
@@ -1011,12 +1026,14 @@ func cwMcpSettle(dir string, startEpoch int64, logf func(string)) {
 // cwConvDir / cwConvFingerprint mirror convDir / conv_dir_fingerprint() as
 // package-level functions (the custom engine has no *watcher to hang them on).
 // LOCA-65: the directory is the ADAPTER's (conv-log-dir template).
-func cwConvDir(projEsc string) string {
-	return agentConvDir(currentAgent(), projEsc)
+// LOCA-224: the adapter is the session's own (cwAgent) — a conversation log
+// lives under the agent that wrote it.
+func cwConvDir(d cwDef) string {
+	return agentConvDir(cwAgent(d), strings.ReplaceAll(d.Dir, "/", "-"))
 }
 
-func cwConvFingerprint(projEsc string) string {
-	d := cwConvDir(projEsc)
+func cwConvFingerprint(def cwDef) string {
+	d := cwConvDir(def)
 	if st, err := os.Stat(d); err != nil || !st.IsDir() {
 		return ""
 	}
@@ -1043,8 +1060,8 @@ func cwConvFingerprint(projEsc string) string {
 // prompt prefix in a conversation file that did not exist / did not change
 // before typing (fresh vs the spawn baseline), with a fresh message
 // timestamp.
-func cwConvPromptFresh(projEsc, prompt, base string, win int) bool {
-	a := currentAgent()
+func cwConvPromptFresh(def cwDef, prompt, base string, win int) bool {
+	a := cwAgent(def)
 	// LOCA-65/67: an adapter with no conv-log-dir has no evidence to check —
 	// "not fresh", silently HERE (same reasoning as convPromptFresh: this runs
 	// in a verify loop; a per-iteration line would be spam). The skip itself is
@@ -1053,7 +1070,7 @@ func cwConvPromptFresh(projEsc, prompt, base string, win int) bool {
 	if a.ConvLogDir == "" {
 		return false
 	}
-	d := cwConvDir(projEsc)
+	d := cwConvDir(def)
 	files, _ := filepath.Glob(filepath.Join(d, "*.jsonl"))
 	type cfile struct {
 		path string

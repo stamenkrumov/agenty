@@ -124,12 +124,43 @@ func resolveObservationAgent() (agentAdapter, string) {
 	return *outcome.Adapter, ""
 }
 
+// resolveAgentOverride resolves the AGENTY_AGENT id a respawn carries —
+// the watcher's lineage inheritance (LOCA-224): a session keeps running
+// with the agent it was started with, even if the selection changed
+// mid-run, so a respawn of a pinned session is told which agent that is.
+// A known id resolves to its adapter, config-driven (the pin IS a registry
+// answer); an unknown one reports the reason — the caller dies naming it.
+// The watcher only ever passes an id it resolved itself via agentByID, so
+// the unknown path is a last-resort guard (the registry broke between the
+// watcher's resolve and the wrapper's launch), never a normal course.
+func resolveAgentOverride(id string) (*agentAdapter, bool, string) {
+	if id == "" {
+		return nil, false, ""
+	}
+	if a, ok := agentByID(id); ok {
+		return a, true, ""
+	}
+	return nil, false, fmt.Sprintf("AGENTY_AGENT names agent %q, which the registry does not know (was the plugin removed?) — refusing to guess the agent of a running lineage", id)
+}
+
 // resolveLaunchAgent is the wrapper's resolve: defaults with no config, a
 // hard die naming the reason on any config error or refusal (wDie exits).
 // The bool reports a CONFIG-DRIVEN resolution — a seeded agents.json drove
 // the answer. The startup banner (LOCA-68) prints only then, so an unseeded
 // machine (the parity harnesses' world) keeps today's byte-identical output.
 func resolveLaunchAgent() (*agentAdapter, bool) {
+	// LOCA-224: the lineage override — a respawn of a pinned session carries
+	// the agent the session was started with. The override wins over the
+	// selection: the whole point is that a mid-run selection change does not
+	// reach a running lineage. Unset (every fresh spawn, every legacy run) →
+	// today's resolve, byte-for-byte.
+	if id := os.Getenv("AGENTY_AGENT"); id != "" {
+		a, ok, reason := resolveAgentOverride(id)
+		if !ok {
+			wDie(reason)
+		}
+		return a, true
+	}
 	confDir := agentsConfDir()
 	if _, err := os.Stat(filepath.Join(confDir, "agents.json")); err != nil {
 		if os.IsNotExist(err) {

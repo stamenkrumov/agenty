@@ -240,7 +240,7 @@ func (w *watcher) drainMessages(proj, sess, external string, attached int) strin
 	// alone cannot see mid-turn; with a busy marker on screen a turn is
 	// RUNNING and the message simply waits for the next idle boundary —
 	// this IS the mid-turn experience (plan §2.4).
-	ready, busy := w.paneState(sess)
+	ready, busy := w.paneState(proj, sess)
 	if !ready || busy {
 		return ""
 	}
@@ -251,8 +251,9 @@ func (w *watcher) drainMessages(proj, sess, external string, attached int) strin
 	wrapped := uiMsgMarkerOpen + uiMsgFlatten(m.msg.Text) + uiMsgMarkerClose
 	// Audit BEFORE the send (the POST route's discipline, ui_steer precedent).
 	w.log(base, fmt.Sprintf("message: delivering %s to %s — %s", m.id, sess, uiMessagePreview(m.msg.Text)))
-	projEsc := strings.ReplaceAll(proj, "/", "-")
-	baseline := w.convDirFingerprint(projEsc)
+	// LOCA-224: the session's own conversation log — the fingerprint baselines
+	// under the agent the session was spawned with.
+	baseline := w.convDirFingerprint(proj)
 	// The attempt is recorded BEFORE the send: even a send that dies half-way
 	// counts, so a crashing or flapping drain can never outpace the backoff.
 	if err := uiMessageNoteAttempt(m.path); err != nil {
@@ -271,7 +272,7 @@ func (w *watcher) drainMessages(proj, sess, external string, attached int) strin
 	w.tmux("send-keys", "-t", sess, "Enter")
 	subOK := false
 	for j := 0; j < 30; j++ { // ~15 s bound — the spawn verify's window
-		if w.convPromptFresh(projEsc, wrapped, baseline, w.cfg.VerifyFreshWindow) {
+		if w.convPromptFresh(proj, wrapped, baseline, w.cfg.VerifyFreshWindow) {
 			subOK = true
 			break
 		}
@@ -279,7 +280,7 @@ func (w *watcher) drainMessages(proj, sess, external string, attached int) strin
 	}
 	subBusy := false
 	if !subOK {
-		if _, busyNow := w.paneState(sess); busyNow && w.tmuxHasSession(sess) {
+		if _, busyNow := w.paneState(proj, sess); busyNow && w.tmuxHasSession(sess) {
 			// LOCA-11 guard, drain-side, on the TRUE busy signal (LOCA-135):
 			// the verify window expired but a busy marker is on screen — a
 			// turn is RUNNING (usually ours: the Enter submitted the message

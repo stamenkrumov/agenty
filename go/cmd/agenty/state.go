@@ -596,6 +596,16 @@ func (w *watcher) markerForProject(proj string) string {
 	return ""
 }
 
+// markerPin reads the agent pin (LOCA-222) a project's session marker
+// carries — "" when there is no marker, or the marker carries no pin line
+// (a legacy spawn): the lineage then falls back to the selection, today's
+// behavior exactly. LOCA-224 consumes it on two surfaces: the respawn
+// lineage inheritance (the pin travels to the wrapper as AGENTY_AGENT) and
+// the per-project tools-gate resolution (toolsScanFor).
+func (w *watcher) markerPin(proj string) string {
+	return markerField(w.markerForProject(proj), "agent")
+}
+
 // markerField mirrors marker_field(): first `field=` line's VALUE (the
 // "field=" prefix stripped, as the oracle's ${line#$k} does).
 func markerField(marker, field string) string {

@@ -606,3 +606,55 @@ func TestUiMessagePreview(t *testing.T) {
 		t.Errorf("preview cap drifted: %d runes %q", len([]rune(got)), got)
 	}
 }
+
+// --- a pi session through the real route (LOCA-231, acceptance 3) ---------------
+
+func TestUiTranscriptRoutePiSession(t *testing.T) {
+	srv, tok, proj, home := chatFixture(t)
+	// The observation agent is pi — the shipped conv-log template
+	// (agents/pi/meta.json); the handler reads the transcript under the
+	// session's own agent (LOCA-224), and the marker pins none, so the
+	// global stub is what the read resolves to. Restored on cleanup — the
+	// package global must not leak between tests.
+	old := processAgent
+	processAgent = &agentAdapter{
+		ID:         "pi",
+		Binary:     "pi",
+		ConvLogDir: "{{HOME}}/.pi/agent/sessions/-{{PROJECT_ESC}}--",
+	}
+	t.Cleanup(func() { processAgent = old })
+
+	// A pi session file in pi's real layout: "-<escaped proj>--" under
+	// ~/.pi/agent/sessions/, bookkeeping lines mixed with the conversation.
+	esc := strings.ReplaceAll(proj, "/", "-")
+	dir := filepath.Join(home, ".pi", "agent", "sessions", "-"+esc+"--")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	conv := filepath.Join(dir, "conv-1.jsonl")
+	body := `{"type":"session","version":3,"id":"s1","timestamp":"2026-12-23T03:10:40.121Z","cwd":"` + proj + `"}` + "\n" +
+		`{"type":"message","id":"u1","parentId":"s1","timestamp":"2026-12-23T03:10:45.024Z","message":{"role":"user","content":[{"type":"text","text":"hello from pi"}]}}` + "\n" +
+		`{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-23T03:10:49.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"internal reasoning"},{"type":"text","text":"hi from pi"}]}}` + "\n"
+	if err := os.WriteFile(conv, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The endpoint must show the pi session's turns — before LOCA-231 every
+	// pi line was dropped and this poll came back empty.
+	code, d := chatCall(t, srv, http.MethodGet, "/api/ui/transcript/testproj", tok, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("poll returned %d: %v", code, d)
+	}
+	if d["count"] != float64(2) {
+		t.Fatalf("a pi session must show its turns, got %v events: %v", d["count"], d["events"])
+	}
+	events := d["events"].([]any)
+	if e0 := events[0].(map[string]any); e0["id"] != "u1" || e0["kind"] != "operator" ||
+		e0["role"] != "user" || e0["text"] != "hello from pi" {
+		t.Errorf("event 0: %v", e0)
+	}
+	if e1 := events[1].(map[string]any); e1["id"] != "a1" || e1["kind"] != "assistant" ||
+		e1["role"] != "assistant" || e1["text"] != "hi from pi" {
+		t.Errorf("event 1: %v", e1)
+	}
+}

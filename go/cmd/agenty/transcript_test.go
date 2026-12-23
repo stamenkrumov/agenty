@@ -429,3 +429,113 @@ func TestTranscriptToolSummary(t *testing.T) {
 		t.Errorf("capped summary should end with the ellipsis marker: %q", long)
 	}
 }
+
+// --- pi session shape (LOCA-231) ------------------------------------------------
+
+// piFixtureHome builds a throwaway HOME for a pi-shaped session and returns
+// (home, adapter). The adapter carries the shipped pi conv-log template
+// (agents/pi/meta.json); the "-…--" wrapping matches pi's real session dir
+// layout (verified against ~/.pi/agent/sessions/ during LOCA-210).
+func piFixtureHome(t *testing.T, proj string) (string, *agentAdapter) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	a := &agentAdapter{
+		ID:         "pi",
+		Binary:     "pi",
+		ConvLogDir: "{{HOME}}/.pi/agent/sessions/-{{PROJECT_ESC}}--",
+	}
+	dir := agentConvDir(a, strings.ReplaceAll(proj, "/", "-"))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return home, a
+}
+
+// piBody is one pi session file in the REAL pi shape (observed against
+// framework-spawned sessions during LOCA-210/231): bookkeeping lines
+// (session / model_change / thinking_level_change) that must stay dropped,
+// the system-prompt message (role system, content "" — internal, not
+// conversation), operator turns as text-item arrays under type:"message",
+// assistant turns whose content mixes thinking / text / toolCall blocks,
+// and toolResult ROLE lines — pi records every tool result as its own
+// message line (toolCallId + toolName + isError), not as blocks inside a
+// user line the way claude-code does.
+func piBody() string {
+	var b strings.Builder
+	// bookkeeping — dropped by the whitelist, never events
+	b.WriteString(`{"type":"session","version":3,"id":"01a2a0e1-27f9-77ab-b95b-0e0e20c17b79","timestamp":"2026-12-23T03:10:40.121Z","cwd":"/tmp/pi-proj"}` + "\n")
+	b.WriteString(`{"type":"model_change","id":"f4ec285b","parentId":null,"timestamp":"2026-12-23T03:10:40.148Z","provider":"vllm","modelId":"test/model"}` + "\n")
+	b.WriteString(`{"type":"thinking_level_change","id":"a80008af","parentId":"f4ec285b","timestamp":"2026-12-23T03:10:40.148Z","thinkingLevel":"off"}` + "\n")
+	// the system prompt — internal, not conversation (content "")
+	b.WriteString(`{"type":"message","id":"sys1","parentId":"a80008af","timestamp":"2026-12-23T03:10:44.000Z","message":{"role":"system","content":"","sections":{"preamble":"You are a coding assistant."},"toolsAdded":["read","bash"]}}` + "\n")
+	// operator turn — text items under type:"message"
+	b.WriteString(`{"type":"message","id":"u1","parentId":"sys1","timestamp":"2026-12-23T03:10:45.024Z","message":{"role":"user","content":[{"type":"text","text":"Reply with PI-E2E-OK"}],"timestamp":"2026-12-23T03:10:45.024Z"}}` + "\n")
+	// assistant turn — thinking (skipped: internal reasoning) + one text block
+	b.WriteString(`{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-23T03:10:49.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"internal reasoning, not conversation","thinkingSignature":"reasoning"},{"type":"text","text":"PI-E2E-OK"}],"provider":"vllm","stopReason":"stop"}}` + "\n")
+	// assistant turn — text + toolCall (two events → :0/:1 suffixes); the
+	// result arrives in a LATER line, so this tool_use resolves to "done"
+	b.WriteString(`{"type":"message","id":"a2","parentId":"a1","timestamp":"2026-12-23T03:10:50.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Checking."},{"type":"toolCall","id":"chatcmpl-tool-abc","name":"bash","arguments":{"command":"echo hi"}}],"provider":"vllm"}}` + "\n")
+	// toolResult line — done; the tool name resolves from the toolCall memory
+	b.WriteString(`{"type":"message","id":"r1","parentId":"a2","timestamp":"2026-12-23T03:10:51.000Z","message":{"role":"toolResult","toolCallId":"chatcmpl-tool-abc","toolName":"bash","content":[{"type":"text","text":"hi"}],"isError":false,"durationMs":120}}` + "\n")
+	// toolResult line — failed; its toolCall predates the file (name comes
+	// from the line's own toolName — pi kindly repeats it)
+	b.WriteString(`{"type":"message","id":"r2","parentId":"r1","timestamp":"2026-12-23T03:10:52.000Z","message":{"role":"toolResult","toolCallId":"chatcmpl-tool-xyz","toolName":"read","content":[{"type":"text","text":"boom"}],"isError":true}}` + "\n")
+	return b.String()
+}
+
+func TestTranscriptReaderPiFormat(t *testing.T) {
+	proj := "/tmp/pi-proj-x"
+	_, a := piFixtureHome(t, proj)
+	dir := agentConvDir(a, strings.ReplaceAll(proj, "/", "-"))
+	path := writeConv(t, dir, "sess-pi.jsonl", piBody())
+
+	r := newTranscriptReader()
+	got := r.Read(a, proj)
+
+	if got.Gap != "" {
+		t.Errorf("gap must be empty for a pi adapter with files: %q", got.Gap)
+	}
+	if got.File != path {
+		t.Errorf("file: got %q, want %q", got.File, path)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cursor != st.Size() {
+		t.Errorf("cursor: got %d, want file size %d", got.Cursor, st.Size())
+	}
+
+	// The ordered event list: bookkeeping and the system prompt dropped,
+	// every conversation kind present with pi's own ids (the top-level id
+	// field — pi lines carry no uuid). A toolCall block maps onto the same
+	// tool_use event claude-code's tool_use produces (status resolved against
+	// this window's toolResult line); a toolResult line maps onto the
+	// tool_result event (name from the id → name memory, falling back to the
+	// line's toolName; failed when isError). pi's "bash" is not claude's
+	// "Bash" — the summary falls to the honest compact-JSON fallback.
+	type want struct {
+		id, kind, role, text, tool, toolUseID, status, ts string
+	}
+	wants := []want{
+		{"u1", "operator", "user", "Reply with PI-E2E-OK", "", "", "", "2026-12-23T03:10:45.024Z"},
+		{"a1", "assistant", "assistant", "PI-E2E-OK", "", "", "", "2026-12-23T03:10:49.000Z"},
+		{"a2:0", "assistant", "assistant", "Checking.", "", "", "", "2026-12-23T03:10:50.000Z"},
+		{"a2:1", "tool_use", "", `{"command":"echo hi"}`, "bash", "chatcmpl-tool-abc", "done", "2026-12-23T03:10:50.000Z"},
+		{"r1", "tool_result", "", "hi", "bash", "chatcmpl-tool-abc", "done", "2026-12-23T03:10:51.000Z"},
+		{"r2", "tool_result", "", "boom", "read", "chatcmpl-tool-xyz", "failed", "2026-12-23T03:10:52.000Z"},
+	}
+	if len(got.Events) != len(wants) {
+		t.Fatalf("event count: got %d, want %d (events: %+v)", len(got.Events), len(wants), got.Events)
+	}
+	for i, w := range wants {
+		e := got.Events[i]
+		if e.ID != w.id || e.Kind != w.kind || e.Role != w.role || e.Text != w.text ||
+			e.Tool != w.tool || e.ToolUseID != w.toolUseID || e.Status != w.status ||
+			e.TS != w.ts || e.Sidechain {
+			t.Errorf("event %d: got %+v, want id=%s kind=%s role=%s text=%q tool=%s useID=%s status=%s ts=%s",
+				i, e, w.id, w.kind, w.role, w.text, w.tool, w.toolUseID, w.status, w.ts)
+		}
+	}
+}

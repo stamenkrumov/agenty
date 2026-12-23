@@ -8,6 +8,15 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.6 — 2026-12-23
+
+- **Docs: the adapter story's final verification (LOCA-212).** The README's
+  Pi status no longer calls the two conversation-reading defects "open" —
+  both are fixed and shipped (LOCA-230 in v1.4.4, LOCA-231 in v1.4.5) — and
+  the plan document's O2 report carries a dated follow-up note to the same
+  effect, superseding its "until LOCA-230 lands" method note. The story's
+  final verification verdict is recorded on the task.
+
 ## 1.4.5 — 2026-12-23
 
 - **Fix: the transcript reader reads pi sessions — turns, tool calls and

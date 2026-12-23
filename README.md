@@ -121,7 +121,7 @@ not from guesswork:
 |---|---|---|
 | **Claude Code** (`claude-code`) | The reference adapter — the framework's baseline; the watcher's parity oracle and this machine's own sessions run on it | Framework-injected: the adapter declares `env-roles`, so the engine URL, API key and model arrive in the session's environment |
 | **OpenCode** (`opencode`) | Verified end to end against the local engine — all four observation layers pass on the re-verified run (2026-12-23) | None: OpenCode keeps its own provider config — point it at the engine the way the report documents |
-| **Pi** (`pi`) | Core loop verified end to end against the local engine (2026-12-23); two open defects sit in the conversation-reading paths — spawn verify can resubmit the prompt, and the transcript reader cannot parse Pi's log format (both tracked in the report) | None: Pi keeps its own provider/model config — point it at the engine the way the report documents |
+| **Pi** (`pi`) | Core loop verified end to end against the local engine (2026-12-23); the two conversation-reading defects the run found are fixed and shipped — spawn verify is format-aware (LOCA-230, v1.4.4) and the transcript reader parses Pi's log format (LOCA-231, v1.4.5) | None: Pi keeps its own provider/model config — point it at the engine the way the report documents |
 
 Adding an agent the catalog does not have is a **plugin**: one adapter
 directory under `~/.config/agenty/agents/<id>/`, merged after the shipped

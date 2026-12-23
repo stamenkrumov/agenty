@@ -496,3 +496,17 @@ pi wiring config stays in place as the documented requirement (the
 artifacts in `.mcp/loca210/` (baseline status, pane captures incl. the
 mid-turn Working capture, transcript with the duplicate submission, watcher
 log + conf, pi config files, watch.log tail).
+
+### O2 follow-up (2026-12-23) — both defects fixed (LOCA-230, LOCA-231 Done)
+
+The two defects this run filed are fixed, merged and deployed: the spawn
+verify channel is now format-aware (LOCA-230, v1.4.4 — pi-format user lines
+confirm a submission, so the re-typing loop never fires; the steered-message
+path shares the matcher), and the transcript reader parses pi sessions
+(LOCA-231, v1.4.5 — `type:"message"` lines map onto user/assistant/system/
+toolResult events, pi `toolCall` blocks and `toolResult` lines included).
+Both fixes are pinned by regression tests (a claude-only matcher fails
+them). The method notes above say "until LOCA-230 lands" — that guidance is
+superseded; a live pi re-run on the fixed stack rides the next
+framework-spawned pi e2e window (LOCA-236's wiring verification), per
+LOCA-230's resolution comment.

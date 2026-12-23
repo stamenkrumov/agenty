@@ -363,3 +363,136 @@ deleted; `selected` restored to `claude-code` (verified with
 `agenty agents current`); all pre-existing live sessions survived the whole
 window. Evidence artifacts in `.mcp/loca209-reverify/` (baseline status,
 spawn log, pane capture, watchers status, DB dumps, reclaim scan).
+
+## O2 findings report — pi adapter verified end to end (LOCA-210)
+
+- **Date:** 2026-12-23 · **pi:** 1.10.0 (`@earendil-works/pi-coding-agent`)
+  · **engine:** `http://localhost:8000` serving
+  `local-inference-lab/Qwen4-35B-A3B-NVFP4` · **framework build:** v1.0.12.
+- **Method:** the LOCA-209 reverify procedure, unchanged — selection switched
+  to pi with the daemon **running**, throwaway custom watcher `pi-e2e`
+  (dir `/tmp/agenty-pi-e2e`, 30d schedule) + `agenty watchers run`, selection
+  restored after. The reverify's method note held again under pi: all live
+  claude-code sessions stayed `RUNNING [agent=claude-code]` across the window,
+  no spurious reclaim of anything (the linux-phone project's own flapping —
+  repeated kill-rotations from 04:41, zombie reclaim at 05:15:27, streak=3 —
+  predates the 05:09 selection switch and is unrelated to this run).
+- **Verdict: layers 1–3 verified working; layer 4's parsing half fails. Two
+  defects found and filed — LOCA-230 (spawn verify submits the prompt up to
+  3 times) and LOCA-231 (transcript reader extracts zero events from pi
+  sessions). Both share one root cause: the conversation-reading code paths
+  assume claude-code's JSONL line format.**
+
+### Layer 1 — engine wiring: PASS (native config documented below)
+
+The adapter declares no `env-roles` and no `launch-args`: the framework spawns
+a bare `pi` with no arguments. A bare `pi` does **not** use the `vllm`
+provider in `models.json` by default — it resolves the ambient anthropic
+provider (this machine exports `ANTHROPIC_API_KEY` /
+`ANTHROPIC_BASE_URL=http://localhost:8000`) and the engine's
+Anthropic-compatible layer rejects it: `401 invalid x-api-key`. The working
+wiring is fully native, two files under `~/.pi/agent/`:
+
+1. `models.json` — the provider entry (present on this machine since the
+   2026-12-14 probe):
+
+   ```json
+   { "providers": { "vllm": {
+       "baseUrl": "http://localhost:8000/v1",
+       "api": "openai-completions",
+       "apiKey": "vllm",
+       "models": [ { "id": "local-inference-lab/Qwen4-35B-A3B-NVFP4" } ] } } }
+   ```
+
+2. `settings.json` — the per-machine defaults (added by this run; the prior
+   file is kept as `settings.json.bak-loca210`):
+
+   ```json
+   { "defaultProvider": "vllm",
+     "defaultModel": "local-inference-lab/Qwen4-35B-A3B-NVFP4" }
+   ```
+
+   (The TUI's `/model` + `Ctrl+S` saves the same defaults.) With both in
+   place, bare `pi` answered `PI-E2E-DEFAULT-OK` through the local engine,
+   and the framework-spawned session's footer showed
+   `local-inference-lab/Qwen4-35B-A3B-NVFP4`. The open design question
+   (should the framework inject this wiring via `env-roles` instead?) stays
+   with LOCA-227; this run's measurement was posted there as a comment.
+
+### Layer 2 — spawn: PASS (with the verify defect below)
+
+`agenty agents select pi` → `agenty watchers add pi-e2e` →
+`agenty watchers run pi-e2e` → wrapper → tmux session
+`agcw-pi-e2e-1797995439`, rc=0 in 50 s. The adapter's ready pattern
+(`(?m)^──{10,}`) matched the real TUI at spawn — no "REPL not confirmed
+ready" line; the pattern matches pi's full-width editor borders (verified
+both idle and mid-turn). Prompt-mode file delivery landed: the flattened
+239-char prompt appeared in the pane and in the session transcript. The
+spawn's own verify then misfired — see LOCA-230 — but the session itself
+spawned, connected to the engine and answered.
+
+### Layer 3 — turn + observation: PASS (with the duplicate-prompt defect below)
+
+- **Real prompt → real answer:** `PI-E2E-OK` returned by the model through
+  the framework's typed prompt; two further observation turns
+  (`TURN2-OK`, a poem, a 400-word essay) all answered.
+- **Proc pattern:** VERIFIED — pstree renders the pane tree
+  `bash(1951615)---pi(1951616)-+-{pi}(…)` (pi sets its process title, so
+  comm is `pi`, not `node`); the adapter's `pi\(` pattern matched the pstree
+  output and the /proc-subtree scan shape alike.
+- **Idle markers:** VERIFIED as the busy signal they are — mid-turn the pane
+  shows `── ⠴ Working ──…` (the editor's top border), which
+  `paneIndicators` reads as busy; after the turn the marker is gone. The
+  marker string exists in pi's bundle (`Working`, rendered by the working
+  status indicator).
+- **`agenty watch --status` / `watchers status` told the truth:** the
+  rotation table correctly does not list the custom-watcher session;
+  `agenty watchers status pi-e2e` reported the session live with its pane
+  pid; the rotation daemon's log shows nothing but ordinary operations for
+  the other projects across the window.
+- **Defect (LOCA-230):** the spawn verify never confirmed the submission —
+  `convPromptFresh` matches only claude-format conv lines (`type:"user"` +
+  string content) while pi writes `type:"message"` + `message.role` + array
+  content; the LOCA-221 busy fallback is gated to adapters WITHOUT a conv
+  channel; and the busy-REPL guard misses because the ready pattern matches
+  the editor's bottom border mid-turn (captured: the `Working` top border and
+  one `^──{10,}` line present simultaneously). The loop therefore re-typed
+  and re-submitted: the transcript holds TWO identical user messages and TWO
+  model answers from the single framework spawn, logged as "prompt submission
+  not confirmed after 3 attempts".
+
+### Layer 4 — transcript capture: PARTIAL — finds the files, parses nothing (LOCA-231)
+
+The adapter's `conv-log-dir` declaration is accurate: for
+`/tmp/agenty-pi-e2e` the template `-{{PROJECT_ESC}}--` expands to pi's real
+session directory (`~/.pi/agent/sessions/--tmp-agenty-pi-e2e--/`), and the
+reader's `*.jsonl` glob finds the session file. Parsing is the failing half:
+`parseConvLine` whitelists only claude-code's line types (`user` /
+`assistant` / `system`) and drops every pi line (`type:"message"` plus
+bookkeeping types) as junk — the transcript event stream is always empty for
+a pi session. The Web UI transcript surface therefore shows nothing for a
+working pi session. (The mtime-based surfaces — `convNewestEpoch` / Monitor C
+— are format-agnostic and unaffected.)
+
+### Method notes (for any future pi run)
+
+- The framework spawns bare `pi`; the engine wiring MUST be the two-file
+  native config above, or the session talks to the anthropic provider and
+  gets a 401 from the engine's compatibility layer.
+- Expect the spawn's verify loop to report "not confirmed after 3 attempts"
+  and the transcript to hold duplicate submissions until LOCA-230 lands —
+  judge the session by the model's actual answers, not the verify line.
+- Selection switching with the daemon running is again safe (per-session
+  agent pin); the procedure from the O1 reverify was reused as-is.
+
+### Restore + cleanup
+
+Test session killed; watcher `pi-e2e` removed (definition deleted, state
+kept for audit); `/tmp/agenty-pi-e2e`, `/tmp/pi-e2e-probe` and the pi probe
+session dirs deleted; `selected` restored to `claude-code` (verified with
+`agenty agents current`); daemon active, `watch --status` renders. The
+pi wiring config stays in place as the documented requirement (the
+`settings.json` backup is `~/.pi/agent/settings.json.bak-loca210`). Evidence
+artifacts in `.mcp/loca210/` (baseline status, pane captures incl. the
+mid-turn Working capture, transcript with the duplicate submission, watcher
+log + conf, pi config files, watch.log tail).

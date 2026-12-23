@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.13 — 2026-12-23
+
+- **The pi adapter is verified end to end against the local engine
+  (LOCA-210).** The native engine wiring is documented as the requirement:
+  the `models.json` vllm provider entry plus the `defaultProvider` /
+  `defaultModel` defaults in `settings.json` (a bare `pi` otherwise resolves
+  the ambient anthropic provider and gets a 401 from the engine's
+  compatibility layer). Spawn, turn and observation verified working — the
+  ready pattern matches the real TUI, the proc-pattern matches the pane tree
+  (pi sets its process title), the `Working` busy marker behaves, and the
+  watch surfaces told the truth across the window. Two defects found and
+  filed, one root cause (conversation reading assumes claude-code's JSONL
+  line format): LOCA-230 (a pi spawn re-submits the prompt up to three times
+  — the verify channel never matches pi's lines) and LOCA-231 (the
+  transcript reader extracts zero events from pi sessions). Both are Bug
+  tasks in the Open-Source Release sprint; the findings report is appended
+  to `docs/PLAN-adapter-verification.md`.
+
 ## 1.0.12 — 2026-12-23
 
 - **The opencode adapter is re-verified end to end on the fixed stack

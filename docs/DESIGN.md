@@ -68,12 +68,12 @@ tmux/process state, vLLM load.
 | Fact | Evidence / consequence |
 |---|---|
 | One tmux session per project, name `ag-<base>-<md5(path)[0:8]>` (LOCA-25, 2026-12-09; pre-rename sessions were `lc-…` and are still recognised during the transition) | wrapper derives it; `--session` override exists |
-| Marker file `.agenty-session` at project root (fallback `~/.local/state/agenty/<hash>.marker`) | lines: `session=`, `project=`, `model=`, `mode=`, `mcp=`, `started=` (YYYY-MM-DD HH:MM:SS), plus `agent=` on config-driven spawns (LOCA-222: the spawning agent's registry id — the watcher judges that session's liveness under ITS OWN agent's proc-pattern, and `--status` shows the identity as `[agent=<id>]`; markers without the line fall back to the global selection). Survives after the session dies — useful for project **discovery** |
+| Marker file `.agenty-session` at project root (fallback `~/.local/state/agenty/<hash>.marker`) | lines: `session=`, `project=`, `model=`, `mode=`, `mcp=`, `started=` (YYYY-MM-DD HH:MM:SS), plus `agent=` on config-driven spawns (LOCA-222: the spawning agent's registry id — the watcher judges that session's liveness under ITS OWN agent's proc-pattern, and `--status` shows the identity as `[agent=<id>]`; the same pin governs the observation family, the per-project tools gate and the respawn lineage — LOCA-224, §4; markers without the line fall back to the global selection). Survives after the session dies — useful for project **discovery** |
 | Marker is gitignored in both known projects | `.gitignore`: vodoravno:65, zasmeni:29 |
 | Inner pane command: `agenty --in-session … ; read -rp '[agenty] press Enter to close the pane…' _` | after `claude` exits the pane parks at that banner — a reliable **exit signal** in captured pane output; the zombie pane (bash + read) keeps the tmux session alive |
 | `agenty` **re-attaches** when the marker's session (or derived name) is alive and ignores extra args | the watcher must `tmux kill-session` **before** re-invoking `agenty`, or the "restart" silently becomes a no-op attach |
 | `claude` is a native ELF (aarch64) | process comm is exactly `claude` → process-tree detection is exact |
-| `#{pane_current_command}` is **unreliable** as "claude alive" | it shows the foreground *tool* process: the live vodoravno session (claude running a shell tool) reports `cmd=bash`. **Use the pane's process tree instead**: `pstree -p <#{pane_pid}>` contains `claude` |
+| `#{pane_current_command}` is **unreliable** as "claude alive" | it shows the foreground *tool* process: the live vodoravno session (claude running a shell tool) reports `cmd=bash`. **Use the pane's process tree instead**: `pstree -p <#{pane_pid}>` contains `claude` (the live binary matches the agent adapter's declared proc-pattern, not a hard-coded name — §4) |
 | vLLM serves `/metrics` | `vllm:num_requests_running` + `vllm:num_requests_waiting` → global "is any agent thinking right now" signal; gaps of seconds between tool calls are normal → idle must be **sustained zero** (K consecutive samples), not a single zero |
 | Projects on this machine | `~/work/vodoravno`, `~/work/zasmeni` (both have markers) → multi-project is a requirement, not an edge case |
 | systemd user manager is running | `~/.config/systemd/user/` usable for the daemon unit |
@@ -134,10 +134,42 @@ counter) would need inter-daemon locking anyway; per-project daemons add N×
 state files to babysit for zero functional gain. The per-project
 *independence* the user wants is achieved via the per-project state machines.
 
-## 4. Detection primitives (exact commands)
+## 4. Detection primitives (the live watcher's judgment)
+
+The running watcher is the **Go binary** (`go/cmd/agenty`); everything in this
+section describes how the live binary judges. The bash oracle
+(`watchers/task-rotation/watch.sh`) stays as the **frozen parity reference** —
+the differential harnesses (`tests/go-status-parity.sh`,
+`tests/go-wrapper-parity.sh`) pin the Go side to the oracle's observable
+behavior. The oracle's own session-state pseudocode (kept below for that
+purpose) hard-codes a `claude` process match: that is the ORACLE's semantics,
+not the live system's — since LOCA-65 the Go binary judges by the
+**process pattern the agent adapter declares**, and since LOCA-222 it judges
+**per session**, under the agent the session was spawned with.
 
 **Session state** `S ∈ {RUNNING, EXITED, NONE}` for project `P` with marker
-session `Sname` (from `session=` line; fallback: derived name):
+session `Sname` (from `session=` line; fallback: derived name). The agent a
+session is judged under is resolved **per session**: the marker's `agent=` pin
+(the spawning adapter's registry id) looked up in the registry trees; a missing
+pin (legacy marker, unseeded machine) or a dangling pin (the plugin tree lost
+the adapter) falls back to the **global selection** — the honest fallback, and
+exactly the pre-pin behavior:
+
+```text
+agent = registry[marker.agent=] ?? global_selection    # the per-session pin (LOCA-222)
+S = NONE     if no tmux session named Sname exists
+S = RUNNING  if the agent's proc-pattern matches the pane's process tree
+             (pstree -p <first pane pid>, wall-bounded)
+S = EXITED   otherwise — including a probe timeout or error
+```
+
+(No match in the tree = EXITED even without the banner — covers manually
+started sessions and crashes; the banner is only a log aid. A session parked
+at "[agenty] press Enter to close" is an EXITED zombie — the reclaim below is
+the only path that destroys it, and it no longer trusts the first verdict.)
+
+The frozen oracle's equivalent, for parity reference only (its `grep -qw claude`
+is the hard-coded match the live binary replaced):
 
 ```bash
 tmux has-session -t "$Sname" 2>/dev/null || S=NONE
@@ -147,8 +179,35 @@ if pstree -p "$pane_pid" 2>/dev/null | grep -qw claude; then S=RUNNING
 else S=EXITED; fi     # zombie: pane parked at "[agenty] press Enter to close"
 ```
 
-(No `claude` in the tree = EXITED even without the banner — covers manually
-started sessions and crashes; the banner is only a log aid.)
+**Zombie reclaim — a second signature before the destructive kill** (LOCA-223):
+the EXITED verdict that triggers a reclaim is re-confirmed by a direct,
+wall-bounded `/proc` scan of the pane's process subtree (`paneAgentProcAlive`),
+matching the adapter's proc-pattern the way pstree does (the `<comm>(<pid>)`
+render mimics pstree's output shape so the pattern matches identically). An
+unconfirmed scan **refuses the kill**: the timeout verdict is "alive" — a
+misfiring probe never licenses a destructive act, and the skip is logged as
+"zombie reclaim skipped … liveness-probe misfire". Both signatures judge under
+the **same** agent — the session's own pin (LOCA-224): a selection switch
+mid-run must not flip a live session's liveness judgment. An adapter that
+declares **no** proc-pattern never reaches reclaim at all — the reclaim is
+skipped for it (LOCA-82).
+
+**What the pin governs** (LOCA-224 — the same per-session resolution): the
+observation family (idle/ready/busy probes — prompt glyph, accepted empty-input
+rests and live-activity markers are adapter data; conversation-log
+fingerprints; MCP settle; the transcript route; recovery handoff; zombie
+confirmation), the custom watchers' session facts, and the per-project
+**tools gate** — an agent that declares no MCP registration file makes the
+required-category gate UNVERIFIABLE and it fails open, recorded as
+`tools_unverifiable` (logged on transitions only). **Respawn lineage**: every
+respawn (reclaim, recovery) hands the marker's pin to the wrapper as
+`AGENTY_AGENT`, so a session keeps running with the agent it was started with
+even if the selection changed mid-run; a dangling pin falls back to the
+selection with an honest log line, and a fresh pull never inherits — a dead
+session's stale pin must not override the selection forever. **Machine-wide
+views** — the status scan, the CLI, the web panels, the pre-spawn renders —
+deliberately keep the global selection: they describe the machine, not one
+session.
 
 **Handoff** `H` at `P/HANDOFF.md` (name configurable):
 
@@ -216,7 +275,10 @@ S = RUNNING:
         st.consumed_done_hash = D.hash ; st.done_rotated_at = now ; st.done_gentle_at = 0
         rm P/.agenty-done   (the consumed marker is deleted)
 
-S = EXITED:  tmux kill-session (reclaim zombie) → treat as NONE
+S = EXITED:  zombie reclaim — re-confirmed by a /proc scan under the session's
+             pinned agent (LOCA-223/224): confirmed alive → leave alone;
+             adapter declares no proc-pattern → reclaim skipped (LOCA-82);
+             else tmux kill-session → treat as NONE   (§4)
 S = NONE:
   if H.present:                       # R5a — handoff left by a dead session
      spawn CONTINUE   (gated by spawn cooldown/backoff)

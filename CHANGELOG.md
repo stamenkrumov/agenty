@@ -8,6 +8,29 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.5.0 — 2026-12-24
+
+- **Feature: the safe-operations skill — the framework's safety layer for
+  worker sessions (LOCA-239, O1 of story LOCA-233).** Every worker session
+  now receives the `safe-operations` skill at spawn: the git-tracked
+  workspace is the autonomous zone (in-zone work stays fully autonomous —
+  no confirmation steps added), the framework's own documented machinery is
+  pre-authorized, and anything outside the workspace follows two protocols:
+  **ask first** (unattended — post the question as a task comment and park
+  the task Blocked; interactive — ask directly and wait; never execute
+  first and ask after; a board task that names the work authorizes
+  in-scope changes to it) and **notify after** (sanctioned out-of-zone
+  operations are recorded in the task's resolution comment — the board is
+  the audit surface — and significant events ride the existing event stream
+  to the operator's enabled notification channels). The named
+  destructive-operations catalog covers deleting/overwriting user files,
+  credentials and user config, services, `docker` prune/rm, package removal,
+  force-push or history rewrite on shared branches, and mutations of
+  external state. Attached to both worker workflows — the production spawn
+  lineage; zero changes to the watcher's decision logic or the Done gate.
+  The README disclaimer (LOCA-240) and DESIGN.md §23 (LOCA-241) complete
+  the story.
+
 ## 1.4.10 — 2026-12-23
 
 - **Fix: transcript tool chips speak pi (LOCA-238).** pi's tool calls —

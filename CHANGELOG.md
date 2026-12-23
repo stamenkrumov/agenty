@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.5.1 — 2026-12-24
+
+- **Docs: README safety disclaimer — a visible VM/container recommendation
+  (LOCA-240, O2 of story LOCA-233).** The README now carries the
+  operator-requested safety posture right below the badge row, before
+  "What you get": running agenty in a virtual machine or a container is
+  recommended for maximum safety, and even without a sandbox the risk is
+  minimal when a capable model is used together with the framework's
+  safety layer — the `safe-operations` skill, which asks before and
+  notifies after destructive operations outside the git-tracked workspace
+  (the framework's own deploy and handoff machinery is pre-authorized).
+  A new smoke section pins the callout — five content markers plus its
+  placement above "What you get" — so removing or gutting it fails the
+  gate. Zero changes to any runtime code.
+
 ## 1.5.0 — 2026-12-24
 
 - **Feature: the safe-operations skill — the framework's safety layer for

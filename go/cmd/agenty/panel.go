@@ -545,6 +545,9 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("GET /api/skills/{name}", p.requireAuth(p.handleSkillGet))
 	mux.HandleFunc("PUT /api/skills/{name}", p.requireAuth(p.jsonGuard(p.handleSkillPut)))
 	mux.HandleFunc("DELETE /api/skills/{name}", p.requireAuth(p.handleSkillDelete))
+	// LOCA-217 (doop frame 56): the worker-type registry's panel face —
+	// read-only, so requireAuth alone like the catalog reads.
+	mux.HandleFunc("GET /api/workers", p.requireAuth(p.handleWorkersGet))
 	// LOCA-182 (doop frame drLBP4nMzr): the Builder section's flows API —
 	// the standalone builder face's routes over the same core (builder_core
 	// .go), behind this face's sign-in. The editor document and its two

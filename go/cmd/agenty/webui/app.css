@@ -962,6 +962,21 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
 }
 .wf-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); flex: none; }
 .wf-used { margin-top: 4px; font: var(--text-xs)/1.5 var(--font-mono); color: var(--color-faint); }
+/* LOCA-217 (frame 56): the Worker types card's rows are list rows, not
+   selections — no pointer affordance on a row that selects nothing. */
+.wt-row { cursor: default; }
+/* LOCA-217 (frame 56): one link chip per spawn mode, reading
+   "mode → workflow"; the missing state (a linked workflow that is not in
+   the catalog) wears the danger colour — the same honesty mark
+   `agenty workers list` prints inline. */
+.wlink {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px;
+  border: 1px solid var(--color-line); border-radius: var(--radius-sm);
+  background: var(--color-raised); font-family: var(--font-mono);
+  font-size: var(--text-xs); color: var(--color-ink); white-space: nowrap;
+}
+.wlink .wmode { color: var(--color-faint); }
+.wlink.missing { color: var(--color-danger); border-color: var(--color-danger); }
 /* The frames' source badges carry a dot in the pill's own colour. */
 .badge-dot::before {
   content: ""; display: inline-block; width: 6px; height: 6px;

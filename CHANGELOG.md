@@ -8,6 +8,33 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.10 — 2026-12-23
+
+- **A running session keeps the agent it was started with; the tools
+  gate fails open when an agent declares no registration file (LOCA-224).**
+  On 2026-12-22 — twice — moving the selection to an adapter that
+  declares no MCP registration file made every required category
+  resolve against an empty file ("paca: missing" forever), and every
+  new spawn on the board was refused until a human flipped the
+  selection back. Three fixes. (1) A missing registration file is now
+  UNVERIFIABLE: the gate skips its required-category check, logs one
+  honest line and records `tools_unverifiable` in the project state —
+  absence of evidence, never a refusal; shape verdicts (unreadable,
+  not-configured, empty required list) and a declared-but-unresolvable
+  file still refuse. (2) Each project's spawn gate scans under the
+  project's own session agent (the marker pin), not the machine-wide
+  selection. (3) Every respawn — rotation, continue, done-marker,
+  MCP-reconnect, stuck/stall reclaim, UI rotate and UI handoff
+  continuation — inherits the agent its session was started with and
+  hands it to the wrapper as `AGENTY_AGENT`; fresh pulls never inherit,
+  and a pin the registry no longer knows falls back to the selection
+  with one logged line. Every observation surface — idle, ready, busy,
+  conversation fingerprints, MCP settle, the transcript route, the
+  recovery handoff, the zombie confirmation — judges under the
+  session's own agent too. Verified with a red-first watcher scenario
+  for each half (s64, s65), Go unit pins for the scan verdicts and the
+  override resolution, and the full smoke suite (731 checks green).
+
 ## 1.0.9 — 2026-12-23
 
 - **Wall-bounded external execution (LOCA-220).** The daemon's poll loop

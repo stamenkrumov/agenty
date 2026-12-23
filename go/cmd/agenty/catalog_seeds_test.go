@@ -172,15 +172,24 @@ func TestSkillsSeedsValidate(t *testing.T) {
 // registered for the session and its authoring tools can create custom and
 // single-use workflows for complex tasks — mirrored paragraph-for-paragraph
 // into both frozen anchors in the same commit (the LOCA-190 pattern).
+//
+// LOCA-239 (O1 of story LOCA-233, docs/PLAN-secure-dangerous-ops.md §2–§3)
+// inserts safe-operations — the framework safety layer (boundary model,
+// destructive catalog, ask-first / notify-after, autonomy preservation) —
+// right before the work-process skill (the numbered rules stay last),
+// mirrored paragraph-for-paragraph into both frozen anchors in the same
+// commit.
 var skillsSeedOrders = map[string][]string{
 	"worker": {"communication-style", "context-economy", "context-window",
 		"project-context", "docs-state", "operator-messages", "design-tool",
 		"agenty-mcp", "mutation-suspension", "test-quality", "story-procedure",
-		"code-review-workflow", "dependency-hygiene", "work-process-pull"},
+		"code-review-workflow", "dependency-hygiene", "safe-operations",
+		"work-process-pull"},
 	"worker-resume": {"communication-style", "context-economy", "context-window",
 		"project-context", "docs-state", "operator-messages", "design-tool",
 		"agenty-mcp", "mutation-suspension", "test-quality", "story-procedure",
-		"code-review-workflow", "dependency-hygiene", "work-process-resume"},
+		"code-review-workflow", "dependency-hygiene", "safe-operations",
+		"work-process-resume"},
 }
 
 // skillsSeedTemplates maps each worker workflow to its oracle template file

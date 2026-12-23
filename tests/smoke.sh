@@ -24,6 +24,35 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# LOCA-226: never inherit a git redirection or identity. When the pre-commit
+# hook runs, git exports GIT_DIR (and companions) into the hook environment —
+# from a worktree checkout GIT_DIR points at the worktree's gitdir INSIDE the
+# host repo's .git, and every git command the suite runs then resolves against
+# the host repo regardless of -C: a fixture `git init` re-initializes the host
+# (setting core.bare=true in its shared config), `git config` writes the
+# fixture identity into it, and fixture commits land on the checked-out
+# branch (the 2026-12-22 incident: a worktree gate run polluted
+# ~/work/agenty — bare=true, user.name=t, orphan fixture commits on the
+# branch HEAD). Strip the whole set so every git invocation — the suite's
+# own, the fixtures' and the Go test children alike — discovers from cwd/-C
+# as usual. The regression scenario below pins this.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE \
+      GIT_PREFIX GIT_CONFIG_PARAMETERS \
+      GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE \
+      GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+
+# LOCA-226: the host repo's config and HEAD must survive the run untouched.
+# Snapshot now, compare just before the RESULT line; a fixture-trace canary
+# fires here when an earlier (pre-fix) run already polluted the host.
+hcfg226_name="$(git config --local user.name 2>/dev/null || true)"
+hcfg226_email="$(git config --local user.email 2>/dev/null || true)"
+hcfg226_bare="$(git config --local core.bare 2>/dev/null || true)"
+hcfg226_head="$(git rev-parse HEAD 2>/dev/null || true)"
+if [[ "$hcfg226_bare" == "true" ]] || [[ "$hcfg226_name" == "t" && "$hcfg226_email" == "t@e" ]]; then
+  bad "host repo carries fixture traces (user.name='$hcfg226_name' core.bare='$hcfg226_bare') — LOCA-226 pollution from an earlier run; restore the config before trusting this gate"
+fi
+
 PASS=0; FAIL=0; SKIP=0
 ok()   { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 bad()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
@@ -40,6 +69,23 @@ skip() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
 SMOKE_SANDBOXES=()
 smoke_sandbox() { local -n __sb_ref="$1"; __sb_ref="$(mktemp -d)"; SMOKE_SANDBOXES+=("$__sb_ref"); }
 trap 'for d in "${SMOKE_SANDBOXES[@]}"; do rm -rf "$d"; done' EXIT
+
+# LOCA-226: fixture git runner. Strips the git REDIRECTION variables per
+# invocation, so a fixture repo stays inside its sandbox even when the
+# environment is re-polluted mid-run (the worktree regression scenario below
+# re-exports the hook shape on purpose; the entry-level unset above covers
+# the inherited environment, this covers everything after it). Identity
+# variables (GIT_AUTHOR_*/GIT_COMMITTER_*) are NOT stripped here — fixtures
+# set dates/identities deliberately (m31_seed_repo pins commit dates with
+# them) — the entry-level unset covers the inherited ones.
+GIT_SANIT_VARS=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+                GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
+                GIT_PREFIX GIT_CONFIG_PARAMETERS)
+git_fx() {
+  local -a _e=(env); local _v
+  for _v in "${GIT_SANIT_VARS[@]}"; do _e+=(-u "$_v"); done
+  "${_e[@]}" git "$@"
+}
 
 SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
          install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh .githooks/pre-commit)
@@ -95,6 +141,90 @@ else
   bad "tests/smoke.sh carries $sb_traps EXIT traps (want exactly 1 — per-scenario re-traps drop sandbox variables, LOCA-170)"
 fi
 # end LOCA-170 sandbox-hygiene checks
+
+echo "== worktree sandbox regression (LOCA-226) =="
+# INCIDENT 2026-12-22 (LOCA-226): a gate run from a git worktree checkout
+# polluted the HOST repo. git exports GIT_DIR into the pre-commit hook's
+# environment — from a worktree, GIT_DIR is the worktree's gitdir inside the
+# host's .git — and every fixture git command then resolved against the host
+# regardless of -C: the fixture `init` re-initialized the host (core.bare=
+# true in its shared config), `config` wrote the fixture identity (t@e) into
+# it, and fixture commits landed on the checked-out branch. Two hermetic
+# controls pin the fix; both run against scratch repos, never $ROOT:
+#   1) the simulation is real — bare git under the hook-shaped environment
+#      DOES pollute (the control fails if git's behavior ever stops matching
+#      the incident, which would make control 2 vacuous);
+#   2) the suite's protected fixture path (git_fx) leaves a scratch host's
+#      config, refs and worktree untouched under the same environment.
+smoke_sandbox w226_host
+smoke_sandbox w226_ctrl
+smoke_sandbox w226_fix
+w226_seed_host() { # $1=hostdir → a one-commit host repo on main
+  git_fx -C "$1" init -q -b main
+  printf 'seed\n' > "$1/README.md"
+  git_fx -C "$1" add -A
+  git_fx -C "$1" -c user.name=h -c user.email=h@e commit -qm "host: seed" >/dev/null 2>&1
+}
+# The hook shape (verified 2026-12-23): from a worktree, git exports
+# GIT_DIR=<host>/.git/worktrees/<name>, GIT_INDEX_FILE=<gitdir>/index,
+# GIT_PREFIX= and the committer's GIT_AUTHOR_* into the hook environment.
+w226_hook_env() { # $1=gitdir → exports the hook-shape environment
+  export GIT_DIR="$1"
+  export GIT_INDEX_FILE="$1/index"
+  export GIT_PREFIX=""
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e
+}
+w226_fixture_ops() { # $1=fixture dir → the incident's fixture operation shape
+  mkdir -p "$1"
+  git_fx -C "$1" init -q -b main
+  git_fx -C "$1" config user.name t
+  git_fx -C "$1" config user.email t@e
+  printf '9.9.9\n' > "$1/VERSION"
+  git_fx -C "$1" add -A
+  git_fx -C "$1" commit -qm "feat: first commit" >/dev/null 2>&1
+}
+
+# -- control 2: the protected path leaves the host untouched ----------------
+w226_seed_host "$w226_host"
+w226_host_head="$(git_fx -C "$w226_host" rev-parse HEAD)"
+git_fx -C "$w226_host" worktree add -q -b w226-wt "$w226_fix/wt"
+# the worktree's admin gitdir, queried — never assumed from the branch name
+w226_host_gitdir="$(git_fx -C "$w226_fix/wt" rev-parse --absolute-git-dir)"
+(
+  w226_hook_env "$w226_host_gitdir"
+  w226_fixture_ops "$w226_fix/fixture"
+)
+w226_name="$(git_fx -C "$w226_host" config --local user.name 2>/dev/null || true)"
+w226_bare="$(git_fx -C "$w226_host" config --local core.bare 2>/dev/null || true)"
+w226_count="$(git_fx -C "$w226_host" rev-list --all --count 2>/dev/null || echo X)"
+w226_branch="$(git_fx -C "$w226_host" rev-parse w226-wt 2>/dev/null || echo X)"
+w226_status="$(git_fx -C "$w226_fix/wt" status --porcelain 2>&1 || true)"
+if [[ "$w226_name" != "t" && "$w226_bare" != "true" && "$w226_count" == "1" \
+      && "$w226_branch" == "$w226_host_head" && -z "$w226_status" ]]; then
+  ok "worktree regression: fixture git ops under the hook environment left the host config, refs and worktree untouched (LOCA-226)"
+else
+  bad "worktree regression: host polluted — user.name='$w226_name' core.bare='$w226_bare' commits=$w226_count branch=$w226_branch (want 1/$w226_host_head) worktree-status='$w226_status'"
+fi
+
+# -- control 1: the simulation is real — bare git DOES pollute ---------------
+w226_seed_host "$w226_ctrl"
+git_fx -C "$w226_ctrl" worktree add -q -b w226-ctrl "$w226_fix/ctrlwt"
+w226_ctrl_gitdir="$(git_fx -C "$w226_fix/ctrlwt" rev-parse --absolute-git-dir)"
+(
+  w226_hook_env "$w226_ctrl_gitdir"
+  mkdir -p "$w226_fix/ctrlfixture"
+  git -C "$w226_fix/ctrlfixture" init -q -b main >/dev/null 2>&1
+  git -C "$w226_fix/ctrlfixture" config user.name t >/dev/null 2>&1
+  printf '9.9.9\n' > "$w226_fix/ctrlfixture/VERSION"
+  git -C "$w226_fix/ctrlfixture" add -A >/dev/null 2>&1
+  git -C "$w226_fix/ctrlfixture" commit -qm "feat: first commit" >/dev/null 2>&1
+)
+w226_ctrl_name="$(git_fx -C "$w226_ctrl" config --local user.name 2>/dev/null || true)"
+if [[ "$w226_ctrl_name" == "t" ]]; then
+  ok "worktree regression control: bare git under the hook environment pollutes as the incident described — the simulation is real"
+else
+  bad "worktree regression control: bare git did NOT pollute the scratch host — the hook-shape simulation no longer matches git's behavior; the LOCA-226 pin above would be vacuous"
+fi
 
 echo "== session-artifacts hygiene (LOCA-20) =="
 # .mcp/ holds per-session MCP artifacts (screenshots, captures, reference
@@ -5252,11 +5382,11 @@ else
   ctxd_bin="$ctxd_binhome/agenty"
   if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
          "$SMOKE_GO" build -o "$ctxd_bin" ./cmd/agenty ) >"$ctxd_binhome/build.log" 2>&1; then
-    git -C "$ctxd_repo" init -q -b main
+    git_fx -C "$ctxd_repo" init -q -b main
     printf '9.9.9\n' > "$ctxd_repo/VERSION"
     printf 'seed\n' > "$ctxd_repo/README.md"
-    git -C "$ctxd_repo" add -A
-    git -C "$ctxd_repo" -c user.email=s@t -c user.name=s \
+    git_fx -C "$ctxd_repo" add -A
+    git_fx -C "$ctxd_repo" -c user.email=s@t -c user.name=s \
       commit -qm "chore: digest smoke fixture" >/dev/null 2>&1
     ctxd_slug="$(sed 's|[/.]|-|g' <<<"$ctxd_repo")"
     ctxd_path="$ctxd_home/.local/state/agenty/context/$ctxd_slug.md"
@@ -6990,6 +7120,22 @@ else
   done
   rm -f "$ESC_LOG"
   (( esc_fail == 0 )) && ok "export & share contract pinned (LOCA-183)"
+fi
+
+echo "== host repo untouched (LOCA-226) =="
+# The snapshot taken near the top: the suite is hermetic, so the host repo's
+# config and HEAD must be exactly what they were at suite start. A diff here
+# means a fixture (or anything else) wrote into the host repo during the run —
+# the LOCA-226 pollution shape, caught at the gate instead of after the fact.
+hcfg226_name2="$(git config --local user.name 2>/dev/null || true)"
+hcfg226_email2="$(git config --local user.email 2>/dev/null || true)"
+hcfg226_bare2="$(git config --local core.bare 2>/dev/null || true)"
+hcfg226_head2="$(git rev-parse HEAD 2>/dev/null || true)"
+if [[ "$hcfg226_name2" == "$hcfg226_name" && "$hcfg226_email2" == "$hcfg226_email" \
+      && "$hcfg226_bare2" == "$hcfg226_bare" && "$hcfg226_head2" == "$hcfg226_head" ]]; then
+  ok "host repo config/HEAD untouched by the suite run (LOCA-226)"
+else
+  bad "host repo state changed during the run (LOCA-226): user.name '$hcfg226_name'→'$hcfg226_name2', email '$hcfg226_email'→'$hcfg226_email2', core.bare '$hcfg226_bare'→'$hcfg226_bare2', HEAD '$hcfg226_head'→'$hcfg226_head2'"
 fi
 
 echo

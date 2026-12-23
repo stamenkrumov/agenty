@@ -95,7 +95,22 @@ func ctxGitRepo(t *testing.T) string {
 	dir := t.TempDir()
 	run := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(),
+		// LOCA-226: never inherit a git redirection or identity from the
+		// caller — under the pre-commit hook (a worktree checkout) the
+		// environment carries GIT_DIR pointing at the HOST repo's gitdir,
+		// and every -C'd git command would then resolve against the host:
+		// this fixture's init/config/commit wrote into it (core.bare=true,
+		// identity t@e, orphan commits on the checked-out branch — the
+		// 2026-12-22 incident). Strip every GIT_* the environment carries,
+		// then set the fixture identity explicitly.
+		env := make([]string, 0, len(os.Environ())+4)
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "GIT_") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		cmd.Env = append(env,
 			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)

@@ -56,6 +56,20 @@ set -u
 # kill-server — would hit the REAL server from inside a worker pane. Scrub.
 unset TMUX
 
+# LOCA-226: never inherit a git redirection — under the pre-commit hook (a
+# worktree checkout) git exports GIT_DIR pointing at the worktree's gitdir
+# inside the HOST repo; the fixture repos below (plain `git -C`, covered by
+# this scrub and by tests/smoke.sh's entry scrub when run as its child) would
+# then resolve against the host: fixture init/config/commit wrote into it
+# (core.bare=true, identity t@e, orphan commits on the branch — the
+# 2026-12-22 incident). tests/smoke.sh's worktree regression scenario pins
+# the mechanism.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE \
+      GIT_PREFIX GIT_CONFIG_PARAMETERS \
+      GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE \
+      GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GO_MOD="$ROOT/go"
 

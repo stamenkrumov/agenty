@@ -430,6 +430,35 @@ func TestTranscriptToolSummary(t *testing.T) {
 	}
 }
 
+// pi's tools are lowercase with different argument keys than claude-code's
+// (LOCA-238): bash takes command, read/edit/write take path (confirmed
+// against the real tool definitions in ~/.pi/agent/sessions/). Their chips
+// must show the same clean one-line summaries claude's get — and an unknown
+// pi-shaped tool still falls back to the honest compact JSON.
+func TestTranscriptToolSummaryPi(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"bash", `{"command":"echo hi\nsecond line","timeout":30}`, "echo hi"},
+		{"read", `{"path":"/home/i/.pi/agent/sessions/x/y.jsonl","limit":50}`, "/home/i/.pi/agent/sessions/x/y.jsonl"},
+		{"edit", `{"path":"go/cmd/agenty/transcript.go","edits":[{"oldText":"a","newText":"b"}]}`, "go/cmd/agenty/transcript.go"},
+		{"write", `{"path":"/tmp/out.txt","content":"hello"}`, "/tmp/out.txt"},
+		{"ls", `{"command":"ls"}`, `{"command":"ls"}`},
+	}
+	for _, c := range cases {
+		var v any
+		if err := json.Unmarshal([]byte(c.input), &v); err != nil {
+			t.Fatal(err)
+		}
+		got := transcriptToolSummary(c.name, v)
+		if got != c.want {
+			t.Errorf("summary(%s, %s): got %q, want %q", c.name, c.input, got, c.want)
+		}
+	}
+}
+
 // --- pi session shape (LOCA-231) ------------------------------------------------
 
 // piFixtureHome builds a throwaway HOME for a pi-shaped session and returns
@@ -513,8 +542,9 @@ func TestTranscriptReaderPiFormat(t *testing.T) {
 	// tool_use event claude-code's tool_use produces (status resolved against
 	// this window's toolResult line); a toolResult line maps onto the
 	// tool_result event (name from the id → name memory, falling back to the
-	// line's toolName; failed when isError). pi's "bash" is not claude's
-	// "Bash" — the summary falls to the honest compact-JSON fallback.
+	// line's toolName; failed when isError). pi's lowercase tools carry pi's
+	// own argument keys — LOCA-238 taught the summary switch them, so the
+	// bash chip shows its command, not the compact-JSON fallback.
 	type want struct {
 		id, kind, role, text, tool, toolUseID, status, ts string
 	}
@@ -522,7 +552,7 @@ func TestTranscriptReaderPiFormat(t *testing.T) {
 		{"u1", "operator", "user", "Reply with PI-E2E-OK", "", "", "", "2026-12-23T03:10:45.024Z"},
 		{"a1", "assistant", "assistant", "PI-E2E-OK", "", "", "", "2026-12-23T03:10:49.000Z"},
 		{"a2:0", "assistant", "assistant", "Checking.", "", "", "", "2026-12-23T03:10:50.000Z"},
-		{"a2:1", "tool_use", "", `{"command":"echo hi"}`, "bash", "chatcmpl-tool-abc", "done", "2026-12-23T03:10:50.000Z"},
+		{"a2:1", "tool_use", "", "echo hi", "bash", "chatcmpl-tool-abc", "done", "2026-12-23T03:10:50.000Z"},
 		{"r1", "tool_result", "", "hi", "bash", "chatcmpl-tool-abc", "done", "2026-12-23T03:10:51.000Z"},
 		{"r2", "tool_result", "", "boom", "read", "chatcmpl-tool-xyz", "failed", "2026-12-23T03:10:52.000Z"},
 	}

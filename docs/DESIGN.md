@@ -1475,3 +1475,133 @@ A rotation pull spawn resolves `worker` and a resume spawn `worker-resume`
 through the `task-rotation` type — the same composed text as before the
 refactor, now data-driven. A new kind of worker is a catalog entry plus its
 workflows; no spawn surface changes code.
+
+## 23. The safety model — ask-first / notify-after outside the workspace (added 2026-12-24, LOCA-241)
+
+### Context
+
+agenty runs agent sessions straight on the host — no sandbox, no container
+isolation — and a session holding bash and file tools can reach the whole
+machine: the user's files, config, credentials, other projects, services,
+containers. Story LOCA-233 (`docs/PLAN-secure-dangerous-ops.md`) asked for
+explicit framework-level instructions to **ask the operator before**
+destructive operations outside the workspace and **notify them in the
+enabled ways** about operations that touch outside it — while autonomous
+work inside the workspace stays exactly as autonomous as it is today. This
+section documents the safety model that story built, the way §18 documents
+the event stream the model reuses; the plan is the problem-and-rationale
+document, this section the current-state description.
+
+### Threat model
+
+The risk surface is the **LLM session**, not the machinery around it. The
+daemon and the watchers are deterministic, gate-tested code — the parity
+harnesses and `tests/smoke.sh` guard them on every commit — while a session
+is a probabilistic actor with shell access on an unsandboxed host. The
+control that exists today is therefore the **prompt layer**: the skill
+content the framework composes into every worker session at spawn — not a
+change to the watcher's decision logic, the spawn flow or the Done gate
+(the safety layer is additive prompt text plus docs and pins; the
+machinery is byte-identical). Two honest constraints follow from this and
+shape the whole model:
+
+- **A prompt is advisory, not enforced.** A capable model follows it; a
+  broken or adversarial one might not. That is why the ask-first protocol
+  routes through the board — an audit trail that outlives the session —
+  and why the README carries the safety posture visibly (LOCA-240).
+- **There is no sandbox yet.** Session isolation (container/VM) is the
+  enforcement layer a prompt cannot be; it is future work recorded in the
+  plan's §6, and the README disclaimer recommends exactly that as defense
+  in depth today. Prompt-level control is the now-layer; sandboxing is
+  the later one.
+
+### The boundary
+
+One boundary, drawn where the machinery already draws it — the git-tracked
+workspace is the **autonomous zone**:
+
+- **Inside the zone — fully autonomous, no confirmation added:** code,
+  tests, docs, task branches, commits, merges, the gate suite, `.mcp/`
+  artifacts and `HANDOFF.md`. The skill's own text instructs sessions to
+  **never ask about in-zone work** — the per-task loop, the Done gate and
+  the handoff behavior are unchanged by the safety layer.
+- **Pre-authorized — the framework's own documented machinery:**
+  `install.sh` writing the XDG locations, the watcher restart at the Done
+  gate, and the agenty state / handoff / marker files under
+  `~/.local/state/agenty` and `~/.config/agenty`.
+- **Outside the zone — everything else on the machine:** the user's
+  files, config, credentials, other projects, services, containers,
+  packages, external state. No undo lives there; ask-first applies.
+
+A board task that names the work is the authorization for in-scope changes
+to that work; destructive operations beyond the task's scope still ask.
+
+### The two protocols and their channels
+
+Both protocols ride machinery that already exists — no agent-side emitter
+was added, and nothing changed in the watcher:
+
+- **Ask-first (destructive, outside the zone).** The skill names the
+  destructive or irreversible catalog: deleting or overwriting user files;
+  touching credentials or user config; disabling or removing services;
+  `docker` prune / `rm` of images, containers or volumes; removing
+  packages; force-push or history rewrite on shared branches; any
+  operation that mutates external state (webhooks, remote platforms).
+  Before performing one outside the workspace: an unattended session posts
+  the question as a task comment and parks the task **Blocked** — the
+  framework's native question channel, which already emits a
+  `task.blocked` event (§18) that reaches the operator through whatever
+  notification channels are enabled; an interactive session with a human
+  attached asks directly and waits. Never execute first and ask after. The
+  park doubles as the answer to the advisory-prompt constraint: the board,
+  not the model, carries the question and the decision, and the record
+  outlives the session.
+- **Notify-after (sanctioned, outside the zone).** The **sanctioned
+  carve-outs** need no per-operation ask: the framework's own deploy flow
+  (the documented Done-gate procedure) and the pre-authorized machinery of
+  the boundary above. Any other sanctioned out-of-zone operation is
+  recorded in the
+  significant events ride the existing event stream — `task.blocked`,
+  `task.done`, `deploy.failed` (§18) — to the enabled channels. The daemon
+  already emits the lifecycle events; the comment thread is the
+  agent-originated channel.
+
+### Where it lives, and why
+
+The whole model is carried by **one skill — `safe-operations`**
+(`templates/skills/safe-operations.md`, LOCA-239), attached to both worker
+workflows (`worker`, `worker-resume`) — the production spawn lineage —
+because skills are the framework's single source of truth for process rules
+and are composed into every worker's prompt at spawn. Why not elsewhere:
+not in per-project `AGENTS.md` / `CLAUDE.md` (those carry project-specific
+values; the skill is framework-level and reaches every managed project at
+once); not in the watcher daemon (the risk surface is the LLM session, not
+deterministic gate-tested code); not forced onto the `single` /
+`maintenance` workflows (both are deliberately empty extension points, and
+`single` is interactive with a human present — an operator may still attach
+the skill to any single session through the normal opt-in mechanism). The
+README carries the operator-facing posture (LOCA-240): a virtual machine or
+container is recommended for maximum safety, and even without a sandbox the
+risk is minimal with a capable model plus the safety layer.
+
+The model stands on three pieces of existing machinery, so it reads as one
+system rather than a new one: the **notification event stream** (§18)
+carries the ask and the notify to the operator's enabled channels;
+**blocked parking** is the question channel both protocols use; and the
+**dependency-hygiene autonomy boundary** (the `dependency-hygiene` skill)
+is the same ask/block shape applied to one domain — auto class when the
+gate suite exercises the change, it is git-revertible and involves no
+license change; ask and park when the change is production-incompatible,
+credential-bearing or pre-release-only. The safety model generalizes that
+boundary to everything outside the workspace.
+
+### Resulting behavior
+
+Worker sessions compose the skill at spawn and run the per-task loop
+unchanged: in-zone work stays as autonomous and as fast as before;
+destructive out-of-zone work stops at a board question that reaches the
+operator through the enabled channels; sanctioned out-of-zone work is
+recorded in the resolution comment and rides the event stream. The
+watcher, the spawn flow and the Done gate are untouched. The model is
+pinned by the smoke suite: the skill and its attachment (LOCA-239), the
+README disclaimer (LOCA-240), and this section (LOCA-241).

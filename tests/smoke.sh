@@ -998,6 +998,45 @@ else
 fi
 [[ $rd_fail -eq 0 ]] && ok "README safety disclaimer pinned (LOCA-240)"
 
+echo "== DESIGN.md §23 safety model (LOCA-241) =="
+# Story LOCA-233, plan docs/PLAN-secure-dangerous-ops.md §3 C5, §4 O3: the
+# design document carries the safety model the way §18 carries the event
+# stream — threat model, boundary model, the ask-first / notify-after
+# protocols and their channels, the sanctioned carve-outs, and why the
+# control is prompt-level now with sandboxing as the later enforcement
+# layer. Red until §23 lands (TDD, written first).
+d23_fail=0
+d23="$ROOT/docs/DESIGN.md"
+if grep -qE '^## 23\.' "$d23"; then
+  ok "DESIGN.md carries the §23 heading"
+else
+  bad "DESIGN.md missing §23 — the safety model (LOCA-241)"
+  d23_fail=1
+fi
+# The markers are scoped to the §23 region (heading → end of file, the
+# section is appended last): a phrase that survives only in another
+# section would not pin this one. Each marker is content the task's
+# acceptance criteria name — a gutted section fails its markers.
+d23_region="$(sed -n '/^## 23\./,$p' "$d23" 2>/dev/null)"
+for d23_m in "threat model" \
+             "unsandboxed" \
+             "autonomous zone" \
+             "ask-first" \
+             "notify-after" \
+             "carve-out" \
+             "task.blocked" \
+             "sandboxing" \
+             "safe-operations" \
+             "dependency-hygiene"; do
+  if printf '%s\n' "$d23_region" | grep -qiF -- "$d23_m"; then
+    ok "DESIGN.md §23 carries: '$d23_m'"
+  else
+    bad "DESIGN.md §23 missing: '$d23_m' (LOCA-241)"
+    d23_fail=1
+  fi
+done
+[[ $d23_fail -eq 0 ]] && ok "DESIGN.md §23 safety model pinned (LOCA-241)"
+
 echo "== legacy prompt screen retired (LOCA-158) =="
 # The operator's final shape for the catalog screens (task comment
 # 2026-12-19): the legacy Agent & Prompts screen is retired — the Workflows

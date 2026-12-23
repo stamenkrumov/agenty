@@ -5183,7 +5183,8 @@ else
                 TestSkillsSeedsValidate \
                 TestSkillsSeedsPartitionTemplates \
                 TestSkillsSeedsWorkerAttachesSkills \
-                TestSkillsSeedsAgentyMcpAwareness; do
+                TestSkillsSeedsAgentyMcpAwareness \
+                TestSkillsSeedsWorkerTypeLinks; do
     if grep -q -- "--- PASS: $scs_tn" "$SCS_LOG"; then
       ok "skills catalog seeds: $scs_tn"
     else
@@ -5235,6 +5236,7 @@ else
                 TestCatalogPromptComposeErrorFallback \
                 TestCatalogPromptEmptyComposeFallback \
                 TestCatalogPromptNoCatalogSilent \
+                TestCatalogPromptWorkerLookupFallback \
                 TestCatalogPromptNeverEmpty \
                 TestCWWorkflowPromptValidate \
                 TestCWWorkflowPromptBytes; do
@@ -5247,6 +5249,55 @@ else
   done
   rm -f "$SCW_LOG"
   (( scw_fail == 0 )) && ok "skills catalog watcher integration pinned (LOCA-152)"
+fi
+
+echo "== worker-type registry (LOCA-214) =="
+# LOCA-214 (O1 of story LOCA-208, docs/PLAN-worker-workflow-relation.md):
+# the worker-type registry — the catalog's third family. A worker type is a
+# named kind of worker session declaring linked catalog workflows keyed by
+# spawn mode (pull / resume / default); the rotation watcher resolves its
+# spawn prompt through the registry instead of the retired
+# workflowPromptPull/workflowPromptResume constants. Pinned here: the strict
+# file format (an unknown key or mode, a duplicate mode, a `default` mixed
+# with keyed modes or an empty binding is a parse error — a silently dropped
+# key would rebind a spawn unnoticed), the catalog's lookup precedent (user
+# override by identity, shipped seeds second, a miss naming where it looked),
+# the resolution faces (exact mode wins, `default` answers any mode,
+# Workflows returns the declaration-order deduped union) and the validate
+# contract (a linked workflow that does not exist is a problem naming the
+# offending file). Behavior preservation rides the seeds section
+# (TestSkillsSeedsWorkerTypeLinks + the byte-identity contract) and the two
+# parity harnesses. Not behind the watcher-suite skip flag (one package,
+# -run-filtered — fast on the commit path).
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "worker-type registry" "no Go toolchain reachable"
+else
+  SWR_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestWorkerTypes' -count=1 -v ) >"$SWR_LOG" 2>&1; then
+    swr_rc=0
+  else
+    swr_rc=1
+  fi
+  swr_fail=0
+  if (( swr_rc != 0 )); then
+    bad "worker-type registry: go test failed — $(tail -5 "$SWR_LOG" | tr '\n' ';')"
+    swr_fail=1
+  fi
+  for swr_tn in TestWorkerTypesParse \
+                TestWorkerTypesLookup \
+                TestWorkerTypesResolution \
+                TestWorkerTypesValidate \
+                TestWorkerTypesEnvDirs; do
+    if grep -q -- "--- PASS: $swr_tn" "$SWR_LOG"; then
+      ok "worker-type registry: $swr_tn"
+    else
+      bad "worker-type registry: $swr_tn missing or not passing (red until the registry lands)"
+      swr_fail=1
+    fi
+  done
+  rm -f "$SWR_LOG"
+  (( swr_fail == 0 )) && ok "worker-type registry pinned (LOCA-214)"
 fi
 
 echo "== skills catalog CLI (LOCA-153) =="

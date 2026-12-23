@@ -53,9 +53,12 @@ func skillsSeedsCatalog(t *testing.T) *skillCatalog {
 	}
 	// go/cmd/agenty → repo root is three levels up.
 	templates := filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "templates")
-	return newSkillCatalog("", "",
+	// LOCA-214: the worker-type seeds ride along (templates/workers/).
+	return newSkillCatalogWithWorkers("", "",
 		filepath.Join(templates, "workflows"),
-		filepath.Join(templates, "skills"))
+		filepath.Join(templates, "skills"),
+		"",
+		filepath.Join(templates, "workers"))
 }
 
 // skillsSeedsTemplate reads one rich template file — the LOCA-157 oracle —
@@ -274,5 +277,55 @@ func TestSkillsSeedsAgentyMcpAwareness(t *testing.T) {
 				t.Errorf("Compose(%q) lacks the authoring anchor %q — the note must tell the session what it can do with the server", wf, anchor)
 			}
 		}
+	}
+}
+
+// TestSkillsSeedsWorkerTypeLinks — LOCA-214 (O1 of story LOCA-208,
+// docs/PLAN-worker-workflow-relation.md, acceptance criterion 3): the shipped
+// `task-rotation` worker type pins the rotation spawn's binding as DATA —
+// pull → worker, resume → worker-resume. The binding cannot silently drift:
+// a re-pointed, reordered or dropped link fails here, and the registry
+// queries the spawn machinery makes (WorkflowFor / WorkerWorkflows) answer
+// the same links. The compose side is unchanged by construction —
+// TestSkillsSeedsByteIdentity still pins Compose("worker") /
+// Compose("worker-resume") against the frozen templates.
+func TestSkillsSeedsWorkerTypeLinks(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	doc, err := c.workers.Resolve(workerTypeTaskRotation)
+	if err != nil {
+		t.Fatalf("resolve worker type %q: %v", workerTypeTaskRotation, err)
+	}
+	if doc.Source != skillSourceShipped {
+		t.Errorf("worker type source = %q, want shipped", doc.Source)
+	}
+	if doc.DisplayName != "Task-rotation worker" {
+		t.Errorf("display-name = %q, want %q", doc.DisplayName, "Task-rotation worker")
+	}
+	want := []workerBinding{
+		{Mode: "pull", Workflow: "worker"},
+		{Mode: "resume", Workflow: "worker-resume"},
+	}
+	if len(doc.Workflows) != len(want) {
+		t.Fatalf("bindings = %+v, want %+v (declaration order)", doc.Workflows, want)
+	}
+	for i := range want {
+		if doc.Workflows[i] != want[i] {
+			t.Fatalf("binding %d = %+v, want %+v (declaration order)", i, doc.Workflows[i], want[i])
+		}
+	}
+	// The registry queries answer the links — exact mode, and the union in
+	// declaration order (the face the declared-server merge walks).
+	for _, tc := range []struct{ mode, wantWf string }{
+		{workerModePull, "worker"},
+		{workerModeResume, "worker-resume"},
+	} {
+		got, err := c.WorkerWorkflow(workerTypeTaskRotation, tc.mode)
+		if err != nil || got != tc.wantWf {
+			t.Fatalf("WorkerWorkflow(task-rotation, %s) = %q (err %v), want %q", tc.mode, got, err, tc.wantWf)
+		}
+	}
+	wfs, err := c.WorkerWorkflows(workerTypeTaskRotation)
+	if err != nil || strings.Join(wfs, ",") != "worker,worker-resume" {
+		t.Fatalf("WorkerWorkflows(task-rotation) = %v (err %v), want [worker worker-resume]", wfs, err)
 	}
 }

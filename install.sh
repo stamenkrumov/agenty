@@ -29,8 +29,11 @@
 #   templates/skills/                   -> ~/.local/share/agenty/skills
 #                                   (LOCA-151: the shipped skill catalog
 #                                   seeds — same tree refresh)
-#   ~/.config/agenty/{workflows,skills}/ -> created EMPTY (LOCA-151: the
-#                                   user catalog — entries are never
+#   templates/workers/                  -> ~/.local/share/agenty/workers
+#                                   (LOCA-214: the shipped worker-type seeds —
+#                                   same tree refresh)
+#   ~/.config/agenty/{workflows,skills,workers}/ -> created EMPTY (LOCA-151:
+#                                   the user catalog — entries are never
 #                                   overwritten by an install)
 #   config/tool-catalog.json            -> ~/.local/share/agenty/tool-catalog.json
 #                                   (LOCA-42: curated BROWSING catalog — never
@@ -655,6 +658,9 @@ deploy_adapters "$REPO/agents" "$SHARE_DIR/agents"
 # touched here.
 deploy_adapters "$REPO/templates/workflows" "$SHARE_DIR/workflows"
 deploy_adapters "$REPO/templates/skills"    "$SHARE_DIR/skills"
+# LOCA-214: the worker-type registry seeds (templates/workers/, the third
+# catalog family) ride the same generic tree refresher.
+deploy_adapters "$REPO/templates/workers"   "$SHARE_DIR/workers"
 # LOCA-42: the tool catalog deploys with the code — curated BROWSING data
 # (`agenty tools catalog` reads it exe-relative; `agenty tools refresh` writes
 # a local overlay that never affects resolution) plus the collector it runs,
@@ -713,10 +719,10 @@ fi
 # -p is idempotent and never seeds or overwrites a file, so a re-install
 # cannot clobber a user's entries (the framework's hard idempotence rule).
 if [[ $DRY -eq 1 ]]; then
-  note "would create $CONF_DIR/workflows/ + $CONF_DIR/skills/ (empty user catalog)"
+  note "would create $CONF_DIR/workflows/ + $CONF_DIR/skills/ + $CONF_DIR/workers/ (empty user catalog)"
 else
-  mkdir -p "$CONF_DIR/workflows" "$CONF_DIR/skills"
-  note "ready $CONF_DIR/workflows/ + $CONF_DIR/skills/ (user catalog — never overwritten)"
+  mkdir -p "$CONF_DIR/workflows" "$CONF_DIR/skills" "$CONF_DIR/workers"
+  note "ready $CONF_DIR/workflows/ + $CONF_DIR/skills/ + $CONF_DIR/workers/ (user catalog — never overwritten)"
 fi
 # legacy_matches_seed_history LEGACY GITPATH — true when the legacy file's
 # content equals ANY version of GITPATH in this repo's git history. The repo

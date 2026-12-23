@@ -98,14 +98,18 @@ type skillDoc struct {
 	Source      string   // skillSourceUser or skillSourceShipped
 }
 
-// skillCatalog is the two-catalog lookup engine. Build it with
-// newSkillCatalog (explicit dirs — tests) or skillsCatalogFromEnv (the
-// deployed layout — CLI, watcher).
+// skillCatalog is the catalog lookup engine (workflows + skills, plus the
+// worker-type registry — LOCA-214). Build it with newSkillCatalog (explicit
+// dirs — tests) or skillsCatalogFromEnv (the deployed layout — CLI, watcher).
 type skillCatalog struct {
 	userWorkflows string // "" = no user workflows dir configured
 	userSkills    string // "" = no user skills dir configured
 	seedWorkflows string // "" = no shipped workflow seeds at these paths
 	seedSkills    string // "" = no shipped skill seeds at these paths
+	// workers is the worker-type registry (LOCA-214, workers.go): nil when
+	// the catalog was built without worker dirs (the pre-214 test shape) —
+	// the registry queries then error, never default silently.
+	workers *workerCatalog
 	// Injection seams (LOCA-167, O2 of story LOCA-164): toolResolver
 	// resolves a declared tool category to (tool, mcp-server, ok) for the
 	// strict pointer injection; warn carries the warning channel. Both nil
@@ -123,6 +127,16 @@ func newSkillCatalog(userWorkflows, userSkills, seedWorkflows, seedSkills string
 		seedWorkflows: seedWorkflows,
 		seedSkills:    seedSkills,
 	}
+}
+
+// newSkillCatalogWithWorkers builds the catalog WITH the worker-type registry
+// (LOCA-214): the worker dirs feed workerCatalog, resolved per the same
+// lookup precedent (user first, shipped seeds second). The 4-arg
+// newSkillCatalog stays the no-registry shape (workers nil).
+func newSkillCatalogWithWorkers(userWorkflows, userSkills, seedWorkflows, seedSkills, userWorkers, seedWorkers string) *skillCatalog {
+	c := newSkillCatalog(userWorkflows, userSkills, seedWorkflows, seedSkills)
+	c.workers = newWorkerCatalog(userWorkers, seedWorkers)
+	return c
 }
 
 // ---------------------------------------------------------------------------
@@ -793,6 +807,11 @@ func (c *skillCatalog) Validate() []string {
 		}
 	}
 
+	// Worker types (LOCA-214): every binding's workflow must exist in the
+	// workflow union — the missing-reference rule applied to the third
+	// family (a nil registry is a no-op: the pre-214 catalog shape).
+	c.workers.validateWorkerRefs(&problems, wfs)
+
 	// Attachment cycles: DFS over the skills→skills graph (a workflow can
 	// never be attached, so cycles live entirely inside the skills catalog).
 	state := map[string]int{} // 0 white (unvisited), 1 gray (on path), 2 black (done)
@@ -822,6 +841,32 @@ func (c *skillCatalog) Validate() []string {
 
 	sort.Strings(problems)
 	return problems
+}
+
+// ---------------------------------------------------------------------------
+// Worker-type queries — the registry face for the spawn machinery (LOCA-214)
+// ---------------------------------------------------------------------------
+
+// WorkerWorkflow answers the registry query the spawn machinery makes: for
+// a worker type and a spawn mode, which workflow defines the session? An
+// absent registry (a catalog built without worker dirs) is an ERROR, never a
+// silent default — the caller (resolveCatalogPromptFile) warns and falls
+// back to the builtin, so a half-deployed catalog is a visible fault.
+func (c *skillCatalog) WorkerWorkflow(workerType, mode string) (string, error) {
+	if c.workers == nil {
+		return "", fmt.Errorf("worker-type registry not configured (catalog built without worker dirs)")
+	}
+	return c.workers.WorkflowFor(workerType, mode)
+}
+
+// WorkerWorkflows returns the worker type's linked workflows in declaration
+// order (deduped) — the union face the declared-server merge walks
+// (mergeDeclaredServersForSpawn, wrapper.go).
+func (c *skillCatalog) WorkerWorkflows(workerType string) ([]string, error) {
+	if c.workers == nil {
+		return nil, fmt.Errorf("worker-type registry not configured (catalog built without worker dirs)")
+	}
+	return c.workers.Workflows(workerType)
 }
 
 // skillsListEntries returns the parsed entries of one catalog kind keyed by
@@ -895,7 +940,12 @@ func skillsCatalogFromEnv() *skillCatalog {
 		userS = filepath.Join(confDir, "skills")
 	}
 	seedW, seedS := skillsSeedDirs()
-	return newSkillCatalog(userW, userS, seedW, seedS)
+	// LOCA-214: the worker-type registry rides the same env resolution —
+	// $AGENTY_WORKERS_DIR (or confDir/workers) for the user catalog, the
+	// share tree then the repo dev layout for the seeds (workerUserDir /
+	// workerSeedDir in workers.go).
+	return newSkillCatalogWithWorkers(userW, userS, seedW, seedS,
+		workerUserDir(confDir), workerSeedDir())
 }
 
 // skillsSeedDirs resolves the shipped seed directories: the deployed share

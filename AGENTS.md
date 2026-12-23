@@ -4,12 +4,18 @@ Instructions for AI coding agents (and for humans) working in the **agenty**
 repository: the framework that opens tmux-hosted agent sessions against a local
 LLM engine and rotates them around task boards.
 
-This is the **public instructions file**. It carries the same rules the
-operator's machine follows through its local `CLAUDE.md`, with every private
-identifier removed: no board pins, no remote URLs, no machine specifics. Those
-values live on each machine (the local `CLAUDE.md`, `~/.config/agenty/`) and are
-deliberately not part of the public tree — a contributor's machine pins its own
-board the same way.
+This is the **public instructions file** — the canonical instruction file of
+this repository, and the one every supported agent CLI (Claude Code ≥ 2.1,
+OpenCode, Pi) loads natively. It carries the same rules the operator's machine
+follows through its local `CLAUDE.md`, with every private identifier removed:
+no board pins, no remote URLs, no machine specifics. Those values live on each
+machine (the local `CLAUDE.md`, `~/.config/agenty/`) and are deliberately not
+part of the public tree — a contributor's machine pins its own board the same
+way. The local `CLAUDE.md` is a machine-private overlay, never a parallel
+instruction file: when both files exist Claude Code reads `CLAUDE.md` and
+drops `AGENTS.md` (OpenCode and Pi do the reverse), so a watcher-managed
+project keeps `AGENTS.md` alone — the full model and the migration path are in
+the README's "Project instruction files" section (LOCA-213).
 
 ## What this repository is
 

@@ -60,8 +60,8 @@ no container, no database.
 3. **A session works it** — the common process rules (board workflow, per-task
    loop, handoff, branch mechanics, verification discipline) arrive with the
    session's prompt, composed from the skills catalog; the project's own values
-   live in its `CLAUDE.md` (seeded per project from
-   `templates/CLAUDE.skeleton.md` — board pins, commands, conventions, gate,
+   live in its `AGENTS.md` (seeded per project from
+   `templates/AGENTS.skeleton.md` — board pins, commands, conventions, gate,
    deploy mechanics). The session reproduces, TDDs, verifies, commits on a
    per-task branch, merges, deploys, and only then marks the task Done with a
    resolution comment.
@@ -128,6 +128,28 @@ directory under `~/.config/agenty/agents/<id>/`, merged after the shipped
 tree. The contract and the walkthrough live in
 [`docs/AGENT-PLUGINS.md`](docs/AGENT-PLUGINS.md); the registry's own guide
 is `agents/README.md` and a starter adapter is `agents/_template/`.
+
+### Project instruction files
+
+Every managed project carries one **canonical instruction file**: `AGENTS.md`
+at the repository root (the agents.md standard). All supported agent CLIs read
+it natively — Claude Code (≥ 2.1), OpenCode and Pi each load `AGENTS.md` with
+no configuration — so one file gives every agent the same project rules: board
+pins, commands, conventions, the verification gate, the deploy mechanics. New
+projects are seeded from `templates/AGENTS.skeleton.md`.
+
+A project must NOT keep a parallel `CLAUDE.md` beside it. When both files
+exist the agents diverge — verified on this machine 2026-12-23: Claude Code
+reads `CLAUDE.md` and drops `AGENTS.md`; OpenCode and Pi read `AGENTS.md` and
+drop `CLAUDE.md` — so the two-file shape hands different agents different
+instructions for the same project. The single exception is the agenty repo
+itself (LOCA-200): its tracked `AGENTS.md` is the public, sanitized
+instruction file, while each machine adds a git-ignored private `CLAUDE.md`
+overlay carrying the operator's board pins — Claude Code sessions read the
+overlay in preference, and it is a superset of the public file. Projects
+migrating from the old `CLAUDE.md`-only shape rename it
+(`git mv CLAUDE.md AGENTS.md`, sweep the internal references) and keep no
+`CLAUDE.md` behind.
 
 ## Install
 
@@ -337,8 +359,8 @@ templates/
   workflows/               shipped workflow catalog seeds (install deploys
   skills/                  them to the share tree; the user catalog lives
                            in ~/.config/agenty and is never overwritten)
-  CLAUDE.skeleton.md       the shared template for the project-specific half
-                           of every managed project's CLAUDE.md (process rules
+  AGENTS.skeleton.md       the shared template for the project-specific half
+                           of every managed project's AGENTS.md (process rules
                            live in the skills catalog)
   watch.conf.example       default WATCH_* knobs
 assets/                    the public face's own files: the logo tile

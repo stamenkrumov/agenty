@@ -1,5 +1,5 @@
 <!--
-templates/CLAUDE.skeleton.md — the shared project ruleset for every
+templates/AGENTS.skeleton.md — the shared project ruleset for every
 watcher-managed project (LOCA-7, 2026-12-07; recorded in docs/ROADMAP.md §2).
 
 One standard everywhere: the watcher rotates worker sessions across projects
@@ -15,11 +15,21 @@ now lives in ONE place: the agenty skills attached to the worker workflows
 (templates/skills/, composed into every worker session's prompt at spawn).
 What stays HERE is only what is project-specific: the board pins, commands,
 conventions, verification gate, git-flow values, deploy mechanics and release
-procedure that the skills read. A project's CLAUDE.md points at the process;
+procedure that the skills read. A project's AGENTS.md points at the process;
 it does not copy it.
 
+LOCA-213 (2026-12-23) renamed this skeleton and made AGENTS.md the canonical
+project-instruction file: every supported agent CLI (claude-code ≥2.1,
+opencode, pi) reads AGENTS.md natively, and when a project carries BOTH
+AGENTS.md and CLAUDE.md the agents diverge — claude-code reads CLAUDE.md and
+drops AGENTS.md, opencode/pi read AGENTS.md and drop CLAUDE.md — so a project
+keeps ONE instruction file (AGENTS.md), never a parallel CLAUDE.md. The only
+exception is the agenty repo itself (LOCA-200): a public, sanitized AGENTS.md
+plus a git-ignored, machine-local CLAUDE.md overlay carrying the operator's
+private pins, which claude sessions read in preference (it is a superset).
+
 How to apply:
-  • NEW project: copy this file to the repo root as CLAUDE.md, fill every
+  • NEW project: copy this file to the repo root as AGENTS.md, fill every
     <PLACEHOLDER> with the project's value (and delete the angle brackets),
     and delete the placeholder sections that do not apply (e.g. the release
     procedure for projects whose deploy is just CI).
@@ -29,7 +39,13 @@ How to apply:
     incident notes — in the project's sections. Project specifics are never
     overridden. Projects still carrying the pre-LOCA-159 process sections
     re-align on their next touch: the process prose they duplicate is now
-    delivered by the skills at spawn, so the copy in CLAUDE.md only drifts.
+    delivered by the skills at spawn, so the copy in AGENTS.md only drifts.
+    A project whose instruction file is still named CLAUDE.md migrates it by
+    renaming — `git mv CLAUDE.md AGENTS.md` plus an internal-reference sweep
+    (LOCA-213) — and then keeps no CLAUDE.md at all: the two-file shape makes
+    the agents read different instructions for the same project. The agenty
+    repo itself is the only exception (its git-ignored CLAUDE.md is the
+    LOCA-200 private overlay, not a parallel instruction file).
   • {{BOARD_WORKFLOW}} marks where the future tool-agnostic adapter layer
     (docs/ROADMAP.md §3) renders the board section. v0 ships the shared Paca
     pins as the universal section, so the marker is a comment only.
@@ -39,7 +55,7 @@ How to apply:
     against ~/.config/agenty/tools.json. The watcher renders them into every
     worker prompt at spawn time; apply this file by rendering the block from
     the registry (or keeping the shipped default wording) — never copy a
-    literal placeholder into a project's CLAUDE.md.
+    literal placeholder into a project's AGENTS.md.
   • Wire the commit hook so every commit runs the project's test suite (the
     Ground rules section makes this mandatory for every project, including
     future ones): husky `.husky/pre-commit` or `.githooks/pre-commit` plus
@@ -75,7 +91,7 @@ monitoring, the story procedure, the code-review workflow and dependency
 hygiene (LOCA-160). The skills ship with the framework (agenty repo
 `templates/skills/`, attached by `templates/workflows/worker*.md`) and are
 the single source of truth for process rules: a process change lands there,
-never in a project's CLAUDE.md.
+never in a project's AGENTS.md.
 
 This file carries only what is project-specific — the values and procedures
 those skills read: the board pins below, the commands, the code conventions,

@@ -15,7 +15,7 @@ multi-session story. Regular `Task`/`Bug` items keep the normal per-task loop.
    visuals, mockups, wireframes), the design is produced in **doop** before any
    implementation task starts, and the frames are named as the design reference
    in the plan and in the story's resolution comment. (Framework rule: design
-   precedes implementation — see CLAUDE.md.)
+   precedes implementation — see the project's AGENTS.md.)
 3. **Break into outcome tasks.** One paca task per outcome item of the plan,
    created **in the current active sprint's Todo lane** (type `Task`, full
    description: where / what / impact / suggested fix + acceptance criteria,

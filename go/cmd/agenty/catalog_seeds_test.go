@@ -156,7 +156,7 @@ func TestSkillsSeedsValidate(t *testing.T) {
 // LOCA-159 skeleton re-cut left without a skill home — context-window
 // monitoring, test quality, the story procedure, the code-review workflow
 // and dependency hygiene — so a re-aligned project's session receives them
-// from the catalog instead of its CLAUDE.md. They join the attachment list
+// from the catalog instead of its project instruction file. They join the attachment list
 // between mutation-suspension and the work-process skill (the numbered
 // rules stay last); context-window sits with the other context discipline
 // (context-economy). LOCA-190 inserts project-context into that same

@@ -8,6 +8,24 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.1 — 2026-12-23
+
+- **Documentation: the worker-type ↔ workflow model as current state (LOCA-218,
+  O5 of story LOCA-208).** The README's Prompts section now describes the
+  worker-type registry as the spawn machinery's resolution mechanism — the
+  hardcoded `worker`/`worker-resume` relation is gone — and its instruction-file
+  reference follows LOCA-213 (`AGENTS.md`, not `CLAUDE.md`). The README also
+  gains the `agenty workers` CLI line, the Worker types card note on the
+  panel's Workflows screen, the `templates/workers/` seeds in the repository
+  layout, and the worker-type extension path. `AGENTS.md` gains a
+  "Worker types — how a spawn finds its workflow" section: the model, its
+  orthogonality to the agent-adapter layer, and the custom-watcher /
+  maintenance-single decisions. `docs/DESIGN.md` gains §22 (the model, the
+  LOCA-215 surface decisions, the CLI/panel faces) and a LOCA-214 note on §7's
+  resolution; `docs/PLAN-skills-catalog.md` gains a pointer to the registry.
+  Docs-only — no behavior change; both Go parity harnesses and the full suite
+  stay green.
+
 ## 1.4.0 — 2026-12-23
 
 - **The worker-type registry on the settings panel (LOCA-217, O4 of story

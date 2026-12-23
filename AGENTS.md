@@ -28,6 +28,27 @@ source of truth and the machine runs deployed copies of it.
 [`README.md`](README.md) is the public face; `docs/DESIGN.md` is the watcher's
 authoritative design.
 
+## Worker types — how a spawn finds its workflow
+
+A **worker type** is a named kind of worker session. It links the catalog
+workflows that define its behavior, keyed by spawn mode where there is more
+than one; the spawn machinery resolves a session's workflow through the
+registry instead of a hardcoded constant. The shipped set is exactly
+`task-rotation` — it links `pull → worker` and `resume → worker-resume`, the
+two workflows every rotation spawn composes. Inspect with `agenty workers
+list` / `show`; adding a kind of worker or rebinding a workflow is a catalog
+entry (`~/.config/agenty/workers/`, seeded from `templates/workers/`), never
+a Go edit.
+
+Worker types are orthogonal to the agent-adapter layer (`agents/`, selected
+through `agents.json`): a type defines *what behavior* a session follows, the
+adapter defines *which CLI runs it* — any worker type runs on the selected
+agent. Custom watchers keep their direct `PROMPT=workflow:<name>` references
+(documented against the model, not routed through the registry); the
+`maintenance` and `single` workflows stay catalog-only extension points with
+no type until a spawn surface wires them. Rationale and history:
+`docs/PLAN-worker-workflow-relation.md`.
+
 ## The process rules live in the skills
 
 The common development process — board workflow, task adoption and selection,

@@ -195,7 +195,9 @@ skills is a possible future step, **not** in scope.
    working through the new mechanism; the copy happens once and is never
    repeated over a later user edit.
 4. **Watcher integration** — the Go engine resolves `worker` / `worker-resume`
-   at spawn (and steering reuses the same resolution, `ui_steer.go`): the
+   at spawn (and steering reuses the same resolution, `ui_steer.go`; since
+   LOCA-214 the resolution runs through the worker-type registry —
+   `task-rotation` links the two, see `PLAN-worker-workflow-relation.md`): the
    composed text is written to the prompt file the spawn machinery already
    consumes; on compose error the legacy file/builtin fallback applies with a
    warning line in the watch log. The **bash oracle is not touched** — it

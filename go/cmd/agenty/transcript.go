@@ -265,6 +265,119 @@ func parseConvLine(line []byte) (convLine, bool) {
 	}, true
 }
 
+// convEnvelope decodes one JSONL conversation line into the format-neutral
+// envelope the conversation surfaces share (LOCA-230):
+//
+//	claude-code  the top-level type IS the role — user / assistant / system —
+//	             and the message object carries the content.
+//	pi           type:"message" with the role INSIDE the message object
+//	             (message.role); the message object carries the content.
+//
+// Returns the role, the raw top-level type (the caller's content rule is
+// shape-specific — see convUserEvidence), the raw message object and the raw
+// timestamp. ok=false for bookkeeping lines (pi's session / model_change /
+// thinking_level_change and anything outside the two conversation shapes)
+// and undecodable lines — the whitelist stays honest, so an unknown future
+// type never passes. LOCA-231's transcript-reader fix builds on this decode.
+func convEnvelope(line []byte) (role, top string, msg json.RawMessage, ts string, ok bool) {
+	var o struct {
+		Type      string          `json:"type"`
+		Timestamp string          `json:"timestamp"`
+		Message   json.RawMessage `json:"message"`
+	}
+	if err := json.Unmarshal(line, &o); err != nil {
+		return "", "", nil, "", false
+	}
+	switch o.Type {
+	case "user", "assistant", "system":
+		// claude-code shape: the type is the role; the message carries content.
+		return o.Type, o.Type, o.Message, o.Timestamp, true
+	case "message":
+		// pi shape: the role lives inside the message object.
+		var m struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal(o.Message, &m); err != nil {
+			return "", "", nil, "", false
+		}
+		switch m.Role {
+		case "user", "assistant", "system":
+			return m.Role, "message", o.Message, o.Timestamp, true
+		}
+	}
+	return "", "", nil, "", false
+}
+
+// convUserEvidence extracts the typed user text and the raw timestamp from one
+// conversation JSONL line — the spawn-verify channel's format-aware matcher
+// (LOCA-230). It accepts the two line shapes the framework's adapters write:
+//
+//	claude-code  {"type":"user","message":{"content":"<string>"}}
+//	pi           {"type":"message","message":{"role":"user","content":"…"|[text items]}}
+//
+// The per-shape content rule follows what each agent actually writes: a
+// claude user turn carries its typed prompt as a BARE STRING — its array
+// content is tool results, never the typed prompt, and stays rejected — while
+// pi records the turn under type:"message" with the role inside the message
+// object and its text as an array of text items (a bare string is accepted
+// there too; text items concatenate as written). Bookkeeping lines,
+// assistant/system lines and every non-user shape carry no evidence. ts is
+// the raw timestamp, "" when the line has none (the match itself is then the
+// proof — the callers' contract).
+func convUserEvidence(line []byte) (text, ts string, ok bool) {
+	role, top, msg, ts, ok := convEnvelope(line)
+	if !ok || role != "user" {
+		return "", "", false
+	}
+	var c struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(msg, &c); err != nil || len(c.Content) == 0 {
+		return "", "", false
+	}
+	c0 := strings.TrimSpace(string(c.Content))
+	if c0 == "" {
+		return "", "", false
+	}
+	if top == "user" {
+		// claude-code shape: the typed prompt is a bare string; array content
+		// is tool results — never the typed prompt (behavior unchanged).
+		var s string
+		if err := json.Unmarshal(c.Content, &s); err != nil || strings.TrimSpace(s) == "" {
+			return "", "", false
+		}
+		return s, ts, true
+	}
+	// pi shape: a bare string, or an array of text items (other block types
+	// carry no typed text — e.g. pi's assistant "thinking" items; a user turn
+	// records its prompt as text items).
+	if c0[0] == '"' {
+		var s string
+		if err := json.Unmarshal(c.Content, &s); err != nil || strings.TrimSpace(s) == "" {
+			return "", "", false
+		}
+		return s, ts, true
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(c.Content, &items); err != nil {
+		return "", "", false
+	}
+	var b strings.Builder
+	for _, it := range items {
+		if t, _ := it["type"].(string); t != "text" {
+			continue
+		}
+		if s, _ := it["text"].(string); s != "" {
+			b.WriteString(s)
+		}
+	}
+	text = b.String()
+	if strings.TrimSpace(text) == "" {
+		return "", "", false
+	}
+	return text, ts, true
+}
+
 // transcriptBuildEvents turns the parsed lines into the ordered event list.
 // tools is the reader's persistent id → name memory (updated in place, so a
 // tool_result arriving in a LATER read still resolves its tool name).

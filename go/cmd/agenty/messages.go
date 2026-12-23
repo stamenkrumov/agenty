@@ -272,6 +272,8 @@ func (w *watcher) drainMessages(proj, sess, external string, attached int) strin
 	w.tmux("send-keys", "-t", sess, "Enter")
 	subOK := false
 	for j := 0; j < 30; j++ { // ~15 s bound — the spawn verify's window
+		// LOCA-230: convPromptFresh is format-aware — a steered message to a
+		// pi session verifies too (the claude-only matcher never confirmed it).
 		if w.convPromptFresh(proj, wrapped, baseline, w.cfg.VerifyFreshWindow) {
 			subOK = true
 			break

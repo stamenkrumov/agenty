@@ -1076,7 +1076,8 @@ func cwConvFingerprint(def cwDef) string {
 // cwConvPromptFresh mirrors conv_prompt_fresh(): a user message carrying the
 // prompt prefix in a conversation file that did not exist / did not change
 // before typing (fresh vs the spawn baseline), with a fresh message
-// timestamp.
+// timestamp. LOCA-230: the line matcher is format-aware (convUserEvidence) —
+// pi's type:"message"+role:"user" lines count as submission evidence too.
 func cwConvPromptFresh(def cwDef, prompt, base string, win int) bool {
 	a := cwAgent(def)
 	// LOCA-65/67: an adapter with no conv-log-dir has no evidence to check —
@@ -1135,27 +1136,16 @@ func cwConvPromptFresh(def cwDef, prompt, base string, win int) bool {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			var o struct {
-				Type    string `json:"type"`
-				Message struct {
-					Content any `json:"content"`
-				} `json:"message"`
-				Timestamp string `json:"timestamp"`
+			// LOCA-230: format-aware evidence — the same matcher as
+			// convPromptFresh (claude-code's type:"user" AND pi's
+			// type:"message"+role:"user" lines; see convUserEvidence).
+			text, ts, ok := convUserEvidence([]byte(line))
+			if !ok {
+				continue // not a user-evidence line in any adapter shape
 			}
-			if json.Unmarshal([]byte(line), &o) != nil {
+			if !promptMatches(a, text, prefix) {
 				continue
 			}
-			if o.Type != "user" {
-				continue
-			}
-			c, ok := o.Message.Content.(string)
-			if !ok || strings.TrimSpace(c) == "" {
-				continue
-			}
-			if !promptMatches(a, c, prefix) {
-				continue
-			}
-			ts := o.Timestamp
 			if ts == "" {
 				return true // no timestamp — the match itself is the proof
 			}

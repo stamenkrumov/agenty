@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.4 — 2026-12-23
+
+- **Fix: the conversation verify channel is format-aware — pi turns
+  confirm instead of being re-typed (LOCA-230).** The spawn verify
+  channel (`convPromptFresh` and its custom-watcher twin) matched only
+  claude-code's JSONL shape, so a pi session — which records a turn as
+  `type:"message"` + `message.role` with array content — could never
+  confirm a submission: every verify window expired "not confirmed" and
+  the loop cleared and re-typed the prompt up to three times (one
+  framework spawn produced two identical user messages and two model
+  answers in the pi transcript). A shared format-aware matcher
+  (`convUserEvidence` / `convEnvelope`, transcript.go) now accepts both
+  shapes with per-shape content rules — claude's typed prompt stays a
+  bare string (array content remains tool results, never evidence), pi's
+  text items concatenate as written — so the steered-message path
+  (which shares the matcher) confirms pi deliveries too. claude-code and
+  opencode behavior is unchanged; regression tests pin the pi-format
+  evidence on both verify channels (red on a claude-only matcher).
+
 ## 1.4.3 — 2026-12-23
 
 - **Test: the reclaim scan's pin wiring gets an end-to-end pin (LOCA-229).**

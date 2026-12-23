@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.2 — 2026-12-23
+
+- **Documentation: DESIGN.md §4 describes the live watcher's judgment
+  (LOCA-228).** The detection-primitives section still documented session
+  liveness as the frozen bash oracle's hard-coded `claude` process match. It
+  now describes the running Go binary: the agent adapter's proc-pattern
+  (LOCA-65), the per-session marker pin with its honest fallback to the
+  selection (LOCA-222), the zombie-reclaim second signature — the misfire-
+  refusing `/proc` confirmation under the session's own pin (LOCA-223/224) —
+  and the surfaces the pin governs per LOCA-224 (observation family,
+  per-project tools gate failing open as `tools_unverifiable`, respawn
+  lineage via `AGENTY_AGENT`), with machine-wide views deliberately keeping
+  the selection. The oracle's pseudocode stays, labeled as the frozen parity
+  reference. Coordinated one-liners: the §5 decision table's EXITED row now
+  carries the reclaim guard, the marker-table row notes the pin's wider
+  governance, and §2's pane-tree advice points at the adapter pattern.
+  Docs-only — no behavior change; the full suite and both parity harnesses
+  stay green.
+
 ## 1.4.1 — 2026-12-23
 
 - **Documentation: the worker-type ↔ workflow model as current state (LOCA-218,

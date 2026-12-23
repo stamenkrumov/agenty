@@ -8,6 +8,30 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.5 — 2026-12-23
+
+- **Fix: the transcript reader reads pi sessions — turns, tool calls and
+  tool results surface in the panel (LOCA-231).** The transcript reader's
+  line whitelist accepted only claude-code's JSONL shape (top-level `type`
+  user/assistant/system), so every pi conversation line — `type:"message"`
+  with the role inside the message object — was dropped as junk and the
+  transcript surfaces (`GET /api/ui/transcript/<project>`, the Sessions
+  screen) showed an empty stream for a working pi session, even though the
+  adapter declares a conversation channel. The reader now decodes pi's
+  shape under the same whitelist discipline: `message.role` maps onto the
+  event role (user / assistant / system, plus pi's `toolResult` — pi
+  records every tool result as its own message line, unlike claude, which
+  carries them as blocks inside user lines), the event id comes from the
+  top-level `id` field, pi's `toolCall` blocks become the same tool_use
+  event (key `arguments` instead of `input`), and `toolResult` lines
+  become tool_result events (`toolCallId` link, `isError` verdict,
+  `toolName` fallback when the tool call predates the cursor). Thinking
+  blocks stay skipped as internal reasoning; pi's bookkeeping lines
+  (`session`, `model_change`, `thinking_level_change`) and unknown roles
+  remain dropped. claude-code's parsing is byte-identical (the existing
+  transcript tests stay green); new reader-level and endpoint-level tests
+  pin the pi shape end to end through the real route.
+
 ## 1.4.4 — 2026-12-23
 
 - **Fix: the conversation verify channel is format-aware — pi turns

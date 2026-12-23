@@ -5604,6 +5604,76 @@ s62_legacy_marker_falls_back_to_selection() {
   assert_log "reclaimed zombie session" "the fallback reclaim is logged"
 }
 
+# S63 — LOCA-220: a hung probe child must not stall the poll loop. The
+# incident (2026-12-22 18:23–18:54, twice): the daemon's single-threaded
+# poll loop blocked 10–20 min inside pstreeHasAgentProc — the pstree child
+# wedged in the kernel (unkillable: D-state under memory pressure) and
+# os/exec's Wait waited on it forever. The 10s context timeout DID fire
+# SIGKILL, but an unreleasable child ignores SIGKILL and Wait blocks on the
+# reap. The same failure class reproduces hermetically: a descendant that
+# inherits the probe's stdout pipe keeps Cmd.Output() blocked forever even
+# after the direct child is killed (verified on go1.27 — the wall deadline
+# is the guarantee the context kill cannot give). This scenario pins it: a
+# hung fake pstree must not keep the pass from completing.
+s63_hung_probe_does_not_stall_loop() {
+  echo "== S63 hung probe child — the poll loop keeps going (LOCA-220) =="
+  if ! ensure_go_bin; then skipnote "s63_hung_probe_does_not_stall_loop" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s63
+  local proj now sess rc=0
+  proj=$(new_project hung); now=$(date +%s)
+  # A live zombie-shaped session so the probe path actually reaches pstree:
+  # sessionState → tmuxHasSession ✓ → tmuxListPanesFirst ✓ →
+  # pstreeHasAgentProc ← hangs here. The pane runs sleep 600, so once the
+  # probe is abandoned the verdict is EXITED → zombie reclaim (s13's shape) —
+  # the reclaim's log line proves the pass ran to completion, not just that
+  # the process stayed alive. The board is EMPTY so the reclaim stays the
+  # only decision (the s62b reason: no replacement spawn to muddy the log).
+  sess=$(make_zombie_session "$proj" $((now - 7200)))
+  write_metrics 0 0
+  board_fixtures empty
+  write_boardmap "$proj"
+  # The hung fake pstree: the direct child sleeps (the watcher's 10s context
+  # timeout SIGKILLs it — killable), but the background holder inherits
+  # stdout — the probe's output pipe — so os/exec's copy goroutine never sees
+  # EOF and Wait blocks (verified on go1.27: Cmd.Output() does not return).
+  # The holder MUST outlive the 90s run bound below — that is the point: a
+  # genuinely wedged child does not self-release inside the bound (a 30s
+  # holder accidentally did, which is exactly the incident's unbounded-wait
+  # class). The wall deadline must abandon the child and move on.
+  mkdir -p "$SB/hangbin"
+  printf '#!/bin/sh\nsleep 120 &\nexec sleep 120\n' > "$SB/hangbin/pstree"
+  chmod +x "$SB/hangbin/pstree"
+  # The same isolation as run_watch_go, plus two scenario-local twists:
+  # hangbin FIRST on PATH (the fake pstree shadows the real one for the
+  # daemon's children only — the suite's own tmux/pstree usage is unaffected)
+  # and a hard 90s bound on the run: pre-fix the daemon blocks ~120s on the
+  # wedged child and `timeout` reports 124; post-fix the pass completes in
+  # ~15s (one 12s wall deadline for the hung probe, the rest is fast).
+  timeout 90 env -i PATH="$SUITE/stubbin:$SB/hangbin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
+    AGENTY_BIN="$SUITE/bin-stub-repl" \
+    AGENTY_AGENTS_DIR="$SB/home/.agents-shipped" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap.json" \
+    WATCH_SCAN_DIRS="$SB/projects" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_ROTATE_COOLDOWN=0 WATCH_ROTATE_GRACE=0 WATCH_SPAWN_COOLDOWN=0 \
+    WATCH_DONE_COOLDOWN=0 WATCH_BOARD_EMPTY_COOLDOWN=900 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE= \
+    "$GO_BIN" watch --once > "$SB/out.txt" 2>&1 || rc=$?
+  if (( rc == 124 )); then
+    bad "the watcher --once STALLED on the hung probe child (killed by the 90s bound) — pre-LOCA-220 behavior"
+  elif (( rc != 0 )); then
+    bad "watcher --once exited $rc (output: $SB/out.txt)"
+    tail -n 5 "$SB/out.txt" | sed 's/^/    | /'
+  else
+    ok "the pass completed within the bound despite the hung probe child"
+  fi
+  assert_log "reclaimed zombie session" "the pass reached its verdict and action despite the hung probe (EXITED → reclaim)"
+  assert_sess_gone "$sess" "the zombie session was reclaimed — the pass acted, not merely survived"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -5666,6 +5736,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s60_fast_turn_single_delivery
   s61_agent_pin_survives_selection_switch
   s62_legacy_marker_falls_back_to_selection
+  s63_hung_probe_does_not_stall_loop
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

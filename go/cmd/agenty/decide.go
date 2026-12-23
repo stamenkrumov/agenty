@@ -7,10 +7,8 @@ package main
 // binary decides exactly what the oracle would decide and writes nothing.
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -588,13 +586,14 @@ func (w *watcher) discoverMarkers() []string {
 	var out []string
 	for _, d := range strings.Fields(w.cfg.ScanDirs) {
 		args := []string{d, "-maxdepth", "3", "(", "-name", ".agenty-session", "-o", "-name", legacyMarkerPrefix + "session", ")"}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		res, err := exec.CommandContext(ctx, "find", args...).Output()
-		cancel()
-		if err != nil && len(res) == 0 {
+		res, ok := boundedOutput(probeExecTimeout, "find", args...)
+		// LOCA-220 contract kept: find's PARTIAL output on a non-zero exit
+		// is still used — only a wall/timeout with nothing captured skips
+		// the directory.
+		if !ok && len(res) == 0 {
 			continue
 		}
-		for _, line := range strings.Split(string(res), "\n") {
+		for _, line := range strings.Split(res, "\n") {
 			if line != "" {
 				out = append(out, line)
 			}
@@ -602,10 +601,8 @@ func (w *watcher) discoverMarkers() []string {
 	}
 	// live tmux sessions named ag-* (or the pre-rename lc-* during the
 	// LOCA-25 transition) whose project marker resolves
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	sessOut, err := exec.CommandContext(ctx, "tmux", "list-sessions", "-F", "#{session_name}\t#{session_path}").Output()
-	cancel()
-	if err == nil {
+	sessOut, ok := boundedOutput(probeExecTimeout, "tmux", "list-sessions", "-F", "#{session_name}\t#{session_path}")
+	if ok {
 		for _, line := range strings.Split(string(sessOut), "\n") {
 			if line == "" {
 				continue
@@ -633,13 +630,11 @@ func (w *watcher) discoverMarkers() []string {
 // the decision table); idempotent — existing markers are never touched.
 func (w *watcher) adoptOrphanSessions() {
 	seenp := map[string]bool{}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	sessOut, err := exec.CommandContext(ctx, "tmux", "list-sessions", "-F", "#{session_name}").Output()
-	cancel()
-	if err != nil {
+	sessOut, ok := boundedOutput(probeExecTimeout, "tmux", "list-sessions", "-F", "#{session_name}")
+	if !ok {
 		return
 	}
-	for _, sess := range strings.Split(string(sessOut), "\n") {
+	for _, sess := range strings.Split(sessOut, "\n") {
 		// LOCA-25 transitional: both the new ag- and the pre-rename lc- prefix.
 		if sess == "" || (!strings.HasPrefix(sess, "ag-") && !strings.HasPrefix(sess, "lc-")) {
 			continue
@@ -1687,13 +1682,11 @@ func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int,
 
 // gitLogSince mirrors `git -C "$proj" log --since="@EPOCH" --oneline | head -n1`.
 func (w *watcher) gitLogSince(proj string, since int64) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	out, err := exec.CommandContext(ctx, "git", "-C", proj, "log", "--since=@"+strconv.FormatInt(since, 10), "--oneline").Output()
-	cancel()
-	if err != nil {
+	out, ok := boundedOutput(probeExecTimeout, "git", "-C", proj, "log", "--since=@"+strconv.FormatInt(since, 10), "--oneline")
+	if !ok {
 		return ""
 	}
-	s := strings.TrimSpace(string(out))
+	s := strings.TrimSpace(out)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}

@@ -27,17 +27,100 @@ import (
 )
 
 // ---------------------------------------------------------------------------
+// wall-bounded external execution (LOCA-220)
+// ---------------------------------------------------------------------------
+
+// INCIDENT 2026-12-22 (LOCA-220): the daemon's single-threaded poll loop
+// stalled 10–20 minutes, twice, with spawns ready. The SIGQUIT dump pinned
+// goroutine 1 in syscall.waitid ← os/exec.(*Cmd).Output ← pstreeHasAgentProc:
+// a pstree child wedged in the kernel (D-state under the machine's ~91 GiB
+// GPU memory pre-commitment) that the context timeout's SIGKILL could not
+// reap — an unreleasable child ignores SIGKILL and Cmd.Wait blocks on the
+// waitid forever. The 10s CommandContext timeout had been there since LOCA-24
+// (751e947e); it was never the missing piece — a context kill is
+// best-effort, and the loop carried no deadline of its own. The same failure
+// class reproduces without any D-state: a descendant that inherits the
+// child's stdout pipe keeps Cmd.Output() blocked forever even after the
+// direct child is killed or exits cleanly (verified on go1.27: both cases
+// blocked a full 10 minutes, until the pipe holder died).
+//
+// The guarantee this section adds: every external command the poll loop runs
+// carries a wall-clock deadline THE LOOP ITSELF ENFORCES. The context kill
+// stays as the best-effort first line; when it is not enough, the caller
+// abandons the child and moves on. An abandoned goroutine is a bounded leak
+// — it finishes when the kernel finally releases the child — and the watcher
+// self-heals: the next pass re-probes.
+const (
+	// probeExecTimeout is the context timeout for probe/action commands:
+	// the SIGKILL it delivers is the first line against a hung child.
+	probeExecTimeout = 10 * time.Second
+
+	// probeWallGrace is added to probeExecTimeout before the caller gives
+	// up on a child: the grace lets the context kill land and the child be
+	// reaped on a healthy-but-slow machine before the wall abandons it.
+	probeWallGrace = 2 * time.Second
+)
+
+// boundedOutput runs an external command with the caller enforcing a
+// wall-clock deadline: the context (timeout) kill is best-effort first line,
+// the wall (timeout + probeWallGrace) is the guarantee. It returns the
+// command's stdout and ok — ok=false covers a non-zero exit (the partial
+// stdout is STILL returned, exactly as os/exec's Output() does:
+// discoverMarkers and cwTmux ride on that contract) and the wall abandoning
+// a wedged child (empty output — the honest answer when the loop refused to
+// wait).
+func boundedOutput(timeout time.Duration, name string, args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	type result struct {
+		out string
+		ok  bool
+	}
+	ch := make(chan result, 1) // buffered: the goroutine never blocks, even after abandonment
+	go func() {
+		out, err := cmd.Output()
+		ch <- result{string(out), err == nil}
+	}()
+	timer := time.NewTimer(timeout + probeWallGrace)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.out, r.ok
+	case <-timer.C:
+		return "", false
+	}
+}
+
+// boundedScan runs an in-process scan (the /proc walks) under the same wall
+// discipline: fn runs in a goroutine and the caller returns onTimeout when
+// the wall fires. The scans root at a tmux call and walk /proc — a wedged
+// child or a pathological kernel state must not stall the loop. The caller
+// chooses onTimeout per the LOCA-223 doctrine: a verdict that gates a
+// DESTRUCTIVE action defaults to refusing the action.
+func boundedScan(wall time.Duration, onTimeout bool, fn func() bool) bool {
+	ch := make(chan bool, 1)
+	go func() { ch <- fn() }()
+	timer := time.NewTimer(wall)
+	defer timer.Stop()
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		return onTimeout
+	}
+}
+
+// ---------------------------------------------------------------------------
 // tmux / process-tree probes
 // ---------------------------------------------------------------------------
 
 func (w *watcher) tmux(args ...string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "tmux", args...).Output()
-	if err != nil {
+	out, ok := boundedOutput(probeExecTimeout, "tmux", args...)
+	if !ok {
 		return "", false
 	}
-	return strings.TrimRight(string(out), "\n"), true
+	return strings.TrimRight(out, "\n"), true
 }
 
 // tmuxRaw runs tmux and returns the RAW stdout — no trailing-newline strip.
@@ -45,20 +128,17 @@ func (w *watcher) tmux(args ...string) (string, bool) {
 // and lets $(...) strip the WINDOW's newlines; the two orders differ exactly
 // when the pane's bottom lines are empty (see the paneIdle incident note).
 func (w *watcher) tmuxRaw(args ...string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "tmux", args...).Output()
-	if err != nil {
+	out, ok := boundedOutput(probeExecTimeout, "tmux", args...)
+	if !ok {
 		return "", false
 	}
-	return string(out), true
+	return out, true
 }
 
 // tmuxHasSession mirrors `tmux has-session -t "$sess" 2>/dev/null`.
 func (w *watcher) tmuxHasSession(sess string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "tmux", "has-session", "-t", sess).Run() == nil
+	_, ok := boundedOutput(probeExecTimeout, "tmux", "has-session", "-t", sess)
+	return ok
 }
 
 // tmuxListPanesFirst mirrors `tmux list-panes -t "$s" -F '#{pane_pid}' | head -n1`.
@@ -96,18 +176,17 @@ func (w *watcher) pstreeHasAgentProc(pid string, a *agentAdapter) bool {
 	if a == nil || a.ProcRe == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "pstree", "-p", pid).Output()
-	if err != nil {
+	out, ok := boundedOutput(probeExecTimeout, "pstree", "-p", pid)
+	if !ok {
 		return false
 	}
-	return a.ProcRe.MatchString(string(out))
+	return a.ProcRe.MatchString(out)
 }
 
 // paneAgentProcAlive is the zombie-reclaim kill's second signature
-// (LOCA-223): a DIRECT /proc scan of the pane's process subtree — no
-// external command, no timeout, no pstree to misfire — answering "is an
+// (LOCA-223): a DIRECT /proc scan of the pane's process subtree — one
+// wall-bounded tmux call to root the scan (LOCA-220), then no pstree to
+// misfire — answering "is an
 // agent process (the adapter's proc-pattern) alive in the pane's tree right
 // now?". The EXITED verdict that triggers a reclaim comes from probes that
 // can fail transiently (a pstree timeout/error, a tmux hiccup); the kill it
@@ -117,6 +196,17 @@ func (w *watcher) pstreeHasAgentProc(pid string, a *agentAdapter) bool {
 // "<comm>(<pid>)" render mimics pstree -p's output shape so the adapter's
 // pattern matches exactly the way it does through pstree.
 func (w *watcher) paneAgentProcAlive(sess string) bool {
+	// LOCA-220: wall-bounded — the scan roots at a tmux call and walks
+	// /proc, and neither may stall the poll loop. The timeout verdict is
+	// TRUE: this scan is the INDEPENDENT CONFIRMATION a destructive reclaim
+	// requires (LOCA-223), so an unconfirmed scan must refuse the kill,
+	// never license it.
+	return boundedScan(probeExecTimeout+probeWallGrace, true, func() bool {
+		return w.paneAgentProcAliveScan(sess)
+	})
+}
+
+func (w *watcher) paneAgentProcAliveScan(sess string) bool {
 	a := currentAgent()
 	if a.ProcRe == nil {
 		return false
@@ -294,6 +384,16 @@ func (w *watcher) paneIdle(sess string) bool {
 // process is R (on-CPU) or D (uninterruptible I/O). One /proc sweep builds
 // the parent→children map, then BFS.
 func (w *watcher) paneWorkInFlight(sess string) bool {
+	// LOCA-220: wall-bounded — the scan roots at a tmux call and walks
+	// /proc, and neither may stall the poll loop. The timeout verdict is
+	// TRUE — "work in flight" DEFERS Monitor C's recovery rather than
+	// interrupting a session whose state could not be established.
+	return boundedScan(probeExecTimeout+probeWallGrace, true, func() bool {
+		return w.paneWorkInFlightScan(sess)
+	})
+}
+
+func (w *watcher) paneWorkInFlightScan(sess string) bool {
 	panePID := w.tmuxListPanesFirst(sess)
 	if panePID == "" {
 		return false
@@ -516,11 +616,9 @@ var maxNumSeqsRe = regexp.MustCompile(`.*--max-num-seqs[ =]([0-9]+).*`)
 // from the running `vllm serve` process's command line (pgrep -f, first
 // candidate carrying the flag wins), falling back to WATCH_MAX_SESSIONS_FALLBACK.
 func (w *watcher) vllmMaxNumSeqs() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "pgrep", "-f", "vllm( |/)serve").Output()
-	if err == nil {
-		for _, p := range strings.Fields(string(out)) {
+	out, ok := boundedOutput(probeExecTimeout, "pgrep", "-f", "vllm( |/)serve")
+	if ok {
+		for _, p := range strings.Fields(out) {
 			cmd, err := os.ReadFile(filepath.Join("/proc", p, "cmdline"))
 			if err != nil {
 				continue
@@ -542,22 +640,18 @@ func (w *watcher) vllmMaxNumSeqs() string {
 // tree digest: counting them as change would make every deferral rotation
 // look like progress — exactly the churn being measured.
 func (w *watcher) gitFingerprint(proj string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	head, err := exec.CommandContext(ctx, "git", "-C", proj, "rev-parse", "HEAD").Output()
-	if err != nil {
+	head, ok := boundedOutput(probeExecTimeout, "git", "-C", proj, "rev-parse", "HEAD")
+	if !ok {
 		return ""
 	}
-	h := strings.TrimSpace(string(head))
+	h := strings.TrimSpace(head)
 	if h == "" {
 		return ""
 	}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel2()
-	por, _ := exec.CommandContext(ctx2, "git", "-C", proj, "status", "--porcelain").Output()
+	por, _ := boundedOutput(probeExecTimeout, "git", "-C", proj, "status", "--porcelain")
 	fpRe := regexp.MustCompile(`(^|/)HANDOFF\.md$|\.(agenty|local-claude)-|(^|/)\.mcp/`) // LOCA-14 transitional names filtered too
 	var kept strings.Builder
-	for _, line := range strings.Split(string(por), "\n") {
+	for _, line := range strings.Split(por, "\n") {
 		if line == "" {
 			continue
 		}

@@ -8,6 +8,20 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.3 — 2026-12-23
+
+- **Test: the reclaim scan's pin wiring gets an end-to-end pin (LOCA-229).**
+  New watcher-suite scenario s66: a session whose marker pins one adapter
+  while the global selection points at another, behind a deliberately
+  failing liveness probe (the EXITED-misfire shape). The zombie reclaim
+  must confirm liveness through the pane-tree `/proc` scan under the
+  session's OWN pinned agent and withhold the kill — a revert to global
+  selection at the call site now fails the suite. The call-site fix itself
+  shipped with LOCA-224 (v1.0.10); this scenario keeps it from silently
+  regressing. Teeth-verified red-on-break, green-on-fix. Test-only — no
+  runtime behavior change; the full suite and both parity harnesses stay
+  green.
+
 ## 1.4.2 — 2026-12-23
 
 - **Documentation: DESIGN.md §4 describes the live watcher's judgment

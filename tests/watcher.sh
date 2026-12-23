@@ -5813,6 +5813,83 @@ s65_tools_gate_fails_open_without_registration() {
   assert_log "tools check unverifiable" "the skipped check is logged"
 }
 
+# S66 — LOCA-229: the zombie reclaim's /proc confirmation scan must judge
+# under the session's PIN when the primary liveness probe misfires. S61 pins
+# the pin at the first question — sessionState resolves the pin, so a
+# selection switch alone never even reaches EXITED. This scenario pins the
+# second question, the destructive path: with the probe misfiring (a fake
+# pstree that fails fast — the error/timeout shape of the 2026-12-22
+# incident), the verdict is EXITED even though the pinned agent is plainly
+# alive in the pane, and the reclaim's independent confirmation
+# (paneAgentProcAlive, LOCA-223) must scan under the PIN's proc-pattern
+# (stub-alpha matches python3), not the selection's (stub-beta matches
+# nothing in any sandbox). Pre-LOCA-224 the scan ran under the selection:
+# the confirmation found nothing in a living pane and the kill proceeded —
+# the misfire-kill class LOCA-223's second signature exists to prevent.
+# The fix resolves the scan's agent exactly the way the liveness verdict
+# does (the marker's pin, the selection as fallback — S62 pins the
+# fallback); this scenario is its teeth: a broken wiring kills the session
+# and the asserts go red.
+s66_pin_scan_withholds_kill_on_probe_misfire() {
+  echo "== S66 reclaim /proc scan judges under the pin when the probe misfires (LOCA-229) =="
+  if ! ensure_go_bin; then skipnote "s66_pin_scan_withholds_kill_on_probe_misfire" "$GO_BUILD_NOTE"; return 0; fi
+  new_sandbox s66
+  local proj now sess rc=0
+  proj=$(new_project pinmisfire); now=$(date +%s)
+  # A zombie-shaped session (old start, s13's shape) whose pane runs PLAIN
+  # python3 — the process stub-alpha's pattern matches and stub-beta's never
+  # does (the s62 fixture pair). The pin goes on the marker exactly like
+  # s61/s64: the mechanism under test is the watcher-side resolution, not
+  # who wrote the line.
+  sess=$(make_python_session "$proj" $((now - 7200)))
+  printf 'agent=stub-alpha\n' >> "$proj/.agenty-session"
+  write_metrics 0 0
+  # EMPTY board: the reclaim stays the only decision (the s62b/s63 reason —
+  # a replacement spawn would recreate the derived name the asserts watch).
+  board_fixtures empty
+  write_boardmap "$proj"
+  # The selection is stub-beta — DIFFERENT from the pin. A scan under the
+  # selection finds nothing in the pane and licenses the kill.
+  make_two_agent_registry stub-beta
+  # The misfire: a pstree that fails fast (exit 1 — the error shape of the
+  # incident's timeout/error verdicts). sessionState's probe cannot confirm
+  # the agent → EXITED, exactly as a hung or erroring pstree does in the
+  # wild; the scan itself needs no tmux shadowing — it walks /proc directly
+  # (LOCA-223) and sees the REAL pane through the suite's TMUX_TMPDIR.
+  mkdir -p "$SB/misfirebin"
+  printf '#!/bin/sh\nexit 1\n' > "$SB/misfirebin/pstree"
+  chmod +x "$SB/misfirebin/pstree"
+  # The same isolation as S63's run, minus the hang: misfirebin FIRST on
+  # PATH (the fake pstree shadows the real one for the daemon's children
+  # only — the suite's own pstree usage is unaffected), and a 60s bound the
+  # fast-failing probe never comes close to.
+  timeout 60 env -i PATH="$SUITE/stubbin:$SB/misfirebin:$PATH" HOME="$SB/home" TMUX_TMPDIR="$SUITE/tmux" TMPDIR="$SUITE/tmp" \
+    AGENTY_BIN="$SUITE/bin-stub-repl" \
+    AGENTY_AGENTS_DIR="$SB/home/.agents-shipped" \
+    AGENTY_VLLM_URL="$BASE_URL" \
+    WATCH_BOARD_API="$BASE_URL" \
+    WATCH_BOARD_MCP_CFG="$SB/home/.config/agenty/mcp-keep.json" \
+    WATCH_BOARD_MAP="$SB/boardmap.json" \
+    WATCH_SCAN_DIRS="$SB/projects" \
+    WATCH_PRIORITY_DEFAULT=5 WATCH_MAX_SESSIONS=1 WATCH_MIN_FREE_MEM_KB=0 \
+    WATCH_ROTATE_COOLDOWN=0 WATCH_ROTATE_GRACE=0 WATCH_SPAWN_COOLDOWN=3600 \
+    WATCH_DONE_COOLDOWN=0 WATCH_BOARD_EMPTY_COOLDOWN=900 \
+    WATCH_INTERRUPT_MIN=0 WATCH_NEW_SESSION_MODE= \
+    "$GO_BIN" watch --once > "$SB/out.txt" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    bad "watcher --once exited $rc (output: $SB/out.txt)"
+    tail -n 5 "$SB/out.txt" | sed 's/^/    | /'
+  fi
+  # THE pin: the session SURVIVES — the scan under the pin confirmed the
+  # live python3 in the pane tree and withheld the kill. Pre-fix (the scan
+  # under the selection) this assert goes red: the kill proceeds.
+  assert_sess_alive "$sess" "the pinned session survived the misfire reclaim (the scan judged under the pin)"
+  # The withhold is LOGGED, not silent (the LOCA-67 honest pattern): the line
+  # names the misfire verdict and the living agent process.
+  assert_log "agent process alive in the pane tree" "the withheld kill is logged with the misfire verdict"
+  assert_nolog "reclaimed zombie session" "no reclaim fired against the pinned session"
+}
+
 ALL_SCENARIOS=(s01_spawn_pull_on_work
   s02_board_empty_skips
   s03_blocked_lane_not_pulled
@@ -5878,6 +5955,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s63_hung_probe_does_not_stall_loop
   s64_respawn_inherits_agent_pin
   s65_tools_gate_fails_open_without_registration
+  s66_pin_scan_withholds_kill_on_probe_misfire
   m01_idle_gate_skip
   m02_npm_findings_create_tasks
   m03_dedupe_comments_existing

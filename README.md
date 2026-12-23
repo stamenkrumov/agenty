@@ -17,6 +17,14 @@ a strict Done gate, and hands off — task after task, day after day.
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0">
 </p>
 
+> **Safety note — run it in a VM or a container if you can.** Running agenty
+> in a **virtual machine or a container** is recommended for maximum safety.
+> Even without a sandbox, the risk is minimal when a capable model is used
+> together with the framework's safety layer: the `safe-operations` skill
+> asks before and notifies after destructive operations outside the
+> git-tracked workspace (the framework's own deploy and handoff machinery is
+> pre-authorized).
+
 <p align="center">
   <img src="assets/ui-screenshot.png" alt="The agenty web UI, overview screen: engine reachable, two live sessions, the watcher live, and per-project state with the next action the watcher would take">
 </p>

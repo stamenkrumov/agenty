@@ -960,6 +960,44 @@ for so_wf in templates/workflows/worker.md templates/workflows/worker-resume.md;
 done
 [[ $so_fail -eq 0 ]] && ok "safe-operations skill + attachment pinned (LOCA-239)"
 
+echo "== README safety disclaimer (LOCA-240) =="
+# The operator's ask (story LOCA-233, plan docs/PLAN-secure-dangerous-ops.md
+# §3 C4, §4 O2): the README carries the safety posture in a visible place
+# near the top — running agenty in a virtual machine or a container is
+# recommended for maximum safety, and even without a sandbox the risk is
+# minimal with a capable model plus the framework's safety layer (the
+# safe-operations skill: ask-before / notify-after for destructive operations
+# outside the git-tracked workspace). Placement is part of the requirement —
+# the callout must sit BEFORE "## What you get", because a disclaimer buried
+# below the fold is not the visible place the operator asked for. Red until
+# the callout lands (TDD, written first).
+rd_fail=0
+# The phrase markers: each one is content the task's acceptance criteria
+# name — a removed or gutted callout fails its marker.
+for rd_m in "virtual machine or a container" \
+           "maximum safety" \
+           "capable model" \
+           "safety layer" \
+           "safe-operations"; do
+  if grep -qiF -- "$rd_m" "$ROOT/README.md"; then
+    ok "README disclaimer carries: '$rd_m'"
+  else
+    bad "README disclaimer missing: '$rd_m' (LOCA-240)"
+    rd_fail=1
+  fi
+done
+# Placement: the disclaimer's first line must precede the "What you get"
+# heading (the top-of-read requirement).
+rd_callout_line="$(grep -nF 'virtual machine or a container' "$ROOT/README.md" | head -1 | cut -d: -f1)"
+rd_head_line="$(grep -n '^## What you get' "$ROOT/README.md" | head -1 | cut -d: -f1)"
+if [[ -n "$rd_callout_line" && -n "$rd_head_line" ]] && (( rd_callout_line < rd_head_line )); then
+  ok "README safety disclaimer sits above 'What you get' (line $rd_callout_line < $rd_head_line)"
+else
+  bad "README safety disclaimer not placed before 'What you get' (LOCA-240)"
+  rd_fail=1
+fi
+[[ $rd_fail -eq 0 ]] && ok "README safety disclaimer pinned (LOCA-240)"
+
 echo "== legacy prompt screen retired (LOCA-158) =="
 # The operator's final shape for the catalog screens (task comment
 # 2026-12-19): the legacy Agent & Prompts screen is retired — the Workflows

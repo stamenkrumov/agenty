@@ -896,7 +896,11 @@ func wrapperMain(args []string) {
 	if !bare && !normal && wEnvStrC("AGENTY_NO_TRIM", "0") != "1" {
 		if mcpConfig != "" {
 			lean := filepath.Join(wEnvStrC("AGENTY_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config", "agenty")), "mcp-keep.lean.json")
-			adds := mergeDeclaredServersForSpawn(mcpConfig, agentMcpServersFile(currentAgent()), wWarn)
+			// LOCA-224: the registration file comes from the RESOLVED LAUNCH
+			// adapter — the one the session actually runs under (the lineage
+			// override when a respawn carries one) — not the observation
+			// selection, which this resolve above already owns.
+			adds := mergeDeclaredServersForSpawn(mcpConfig, agentMcpServersFile(agent), wWarn)
 			// LOCA-194: the built-in `agenty` entry rides the SAME step (plan
 			// §4/§5) — worker sessions (LC_WORKER=1) get the status/authoring
 			// tools with zero operator setup; AGENTY_MCP=off stays the kill

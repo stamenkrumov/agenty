@@ -193,6 +193,9 @@ faking success:
 - no `mcp-cache-dir` / `mcp-settle-marker` → settle skipped, logged once;
 - no `mcp-servers-file` → tool availability cannot be judged: every tool
   reads as missing (never guessed) and `tools check --probe` names the gap;
+  the spawn gate skips its required-category check as UNVERIFIABLE
+  (LOCA-224) — an absent registration file is absence of evidence, never a
+  fleet-wide spawn refusal;
 - no `idle-blank-rests` → never idle;
 - no `launch-flags` role → that feature is skipped for your agent;
 - no `env-roles` key → that export is skipped.

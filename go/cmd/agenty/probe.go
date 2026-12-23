@@ -195,19 +195,22 @@ func (w *watcher) pstreeHasAgentProc(pid string, a *agentAdapter) bool {
 // reclaim itself is skipped for it (LOCA-82, decide.go). The
 // "<comm>(<pid>)" render mimics pstree -p's output shape so the adapter's
 // pattern matches exactly the way it does through pstree.
-func (w *watcher) paneAgentProcAlive(sess string) bool {
+// LOCA-224: the scan judges under the SESSION's own adapter — the caller
+// resolves it (w.sessionAgent) so the zombie guard's if-init and the
+// confirmation share one resolution; a selection switch mid-run must not
+// flip a live session's liveness judgment.
+func (w *watcher) paneAgentProcAlive(sess string, a *agentAdapter) bool {
 	// LOCA-220: wall-bounded — the scan roots at a tmux call and walks
 	// /proc, and neither may stall the poll loop. The timeout verdict is
 	// TRUE: this scan is the INDEPENDENT CONFIRMATION a destructive reclaim
 	// requires (LOCA-223), so an unconfirmed scan must refuse the kill,
 	// never license it.
 	return boundedScan(probeExecTimeout+probeWallGrace, true, func() bool {
-		return w.paneAgentProcAliveScan(sess)
+		return w.paneAgentProcAliveScan(sess, a)
 	})
 }
 
-func (w *watcher) paneAgentProcAliveScan(sess string) bool {
-	a := currentAgent()
+func (w *watcher) paneAgentProcAliveScan(sess string, a *agentAdapter) bool {
 	if a.ProcRe == nil {
 		return false
 	}
@@ -328,7 +331,7 @@ func (w *watcher) sessionAgent(proj string) *agentAdapter {
 // bites synthetic/edge panes — but the oracle's semantics are the contract).
 // The window must come from the raw capture and the strip applied to the
 // window, exactly like the bash pipeline.
-func (w *watcher) paneIdle(sess string) bool {
+func (w *watcher) paneIdle(proj, sess string) bool {
 	raw, ok := w.tmuxRaw("capture-pane", "-p", "-t", sess)
 	if !ok {
 		return false
@@ -359,7 +362,8 @@ func (w *watcher) paneIdle(sess string) bool {
 	// byte-for-byte (❯ = U+276F, NBSP = U+00A0). An adapter that declares
 	// no prompt glyph has nothing to TrimPrefix — an adapter with no
 	// blank-rests is never idle (honest, never a guess).
-	a := currentAgent()
+	// LOCA-224: the session's own adapter — the marker pin when one exists.
+	a := w.sessionAgent(proj)
 	rest := strings.TrimPrefix(input, a.IdlePrompt)
 	blank := false
 	for _, b := range a.IdleBlankRests {
@@ -472,14 +476,18 @@ func isAllDigits(s string) bool {
 // the shipped claude-code default yields ~/.claude/projects/<esc> exactly
 // as before). An adapter declaring none yields "" — every probe below then
 // fails honestly (no fingerprint, ReadDir error → quiet), never fakes activity.
-func (w *watcher) convDir(projEsc string) string {
-	return agentConvDir(currentAgent(), projEsc)
+// LOCA-224: the adapter is the SESSION's own (w.sessionAgent — the marker
+// pin when one exists): a conversation log lives under the agent that wrote
+// it, and a selection switch mid-run must not point these probes at the
+// wrong agent's directory tree.
+func (w *watcher) convDir(proj string) string {
+	return agentConvDir(w.sessionAgent(proj), strings.ReplaceAll(proj, "/", "-"))
 }
 
 // convDirFingerprint mirrors conv_dir_fingerprint(): "<size> <name>" lines of
 // the project's .jsonl files, sorted (byte order, as find|sort in C locale).
-func (w *watcher) convDirFingerprint(projEsc string) string {
-	d := w.convDir(projEsc)
+func (w *watcher) convDirFingerprint(proj string) string {
+	d := w.convDir(proj)
 	if st, err := os.Stat(d); err != nil || !st.IsDir() {
 		return ""
 	}
@@ -504,17 +512,17 @@ func (w *watcher) convDirFingerprint(projEsc string) string {
 
 // convDirFresh mirrors conv_dir_fresh(): no baseline → fail open (true);
 // otherwise the fingerprint must differ from the stored baseline.
-func (w *watcher) convDirFresh(projEsc, base string) bool {
+func (w *watcher) convDirFresh(proj, base string) bool {
 	if base == "" {
 		return true
 	}
-	return w.convDirFingerprint(projEsc) != base
+	return w.convDirFingerprint(proj) != base
 }
 
 // convQuiet mirrors conv_quiet(): rc 0 ⇔ the NEWEST .jsonl was last touched
 // >= minutes ago (no conversation files at all also counts as quiet).
-func (w *watcher) convQuiet(projEsc string, minutes int) bool {
-	d := w.convDir(projEsc)
+func (w *watcher) convQuiet(proj string, minutes int) bool {
+	d := w.convDir(proj)
 	ents, err := os.ReadDir(d)
 	if err != nil {
 		return true

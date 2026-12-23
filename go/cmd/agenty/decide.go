@@ -85,6 +85,12 @@ type watcher struct {
 	// for the spawn gate; tools.go). Zero value = INACTIVE (no tools.json) —
 	// the pre-LOCA-40 behavior, which is the backward-compat guarantee.
 	tools toolsScanResult
+	// toolsMemo caches the per-project gate scans within one pass (LOCA-224):
+	// keyed by the resolved agent id for a pinned project, so a pass that
+	// gates several projects under the same pin resolves the registration
+	// source once. onePass resets it together with the w.tools recompute —
+	// one pass, one verdict per agent, no mid-gate drift.
+	toolsMemo map[string]toolsScanResult
 
 	// output routing (watch.sh 246–254): QUIET gates the log-file append
 	// (--status), TTY_OUT gates the stdout echo of every log line.
@@ -497,7 +503,8 @@ func (w *watcher) preemptCheck(top string) {
 			continue
 		}
 		// never preempt a session that is NOT computing
-		if w.paneIdle(w.scanSess[q]) && w.convQuiet(strings.ReplaceAll(q, "/", "-"), 5) {
+		// LOCA-224: both probes judge under the candidate's OWN agent.
+		if w.paneIdle(q, w.scanSess[q]) && w.convQuiet(q, 5) {
 			continue
 		}
 		qp, _ := strconv.Atoi(w.scanPrio[q])
@@ -919,25 +926,49 @@ func (w *watcher) passProject(proj string) {
 	// and rotations still run, only NEW spawns are refused. Computed AFTER
 	// the slot gate so the refusal is the reason shown whenever it fires.
 	// INACTIVE (no tools.json) never overrides — backward compatibility.
-	if w.tools.Active && w.tools.Refusal != "" {
+	//
+	// LOCA-224: the gate resolves PER PROJECT — the agent the project's
+	// session actually runs under (its marker's pin) gates its spawns; an
+	// unpinned project keeps the selection's scan byte-for-byte. The
+	// 2026-12-22 incident: the selection moved to an adapter declaring no
+	// MCP registration file, and the required-category check against nothing
+	// refused EVERY new spawn fleet-wide. That shape now scans UNVERIFIABLE
+	// (tools.go fail-open) and the gate skips the check — logged and
+	// recorded, never refused.
+	gateTools := w.toolsScanFor(proj)
+	if gateTools.Active && gateTools.Refusal != "" {
 		gateOK = 0
-		gateWhy = w.tools.Refusal
+		gateWhy = gateTools.Refusal
 	}
 	// Refusal transition bookkeeping: log + state write happen ONLY on a
 	// 0→1 / 1→0 edge and ONLY while the config is active, so a resolved
 	// install never sees a tools_refused field at all (assert_state_empty
 	// semantics) and a stable refusal never spams the log. Mirrored
 	// byte-for-byte in watch.sh (parity contract).
-	if w.tools.Active {
+	if gateTools.Active {
 		prevRefused := w.stGet(sf, "tools_refused", "")
-		if w.tools.Refusal != "" {
+		if gateTools.Refusal != "" {
 			if prevRefused != "1" {
-				w.log(base, fmt.Sprintf("SPAWN REFUSED: %s — see: agenty tools check", w.tools.Refusal))
+				w.log(base, fmt.Sprintf("SPAWN REFUSED: %s — see: agenty tools check", gateTools.Refusal))
 				w.stSet(sf, "tools_refused", "1")
 			}
 		} else if prevRefused == "1" {
 			w.log(base, "spawn refusal cleared — required tool category resolves again (agenty tools list)")
 			w.stSet(sf, "tools_refused", "0")
+		}
+		// LOCA-224 unverifiable transition bookkeeping — the same edge
+		// discipline as the refusal (log + state on 0→1 / 1→0 only), so a
+		// stable unverifiable gate never spams the log and a machine whose
+		// agent declares a registration file never sees the field at all.
+		prevUnv := w.stGet(sf, "tools_unverifiable", "")
+		if gateTools.Unverifiable {
+			if prevUnv != "1" {
+				w.log(base, "tools check unverifiable — agent declares no MCP registration file; required-category gate skipped (agenty tools list)")
+				w.stSet(sf, "tools_unverifiable", "1")
+			}
+		} else if prevUnv == "1" {
+			w.log(base, "tools unverifiability cleared — agent's MCP registration file resolves again (agenty tools list)")
+			w.stSet(sf, "tools_unverifiable", "0")
 		}
 	}
 	external := w.scanExt[proj]
@@ -1015,7 +1046,6 @@ func (w *watcher) passProject(proj string) {
 
 	nextAction := ""
 	fdNote := ""
-	projEsc := strings.ReplaceAll(proj, "/", "-")
 
 	if st == "RUNNING" {
 		handoffTrigger, doneTrigger, mcpTrigger := 0, 0, 0
@@ -1032,11 +1062,11 @@ func (w *watcher) passProject(proj string) {
 		// --- Monitor C — interrupted-session auto-recovery -----------------
 		recoveredNow := 0
 		if w.cfg.InterruptMin > 0 && attached == 0 && external == "0" {
-			if w.paneIdle(sess) && w.convQuiet(projEsc, w.cfg.InterruptMin) && !w.paneWorkInFlight(sess) {
+			if w.paneIdle(proj, sess) && w.convQuiet(proj, w.cfg.InterruptMin) && !w.paneWorkInFlight(sess) {
 				// did-work: the conversation dir changed since THIS session's
 				// spawn baseline
 				convBase := w.stGet(sf, "conv_baseline", "")
-				if convBase != "" && w.convDirFresh(projEsc, convBase) {
+				if convBase != "" && w.convDirFresh(proj, convBase) {
 					if handoffTrigger == 0 && doneTrigger == 0 && mcpTrigger == 0 {
 						if w.dry == 1 {
 							w.dState[proj] = "RECOVERING"
@@ -1046,7 +1076,7 @@ func (w *watcher) passProject(proj string) {
 							// the kill fails, the next pass sees a RUNNING session
 							// with a fresh unconsumed handoff and Monitor A
 							// completes the recovery.
-							w.writeRecoveryHandoff(proj, sess, w.convNewestEpoch(projEsc))
+							w.writeRecoveryHandoff(proj, sess, w.convNewestEpoch(proj))
 							recoveredNow = 1
 							w.log(base, fmt.Sprintf("INTERRUPTED session detected + auto-recovered: %s idle at REPL, no work for >%dm, no marker — recovery HANDOFF.md written, killing the dead session; the next pass spawns CONTINUE when a free slot exists", sess, w.cfg.InterruptMin))
 							w.tmuxKillSession(sess)
@@ -1063,7 +1093,7 @@ func (w *watcher) passProject(proj string) {
 		stuckTrigger := 0
 		if attached == 0 && external == "0" && startedN > 0 && now-startedN > int64(w.cfg.StuckMin)*60 {
 			convBase := w.stGet(sf, "conv_baseline", "")
-			if !w.convDirFresh(projEsc, convBase) {
+			if !w.convDirFresh(proj, convBase) {
 				stuckTrigger = 1
 			}
 		}
@@ -1091,7 +1121,7 @@ func (w *watcher) passProject(proj string) {
 						w.log(base, "PULL respawn SKIPPED (no board mapping) — session reclaimed, nothing to respawn into")
 						nextAction = "reclaimed stuck session — PULL skipped (no board mapping)"
 					} else {
-						w.doSpawn(proj, "stuck-reclaim", sf, w.cfg.PromptPullFile, hHash)
+						w.doSpawn(proj, "stuck-reclaim", sf, w.cfg.PromptPullFile, hHash, true)
 						nextAction = "reclaimed stuck session → respawn PULL"
 					}
 				} else {
@@ -1167,7 +1197,7 @@ func (w *watcher) passProject(proj string) {
 				}
 			} else if w.dry == 1 {
 				nextAction = "would reclaim zombie " + sess
-			} else if w.paneAgentProcAlive(sess) {
+			} else if w.paneAgentProcAlive(sess, a) {
 				// LOCA-223 (2026-12-22): the EXITED verdict rides on probes
 				// that can fail transiently — a pstree timeout/error, a tmux
 				// hiccup — while the agent is alive. The reclaim's kill is
@@ -1310,7 +1340,7 @@ func (w *watcher) passProject(proj string) {
 			nextAction = "replacement spawn skipped — no proc-pattern, liveness cannot be judged"
 		} else if hPresent == 1 {
 			if spawnOK == 1 && gateOK == 1 {
-				w.doSpawn(proj, "continue", sf, w.cfg.PromptContinueFile, hHash)
+				w.doSpawn(proj, "continue", sf, w.cfg.PromptContinueFile, hHash, true)
 				nextAction = fmt.Sprintf("spawned CONTINUE (handoff=%s)", hash8(hHash))
 			} else {
 				why := ""
@@ -1365,10 +1395,10 @@ func (w *watcher) passProject(proj string) {
 						fmt.Sprintf("REST board check: %s — no workable task in the active sprints; recheck in %ds", strings.TrimPrefix(bv, "empty:"), w.cfg.BoardEmptyCooldown))
 				} else if brc == 2 {
 					w.log(base, fmt.Sprintf("PULL: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
-					w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
+					w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash, false)
 					nextAction = fmt.Sprintf("spawned PULL unverified (%s)", w.loadNote())
 				} else {
-					w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash)
+					w.doSpawn(proj, "pull", sf, w.cfg.PromptPullFile, hHash, false)
 					nextAction = fmt.Sprintf("spawned PULL (REST %s, %s)", bv, w.loadNote())
 				}
 			}
@@ -1472,7 +1502,7 @@ func (w *watcher) handoffRotation(proj, sf, sess, hHash string, attached int, ro
 		w.stSet(sf, "autopark_streak", "0")
 	}
 	if gateOK == 1 {
-		w.doSpawn(proj, "rotate", sf, w.cfg.PromptContinueFile, hHash)
+		w.doSpawn(proj, "rotate", sf, w.cfg.PromptContinueFile, hHash, true)
 		return "rotated → CONTINUE"
 	}
 	return "rotated (killed) — CONTINUE pending (" + gateWhy + ")"
@@ -1582,7 +1612,7 @@ func (w *watcher) doneRotation(proj, sf, sess, doneHash string, doneMtime int64,
 		if brc == 2 {
 			w.log(base, fmt.Sprintf("done-pull: REST board check unavailable (%s) — spawning unverified", strings.TrimPrefix(bv, "unknown:")))
 		}
-		w.doSpawn(proj, "done-pull", sf, w.cfg.PromptPullFile, hHash)
+		w.doSpawn(proj, "done-pull", sf, w.cfg.PromptPullFile, hHash, true)
 		return "done marker consumed → PULL (" + bv + ")", fdNote
 	}
 	return "done marker consumed — PULL pending (" + gateWhy + ")", fdNote
@@ -1624,7 +1654,7 @@ func (w *watcher) mcpRotation(proj, sf, sess, mcpHash string, attached int, mcpR
 		os.Remove(mcpPath)
 	}
 	if gateOK == 1 {
-		w.doSpawn(proj, "mcp-reconnect", sf, w.cfg.PromptContinueFile, hHash)
+		w.doSpawn(proj, "mcp-reconnect", sf, w.cfg.PromptContinueFile, hHash, true)
 		return "mcp marker consumed → CONTINUE (reconnect)"
 	}
 	return "mcp marker consumed — CONTINUE pending (" + gateWhy + ")"
@@ -1633,12 +1663,11 @@ func (w *watcher) mcpRotation(proj, sf, sess, mcpHash string, attached int, mcpR
 // noTriggerBranch mirrors the stall backstop + "running" fallback
 // (watch.sh 2120–2165).
 func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int, startedN int64, gentleAt, doneGentleAt, mcpGentleAt string, now int64, gateOK int, gateWhy, hHash string) string {
-	projEsc := strings.ReplaceAll(proj, "/", "-")
 	stallTrigger := 0
 	if attached == 0 && external == "0" && startedN > 0 && now-startedN > int64(w.cfg.StallMin)*60 &&
 		gentleAt == "0" && doneGentleAt == "0" && mcpGentleAt == "0" {
 		convBase := w.stGet(sf, "conv_baseline", "")
-		if !w.convDirFresh(projEsc, convBase) {
+		if !w.convDirFresh(proj, convBase) {
 			stallTrigger = 1
 		}
 	}
@@ -1669,7 +1698,7 @@ func (w *watcher) noTriggerBranch(proj, sf, sess, external string, attached int,
 				w.log(filepath.Base(proj), "PULL respawn SKIPPED (no board mapping) — session reclaimed, nothing to respawn into")
 				return "reclaimed stalled session — PULL skipped (no board mapping)"
 			}
-			w.doSpawn(proj, "stall-reclaim", sf, w.cfg.PromptPullFile, hHash)
+			w.doSpawn(proj, "stall-reclaim", sf, w.cfg.PromptPullFile, hHash, true)
 			return "reclaimed stalled session → respawn PULL"
 		}
 		return fmt.Sprintf("reclaimed stalled session — PULL pending (%s)", gateWhy)
@@ -1718,7 +1747,11 @@ func (w *watcher) onePass() {
 	// LOCA-40: resolve the categorized tools config once per pass — the
 	// refusal (if any) gates every NEW spawn below. A missing tools.json
 	// reads as inactive and changes nothing (backward compatibility).
+	// LOCA-224: the per-project memo dies with the pass — every path
+	// re-resolves, so a selection switch mid-rotation can never gate a
+	// later project under a stale verdict.
 	w.tools = toolsScan(agentMcpServersFile(currentAgent()), w.cfg.PromptDir)
+	w.toolsMemo = nil
 	w.dState = map[string]string{}
 	w.dSess = map[string]string{}
 	w.dHandoff = map[string]string{}

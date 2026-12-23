@@ -8,6 +8,22 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.9 — 2026-12-23
+
+- **Wall-bounded external execution (LOCA-220).** The daemon's poll loop
+  could stall indefinitely on a single external command: a `pstree` child
+  wedged in the kernel (D-state under the GPU memory pre-commitment) held
+  its stdout pipe, and `Cmd.Output()` blocked forever even after the context
+  timeout SIGKILLed the child — no rotation, no status, until a manual
+  restart. Every probe and action that shells out now runs behind a
+  wall-clock deadline the loop itself enforces: the context kill is the
+  best-effort first line, and the wall (timeout + grace) abandons the call
+  when a descendant keeps the pipe open. Destructive decisions fail closed
+  (a timed-out liveness probe refuses the reclaim; a timed-out work check
+  defers the monitor). Verified with a red-first watcher scenario
+  reproducing the hang hermetically (s63), Go unit pins for the
+  bounded-output contract, and the full smoke suite (731 checks green).
+
 ## 1.0.8 — 2026-12-23
 
 - **A session is judged under the agent it was spawned with (LOCA-222).**

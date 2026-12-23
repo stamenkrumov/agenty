@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.2.1 — 2026-12-23
+
+- **Worker-type model: the remaining spawn surfaces accounted for (LOCA-215,
+  O2 of story LOCA-208).** Two decisions recorded, neither changing observable
+  behavior. Custom watchers stay direct catalog references — their conf's
+  `PROMPT=workflow:<name>` composes through the catalog engine without a
+  worker-type hop, documented against the model: the registry exists for the
+  framework's own spawn kinds (whose workflow choice used to be a Go
+  constant), and a hop would re-compose watcher prompts through the
+  declared-server merge. `maintenance` / `single` stay catalog-only extension
+  points — a worker type ships with its spawn surface, never ahead of one,
+  so the registry ships exactly `task-rotation` (pinned by
+  `TestSkillsSeedsWorkerTypesShippedSet`). The rationale lives in the plan
+  document (§O2 decisions) and at the code sites it binds.
+
 ## 1.2.0 — 2026-12-23
 
 - **Worker-type registry — the rotation spawn resolves its workflow through

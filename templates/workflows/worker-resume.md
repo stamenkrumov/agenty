@@ -15,6 +15,7 @@ skills:
 - story-procedure
 - code-review-workflow
 - dependency-hygiene
+- safe-operations
 - work-process-resume
 ---
 

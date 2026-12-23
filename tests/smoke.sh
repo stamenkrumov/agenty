@@ -889,6 +889,77 @@ done
 rm -f "$inbox_bc" "$inbox_bp"
 [[ $inbox_fail -eq 0 ]] && ok "all prompt sources carry the operator-message inbox sentence (LOCA-133)"
 
+echo "== safe-operations skill (LOCA-239) =="
+# The framework-level safety layer (story LOCA-233, plan
+# docs/PLAN-secure-dangerous-ops.md §2–§3, C1–C3): every worker session
+# receives the safe-operations skill at spawn — the boundary model (the
+# git-tracked workspace is the autonomous zone; the framework's own
+# documented machinery is pre-authorized), the destructive-operations
+# catalog, the ask-first protocol (unattended: task comment + Blocked park;
+# interactive: ask directly — never execute first and ask after), the
+# notify-after protocol (the resolution comment is the audit surface; the
+# existing event stream, DESIGN.md §18, reaches the enabled channels) and
+# the autonomy-preservation rule (never ask about in-zone work). The skill
+# is attached to both worker workflows — the production spawn lineage; the
+# Go seeds section pins the composed prompt carries it verbatim
+# (byte-identity + the attachment map). This section pins the pieces the
+# byte-identity contract cannot: the seed file's frontmatter, the
+# attachment in both workflows, and the protocol sections in the body —
+# the anchors move with the skill, so a gutted body would still compose
+# byte-identically; the markers are the guard. Red until the skill lands
+# (TDD, written first).
+so_fail=0
+so_skill="templates/skills/safe-operations.md"
+if [[ ! -f "$so_skill" ]]; then
+  bad "safe-operations skill missing: $so_skill (the worker safety layer — LOCA-239)"
+  so_fail=1
+else
+  # The catalog's parse contract: a frontmatter block carrying name + a
+  # non-empty description (Validate() over the seeds pins the full parse).
+  if [[ "$(head -1 "$so_skill")" == "---" ]] \
+     && sed -n '2,10p' "$so_skill" | grep -qx -- '---' \
+     && grep -qE '^name: safe-operations$' "$so_skill" \
+     && grep -qE '^description: .+$' "$so_skill"; then
+    ok "safe-operations skill: frontmatter carries name + description"
+  else
+    bad "safe-operations skill: frontmatter missing the name/description parse contract"
+    so_fail=1
+  fi
+  # The body: one marker per protocol section — a removed or gutted section
+  # fails its marker (the phrase is what the plan and the task description
+  # name as required content).
+  for so_m in "SAFE OPERATIONS" \
+             "autonomous zone" \
+             "pre-authorized" \
+             "force-push" \
+             "docker" \
+             "post the question as a task comment" \
+             "Never execute first and ask after" \
+             "authorization for in-scope changes" \
+             "resolution comment" \
+             "event stream" \
+             "Done-gate procedure" \
+             "never ask about in-zone work"; do
+    if grep -qF -- "$so_m" "$so_skill"; then
+      ok "safe-operations skill body carries: '$so_m'"
+    else
+      bad "safe-operations skill body missing protocol content: '$so_m'"
+      so_fail=1
+    fi
+  done
+fi
+# The attachment: both worker workflows carry it in their skills: lists
+# (the position in the list is pinned by the Go seeds' order map).
+for so_wf in templates/workflows/worker.md templates/workflows/worker-resume.md; do
+  if grep -qxF -- '- safe-operations' "$so_wf"; then
+    ok "safe-operations attached: $so_wf"
+  else
+    bad "safe-operations not attached in $so_wf (both worker workflows must carry it — LOCA-239)"
+    so_fail=1
+  fi
+done
+[[ $so_fail -eq 0 ]] && ok "safe-operations skill + attachment pinned (LOCA-239)"
+
 echo "== legacy prompt screen retired (LOCA-158) =="
 # The operator's final shape for the catalog screens (task comment
 # 2026-12-19): the legacy Agent & Prompts screen is retired — the Workflows

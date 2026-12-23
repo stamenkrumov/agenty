@@ -25,7 +25,9 @@ import (
 // mcpMergeSandbox builds the fixture world: HOME with the agent's MCP-server
 // registration file (regJSON), AGENTY_CONFIG_DIR with the catalog — a
 // "worker" workflow attaching skill "ws", "ws" declaring the given block-list
-// tools (skillTools, "" for no declaration) — and the fixture allowlist
+// tools (skillTools, "" for no declaration), the task-rotation worker type
+// linking pull → worker + resume → worker-resume (LOCA-214: the merge walks
+// the registry's union, declaration order) — and the fixture allowlist
 // source file (srcJSON). Returns the source path, the registration file path
 // and the sandbox home.
 func mcpMergeSandbox(t *testing.T, regJSON, srcJSON, skillTools string) (srcPath, regFile, home string) {
@@ -40,6 +42,8 @@ func mcpMergeSandbox(t *testing.T, regJSON, srcJSON, skillTools string) (srcPath
 		wsBody = "---\ntools:\n" + skillTools + "\n---\nS-BODY\n"
 	}
 	skillsWrite(t, skDir, "ws", wsBody)
+	skillsWrite(t, filepath.Join(conf, "workers"), "task-rotation",
+		"---\ndisplay-name: Rotation\nworkflows:\n  - pull: worker\n  - resume: worker-resume\n---\n")
 	t.Setenv("HOME", home)
 	t.Setenv("AGENTY_CONFIG_DIR", conf)
 	srcPath = filepath.Join(home, "mcp-src.json")

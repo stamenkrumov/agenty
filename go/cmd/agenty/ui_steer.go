@@ -73,8 +73,10 @@ func (s *uiServer) uiWatcher() *watcher {
 		// warnings are buffered here and logged once, by the first request
 		// that triggers the resolve (the daemon logs its at startup).
 		cat := skillsCatalogFromEnv()
-		s.promptContinue = resolveCatalogPromptFile(cat, workflowPromptResume, builtinContinuePrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
-		s.promptPull = resolveCatalogPromptFile(cat, workflowPromptPull, builtinPullPrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
+		// LOCA-214: the same worker-type registry resolution the daemon runs
+		// (task-rotation: pull → worker, resume → worker-resume).
+		s.promptContinue = resolveCatalogPromptFile(cat, workerTypeTaskRotation, workerModeResume, builtinContinuePrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
+		s.promptPull = resolveCatalogPromptFile(cat, workerTypeTaskRotation, workerModePull, builtinPullPrompt, func(m string) { s.promptWarn = append(s.promptWarn, m) })
 	})
 	cfg.PromptContinueFile = s.promptContinue
 	cfg.PromptPullFile = s.promptPull

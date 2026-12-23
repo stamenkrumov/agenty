@@ -1399,6 +1399,14 @@ reset_g() {
   # startup warning-free exactly as a deployed catalog would be.
   printf -- '---\nname: worker-resume\ndescription: fixture G parity continue overlay\n---\n\nfixture G continue overlay — never typed in this fixture (the spawn is pull).\n' \
     > "$SB/home/.config/agenty/workflows/worker-resume.md"
+  # LOCA-214: the Go port resolves the spawn prompt through the worker-type
+  # registry FIRST (worker type → workflow → compose). The suite binary is
+  # built into $SUITE, so the exe-relative seed lookup finds nothing — the
+  # shipped worker-type seeds seed into the sandbox user catalog like the
+  # workflow/skill seeds do (task-rotation links pull → worker / resume →
+  # worker-resume; the overlay above overrides the workflow by identity).
+  # Without it the lookup faults, warns into watch.log and drifts the log.
+  cp -r "$ROOT/templates/workers" "$SB/home/.config/agenty/workers"
   write_marker "$projG" "$startedG" >/dev/null
   tmux_iso kill-session -t "$sessG" 2>/dev/null || true
 }
@@ -1536,8 +1544,9 @@ keep_after_g="$(wc -l < "$KEEP_LOG")"
   || bad "fixture G: spawn count drift (KEEP_LOG lines: $keep_after_g, baseline $keep_before_g)"
 # LOCA-158: leave the sandbox as G found it — the fixture overlay must not
 # leak into later fixtures' Go runs (their prompt resolution has to stay in
-# the pre-catalog shape, silent builtin fallback included).
-rm -rf "$SB/home/.config/agenty/workflows"
+# the pre-catalog shape, silent builtin fallback included). LOCA-214: the
+# worker-type seeds ride along and are cleaned the same way.
+rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/workers"
 
 # ----------------- fixture H: LOCA-25 session-name migration (orphan-recovery parity)
 # Two markerless live sessions: one named by the NEW ag-<base>-<hash>
@@ -1890,7 +1899,7 @@ reset_k() {
   rm -rf "$SB/projects-k"
   rm -f "$claude_k" "$tools_conf_k" "$LOG_PATH" "$SUITE/boardmap-k.json" \
         "$SB/home/.config/agenty/prompt-pull.md" "$SB/home/.config/agenty/prompt-continue.md"
-  rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/skills"
+  rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/skills" "$SB/home/.config/agenty/workers"
   rm -f "$STATE_DIR"/*.json
   mkdir -p "$SB/projects-k"
   : > "$KEEP_LOG"
@@ -1907,6 +1916,12 @@ seed_k() {
   # render the same bytes (placeholders included).
   cp -r "$ROOT/templates/workflows" "$SB/home/.config/agenty/workflows"
   cp -r "$ROOT/templates/skills"    "$SB/home/.config/agenty/skills"
+  # LOCA-214: the worker-type registry seeds ride along — the Go port
+  # resolves the spawn prompt through task-rotation (pull → worker /
+  # resume → worker-resume) before composing. The suite binary lives in
+  # $SUITE, so the exe-relative seed lookup finds nothing; without this the
+  # lookup faults, warns into watch.log and drifts the byte comparison.
+  cp -r "$ROOT/templates/workers"   "$SB/home/.config/agenty/workers"
   printf '{"$schema-note":"order = priority; first available tool wins","categories":{"project-management":["paca"],"design":["doop"],"browser":[]}}\n' \
     > "$tools_conf_k"
   printf '{"mcpServers":{"paca":{},"doop":{}}}\n' > "$claude_k"
@@ -2011,7 +2026,7 @@ fi
 rm -rf "$SB/projects-k" "$SUITE/empty-adapters"
 rm -f "$claude_k" "$tools_conf_k" "$(state_file "$projK")" "$LOG_PATH" \
       "$SB/home/.config/agenty/prompt-pull.md" "$SB/home/.config/agenty/prompt-continue.md"
-rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/skills"
+rm -rf "$SB/home/.config/agenty/workflows" "$SB/home/.config/agenty/skills" "$SB/home/.config/agenty/workers"
 
 # ------------------------------------------- prompt temp-file leak hygiene (LOCA-172)
 # `--status` is a READ-ONLY view: it must leave no prompt temp files behind.

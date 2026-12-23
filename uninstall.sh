@@ -100,11 +100,12 @@ remove_if_repo_link "$SHARE/adapters"
 # LOCA-151: the catalog seed trees deploy to the share tree like the adapters
 # tree — same conservative rule: a link into this repo is removed (link mode);
 # a deployed copy is framework data and stays, with a note. The USER catalog
-# (~/.config/agenty/{workflows,skills}/) is machine config and is never
-# touched here — it may hold the one-shot migration's copies of customized
-# legacy prompts (install.sh, LOCA-151).
+# (~/.config/agenty/{workflows,skills,workers}/) is machine config and is
+# never touched here — it may hold the one-shot migration's copies of
+# customized legacy prompts (install.sh, LOCA-151).
 remove_if_repo_link "$SHARE/workflows"
 remove_if_repo_link "$SHARE/skills"
+remove_if_repo_link "$SHARE/workers"
 # LOCA-42: the tool catalog (browsing data) and its collector deploy from the
 # repo like the rest — same conservative rule.
 remove_if_repo_link "$SHARE/tool-catalog.json"

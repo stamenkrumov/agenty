@@ -442,8 +442,12 @@ func watchMain(args []string) {
 	// those exits.
 	promptCat := skillsCatalogFromEnv()
 	promptWarn := func(msg string) { w.log("*", msg) }
-	w.cfg.PromptContinueFile = resolveCatalogPromptFile(promptCat, workflowPromptResume, builtinContinuePrompt, promptWarn)
-	w.cfg.PromptPullFile = resolveCatalogPromptFile(promptCat, workflowPromptPull, builtinPullPrompt, promptWarn)
+	// LOCA-214: the workflow comes from the worker-type registry — the
+	// task-rotation worker type links pull → worker and resume →
+	// worker-resume (templates/workers/task-rotation.md), replacing the
+	// retired workflowPromptPull / workflowPromptResume constants.
+	w.cfg.PromptContinueFile = resolveCatalogPromptFile(promptCat, workerTypeTaskRotation, workerModeResume, builtinContinuePrompt, promptWarn)
+	w.cfg.PromptPullFile = resolveCatalogPromptFile(promptCat, workerTypeTaskRotation, workerModePull, builtinPullPrompt, promptWarn)
 
 	if once {
 		// watch.sh ONCE branch: one full pass with the CONFIGURED dry flag

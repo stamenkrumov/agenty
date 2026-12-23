@@ -1498,10 +1498,19 @@ func mergeDeclaredServersForSpawn(srcPath, regFile string, warn func(string)) []
 	if !catalogDeployed(cat) {
 		return nil // silent legacy — nothing is misconfigured
 	}
-	// 1) the declared references: the union of both rotation workflows, in
-	//    walk order (worker's tree first, then worker-resume's).
+	// 1) the declared references: the union of the rotation worker type's
+	//    linked workflows, in declaration order (LOCA-214: the registry
+	//    resolves them — task-rotation declares pull → worker then
+	//    resume → worker-resume, so worker's tree is walked first, then
+	//    worker-resume's, exactly the order the constants pinned).
 	var refs []declaredToolRef
-	for _, wf := range []string{workflowPromptPull, workflowPromptResume} {
+	wfs, err := cat.WorkerWorkflows(workerTypeTaskRotation)
+	if err != nil {
+		// silent skip — the compose side owns the fault (see above): the
+		// spawn's own prompt resolution warns on the same registry failure.
+		return nil
+	}
+	for _, wf := range wfs {
 		decls, err := cat.DeclaredTools(wf)
 		if err != nil {
 			continue // silent skip — the compose side owns the fault (see above)

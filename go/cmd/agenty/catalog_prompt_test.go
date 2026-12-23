@@ -2,8 +2,9 @@ package main
 
 // LOCA-152 — watcher integration: the catalog-backed prompt resolution
 // (docs/PLAN-skills-catalog.md §3.4, story LOCA-148). LOCA-158 retired the
-// legacy prompt-file hop: the chain is compose → builtin, and the tests
-// follow that shape.
+// legacy prompt-file hop. LOCA-214 added the registry hop at the chain's
+// head (docs/PLAN-worker-workflow-relation.md, story LOCA-208): the chain is
+// worker-type lookup → compose → builtin, and the tests follow that shape.
 //
 // Two faces are pinned here:
 //
@@ -37,7 +38,10 @@ import (
 // catalogPromptSeedsCatalog builds the catalog over the repo's shipped seed
 // directories, resolved from this test file's own location (same trick as
 // skillsSeedsCatalog in catalog_seeds_test.go — working-directory
-// independent). No user dirs: the seeds compose exactly as shipped.
+// independent). No user dirs: the seeds compose exactly as shipped. LOCA-214:
+// the worker-type seeds ride along — the spawn chain resolves the workflow
+// through the registry (task-rotation: pull → worker, resume →
+// worker-resume) before composing.
 func catalogPromptSeedsCatalog(t *testing.T) *skillCatalog {
 	t.Helper()
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -46,9 +50,25 @@ func catalogPromptSeedsCatalog(t *testing.T) *skillCatalog {
 	}
 	// go/cmd/agenty → repo root is three levels up.
 	templates := filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "templates")
-	return newSkillCatalog("", "",
+	return newSkillCatalogWithWorkers("", "",
 		filepath.Join(templates, "workflows"),
-		filepath.Join(templates, "skills"))
+		filepath.Join(templates, "skills"),
+		"",
+		filepath.Join(templates, "workers"))
+}
+
+// catalogPromptWorkerSeed lays down the task-rotation worker type in the
+// given workers dir — the registry binding the spawn chain resolves through
+// in the fixture tests (the same links the shipped seed pins).
+func catalogPromptWorkerSeed(t *testing.T, dir string) {
+	t.Helper()
+	skillsWrite(t, dir, "task-rotation", `---
+display-name: Test rotation worker
+workflows:
+  - pull: worker
+  - resume: worker-resume
+---
+`)
 }
 
 // catalogPromptUserCatalog builds a user-only catalog over two temp dirs.
@@ -69,18 +89,24 @@ func catalogPromptUserCatalog(t *testing.T) (string, string) {
 // composed prompt. Whatever the seeds compose (byte-identity with the rich
 // production templates is pinned in catalog_seeds_test.go) is what lands in
 // the prompt file the spawn path consumes, and a successful compose never
-// warns.
+// warns. LOCA-214: the workflow the chain composes comes from the
+// worker-type registry — this test pins registry → compose agreement (the
+// link values themselves are pinned by TestSkillsSeedsWorkerTypeLinks).
 func TestCatalogPromptComposeHit(t *testing.T) {
 	c := catalogPromptSeedsCatalog(t)
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	got := resolveCatalogPromptFile(c, workerTypeTaskRotation, workerModePull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
 	t.Cleanup(func() { os.Remove(got) })
 	if len(warns) != 0 {
 		t.Fatalf("compose hit must not warn, got %v", warns)
 	}
-	want, err := c.Compose(workflowPromptPull)
+	wf, err := c.WorkerWorkflow(workerTypeTaskRotation, workerModePull)
 	if err != nil {
-		t.Fatalf("Compose(%q): %v", workflowPromptPull, err)
+		t.Fatalf("WorkerWorkflow(task-rotation, pull): %v", err)
+	}
+	want, err := c.Compose(wf)
+	if err != nil {
+		t.Fatalf("Compose(%q): %v", wf, err)
 	}
 	b, err := os.ReadFile(got)
 	if err != nil {
@@ -90,12 +116,16 @@ func TestCatalogPromptComposeHit(t *testing.T) {
 		t.Fatalf("resolved prompt is not the composed worker prompt + newline (%s)",
 			skillsFirstDiff(string(b), want+"\n"))
 	}
-	// The resume workflow resolves through the same chain the same way.
-	got2 := resolveCatalogPromptFile(c, workflowPromptResume, builtinContinuePrompt, func(string) {})
+	// The resume mode resolves through the same chain the same way.
+	got2 := resolveCatalogPromptFile(c, workerTypeTaskRotation, workerModeResume, builtinContinuePrompt, func(string) {})
 	t.Cleanup(func() { os.Remove(got2) })
-	want2, err := c.Compose(workflowPromptResume)
+	wf2, err := c.WorkerWorkflow(workerTypeTaskRotation, workerModeResume)
 	if err != nil {
-		t.Fatalf("Compose(%q): %v", workflowPromptResume, err)
+		t.Fatalf("WorkerWorkflow(task-rotation, resume): %v", err)
+	}
+	want2, err := c.Compose(wf2)
+	if err != nil {
+		t.Fatalf("Compose(%q): %v", wf2, err)
 	}
 	b2, _ := os.ReadFile(got2)
 	if string(b2) != want2+"\n" {
@@ -107,21 +137,26 @@ func TestCatalogPromptComposeHit(t *testing.T) {
 // TestCatalogPromptComposeErrorFallback — acceptance criterion 2: a
 // corrupted workflow file falls through to the builtin temp file with a
 // warning naming the workflow (LOCA-158: the legacy prompt-file hop is
-// retired — the builtin is the only fallback).
+// retired — the builtin is the only fallback). LOCA-214: the worker-type
+// registry resolves first, so the fixture carries the task-rotation seed —
+// the fault under test is the COMPOSE, not the lookup.
 func TestCatalogPromptComposeErrorFallback(t *testing.T) {
 	tmp := t.TempDir()
 	userW, _ := catalogPromptUserCatalog(t)
+	userWk := filepath.Join(tmp, "workers")
+	catalogPromptWorkerSeed(t, userWk)
 	// Corrupted: an unknown frontmatter key is a parse error at compose time.
 	if err := os.WriteFile(filepath.Join(userW, "worker.md"),
 		[]byte("---\nname: worker\nskillz: nope\n---\n\nbody\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c := newSkillCatalog(userW, filepath.Join(tmp, "skills"), "", "")
+	c := newSkillCatalogWithWorkers(userW, filepath.Join(tmp, "skills"), "", "", userWk, "")
 
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	got := resolveCatalogPromptFile(c, workerTypeTaskRotation, workerModePull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
 	t.Cleanup(func() { os.Remove(got) })
-	if len(warns) != 1 || !strings.Contains(warns[0], workflowPromptPull) {
+	wf, _ := c.WorkerWorkflow(workerTypeTaskRotation, workerModePull)
+	if len(warns) != 1 || !strings.Contains(warns[0], wf) {
 		t.Fatalf("expected one warning naming the workflow, got %v", warns)
 	}
 	b, err := os.ReadFile(got)
@@ -143,9 +178,13 @@ func TestCatalogPromptEmptyComposeFallback(t *testing.T) {
 		[]byte("---\nname: worker\ndescription: empty body\n---\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c := newSkillCatalog(userW, "", "", "")
+	// LOCA-214: the registry resolves pull → worker, then the empty compose
+	// is the fault under test.
+	userWk := filepath.Join(t.TempDir(), "workers")
+	catalogPromptWorkerSeed(t, userWk)
+	c := newSkillCatalogWithWorkers(userW, "", "", "", userWk, "")
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	got := resolveCatalogPromptFile(c, workerTypeTaskRotation, workerModePull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
 	t.Cleanup(func() { os.Remove(got) })
 	if len(warns) != 1 {
 		t.Fatalf("empty compose must warn, got %v", warns)
@@ -164,7 +203,7 @@ func TestCatalogPromptEmptyComposeFallback(t *testing.T) {
 func TestCatalogPromptNoCatalogSilent(t *testing.T) {
 	c := newSkillCatalog("", "", "", "")
 	var warns []string
-	got := resolveCatalogPromptFile(c, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+	got := resolveCatalogPromptFile(c, workerTypeTaskRotation, workerModePull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
 	t.Cleanup(func() { os.Remove(got) })
 	if len(warns) != 0 {
 		t.Fatalf("the no-catalog hop must never warn, got %v", warns)
@@ -175,10 +214,45 @@ func TestCatalogPromptNoCatalogSilent(t *testing.T) {
 	}
 }
 
+// TestCatalogPromptWorkerLookupFallback — LOCA-214: the registry is part of
+// the deployed catalog, so a worker type that does not resolve (a
+// half-deployed catalog — workflows deployed, the task-rotation seed
+// missing — or a catalog built without a registry at all) is a real fault:
+// ONE warning naming the worker type, then the builtin. The fail-safe
+// invariant holds — the spawn path never sees an empty prompt, and a
+// guessed workflow is never composed.
+func TestCatalogPromptWorkerLookupFallback(t *testing.T) {
+	userW, _ := catalogPromptUserCatalog(t)
+	if err := os.WriteFile(filepath.Join(userW, "worker.md"),
+		[]byte("---\nname: worker\n---\nBODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emptyWk := filepath.Join(t.TempDir(), "workers") // registry configured, no seed
+	cases := []struct {
+		name string
+		cat  *skillCatalog
+	}{
+		{"registry without the seed", newSkillCatalogWithWorkers(userW, "", "", "", emptyWk, "")},
+		{"no registry configured", newSkillCatalog(userW, "", "", "")},
+	}
+	for _, tc := range cases {
+		var warns []string
+		got := resolveCatalogPromptFile(tc.cat, workerTypeTaskRotation, workerModePull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+		t.Cleanup(func() { os.Remove(got) })
+		if len(warns) != 1 || !strings.Contains(warns[0], workerTypeTaskRotation) {
+			t.Fatalf("%s: expected one warning naming the worker type, got %v", tc.name, warns)
+		}
+		b, _ := os.ReadFile(got)
+		if string(b) != builtinPullPrompt+"\n" {
+			t.Fatalf("%s: lookup failure must fall through to the builtin prompt + newline", tc.name)
+		}
+	}
+}
+
 // TestCatalogPromptNeverEmpty — acceptance criterion 4: no empty prompt is
 // ever written or sent. Across every branch of the chain (compose hit,
-// compose error, empty compose, no catalog), the file the spawn path reads
-// is never empty.
+// compose error, empty compose, worker lookup failure, no catalog), the
+// file the spawn path reads is never empty.
 func TestCatalogPromptNeverEmpty(t *testing.T) {
 	_, userS := catalogPromptUserCatalog(t)
 	corruptW, _ := catalogPromptUserCatalog(t)
@@ -191,6 +265,8 @@ func TestCatalogPromptNeverEmpty(t *testing.T) {
 		[]byte("---\nname: worker\n---\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	wkSeed := filepath.Join(t.TempDir(), "workers")
+	catalogPromptWorkerSeed(t, wkSeed)
 
 	cases := []struct {
 		name     string
@@ -198,13 +274,14 @@ func TestCatalogPromptNeverEmpty(t *testing.T) {
 		wantWarn bool
 	}{
 		{"compose hit", catalogPromptSeedsCatalog(t), false},
-		{"compose error", newSkillCatalog(corruptW, userS, "", ""), true},
-		{"empty compose", newSkillCatalog(emptyW, userS, "", ""), true},
+		{"compose error", newSkillCatalogWithWorkers(corruptW, userS, "", "", wkSeed, ""), true},
+		{"empty compose", newSkillCatalogWithWorkers(emptyW, userS, "", "", wkSeed, ""), true},
+		{"worker lookup failure", newSkillCatalogWithWorkers(corruptW, userS, "", "", "", ""), true},
 		{"no catalog", newSkillCatalog("", "", "", ""), false},
 	}
 	for _, tc := range cases {
 		var warns []string
-		got := resolveCatalogPromptFile(tc.cat, workflowPromptPull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
+		got := resolveCatalogPromptFile(tc.cat, workerTypeTaskRotation, workerModePull, builtinPullPrompt, func(m string) { warns = append(warns, m) })
 		t.Cleanup(func() { os.Remove(got) })
 		b, err := os.ReadFile(got)
 		if err != nil {

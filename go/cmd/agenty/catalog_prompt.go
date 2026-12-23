@@ -42,24 +42,35 @@ import (
 	"strings"
 )
 
-// The two rotation worker workflows the spawn machinery resolves (the
-// shipped-workflow table in PLAN §2): a pull spawn composes "worker"
-// (builtinPullPrompt's equivalent), a continue spawn — HANDOFF.md present —
-// composes "worker-resume" (builtinContinuePrompt's equivalent).
-const (
-	workflowPromptPull   = "worker"
-	workflowPromptResume = "worker-resume"
-)
+// The rotation worker's workflow binding lives in DATA now (LOCA-214, O1 of
+// story LOCA-208): the worker-type registry (workers.go) ships the
+// `task-rotation` seed linking pull → worker and resume → worker-resume —
+// exactly the two workflows the retired workflowPromptPull /
+// workflowPromptResume constants named — and the spawn machinery resolves
+// the workflow through the registry (PLAN-worker-workflow-relation §Concept:
+// "The spawn machinery asks the registry: for a `task-rotation` pull spawn,
+// which workflow? → worker"). A new kind of work is a new worker type (data),
+// not a new constant here.
 
 // resolveCatalogPromptFile resolves one worker prompt through the catalog
-// engine: on a compose hit the composed text lands in a temp prompt file
-// (the spawn path reads a file — runAgenty and spawnInteractive both
+// engine: the worker type's workflow for the spawn mode comes from the
+// registry, and on a compose hit the composed text lands in a temp prompt
+// file (the spawn path reads a file — runAgenty and spawnInteractive both
 // consume it, trailing newlines stripped/flattened exactly as they always
 // did); on any failure the chain falls through to the builtin temp file.
 // warn receives one line per fallback (the caller routes it to the watch
 // log — "*" base for the daemon, the first steer request for the UI).
-func resolveCatalogPromptFile(cat *skillCatalog, workflow, builtin string, warn func(string)) string {
+func resolveCatalogPromptFile(cat *skillCatalog, workerType, mode, builtin string, warn func(string)) string {
 	if catalogDeployed(cat) {
+		workflow, err := cat.WorkerWorkflow(workerType, mode)
+		if err != nil {
+			// The registry is part of the deployed catalog: a worker type
+			// that does not resolve (a half-deployed catalog, a binding
+			// whose mode is gone) is a real fault worth the warning — the
+			// same family as a compose failure, never a silent hop.
+			warn(fmt.Sprintf("worker-type resolution failed for %q mode %q: %v — falling back to builtin", workerType, mode, err))
+			return builtinPromptTempFile(builtin, "")
+		}
 		if path, ok := composePromptFile(cat, workflow, warn); ok {
 			return path
 		}

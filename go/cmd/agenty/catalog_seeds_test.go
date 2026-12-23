@@ -329,3 +329,42 @@ func TestSkillsSeedsWorkerTypeLinks(t *testing.T) {
 		t.Fatalf("WorkerWorkflows(task-rotation) = %v (err %v), want [worker worker-resume]", wfs, err)
 	}
 }
+
+// TestSkillsSeedsWorkerTypesShippedSet — LOCA-215 (O2 of story LOCA-208,
+// docs/PLAN-worker-workflow-relation.md): the O2 decision pinned as data —
+// the shipped worker-type registry contains exactly the types a spawn
+// surface consumes (`task-rotation`), and `maintenance` / `single` stay
+// catalog-only extension points: they ship as WORKFLOWS (their compose shape
+// is pinned by TestSkillsSeedsSingleEmpty) but NOT as worker types.
+// A worker type with no spawn surface is metadata nothing resolves — the
+// CLI/panel would have to qualify it ("serves no spawn"), a concept the
+// strict format lacks — so a type ships WITH its surface when one is wired
+// (the model's extensibility path: new data, not Go edits). This test is the
+// decision's guard: adding a maintenance/single worker-type seed without a
+// spawn surface fails here, and so does dropping the task-rotation seed.
+func TestSkillsSeedsWorkerTypesShippedSet(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	var problems []string
+	entries := c.workers.listEntries(&problems)
+	if len(problems) > 0 {
+		t.Fatalf("shipped worker seeds do not parse: %s", strings.Join(problems, "; "))
+	}
+	if len(entries) != 1 {
+		var names []string
+		for n := range entries {
+			names = append(names, n)
+		}
+		t.Fatalf("shipped worker types = %v, want exactly [%s] — the O2 decision ships no type without a spawn surface",
+			names, workerTypeTaskRotation)
+	}
+	if _, ok := entries[workerTypeTaskRotation]; !ok {
+		t.Fatalf("shipped worker types missing %q", workerTypeTaskRotation)
+	}
+	// The unwired workflows are workflows, NOT worker types — resolving
+	// them as types must miss (their spawn surface does not exist).
+	for _, name := range []string{"maintenance", "single"} {
+		if _, err := c.workers.Resolve(name); err == nil {
+			t.Fatalf("worker type %q resolves — the O2 decision (LOCA-215) keeps it a catalog-only extension point (a workflow, not a worker type)", name)
+		}
+	}
+}

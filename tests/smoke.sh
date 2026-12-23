@@ -1760,6 +1760,116 @@ grep -q 'NOTIFY_BROWSER_ENABLED=1' "$TMPHOME/.config/agenty/notify.conf" 2>/dev/
   && ok "second run: user notify.conf not overwritten (seed only when missing)" \
   || bad "second run overwrote the user's notify.conf"
 
+# LOCA-234 (2026-12-23): the deploy refreshes a LIVE background `agenty ui`
+# session. The process holds the replaced binary's inode, so without the
+# refresh the panel keeps serving the previous version's code and routes
+# until a manual restart — observed live: /api/workers (shipped LOCA-217,
+# released 1.4.0) 404'd across the 1.3.0/1.4.0/1.4.1 deploys. Hermetic:
+# sandboxed pid record + a fake marker process (`exec -a` puts the
+# --__serve-bg marker in the cmdline, SIGTERM kills it); the relaunch is the
+# deployed binary's own `ui -d` on a throwaway loopback port. The no-session,
+# stale-record, foreign-pid and dry-run paths must never spawn anything.
+echo "== background ui refresh (LOCA-234) =="
+UI234_PIDFILE="$TMPHOME/.local/state/agenty/ui/ui.pid"
+UI234_LOG="$TMPHOME/ui234-install.log"
+mkdir -p "$(dirname "$UI234_PIDFILE")"
+rm -f "$UI234_PIDFILE"
+
+# A — no session: a clean no-op, and the second run likewise (idempotence).
+# Nothing is spawned: a spawned session would have to write the pid record.
+rc=0; sandbox "$ROOT/install.sh" --no-enable >"$UI234_LOG" 2>&1 || rc=$?
+if [[ $rc -eq 0 ]] && [[ ! -e "$UI234_PIDFILE" ]] && grep -q "no background ui session" "$UI234_LOG"; then
+  ok "LOCA-234: no ui session — install is a clean no-op (nothing spawned)"
+else
+  bad "LOCA-234: no-session install not a clean no-op (rc=$rc; record: $(cat "$UI234_PIDFILE" 2>/dev/null || echo absent); log: $(tail -n 2 "$UI234_LOG" | tr '\n' ';'))"
+fi
+rc=0; sandbox "$ROOT/install.sh" --no-enable >"$UI234_LOG" 2>&1 || rc=$?
+if [[ $rc -eq 0 ]] && [[ ! -e "$UI234_PIDFILE" ]] && grep -q "no background ui session" "$UI234_LOG"; then
+  ok "LOCA-234: second no-session run idempotent (still nothing spawned)"
+else
+  bad "LOCA-234: second no-session run not idempotent (rc=$rc; record: $(cat "$UI234_PIDFILE" 2>/dev/null || echo absent))"
+fi
+
+# B — a live session: stopped and relaunched on the deployed binary; the pid
+# record then names a process started AFTER the install, carrying the
+# background marker, and the panel answers on its port. Gated on the
+# toolchain + python3 (the port probe), like the version-stamp check.
+if [[ -n "$SMOKE_GO" ]] && command -v python3 >/dev/null 2>&1; then
+  UI234_CONF="$TMPHOME/.config/agenty/ui.conf"
+  UI234_PORT="$(python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()')"
+  printf 'UI_BIND=127.0.0.1\nUI_PORT=%s\n' "$UI234_PORT" > "$UI234_CONF"
+  bash -c 'exec -a "agenty ui --__serve-bg" sleep 300' &
+  UI234_FAKE=$!
+  printf '%s\n' "$UI234_FAKE" > "$UI234_PIDFILE"
+  UI234_T0="$(date +%s)"
+  rc=0; sandbox "$ROOT/install.sh" --no-enable >"$UI234_LOG" 2>&1 || rc=$?
+  UI234_NEW="$(cat "$UI234_PIDFILE" 2>/dev/null || echo 0)"
+  if [[ $rc -eq 0 ]] && ! kill -0 "$UI234_FAKE" 2>/dev/null \
+     && [[ "$UI234_NEW" =~ ^[1-9][0-9]*$ ]] && kill -0 "$UI234_NEW" 2>/dev/null \
+     && [[ "$(tr '\0' ' ' < "/proc/$UI234_NEW/cmdline" 2>/dev/null)" == *"--__serve-bg"* ]] \
+     && [[ "$(stat -c %Y "/proc/$UI234_NEW" 2>/dev/null || echo 0)" -ge "$UI234_T0" ]] \
+     && grep -q "stopping and relaunching" "$UI234_LOG"; then
+    ok "LOCA-234: live session refreshed — pid record names a process started after the install, serving"
+  else
+    bad "LOCA-234: refresh failed (rc=$rc; fake dead: $(kill -0 "$UI234_FAKE" 2>/dev/null && echo no || echo yes); new=$UI234_NEW; log: $(tail -n 3 "$UI234_LOG" | tr '\n' ';'))"
+  fi
+  UI234_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$UI234_PORT/" 2>/dev/null || echo 000)"
+  if [[ "$UI234_CODE" =~ ^[23] ]]; then
+    ok "LOCA-234: the refreshed panel answers on port $UI234_PORT (HTTP $UI234_CODE)"
+  else
+    bad "LOCA-234: the refreshed panel did not answer on port $UI234_PORT (HTTP $UI234_CODE)"
+  fi
+  # cleanup — stop the relaunched session through the SANDBOXED home (the
+  # bare binary would read the REAL machine's pid record and stop the real
+  # panel — the one thing this check must never do).
+  sandbox "$TMPHOME/.local/bin/agenty" ui stop >/dev/null 2>&1 || true
+fi
+
+# C — a stale record (dead pid): reads as no session; the record is left for
+# the binary's own on-sight cleanup and nothing is spawned over it.
+rm -f "$UI234_PIDFILE"
+bash -c 'exit 0' & UI234_STALE=$!
+wait "$UI234_STALE" 2>/dev/null || true
+printf '%s\n' "$UI234_STALE" > "$UI234_PIDFILE"
+rc=0; sandbox "$ROOT/install.sh" --no-enable >"$UI234_LOG" 2>&1 || rc=$?
+if [[ $rc -eq 0 ]] && [[ "$(cat "$UI234_PIDFILE" 2>/dev/null)" == "$UI234_STALE" ]] \
+   && grep -q "no background ui session" "$UI234_LOG"; then
+  ok "LOCA-234: stale pid record — clean no-op (record untouched, nothing spawned)"
+else
+  bad "LOCA-234: stale-record run not a clean no-op (rc=$rc; record now: $(cat "$UI234_PIDFILE" 2>/dev/null || echo absent))"
+fi
+
+# C2 — a foreign live pid (the suite shell's own — alive, no marker): never
+# treated as a session, never signalled. The script's survival IS the check.
+printf '%s\n' "$$" > "$UI234_PIDFILE"
+rc=0; sandbox "$ROOT/install.sh" --no-enable >"$UI234_LOG" 2>&1 || rc=$?
+if [[ $rc -eq 0 ]] && [[ "$(cat "$UI234_PIDFILE" 2>/dev/null)" == "$$" ]] \
+   && grep -q "no background ui session" "$UI234_LOG"; then
+  ok "LOCA-234: foreign live pid never signalled (suite shell survived, record untouched)"
+else
+  bad "LOCA-234: foreign-pid run failed (rc=$rc)"
+fi
+
+# D — dry run: reports the refresh and touches nothing (the fake survives).
+bash -c 'exec -a "agenty ui --__serve-bg" sleep 300' &
+UI234_FAKE2=$!
+printf '%s\n' "$UI234_FAKE2" > "$UI234_PIDFILE"
+rc=0; sandbox "$ROOT/install.sh" --dry-run --no-enable >"$UI234_LOG" 2>&1 || rc=$?
+if [[ $rc -eq 0 ]] && kill -0 "$UI234_FAKE2" 2>/dev/null \
+   && [[ "$(cat "$UI234_PIDFILE" 2>/dev/null)" == "$UI234_FAKE2" ]] \
+   && grep -q "would stop the background ui session" "$UI234_LOG"; then
+  ok "LOCA-234: dry run reports the refresh and touches nothing"
+else
+  bad "LOCA-234: dry-run scenario failed (rc=$rc; fake alive: $(kill -0 "$UI234_FAKE2" 2>/dev/null && echo yes || echo no))"
+fi
+kill "$UI234_FAKE2" 2>/dev/null || true
+wait "$UI234_FAKE2" 2>/dev/null || true
+rm -f "$UI234_PIDFILE"
+
 sandbox "$ROOT/install.sh" --link --no-enable >/dev/null 2>&1 \
   && ok "link-mode install exits 0" || bad "link-mode install exited non-zero"
 if [[ -n "$SMOKE_GO" ]]; then

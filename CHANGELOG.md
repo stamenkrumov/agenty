@@ -8,6 +8,23 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.0 — 2026-12-23
+
+- **The worker-type registry on the settings panel (LOCA-217, O4 of story
+  LOCA-208).** The Workflows screen now carries a Worker types card (doop
+  frame 56): every worker type in the catalog — sorted by id, with its
+  display name, a source badge that makes a user override visible, and its
+  spawn-mode links as chips — the same document `agenty workers list`
+  renders, served by a new read-only `GET /api/workers` mounted on both the
+  panel and the ui face. The CLI's honesty rule holds on this face too: a
+  link whose workflow is not in the union is marked per-link and collected
+  as a problem line naming the offending file, and a catalog built without
+  worker dirs answers with an empty list and a problem line — never a panic,
+  never a silent default. Read-only by design: a worker type ships with its
+  spawn surface. Pinned by `TestPanelWorkersList` /
+  `TestPanelWorkersNoRegistry`, a panel e2e block and gate pins on the
+  renderer.
+
 ## 1.3.0 — 2026-12-23
 
 - **`agenty workers` — the worker-type registry's terminal face (LOCA-216,

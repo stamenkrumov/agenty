@@ -306,6 +306,13 @@ pane command.
 > the catalog composes), and the live prompts carry the project's instruction-file (AGENTS.md/CLAUDE.md)
 > rules — a per-task Git Flow where one is defined, the current-branch rule
 > where none is. No other line of this section claims live behavior.
+>
+> **Worker-type resolution (LOCA-214, 2026-12-23):** the two workflows named
+> in this note are what the shipped `task-rotation` **worker type** links
+> (`pull → worker`, `resume → worker-resume`); since LOCA-214 the spawn
+> machinery resolves them through the worker-type registry — the
+> `workflowPromptPull` / `workflowPromptResume` constants are retired. §22
+> describes the model.
 
 All specifics resolve at runtime from the project's instruction file (AGENTS.md/CLAUDE.md) + board + handoff; the paca MCP
 is already pinned to the project via `~/.claude.json`.
@@ -1331,3 +1338,73 @@ switch) and M31–M33 (the cross-check dropping a bumped coordinate while the
 unbumped and no-git controls still file; the maintenance kill switch
 restores the old behavior). Both parity harnesses stay green — the digest
 writes land outside every compared surface.
+
+## 22. Worker types — data-driven workflow resolution for spawns (added 2026-12-23, LOCA-214…218)
+
+### Context
+
+The relation between *the kind of worker being spawned* and *the workflow that
+defines it* was implicit and scattered: the rotation watcher's two workflows
+were compile-time constants (`workflowPromptPull` / `workflowPromptResume` in
+`catalog_prompt.go`), custom watchers referenced workflows through a separate
+mechanism (`PROMPT=` with an absolute path or `workflow:<name>`), and the
+`maintenance` / `single` workflows were wired to no spawn path. Adding a spawn
+mode or swapping a workflow meant editing Go. Story LOCA-208 made the relation
+explicit — a **worker type** for each defined kind of work, owning the linked
+workflows that fully define its behavior — with existing behavior preserved
+100%. Plan and rationale: `docs/PLAN-worker-workflow-relation.md`.
+
+### The model
+
+A **worker type** is a named kind of worker session. It links one or more
+catalog workflows that fully define its behavior — keyed by spawn mode where
+the worker has more than one (`pull` / `resume`), a single default otherwise.
+The spawn machinery asks the registry *for this spawn mode, which workflow?*
+and resolves through it; the composed prompt is unchanged.
+
+- **Catalog-shaped lookup.** Worker types follow the catalog's precedent:
+  shipped seeds (`templates/workers/`, deployed to the share tree), a user
+  entry overriding by identity (`~/.config/agenty/workers/`), deterministic
+  resolution. Adding a kind of worker or rebinding a workflow is data, never a
+  Go edit.
+- **Shipped set: exactly `task-rotation`** (pinned by
+  `TestSkillsSeedsWorkerTypesShippedSet`) — it links `pull → worker` and
+  `resume → worker-resume`, reproducing the retired constants byte-for-byte;
+  both Go parity harnesses stay green (composed prompts identical).
+- **Agent-orthogonal.** A worker type defines *what behavior* a session
+  follows, not *which CLI runs it*. The agent-adapter layer (`agents/`,
+  selected through `agents.json`) stays the orthogonal "how to run" layer: any
+  worker type runs on the selected agent. Binding workflows to adapters was
+  the rejected alternative — it would imply opencode does not use `worker`.
+
+### The remaining spawn surfaces (LOCA-215 decisions)
+
+- **Custom watchers stay direct catalog references** (`PROMPT=`, resolved in
+  `watchers.go`). The registry exists because the built-in spawn kinds could
+  not express "which workflow" in data; a conf already carries its reference,
+  and unifying would change behavior (a new conf surface or synthesized
+  entries). Both faces share the catalog engine (`Compose`): the registry
+  governs framework-defined spawn kinds, the conf governs operator-defined
+  ones. Pinned by `cwPromptBytes` + `TestCWWorkflowPromptBytes`.
+- **`maintenance` / `single` stay catalog-only extension points** — no worker
+  types ship for them. A type with no spawn surface is metadata nothing
+  resolves; when a surface is wired, its type ships with it (data, not Go).
+
+### Faces
+
+- **CLI** (LOCA-216): `agenty workers list` / `show <name>` — the registry's
+  terminal face, mirroring the catalog CLI; a link whose workflow is not in
+  the union is marked per-link and collected as a problem line, never a
+  silent default.
+- **Web UI** (LOCA-217, doop design first): the settings panel's Workflows
+  screen carries a Worker types card, served by a read-only `GET
+  /api/workers`.
+- **Docs** (LOCA-218): README, `AGENTS.md` and this document describe the
+  model as the current state.
+
+### Resulting behavior
+
+A rotation pull spawn resolves `worker` and a resume spawn `worker-resume`
+through the `task-rotation` type — the same composed text as before the
+refactor, now data-driven. A new kind of worker is a catalog entry plus its
+workflows; no spawn surface changes code.

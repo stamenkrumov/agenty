@@ -219,6 +219,8 @@ agenty agents          # agent adapter registry
 agenty endpoints       # LLM endpoint registry + instance source
 agenty watchers        # custom watcher definitions (watchers.d/)
 
+agenty workers list    # worker types: the kinds of worker session and the
+                       # workflows each links — what a spawn resolves through
 agenty workflows list   # the prompt catalog: workflows and their attached skills
 agenty workflows compose worker   # what a spawn would actually send
 agenty skills list      # the skill catalog
@@ -288,10 +290,23 @@ registry on every commit.
 
 ## Prompts: workflows, skills and flows
 
-The watcher composes a session's prompt from the skills catalog at spawn time —
-the `worker` and `worker-resume` workflows are the pull and resume prompts. The
-catalog is the single source of truth for process rules; a project's own values
-live in its `CLAUDE.md`.
+The watcher composes a session's prompt from the skills catalog at spawn time;
+the workflow a spawn composes is resolved through its **worker type** — data,
+not a hardcoded constant. The catalog is the single source of truth for process
+rules; a project's own values live in its instruction file (`AGENTS.md` — see
+*Project instruction files*).
+
+- **Worker types** — the relation between the kind of worker being spawned and
+  the workflow that defines it. A worker type is a named kind of worker session
+  that links catalog workflows, keyed by spawn mode where there is more than
+  one; the shipped `task-rotation` type links `pull → worker` and
+  `resume → worker-resume`, and the rotation watcher and the panel's steering
+  resolve through it. Inspect with `agenty workers list` / `show`; adding a
+  kind of worker or rebinding a workflow is a catalog entry
+  (`~/.config/agenty/workers/`), never a Go edit. Worker types are orthogonal
+  to the agent-adapter layer: a type defines *what behavior* a session
+  follows, the selected agent defines *which CLI runs it* — the same worker
+  type runs unchanged on claude-code, opencode and pi.
 
 - **Compose and fallback** — composed text is written to the prompt file the
   spawn machinery consumes; the fallback chain is explicit (compose → the
@@ -311,8 +326,9 @@ live in its `CLAUDE.md`.
   `agenty skills` (list / show / new / delete / validate / export / import).
   Writes always land in the user catalog (`~/.config/agenty/{workflows,skills}/`);
   attach and detach are copy-on-write, so a shipped seed is never edited in
-  place. The **Workflows** and **Skills** screens join the web UI's Configure
-  group, with a compose preview showing the exact text a spawned session
+  place. The **Workflows** (carrying the Worker types card) and **Skills**
+  screens join the web UI's Configure group, with a compose preview showing
+  the exact text a spawned session
   receives (`docs/WEB-UI.md`).
 - **Visual flow builder** — `agenty flows` (list / show / new / delete /
   compile) manages flow graphs (start / step / condition / loop / end blocks
@@ -359,6 +375,8 @@ templates/
   workflows/               shipped workflow catalog seeds (install deploys
   skills/                  them to the share tree; the user catalog lives
                            in ~/.config/agenty and is never overwritten)
+  workers/                 shipped worker-type seeds — the registry the spawn
+                           machinery resolves each spawn's workflow through
   AGENTS.skeleton.md       the shared template for the project-specific half
                            of every managed project's AGENTS.md (process rules
                            live in the skills catalog)
@@ -426,7 +444,10 @@ template:
    definitions can also ride `~/.config/agenty/watchers.d/` (user-created; the
    framework ships none).
 2. **New worker behavior** → templates in `templates/`; the watcher seeds them
-   into `~/.config/agenty/`.
+   into `~/.config/agenty/`. A new *kind* of worker session is data too: a
+   worker-type entry (`templates/workers/` ships the seed; user entries live in
+   `~/.config/agenty/workers/`) linking its workflows — the spawn machinery
+   resolves through the registry, never a Go edit.
 3. **New tool or agent** → an entry in `adapters/` or `agents/` plus its
    registry config (`tools.json` / `agents.json`); the agent-adapter guide
    is [`docs/AGENT-PLUGINS.md`](docs/AGENT-PLUGINS.md).

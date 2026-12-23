@@ -158,6 +158,16 @@ func main() {
 		flowsMain(args[1:])
 		return
 	}
+	// LOCA-216: same Go-only precedent — the worker-type CLI (PLAN-worker-
+	// workflow-relation.md §Components, story LOCA-208 O3) is the terminal
+	// face of the worker-type registry (LOCA-214); the bash oracle and the
+	// parity harnesses keep ignoring `agenty workers`, and the usage text
+	// above stays oracle-verbatim (workers has its own help, never a
+	// usageText line).
+	if len(args) > 0 && args[0] == "workers" {
+		workersMain(args[1:])
+		return
+	}
 	// LOCA-180: same Go-only precedent — the standalone builder face
 	// (PLAN-workflow-builder.md §3.5, story LOCA-177) is the server face of
 	// the builder core; the bash oracle and the parity harnesses keep

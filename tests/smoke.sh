@@ -5252,7 +5252,7 @@ else
   (( scw_fail == 0 )) && ok "skills catalog watcher integration pinned (LOCA-152)"
 fi
 
-echo "== worker-type registry (LOCA-214) =="
+echo "== worker-type registry (LOCA-214, LOCA-216) =="
 # LOCA-214 (O1 of story LOCA-208, docs/PLAN-worker-workflow-relation.md):
 # the worker-type registry — the catalog's third family. A worker type is a
 # named kind of worker session declaring linked catalog workflows keyed by
@@ -5266,7 +5266,10 @@ echo "== worker-type registry (LOCA-214) =="
 # the resolution faces (exact mode wins, `default` answers any mode,
 # Workflows returns the declaration-order deduped union) and the validate
 # contract (a linked workflow that does not exist is a problem naming the
-# offending file). Behavior preservation rides the seeds section
+# offending file). LOCA-216 (O3) adds the terminal face — `agenty workers
+# list|show` — pinned by TestWorkerTypesCLIList/CLIShow: the listing is
+# complete and deterministic, the source badge makes a user entry visible,
+# and a broken link is reported, never papered over. Behavior preservation rides the seeds section
 # (TestSkillsSeedsWorkerTypeLinks + the byte-identity contract) and the two
 # parity harnesses. Not behind the watcher-suite skip flag (one package,
 # -run-filtered — fast on the commit path).
@@ -5289,7 +5292,9 @@ else
                 TestWorkerTypesLookup \
                 TestWorkerTypesResolution \
                 TestWorkerTypesValidate \
-                TestWorkerTypesEnvDirs; do
+                TestWorkerTypesEnvDirs \
+                TestWorkerTypesCLIList \
+                TestWorkerTypesCLIShow; do
     if grep -q -- "--- PASS: $swr_tn" "$SWR_LOG"; then
       ok "worker-type registry: $swr_tn"
     else
@@ -5298,7 +5303,7 @@ else
     fi
   done
   rm -f "$SWR_LOG"
-  (( swr_fail == 0 )) && ok "worker-type registry pinned (LOCA-214)"
+  (( swr_fail == 0 )) && ok "worker-type registry pinned (LOCA-214, LOCA-216)"
 fi
 
 echo "== skills catalog CLI (LOCA-153) =="

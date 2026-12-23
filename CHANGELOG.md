@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.3.0 — 2026-12-23
+
+- **`agenty workers` — the worker-type registry's terminal face (LOCA-216,
+  O3 of story LOCA-208).** The registry LOCA-214 added is now inspectable
+  from the CLI: `agenty workers list` renders every worker type (sorted by
+  id, deterministic) with its display name, the workflows it links keyed by
+  the spawn mode each serves, and a source badge that makes a user override
+  visible; `agenty workers show <name>` renders one type in full. A linked
+  workflow that is not in the workflow union is reported, never papered over
+  — marked inline and collected as a problem line naming the offending file
+  — and an unparseable entry is collected, never rendered as a row. Read-only
+  by design (a worker type ships with its spawn surface); reference integrity
+  stays `agenty skills validate`'s contract. Pinned by
+  `TestWorkerTypesCLIList` / `TestWorkerTypesCLIShow`.
+
 ## 1.2.1 — 2026-12-23
 
 - **Worker-type model: the remaining spawn surfaces accounted for (LOCA-215,

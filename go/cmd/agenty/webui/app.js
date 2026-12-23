@@ -3145,6 +3145,41 @@ function catProblemsCard(b) {
     problems.map((p) => `<p class="warn-text">${esc(p)}</p>`).join(''), { cls: 'info-card' });
 }
 
+// LOCA-217 (doop frame 56): the Worker types card — the registry's panel
+// face over the same lookup `agenty workers list` reads: every worker type
+// with the workflows its spawn modes compose, the source badge, and the
+// honesty rule (a link to a workflow that is not in the catalog is marked
+// missing on its chip and named in a problem line — never papered over).
+// Read-only by the same reasoning as the CLI face: worker types ship with
+// their spawn surface, so there is nothing to curate here, and the card's
+// foot says so where the operator reads it.
+function workerTypesCard(wb) {
+  const list = wb.workers || [];
+  const rows = list.map((w) => {
+    const srcBadge = w.source === 'user'
+      ? catBadge('info', 'yours')
+      : catBadge('ok', 'shipped · read-only');
+    const links = (w.links || []).map((l) => `<span class="wlink${l.missing ? ' missing' : ''}">`
+      + `<span class="wmode">${esc(l.mode)}</span> → ${esc(l.workflow)}`
+      + (l.missing ? ' (missing)' : '') + '</span>').join('');
+    return `<div class="wf-row wt-row" data-wt="${esc(w.name)}">
+      <span class="wf-name">${esc(w.name)}</span>
+      ${srcBadge}
+      <span class="wf-desc">${esc(w.display_name || '—')}</span>
+      <span class="wf-chips">${links || '<span class="faint">no workflow links</span>'}</span>
+    </div>`;
+  }).join('');
+  const problems = (wb.problems || []).map((p) => `<p class="warn-text">${esc(p)}</p>`).join('');
+  const body = list.length
+    ? rows + problems
+    : '<p class="empty">No worker types in the catalog.</p>' + problems;
+  return card('Worker types',
+    'the kinds of worker session the framework spawns — each entry links the workflow its spawn modes compose. The rotation watcher resolves through task-rotation: pull spawns compose worker, resume spawns compose worker-resume.',
+    body,
+    { actions: badge('neutral', `${list.length} ${list.length === 1 ? 'type' : 'types'}`),
+      foot: 'Read-only from the panel — worker types ship with their spawn surface; user entries live in <code>~/.config/agenty/workers/</code> (or <code>$AGENTY_WORKERS_DIR</code>) and override shipped seeds by identity. The same registry and the same honesty rule as <code>agenty workers list</code>.' });
+}
+
 // catNewForm is the shared create form (name + description + body) the
 // "New workflow"/"New skill" action toggles.
 function catNewForm(prefix, kind) {
@@ -3196,16 +3231,18 @@ function wireCatNewForm(v, prefix, screen) {
 }
 
 async function renderWorkflows(v) {
-  const t = await api('/api/workflows');
+  const [t, sk, wt] = await Promise.all([
+    api('/api/workflows'), api('/api/skills'), api('/api/workers')]);
   if (!t.ok) throw new Error((t.body && t.body.error) || 'workflows failed');
+  if (!wt.ok) throw new Error((wt.body && wt.body.error) || 'workers failed');
   const b = t.body;
   const list = b.workflows || [];
-  const sk = await api('/api/skills');
   const skillNames = sk.ok ? (sk.body.skills || []).map((s) => s.name) : [];
   v.innerHTML = '';
   v.appendChild(screenHeader('Workflows', CAT_LEAD_WF));
   const prob = catProblemsCard(b);
   if (prob) v.appendChild(prob);
+  v.appendChild(workerTypesCard(wt.body));
 
   // The selection defaults to the first entry; a stale one (deleted entry)
   // falls back the same way.

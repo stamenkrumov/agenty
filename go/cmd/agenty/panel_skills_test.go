@@ -423,6 +423,7 @@ func TestSkillsWebRoutes401(t *testing.T) {
 		{http.MethodGet, "/api/skills/git-flow"},
 		{http.MethodPut, "/api/skills/git-flow"},
 		{http.MethodDelete, "/api/skills/git-flow"},
+		{http.MethodGet, "/api/workers"},
 	}
 	for _, rt := range routes {
 		var req *http.Request
@@ -478,7 +479,7 @@ func TestSkillsWebUiMount(t *testing.T) {
 	s := &uiServer{shell: p, store: newSessionStore()}
 	srv := httptest.NewServer(s.routes())
 	defer srv.Close()
-	for _, path := range []string{"/api/workflows", "/api/skills", "/api/workflows/worker"} {
+	for _, path := range []string{"/api/workflows", "/api/skills", "/api/workflows/worker", "/api/workers"} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatal(err)

@@ -1014,6 +1014,21 @@ else
 fi
 [[ $ret_fail -eq 0 ]] && ok "legacy prompt screen fully retired (LOCA-158)"
 
+echo "== worker types on the panel's Workflows screen (LOCA-217) =="
+# The Worker types card (doop frame 56) renders the worker-type registry on
+# the panel's Workflows screen: the fetch, the card, the per-link missing
+# mark and its chip styles. The API half is pinned by the Go suite and the
+# panel e2e suite (tests/panel.sh); these pins keep the UI renderer from
+# drifting away from the API document it renders.
+if grep -qF "api('/api/workers')" go/cmd/agenty/webui/app.js \
+   && grep -qF 'Worker types' go/cmd/agenty/webui/app.js \
+   && grep -qF 'l.missing' go/cmd/agenty/webui/app.js \
+   && grep -qF '.wlink.missing' go/cmd/agenty/webui/app.css; then
+  ok "LOCA-217: Worker types card renderer + missing-link mark present (app.js/app.css)"
+else
+  bad "LOCA-217: Worker types card renderer missing or drifted (app.js/app.css)"
+fi
+
 echo "== maintenance autonomy boundary (LOCA-144) =="
 # The operator-approved boundary between what a maintenance worker lands
 # autonomously and what needs the operator (LOCA-138 story, plan

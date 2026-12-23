@@ -714,6 +714,9 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("GET /api/skills/{name}", s.requireAuth(p.handleSkillGet))
 	mux.HandleFunc("PUT /api/skills/{name}", s.requireAuth(p.jsonGuard(p.handleSkillPut)))
 	mux.HandleFunc("DELETE /api/skills/{name}", s.requireAuth(p.handleSkillDelete))
+	// LOCA-217 (doop frame 56): the worker-type registry rides the same
+	// mount rule as the catalog faces — the ui face's Configure group.
+	mux.HandleFunc("GET /api/workers", s.requireAuth(p.handleWorkersGet))
 	// LOCA-182 (doop frame drLBP4nMzr): the Builder section rides the same
 	// mount rule — the flows API and the embedded editor's document + assets
 	// (panel_builder.go), the standalone builder face's routes over the same

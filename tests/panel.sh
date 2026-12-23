@@ -263,6 +263,26 @@ description: release rules
 
 Cut releases from main only.
 MD
+cat > "$SUITE/share/agenty/workflows/worker-resume.md" <<'MD'
+---
+name: worker-resume
+description: Task-rotation worker, resume spawn
+---
+
+Resume spawn base body.
+MD
+# LOCA-217: the worker-type seed the registry resolves — the shipped
+# task-rotation type linking pull→worker and resume→worker-resume (the
+# real tree ships exactly this shape; the fixture mirrors it).
+mkdir -p "$SUITE/share/agenty/workers"
+cat > "$SUITE/share/agenty/workers/task-rotation.md" <<'MD'
+---
+display-name: Task-rotation worker
+workflows:
+  - pull: worker
+  - resume: worker-resume
+---
+MD
 
 # --------------------------------------------------------- build the binary
 if ! (cd "$GO_MOD" && PATH="$(dirname "$GO"):$PATH" GOPROXY=off CGO_ENABLED=0 \
@@ -1776,6 +1796,50 @@ sk_one="$(curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/skills/git-flow")"
 [[ "$sk_one" == *'copies it into'* ]] \
   && ok "GET /api/skills/git-flow carries the shipped-seed overlay note" \
   || bad "shipped skill detail lacks the overlay note: $(printf '%s' "$sk_one" | head -c 200)"
+
+# --------------------------------------- LOCA-217: worker-type face e2e
+# GET /api/workers — the registry's panel face behind the Workflows
+# screen's Worker types card (doop frame 56): the shipped task-rotation
+# type with both links resolved, and a user entry whose resume link names
+# a workflow the catalog does not carry — reflected as a per-link missing
+# mark AND a problem line naming the file (the CLI's honesty rule on this
+# face). The user entry is written after the panel launched: the catalog
+# resolves per request, so it lands without a restart.
+code="$(http_code GET "$BASE/api/workers")"
+[[ "$code" == "401" ]] && ok "unauthenticated GET /api/workers gets 401" \
+                      || bad "unauthenticated GET /api/workers returned $code (want 401)"
+mkdir -p "$CONF_DIR/workers"
+cat > "$CONF_DIR/workers/night-review.md" <<'MD'
+---
+display-name: Night review
+workflows:
+  - pull: worker
+  - resume: review-night
+---
+MD
+wk_file="$SUITE/cat-workers.json"
+curl -s --max-time 5 -H "$CAT_AUTH" "$BASE/api/workers" > "$wk_file"
+if python3 - "$wk_file" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+w = doc.get("workers") or []
+by = {x["name"]: x for x in w}
+tr = by.get("task-rotation")
+nr = by.get("night-review")
+good = doc.get("ok") is True and len(w) == 2
+good = good and tr is not None and tr["source"] == "shipped"
+good = good and [(l["mode"], l["workflow"], l["missing"]) for l in (tr or {}).get("links", [])] \
+    == [("pull", "worker", False), ("resume", "worker-resume", False)]
+good = good and nr is not None and nr["source"] == "user"
+good = good and [l["missing"] for l in (nr or {}).get("links", [])] == [False, True]
+good = good and any("review-night" in p and "night-review.md" in p for p in doc.get("problems") or [])
+sys.exit(0 if good else 1)
+PY
+then
+  ok "GET /api/workers reflects the shipped type, the user entry and the broken link"
+else
+  bad "GET /api/workers wrong: $(head -c 240 "$wk_file")"
+fi
 
 # the copy-on-write overlay (acceptance criterion 3, end to end): a PUT on a
 # shipped name writes the user catalog with the seed's fields merged in, and

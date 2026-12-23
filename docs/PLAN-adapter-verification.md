@@ -267,3 +267,99 @@ dirs deleted; daemon active and healthy (`watch --status` renders, live
 sessions RUNNING). Evidence artifacts kept in `.mcp/loca209-*` and the
 watcher state dir for audit; the operator's `opencode.json` stays in place as
 the documented wiring.
+
+## O1 reverify report — opencode re-verified after the watcher fixes (LOCA-209, reopened)
+
+- **Date:** 2026-12-23 · **opencode:** 1.19.6 · **engine:**
+  `http://localhost:8000` serving `local-inference-lab/Qwen4-35B-A3B-NVFP4`
+  · **framework build:** v1.0.11 (the fixes below all shipped in ≤ v1.0.11).
+- **Why:** the operator reopened the task on 2026-12-22 20:33 — "Reverify
+  after all fixes." The original O1 run (above) found LOCA-221 (double
+  prompt) and LOCA-222 (selection switch reclaims other agents' sessions);
+  both are fixed, and with them the watcher criticals LOCA-223/224/225.
+  This re-run exercises all four layers again on the fixed stack, with the
+  two fixes as explicit test targets.
+- **Verdict: all four layers PASS; both fixes confirmed under live
+  conditions. No new defects found — no Bug tasks filed from this run.**
+
+### LOCA-221 fix (no double prompt) — CONFIRMED
+
+The submission verify now polls the pane's busy signal **during** the window
+when the adapter declares no `conv-log-dir` (a running turn is proof the
+Enter landed). Live evidence from the reverify spawn (04:32:30):
+
+- watcher log: `spawn attempt 1: REPL is BUSY during the verify window (turn
+  running) — treating the prompt as submitted (duplicate-prompt guard,
+  LOCA-11/221)` — attempt 1, no retries, no "not confirmed" line.
+- opencode session store: **exactly one user message + one assistant message**
+  for the reverify session (`ses_d5f41c6…`); the original bug run had two
+  user messages 30 s apart. The assistant part's text is the requested
+  marker line, verbatim.
+
+The honest degradation lines remain for the no-conv-channel case
+("submission verify skipped — agent declares no conversation-log dir"), and
+the busy channel is what closes the gap. claude-code/pi behavior is unchanged
+(they have a conv channel; the fix's poll rule only applies without one).
+
+### LOCA-222 fix (per-session agent judgment) — CONFIRMED
+
+The original run's method note required stopping the daemon for the test
+window: with opencode selected, the daemon judged three healthy claude-code
+sessions EXITED and reclaimed them within seconds. **That procedure is now
+superseded.** This reverify switched the selection to opencode with the
+daemon **running** (the real operating condition) and observed:
+
+- both live claude-code sessions (`ag-linux-phone`, `ag-agenty`) stayed
+  `RUNNING [agent=claude-code]` across poll cycles — judged under their own
+  pinned agent, never under the selected opencode pattern;
+- `watch.log` shows no reclaim/kill of any session in the whole window
+  (04:31–04:35); the only stops are ordinary handoff rotations of the
+  linux-phone project (grace path, fresh handoff hashes).
+
+LOCA-224 extends the same pin to the idle and conversation-log decision
+surfaces; the reverify exercised both sides — the opencode e2e session was
+judged under opencode (custom-watcher state: live, pane pid), the rotation
+watcher's sessions under claude-code. The e2e session showed no phantom
+idle, no stuck busy (`watchers status`: live, `last attempt: never`), and
+the next-due schedule untouched (30d).
+
+### Layers 1–4 on the fixed build — all PASS
+
+1. **Engine wiring** — unchanged from O1: the native provider config
+   (`~/.config/opencode/opencode.json`, quoted in the O1 report) is the
+   documented requirement; the reverify run's TUI footer shows
+   `Local vLLM / Qwen4-35B-A3B` and the answer streamed through the local
+   provider. The open design question (should the framework grow
+   `env-roles` for opencode/pi?) is untouched by this reverify — it stays
+   with LOCA-227.
+2. **Spawn** — `agenty agents select opencode` → throwaway custom watcher
+   (`opencode-e2e`, dir `/tmp/agenty-opencode-e2e`, 30d schedule) →
+   `agenty watchers run` → wrapper → tmux → ready pattern `ctrl+p commands`
+   matched → prompt-mode file delivery (flattened to 263 chars), rc=0.
+3. **Turn + observation** — real prompt, real answer (`OPENCODE-E2E-REVERIFY-OK`,
+   3.9 s turn, `Thought · 982ms`); busy signal real (the verify window's
+   in-window BUSY read proves it mid-turn); idle state reached normally.
+4. **Transcript capture** — unchanged: opencode's conversation lives in
+   SQLite (`~/.local/share/opencode/opencode.db`); the adapter's missing
+   `conv-log-dir` remains accurate by design, and the store holds the full
+   turn (user message, reasoning, the marker text, step records).
+
+### Method notes update (for LOCA-210, pi)
+
+The O1 report's safety rule ("stop the daemon for the test window") was a
+workaround for LOCA-222, not a property of opencode. With the fix deployed
+and confirmed here, selection switching with the daemon running is the
+normal operating condition — the reverify ran exactly that way and no live
+session was disturbed. LOCA-210 may use the same procedure (daemon up,
+selection switched for the test window, restored after); the stop-the-daemon
+procedure remains available as a conservative option.
+
+### Restore + cleanup (reverify)
+
+Test session killed; watcher `opencode-e2e` removed; its state files
+archived to `.mcp/loca209-reverify/old-state/` then deleted (the leftover
+the earlier cleanup note asked to remove); `/tmp/agenty-opencode-e2e`
+deleted; `selected` restored to `claude-code` (verified with
+`agenty agents current`); all pre-existing live sessions survived the whole
+window. Evidence artifacts in `.mcp/loca209-reverify/` (baseline status,
+spawn log, pane capture, watchers status, DB dumps, reclaim scan).

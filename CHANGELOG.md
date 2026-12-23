@@ -8,6 +8,24 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.8 — 2026-12-23
+
+- **Fix: deploy now refreshes a running background `agenty ui` (LOCA-234).** A
+  detached UI session holds the old binary's inode, so after `install.sh`
+  replaced the binary the live panel kept serving the previous version's code
+  and routes until someone restarted the process by hand (observed live:
+  `/api/workers`, shipped in 1.4.0, answered 404 across three deploys).
+  `install.sh` now applies the same identity gate the binary itself uses (pid
+  record + the `--__serve-bg` cmdline marker — a reused pid is never treated as
+  a session): a live session is stopped and relaunched detached on the
+  just-deployed binary, and an installed `agenty-ui.service` is restarted in
+  the same step when it is running. With no session — including a stale record
+  or a foreign pid — the step is a clean no-op: no error, no spawn, and it
+  never writes the state dir. Pinned hermetically in `tests/smoke.sh`
+  (sandboxed pid record + a fake marker process; the refresh, the no-op, the
+  stale/foreign record and dry-run paths all covered). README and DESIGN.md
+  state the behavior.
+
 ## 1.4.7 — 2026-12-23
 
 - **Docs: the safety-layer story plan (LOCA-233).** `docs/PLAN-secure-dangerous-ops.md`

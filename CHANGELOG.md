@@ -8,6 +8,24 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.11 — 2026-12-23
+
+- **The test suite can no longer pollute the host repository when the gate
+  runs from a git worktree (LOCA-226).** When git runs the pre-commit hook it
+  exports `GIT_DIR` into the hook's environment — from a worktree checkout
+  that points at the worktree's git directory *inside the host repo* — so
+  every git command the suite ran resolved against the host regardless of
+  `-C`. A 2026-12-22 worktree run set `core.bare=true` and a fixture
+  identity (`t <t@e>`) into the host's config and stacked fixture commits on
+  the checked-out branch. The suite now strips the git redirection variables
+  at entry, every fixture git call goes through a per-invocation-stripping
+  runner, and the Go test binary does the same. A new regression scenario
+  reproduces the hook shape against a scratch host + worktree and proves the
+  fixtures stay sandboxed — with a bare-git control proving the simulation
+  really pollutes — and a host-repo guard (fixture-trace canary at suite
+  start, config/HEAD diff at suite end) catches any residual pollution at
+  the gate instead of after the fact.
+
 ## 1.0.10 — 2026-12-23
 
 - **A running session keeps the agent it was started with; the tools

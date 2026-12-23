@@ -69,6 +69,19 @@ set -u
 # environment via `env -i`; this covers the suite's own tmux usage.
 unset TMUX
 
+# LOCA-226: never inherit a git redirection or identity. Under the pre-commit
+# hook (a worktree checkout) git exports GIT_DIR pointing at the worktree's
+# gitdir inside the host repo — every fixture git command would then resolve
+# against the HOST repo regardless of -C (fixture init re-initializes it,
+# config writes the fixture identity into it, commits land on its branch —
+# the 2026-12-22 incident). The fixture calls go through git_fx below, which
+# strips the redirection per invocation; this covers what the suite inherits.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE \
+      GIT_PREFIX GIT_CONFIG_PARAMETERS \
+      GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE \
+      GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 WATCH_SH="$ROOT/watchers/task-rotation/watch.sh"
@@ -82,6 +95,21 @@ bad() { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; }
 # reachable — the suite stays green on hosts without Go, like the parity
 # harnesses (their SKIPs are counted here too, so the RESULT line stays honest).
 skipnote() { SKIP=$((SKIP+1)); printf 'SKIP  %s — %s\n' "$1" "$2"; }
+
+# LOCA-226: fixture git runner — strips the git REDIRECTION variables per
+# invocation so a fixture repo stays inside its sandbox even when the
+# environment is polluted (tests/smoke.sh's worktree regression scenario
+# re-exports the hook shape on purpose). Identity variables are NOT stripped
+# here — m31_seed_repo pins commit dates with GIT_AUTHOR_DATE/GIT_COMMITTER_DATE
+# deliberately; the entry-level unset above covers the inherited ones.
+GIT_SANIT_VARS=(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+                GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
+                GIT_PREFIX GIT_CONFIG_PARAMETERS)
+git_fx() {
+  local -a _e=(env); local _v
+  for _v in "${GIT_SANIT_VARS[@]}"; do _e+=(-u "$_v"); done
+  "${_e[@]}" git "$@"
+}
 
 # ------------------------------------------------------------- preflight
 for t in tmux jq python3 pstree curl find sha256sum md5sum date stat sed awk git; do
@@ -646,10 +674,10 @@ new_project() { # $1=name → echoes the project dir
 # guard's progress signal (git HEAD + working-tree fingerprint) needs a HEAD.
 new_git_project() { # $1=name → echoes the project dir
   local d; d=$(new_project "$1")
-  git -C "$d" init -q 2>/dev/null || git -C "$d" init 2>/dev/null
+  git_fx -C "$d" init -q 2>/dev/null || git_fx -C "$d" init 2>/dev/null
   printf 'seed\n' > "$d/README.md"
-  git -C "$d" add README.md 2>/dev/null
-  git -C "$d" -c user.email=stub@test -c user.name=stub commit -qm seed >/dev/null 2>&1
+  git_fx -C "$d" add README.md 2>/dev/null
+  git_fx -C "$d" -c user.email=stub@test -c user.name=stub commit -qm seed >/dev/null 2>&1
   printf '%s' "$d"
 }
 
@@ -5237,11 +5265,11 @@ digest_seed_fixtures() { # $1=proj
   local proj="$1" now recent old
   now=$(date +%s)
   make_running_session "$proj" "$now" >/dev/null
-  git -C "$proj" init -q -b main
+  git_fx -C "$proj" init -q -b main
   printf '9.9.9\n' > "$proj/VERSION"
   printf 'seed\n' > "$proj/README.md"
-  git -C "$proj" add -A
-  git -C "$proj" -c user.email=s@t -c user.name=s commit -qm "feat: digest fixture commit" >/dev/null
+  git_fx -C "$proj" add -A
+  git_fx -C "$proj" -c user.email=s@t -c user.name=s commit -qm "feat: digest fixture commit" >/dev/null
   board_fixtures work
   cat > "$SUITE/live/board-tasks.json" <<'EOF'
 [{"id":"t190","name":"context aware scans","title":"context aware scans","number":190,"status_id":"st-ip","sprint_id":"sp-new","task_type_id":"ty-task"},
@@ -5395,17 +5423,17 @@ m31_seed_repo() { # $1=proj
   # the bump commit would carry BOTH coordinates into the window).
   old=$(date -d '30 days ago' +%s)
   mkdir -p "$proj"
-  git -C "$proj" init -q -b main
+  git_fx -C "$proj" init -q -b main
   # MULTI-LINE, like every real manifest: a one-line package.json would put
   # axios on the SAME changed line as the lodash bump, and the hunk check
   # (correctly) reads that as evidence for axios too.
   printf '{\n  "dependencies": {\n    "lodash": "4.17.20",\n    "axios": "1.6.0"\n  }\n}\n' > "$proj/package.json"
-  git -C "$proj" add -A
+  git_fx -C "$proj" add -A
   GIT_AUTHOR_DATE="@$old" GIT_COMMITTER_DATE="@$old" \
-    git -C "$proj" -c user.email=s@t -c user.name=s commit -qm "chore: pin deps" >/dev/null
+    git_fx -C "$proj" -c user.email=s@t -c user.name=s commit -qm "chore: pin deps" >/dev/null
   printf '{\n  "dependencies": {\n    "lodash": "4.17.21",\n    "axios": "1.6.0"\n  }\n}\n' > "$proj/package.json"
-  git -C "$proj" add -A
-  git -C "$proj" -c user.email=s@t -c user.name=s commit -qm "chore: bump lodash" >/dev/null
+  git_fx -C "$proj" add -A
+  git_fx -C "$proj" -c user.email=s@t -c user.name=s commit -qm "chore: bump lodash" >/dev/null
 }
 
 m31_git_bump_drop_and_digest_refresh() {

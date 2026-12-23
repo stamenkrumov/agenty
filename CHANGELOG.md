@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.2.0 — 2026-12-23
+
+- **Worker-type registry — the rotation spawn resolves its workflow through
+  catalog data, not code constants (LOCA-214).** The catalog gains a third
+  family: a **worker type** is a named kind of worker session declaring
+  linked workflows keyed by spawn mode (`pull` / `resume`, or a single
+  `default`). The shipped `task-rotation` seed links `pull → worker` and
+  `resume → worker-resume`, replacing the retired `workflowPromptPull` /
+  `workflowPromptResume` constants — the watcher (and the panel's steering)
+  now walk *worker type → workflow → compose → builtin*, and the declared-
+  server merge walks the registry's union in declaration order. The change
+  is behavior-preserving: the composed prompts are byte-identical (the
+  LOCA-157 contract is untouched, and a seed test pins the binding so it
+  cannot silently drift), a registry fault warns once and falls back to the
+  builtin, and an empty prompt never reaches a session. `templates/workers/`
+  ships with the seed tree (deployed to `~/.local/share/agenty/workers`;
+  user entries override by identity in `~/.config/agenty/workers/`), and
+  install, uninstall and the parity harnesses know the new family.
+
 ## 1.1.0 — 2026-12-23
 
 - **AGENTS.md is the canonical project-instruction file (LOCA-213).** Every

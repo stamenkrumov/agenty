@@ -440,6 +440,9 @@ func convFileTail(path string, max int64) ([]byte, error) {
 // LOCA-135: each iteration's read is bounded by convScanTailMax (convFileTail).
 // LOCA-224: the conversation log is the SESSION's own — the evidence lives
 // under the agent that wrote it (the marker pin when one exists).
+// LOCA-230: the line matcher is format-aware (convUserEvidence) — pi's
+// type:"message"+role:"user" lines count as submission evidence too, so a
+// pi spawn verifies instead of re-typing into a working session.
 func (w *watcher) convPromptFresh(proj, prompt, base string, win int) bool {
 	a := w.sessionAgent(proj)
 	// LOCA-65/67: an adapter that declares no conv-log-dir has no evidence to
@@ -502,27 +505,18 @@ func (w *watcher) convPromptFresh(proj, prompt, base string, win int) bool {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			var o struct {
-				Type    string `json:"type"`
-				Message struct {
-					Content any `json:"content"`
-				} `json:"message"`
-				Timestamp string `json:"timestamp"`
+			// LOCA-230: format-aware evidence — convUserEvidence accepts
+			// claude-code's type:"user" AND pi's type:"message"+role:"user"
+			// lines (the matcher used to be claude-only, so a pi submission
+			// could NEVER verify and the loop cleared + re-typed the prompt —
+			// duplicate user messages in the transcript).
+			text, ts, ok := convUserEvidence([]byte(line))
+			if !ok {
+				continue // not a user-evidence line in any adapter shape
 			}
-			if json.Unmarshal([]byte(line), &o) != nil {
-				continue // python: except → continue
-			}
-			if o.Type != "user" {
+			if !promptMatches(a, text, prefix) {
 				continue
 			}
-			c, ok := o.Message.Content.(string)
-			if !ok || strings.TrimSpace(c) == "" {
-				continue
-			}
-			if !promptMatches(a, c, prefix) {
-				continue
-			}
-			ts := o.Timestamp
 			if ts == "" {
 				return true // no timestamp — the match itself is the proof
 			}

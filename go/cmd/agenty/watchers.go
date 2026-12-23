@@ -36,7 +36,6 @@ package main
 // ~/.local/state/agenty/watchers/.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -573,15 +572,13 @@ func cwFmtUntil(t, now int64) string {
 // ---------------------------------------------------------------------------
 
 // cwTmux runs a tmux command; ok=false on any failure (no server, bad
-// session, timeout) — callers treat that as "not there", never as an error.
+// session, wall abandonment — LOCA-220) — callers treat that as "not
+// there", never as an error. A failing child's PARTIAL stdout is kept,
+// exactly as before (the wall path returns empty — the honest answer when
+// the loop refused to wait).
 func cwTmux(args ...string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "tmux", args...).Output()
-	if err != nil {
-		return string(out), false
-	}
-	return string(out), true
+	out, ok := boundedOutput(probeExecTimeout, "tmux", args...)
+	return out, ok
 }
 
 func cwTmuxHas(sess string) bool {

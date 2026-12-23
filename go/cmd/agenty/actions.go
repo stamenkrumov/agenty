@@ -15,7 +15,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,25 +35,20 @@ import (
 
 // tmuxKillSession mirrors `tmux kill-session -t "$sess" 2>/dev/null || true`.
 func (w *watcher) tmuxKillSession(sess string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	exec.CommandContext(ctx, "tmux", "kill-session", "-t", sess).Run()
+	boundedOutput(probeExecTimeout, "tmux", "kill-session", "-t", sess)
 }
 
 // tmuxSendC_c mirrors `tmux send-keys -t "$sess" C-c 2>/dev/null || true`.
 func (w *watcher) tmuxSendC_c(sess string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	exec.CommandContext(ctx, "tmux", "send-keys", "-t", sess, "C-c").Run()
+	boundedOutput(probeExecTimeout, "tmux", "send-keys", "-t", sess, "C-c")
 }
 
 // tmuxSendLiteral mirrors `tmux send-keys -l -t "$tgt" -- "$piece"
 // 2>/dev/null` — the `--` matters: a chunk starting with a hyphen
 // (e.g. "-PskipMutation=false") must not be parsed as tmux flags.
 func tmuxSendLiteral(tgt, piece string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "tmux", "send-keys", "-l", "-t", tgt, "--", piece).Run() == nil
+	_, ok := boundedOutput(probeExecTimeout, "tmux", "send-keys", "-l", "-t", tgt, "--", piece)
+	return ok
 }
 
 // orQ mirrors `${new_sess:-?}` in the spawn log lines.
@@ -570,6 +564,15 @@ func promptMatches(a *agentAdapter, c, prefix string) bool {
 // do_spawn (watch.sh 1509–1691) — the real spawn
 // ---------------------------------------------------------------------------
 
+// spawnExecWall bounds one agenty invocation (the spawn path). The
+// invocation legitimately runs long — the interactive path types a prompt,
+// waits out repl_ready gates and their retries — so the wall is generous on
+// purpose (LOCA-220): its job is to guarantee the single-threaded poll loop
+// never waits forever on a wedged child, not to police healthy runs. When
+// it fires the call fails closed (rc=1); a session the abandoned child did
+// start is adopted by the next pass.
+const spawnExecWall = 5 * time.Minute
+
 // runAgenty mirrors `out=$( (cd "$proj" && 9>&- env LC_WORKER=1 "$AGENTY_BIN"
 // "${args[@]}" "${prompt_args[@]}" 2>&1) ) || rc=$?`. The lock fd is closed
 // for the child by construction (Go's os.OpenFile sets FD_CLOEXEC — the
@@ -594,7 +597,28 @@ func (w *watcher) runAgenty(proj string, args []string, pf string, withPrompt bo
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
-	err := cmd.Run()
+	// LOCA-220: wall-bound — cmd.Run() waits on the child, and a wedged
+	// agenty child (or a descendant holding its stdout/stderr pipe) would
+	// stall the poll loop exactly like the pstree incident. The wall is
+	// generous on purpose: the invocation legitimately runs long (the
+	// interactive path types a prompt, waits out repl_ready gates and their
+	// retries), so the bound exists to guarantee the loop moves on, not to
+	// police speed. On abandonment the child may still finish — the next
+	// pass's adoptOrphanSessions picks the session up (self-healing) — and
+	// the pass proceeds fail-closed with rc=1. The output buffer is NOT
+	// read on the abandonment path: exec's copy goroutines may still be
+	// writing to it.
+	done := make(chan error, 1)
+	go func() { done <- cmd.Run() }()
+	timer := time.NewTimer(spawnExecWall)
+	defer timer.Stop()
+	var err error
+	select {
+	case err = <-done:
+	case <-timer.C:
+		w.log(filepath.Base(proj), fmt.Sprintf("agenty invocation exceeded %v — abandoned; the child may still finish and the next pass adopts the session", spawnExecWall))
+		return "", 1
+	}
 	rc := 0
 	if err != nil {
 		rc = 1
@@ -927,13 +951,11 @@ func (w *watcher) paneTaskLines(sess string) string {
 }
 
 func gitRun(proj string, args ...string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", append([]string{"-C", proj}, args...)...).Output()
-	if err != nil {
+	out, ok := boundedOutput(probeExecTimeout, "git", append([]string{"-C", proj}, args...)...)
+	if !ok {
 		return ""
 	}
-	return strings.TrimRight(string(out), "\n") // $(...) strips trailing newlines
+	return strings.TrimRight(out, "\n") // $(...) strips trailing newlines
 }
 
 // jq slurp of a JSONL file: every line must parse, as jq -rs requires.

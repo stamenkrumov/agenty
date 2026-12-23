@@ -38,11 +38,16 @@ package main
 //     audit line / one banner per session — the cwInteractive
 //     "submission verify skipped" precedent: the pure predicate returns
 //     state every iteration, the announcement happens once).
-//   - NOISE: only conversation line types are read (user / assistant /
-//     system). The CLI's internal bookkeeping (mode, permission-mode,
+//   - NOISE: only conversation lines are read, under two line shapes
+//     (LOCA-231): claude-code's — top-level type IS the role (user /
+//     assistant / system) — and pi's — type:"message" with the role inside
+//     the message object (message.role: user / assistant / system /
+//     toolResult; pi records tool results as their own message lines).
+//     The CLI's internal bookkeeping (claude's mode, permission-mode,
 //     api-request*, attachment, tools-used, last-prompt, ai-title,
-//     file-history-*, …) is skipped by a whitelist, so future internal line
-//     types can never leak into the transcript.
+//     file-history-*; pi's session, model_change, thinking_level_change)
+//     is skipped by a whitelist, so future internal line types can never
+//     leak into the transcript.
 //   - SCOPE: this file is the reader + model + cursor only. The spawn-time
 //     submission verify (actions.go / watchers.go) is untouched; the API
 //     routes that expose this are LOCA-131, the UI is LOCA-132.
@@ -227,13 +232,24 @@ type convLine struct {
 	Message   json.RawMessage // user/assistant lines: message.content (string or array)
 }
 
-// parseConvLine decodes one JSONL line. Only conversation types (user /
-// assistant / system) are kept — the CLI's internal bookkeeping is noise
-// for the transcript (the whitelist also shields against future line types).
+// parseConvLine decodes one JSONL line. Only conversation lines are kept —
+// the CLI's internal bookkeeping is noise for the transcript (the whitelist
+// also shields against future line types). Two line shapes pass (LOCA-231):
+//
+//		claude-code  the top-level type IS the role — user / assistant / system —
+//		             and the line carries uuid (the event id), isSidechain and,
+//	            for system lines, subtype + top-level content.
+//		pi           type:"message" with the role INSIDE the message object
+//	            (message.role: user / assistant / system / toolResult — pi
+//	            records every tool result as its own message line) and the
+//	            event id in the top-level id field. The bookkeeping types
+//	            (session / model_change / thinking_level_change) and any
+//	            unknown role stay dropped.
 func parseConvLine(line []byte) (convLine, bool) {
 	var o struct {
 		Type      string          `json:"type"`
 		UUID      string          `json:"uuid"`
+		ID        string          `json:"id"`
 		Timestamp string          `json:"timestamp"`
 		Sidechain bool            `json:"isSidechain"`
 		Subtype   string          `json:"subtype"`
@@ -243,10 +259,28 @@ func parseConvLine(line []byte) (convLine, bool) {
 	if err := json.Unmarshal(line, &o); err != nil {
 		return convLine{}, false
 	}
-	switch o.Type {
-	case "user", "assistant", "system":
-	default:
-		return convLine{}, false
+	role, uuid := o.Type, o.UUID
+	if o.Type == "message" {
+		// pi shape: the role lives inside the message object; the event id
+		// is the top-level id (pi conversation lines carry no uuid field).
+		var m struct {
+			Role string `json:"role"`
+		}
+		if err := json.Unmarshal(o.Message, &m); err != nil {
+			return convLine{}, false
+		}
+		switch m.Role {
+		case "user", "assistant", "system", "toolResult":
+			role, uuid = m.Role, o.ID
+		default:
+			return convLine{}, false // unknown role — the whitelist stays honest
+		}
+	} else {
+		switch o.Type {
+		case "user", "assistant", "system":
+		default:
+			return convLine{}, false
+		}
 	}
 	ts := ""
 	if o.Timestamp != "" {
@@ -255,8 +289,8 @@ func parseConvLine(line []byte) (convLine, bool) {
 		}
 	}
 	return convLine{
-		Type:      o.Type,
-		UUID:      o.UUID,
+		Type:      role,
+		UUID:      uuid,
 		TS:        ts,
 		Sidechain: o.Sidechain,
 		Subtype:   o.Subtype,
@@ -386,17 +420,28 @@ func transcriptBuildEvents(lines []convLine, tools map[string]string) []transcri
 	// id → name memory for every tool_use seen.
 	results := map[string]bool{} // tool_use id → is_error
 	for _, l := range lines {
-		if l.Type != "user" {
-			continue
-		}
-		for _, item := range decodeContentItems(l.Message) {
-			if t, _ := item["type"].(string); t != "tool_result" {
-				continue
+		switch l.Type {
+		case "user":
+			// claude-code: tool results arrive as blocks inside user lines.
+			for _, item := range decodeContentItems(l.Message) {
+				if t, _ := item["type"].(string); t != "tool_result" {
+					continue
+				}
+				id, _ := item["tool_use_id"].(string)
+				isErr, _ := item["is_error"].(bool)
+				if id != "" {
+					results[id] = isErr
+				}
 			}
-			id, _ := item["tool_use_id"].(string)
-			isErr, _ := item["is_error"].(bool)
-			if id != "" {
-				results[id] = isErr
+		case "toolResult":
+			// pi: each result is its own message line — the link is
+			// toolCallId, the verdict isError (pi's own field names).
+			var m struct {
+				ToolCallID string `json:"toolCallId"`
+				IsError    bool   `json:"isError"`
+			}
+			if err := json.Unmarshal(l.Message, &m); err == nil && m.ToolCallID != "" {
+				results[m.ToolCallID] = m.IsError
 			}
 		}
 	}
@@ -405,7 +450,7 @@ func transcriptBuildEvents(lines []convLine, tools map[string]string) []transcri
 			continue
 		}
 		for _, item := range decodeContentItems(l.Message) {
-			if t, _ := item["type"].(string); t != "tool_use" {
+			if t, _ := item["type"].(string); t != "tool_use" && t != "toolCall" {
 				continue
 			}
 			id, _ := item["id"].(string)
@@ -424,6 +469,9 @@ func transcriptBuildEvents(lines []convLine, tools map[string]string) []transcri
 			evs = append(evs, transcriptUserEvents(l, tools)...)
 		case "assistant":
 			evs = append(evs, transcriptAssistantEvents(l, results)...)
+		case "toolResult":
+			// pi: a standalone result line (see transcriptToolResultLine).
+			evs = append(evs, transcriptToolResultLine(l, tools)...)
 		case "system":
 			text := l.Content
 			if text == "" {
@@ -543,7 +591,10 @@ func transcriptAssistantEvents(l convLine, results map[string]bool) []transcript
 				ID: l.UUID, TS: l.TS, Kind: transcriptKindAssistant,
 				Role: "assistant", Text: s, Sidechain: l.Sidechain,
 			}, i})
-		case "tool_use":
+		case "tool_use", "toolCall":
+			// claude-code's tool_use and pi's toolCall are the same event
+			// (id + name); only the input key differs — claude writes
+			// "input", pi writes "arguments".
 			id, _ := item["id"].(string)
 			name, _ := item["name"].(string)
 			status := transcriptStatusRunning
@@ -553,7 +604,11 @@ func transcriptAssistantEvents(l convLine, results map[string]bool) []transcript
 					status = transcriptStatusFailed
 				}
 			}
-			summary := transcriptToolSummary(name, item["input"])
+			input := item["input"]
+			if input == nil {
+				input = item["arguments"]
+			}
+			summary := transcriptToolSummary(name, input)
 			ps = append(ps, pendingEvent{transcriptEvent{
 				ID: l.UUID, TS: l.TS, Kind: transcriptKindToolUse,
 				Text: summary, Tool: name, ToolUseID: id, Status: status,
@@ -563,6 +618,45 @@ func transcriptAssistantEvents(l convLine, results map[string]bool) []transcript
 		// "thinking": skipped (see above).
 	}
 	return finalizeEventIDs(l.UUID, ps)
+}
+
+// transcriptToolResultLine maps pi's standalone toolResult message line to
+// the tool_result event (LOCA-231): the link is message.toolCallId (the
+// toolCall block's id), the verdict message.isError, and the text is the
+// same content list claude-code's tool_result carries — a bare string or
+// text blocks, which transcriptResultText flattens and caps alike. The tool
+// name resolves from the id → name memory like claude's; pi kindly repeats
+// it on the line (toolName), which covers a toolCall that predates the
+// cursor. One event per line — the bare id, no suffix.
+func transcriptToolResultLine(l convLine, tools map[string]string) []transcriptEvent {
+	var m struct {
+		ToolCallID string          `json:"toolCallId"`
+		ToolName   string          `json:"toolName"`
+		IsError    bool            `json:"isError"`
+		Content    json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(l.Message, &m); err != nil {
+		return nil
+	}
+	var cv any
+	if len(m.Content) > 0 {
+		if err := json.Unmarshal(m.Content, &cv); err != nil {
+			cv = nil
+		}
+	}
+	status := transcriptStatusDone
+	if m.IsError {
+		status = transcriptStatusFailed
+	}
+	name := tools[m.ToolCallID]
+	if name == "" {
+		name = m.ToolName
+	}
+	return []transcriptEvent{{
+		ID: l.UUID, TS: l.TS, Kind: transcriptKindToolResult,
+		Text: transcriptResultText(cv), Tool: name,
+		ToolUseID: m.ToolCallID, Status: status,
+	}}
 }
 
 // finalizeEventIDs gives every event of a line that emits MORE THAN ONE a

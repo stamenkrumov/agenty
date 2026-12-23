@@ -8,6 +8,26 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.12 — 2026-12-23
+
+- **The opencode adapter is re-verified end to end on the fixed stack
+  (LOCA-209, reopened by the operator with "Reverify after all fixes").**
+  The original verification found LOCA-221 (the prompt delivered twice for
+  agents that declare no conversation log) and LOCA-222 (switching the agent
+  selection made the daemon reclaim other agents' live sessions). This re-run
+  confirms both fixes under live conditions and re-runs all four verification
+  layers against the local vLLM engine on build v1.0.11: engine wiring
+  (native provider config — the documented requirement), spawn (wrapper → tmux
+  → ready pattern → file-mode prompt), turn + observation (a real model
+  answer; the busy signal is read inside the verify window, so the prompt is
+  delivered exactly once — one user message in the session store, versus two
+  in the original bug run), and transcript capture (the SQLite store holds
+  the full turn; the absent conv channel degrades honestly). Switching the
+  selection with the daemon running no longer disturbs other agents' live
+  sessions — the per-session agent pin holds across the decision surfaces —
+  so the old "stop the daemon for the test window" workaround is retired. No
+  new defects; findings appended to `docs/PLAN-adapter-verification.md`.
+
 ## 1.0.11 — 2026-12-23
 
 - **The test suite can no longer pollute the host repository when the gate

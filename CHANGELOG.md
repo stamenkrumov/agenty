@@ -8,6 +8,21 @@ CLAUDE.md → Deploy). Increment rules follow the sibling projects: `patch`
 for fixes/small work, `minor` for a meaningful feature, `major` only when a
 task explicitly states it.
 
+## 1.0.14 — 2026-12-23
+
+- **The README now states what it runs and where (LOCA-211).** A new
+  "Supported agents" section lists the three shipped adapters with honest
+  verification status — Claude Code as the reference adapter, OpenCode
+  verified end to end (all four observation layers pass on the re-verified
+  run), Pi with its core loop verified and two open conversation-reading
+  defects — plus the engine-wiring path per adapter and the plugin
+  mechanism (`docs/AGENT-PLUGINS.md`). An "Operating systems" subsection
+  in Requirements states the position: Linux with a systemd user manager
+  supported today; Windows/macOS unsupported and untested; the barrier to a
+  port is the tmux/systemd coupling, not the language, and nothing is
+  scheduled. The suite gains a guard that derives the adapter list from the
+  registry, so the README cannot drift from what ships.
+
 ## 1.0.13 — 2026-12-23
 
 - **The pi adapter is verified end to end against the local engine

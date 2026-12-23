@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.4.9 — 2026-12-23
+
+- **Fix: the autopark retry valve no longer resurrects a moved task
+  (LOCA-237).** A task the churn guard parked could be completed (or moved
+  by a human) while it sat parked; when the retry window elapsed the valve
+  PATCHed it back to the Todo lane regardless — a Done task reappeared as
+  workable. The valve now reads the task's current status before the
+  un-park and returns it to Todo only when it is still in the Blocked lane;
+  a task that moved on is left alone (its park record is cleared, the retry
+  is moot), and a board-read failure keeps the park for the next pass — the
+  valve never guesses. The check lands in the bash oracle and the Go binary
+  alike, with byte-identical log lines; pinned hermetically in the watcher
+  suite (S22b drives the completed-while-parked case through both
+  implementations, S22 keeps the still-Blocked case pinned).
+
 ## 1.4.8 — 2026-12-23
 
 - **Fix: deploy now refreshes a running background `agenty ui` (LOCA-234).** A

@@ -2069,7 +2069,13 @@ s22_autopark_retry_valve() {
   local proj now
   proj=$(new_project alpha); now=$(date +%s)
   write_metrics 0 0
-  board_fixtures work   # t2 currently In Progress; the valve moves it to Todo
+  board_fixtures work
+  # LOCA-237: the simulated past already parked t2, so the board must show it
+  # in the Blocked lane — that is the status the valve's check looks for
+  # before it un-parks (a task that moved on is left alone; see S22b).
+  jq 'map(if .id == "t2" then .status_id = "st-blocked" else . end)' \
+    "$SUITE/live/board-tasks.json" > "$SUITE/live/bt.tmp" \
+    && mv "$SUITE/live/bt.tmp" "$SUITE/live/board-tasks.json"
   write_boardmap "$proj"
   state_init "$proj"
   # Simulate the post-park state: the guard parked t2 ~1 h ago and the retry
@@ -2100,6 +2106,65 @@ s22_autopark_retry_valve() {
     "$SUITE/live/patched.jsonl" 2>/dev/null | grep -qx 1 \
     && ok "S22: WATCH_AUTOPARK_RETRY=0 leaves the task parked (still exactly one Todo PATCH)" \
     || bad "S22: valve fired despite WATCH_AUTOPARK_RETRY=0"
+}
+
+# LOCA-237: the retry valve's status check — the resurrection guard. The churn
+# guard parks a task; while it sits parked a worker may COMPLETE it (or a
+# human move it anywhere). The valve must not resurrect it: before the un-park
+# PATCH it reads the task's current status and un-parks ONLY a task that is
+# still in the Blocked lane. S22b pins that rule on BOTH implementations (the
+# oracle pass, then the Go binary in the same sandbox); S22 keeps the
+# "still Blocked → returned to Todo" half pinned.
+s22b_autopark_valve_completed_while_parked() {
+  echo "== S22b autopark valve: a task completed while parked is NOT resurrected — LOCA-237 =="
+  new_sandbox s22b
+  local proj now n22b
+  proj=$(new_project alpha); now=$(date +%s)
+  write_metrics 0 0
+  board_fixtures work
+  # The simulated past: the guard parked t2 and, while it sat parked, a worker
+  # completed it — the board now shows t2 in the Done lane.
+  jq 'map(if .id == "t2" then .status_id = "st-done" else . end)' \
+    "$SUITE/live/board-tasks.json" > "$SUITE/live/bt.tmp" \
+    && mv "$SUITE/live/bt.tmp" "$SUITE/live/board-tasks.json"
+  write_boardmap "$proj"
+  state_init "$proj"
+  write_marker "$proj" $(( now - 60 ))
+  state_set "$proj" autopark_task "t2"
+  state_set "$proj" autopark_at "$(( now - 3700 ))"
+  state_set "$proj" autopark_next "$(( now - 10 ))"
+  # --- oracle pass ---
+  run_watch "$SB/out.txt"
+  # No `|| echo 0` fallback: jq -s on an ABSENT file still prints 0 but exits
+  # non-zero, so the fallback would double the output and break the compare —
+  # the existence check is the suite's "no writes" convention.
+  n22b=0
+  [[ -e "$SUITE/live/patched.jsonl" ]] \
+    && n22b=$(jq -s '[.[] | select(.task_id=="t2")] | length' "$SUITE/live/patched.jsonl" 2>/dev/null)
+  [[ "$n22b" == 0 ]] \
+    && ok "S22b(oracle): the completed task drew no PATCH (not resurrected)" \
+    || bad "S22b(oracle): the valve PATCHed the completed task t2 (resurrection!)"
+  [[ -z "$(state_get "$proj" autopark_task)" ]] \
+    && ok "S22b(oracle): park state cleared after the leave-alone decision" \
+    || bad "S22b(oracle): autopark_task still set after the valve"
+  assert_log "autopark valve: parked task t2 was not found in the Blocked lane — leaving it alone" \
+    "S22b(oracle): the leave-alone decision is logged"
+  # --- Go pass: same sandbox, state re-seeded — the Go valve must decide
+  # identically (the parity contract covers the valve too). ---
+  if ! ensure_go_bin; then skipnote "s22b_autopark_valve_completed_while_parked" "$GO_BUILD_NOTE"; return 0; fi
+  state_set "$proj" autopark_task "t2"
+  state_set "$proj" autopark_at "$(( now - 3700 ))"
+  state_set "$proj" autopark_next "$(( now - 10 ))"
+  run_watch_go "$SB/out2.txt"
+  n22b=0
+  [[ -e "$SUITE/live/patched.jsonl" ]] \
+    && n22b=$(jq -s '[.[] | select(.task_id=="t2")] | length' "$SUITE/live/patched.jsonl" 2>/dev/null)
+  [[ "$n22b" == 0 ]] \
+    && ok "S22b(Go): the completed task drew no PATCH (not resurrected)" \
+    || bad "S22b(Go): the Go valve PATCHed the completed task t2 (resurrection!)"
+  [[ -z "$(state_get "$proj" autopark_task)" ]] \
+    && ok "S22b(Go): park state cleared after the leave-alone decision" \
+    || bad "S22b(Go): autopark_task still set after the valve"
 }
 
 # ------------------------------------------------- session-name migration (S23)
@@ -5912,6 +5977,7 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   s20_legacy_done_marker
   s21_autopark_churn_guard
   s22_autopark_retry_valve
+  s22b_autopark_valve_completed_while_parked
   s23_session_prefix_migration
   s24_unregistered_ignored
   s25_registered_managed

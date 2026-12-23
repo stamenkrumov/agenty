@@ -1161,10 +1161,14 @@ autopark_try_park() { # $1=proj $2=sf $3=streak
 # autopark_valve $proj $sf now — the un-park half of the guard (Monitor B):
 # when the retry window elapsed, PATCH the parked task back to the Todo lane so
 # it is adoptable again (a false positive self-heals; a gated task gets another
-# try). Clears the park state on success; on failure keeps it and retries next
+# try). LOCA-237: the task may have MOVED while parked (a worker completed it,
+# a human re-adopted it) — before the un-park PATCH the valve reads the task's
+# current status and un-parks ONLY a task that is still in the Blocked lane; a
+# task that moved on is left alone (park state cleared — the retry is moot).
+# Clears the park state on success; on failure keeps it and retries next
 # pass. No-op unless the state says a task is parked and WATCH_AUTOPARK_RETRY > 0.
 autopark_valve() { # $1=proj $2=sf $3=now
-  local proj="$1" sf="$2" now="$3" base ap_task ap_next ap_pid ap_body ap_statuses ap_lane rc=0
+  local proj="$1" sf="$2" now="$3" base ap_task ap_next ap_pid ap_body ap_statuses ap_lane ap_blocked ap_sprints ap_sps ap_sp ap_body2 ap_hit ap_found rc=0
   base=$(basename "$proj")
   ap_task=$(st_get "$sf" autopark_task "")
   ap_next=$(st_get "$sf" autopark_next 0)
@@ -1179,7 +1183,32 @@ autopark_valve() { # $1=proj $2=sf $3=now
     log "$base" "autopark valve: no Todo lane found — keeping parked task $ap_task parked (will retry)"
     return 1
   fi
-  if (( DRY )); then
+  # LOCA-237: the resurrection guard. The Blocked-lane derivation matches
+  # autopark_target (first lane whose name contains "blocked"); the status
+  # walk reuses board_work's proven read shape (sprint_id + status_id +
+  # page_size) over the non-completed sprints, newest first. Any read failure
+  # keeps the park and retries next pass — the valve never guesses a status.
+  ap_blocked=$(jq -r '[.data.items[]? | select((.name | ascii_downcase) | test("blocked")) | .id] | .[0] // empty' <<<"$ap_statuses" 2>/dev/null)
+  if [[ -z "$ap_blocked" ]]; then
+    log "$base" "autopark valve: no Blocked lane found — keeping parked task $ap_task parked (will retry)"
+    return 1
+  fi
+  ap_sprints=$(paca_api "/api/v1/projects/$ap_pid/sprints") || { log "$base" "autopark valve: Blocked-lane check failed for parked task $ap_task — keeping it parked (will retry)"; return 1; }
+  jq -e '.success == true' <<<"$ap_sprints" >/dev/null 2>&1 || { log "$base" "autopark valve: Blocked-lane check failed for parked task $ap_task — keeping it parked (will retry)"; return 1; }
+  ap_sps=$(jq -r '[.data.items[]? | select(.status != "completed")] | sort_by(.created_at) | reverse | .[].id' <<<"$ap_sprints" 2>/dev/null)
+  ap_found=""
+  for ap_sp in $ap_sps; do
+    ap_body2=$(paca_api "/api/v1/projects/$ap_pid/tasks?sprint_id=$ap_sp&status_id=$ap_blocked&page_size=100") || { log "$base" "autopark valve: Blocked-lane check failed for parked task $ap_task — keeping it parked (will retry)"; return 1; }
+    jq -e '.success == true and (.data.items | type == "array")' <<<"$ap_body2" >/dev/null 2>&1 || { log "$base" "autopark valve: Blocked-lane check failed for parked task $ap_task — keeping it parked (will retry)"; return 1; }
+    ap_hit=$(jq -r --arg t "$ap_task" '[.data.items[]? | select(.id == $t)] | length' <<<"$ap_body2" 2>/dev/null)
+    [[ "$ap_hit" =~ ^[0-9]+$ ]] || { log "$base" "autopark valve: Blocked-lane check failed for parked task $ap_task — keeping it parked (will retry)"; return 1; }
+    (( ap_hit > 0 )) && { ap_found=1; break; }
+  done
+  if [[ -z "$ap_found" ]]; then
+    # The task moved on while parked — leave it alone, and the rc==0 block
+    # below clears the park record (the retry is moot).
+    log "$base" "autopark valve: parked task $ap_task was not found in the Blocked lane — leaving it alone (no un-park)"
+  elif (( DRY )); then
     log "$base" "autopark valve: would return parked task $ap_task to Todo (retry window elapsed)"
     rc=0
   else

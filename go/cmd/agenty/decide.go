@@ -791,6 +791,9 @@ func (w *watcher) autoparkTryPark(proj, sf string, streak int) {
 
 // autoparkValve mirrors autopark_valve(): when a parked task's retry window
 // elapsed, it would return it to Todo (DRY logs; the PATCH is Phase 1).
+// LOCA-237: before the un-park PATCH it reads the task's current status and
+// un-parks ONLY a task that is still in the Blocked lane — a task that moved
+// on while parked (completed, re-adopted) is left alone, never resurrected.
 func (w *watcher) autoparkValve(proj, sf string, now int64) {
 	apTask := w.stGet(sf, "autopark_task", "")
 	apNext := w.stGet(sf, "autopark_next", "0")
@@ -830,8 +833,73 @@ func (w *watcher) autoparkValve(proj, sf string, now int64) {
 		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: no Todo lane found — keeping parked task %s parked (will retry)", apTask))
 		return
 	}
+	// LOCA-237: the resurrection guard. The Blocked-lane derivation matches
+	// autoparkTarget (first lane whose name contains "blocked"); the status
+	// walk reuses boardWork's proven read shape (sprint_id + status_id +
+	// page_size) over the non-completed sprints, newest first. Any read
+	// failure keeps the park and retries next pass — the valve never guesses
+	// a status.
+	apBlocked := ""
+	for _, it := range items {
+		if strings.Contains(strings.ToLower(it.Name), "blocked") {
+			apBlocked = it.ID
+			break
+		}
+	}
+	if apBlocked == "" {
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: no Blocked lane found — keeping parked task %s parked (will retry)", apTask))
+		return
+	}
+	checkFail := fmt.Sprintf("autopark valve: Blocked-lane check failed for parked task %s — keeping it parked (will retry)", apTask)
+	sBody, serr := w.pacaAPI("/api/v1/projects/" + apPID + "/sprints")
+	if serr != nil {
+		w.log(filepath.Base(proj), checkFail)
+		return
+	}
+	sr, sok := decodeBoard(sBody)
+	if !sok {
+		w.log(filepath.Base(proj), checkFail)
+		return
+	}
+	sps := make([]boardItem, 0, len(sr.Data.Items))
+	for _, it := range sr.Data.Items {
+		if it.Status != "completed" {
+			sps = append(sps, it)
+		}
+	}
+	sort.SliceStable(sps, func(i, j int) bool { return sps[i].CreatedAt < sps[j].CreatedAt })
+	for i, j := 0, len(sps)-1; i < j; i, j = i+1, j-1 {
+		sps[i], sps[j] = sps[j], sps[i]
+	}
+	found := false
+	for _, sp := range sps {
+		tBody, terr := w.pacaAPI("/api/v1/projects/" + apPID + "/tasks?sprint_id=" + sp.ID +
+			"&status_id=" + apBlocked + "&page_size=100")
+		if terr != nil {
+			w.log(filepath.Base(proj), checkFail)
+			return
+		}
+		tr, tok := decodeBoard(tBody)
+		if !tok || tr.Data.Items == nil {
+			w.log(filepath.Base(proj), checkFail)
+			return
+		}
+		for _, it := range tr.Data.Items {
+			if it.ID == apTask {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
 	rc := 0
-	if w.dry == 1 {
+	if !found {
+		// The task moved on while parked — leave it alone, and the rc==0 block
+		// below clears the park record (the retry is moot).
+		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: parked task %s was not found in the Blocked lane — leaving it alone (no un-park)", apTask))
+	} else if w.dry == 1 {
 		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: would return parked task %s to Todo (retry window elapsed)", apTask))
 	} else if w.pacaAPIM("PATCH", "/api/v1/projects/"+apPID+"/tasks/"+apTask, `{"status_id":`+jqStr(apLane)+`}`) {
 		w.log(filepath.Base(proj), fmt.Sprintf("autopark valve: returned parked task %s to Todo — retry window elapsed (interval doubles per park, capped at %ds)",

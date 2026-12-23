@@ -654,6 +654,77 @@ else
 fi
 [[ $readme_fail -eq 0 ]] && ok "README is public-ready: community sections + requirement note + no private data (LOCA-200)"
 
+echo "== README adapter list + OS support (LOCA-211) =="
+# Open-source release preparation (LOCA-206 story, outcome O3): the README is
+# the stranger's first read and must not claim more than the framework
+# delivers. Two things are guarded: (1) the shipped agent-adapter list —
+# derived from the registry (agents/*/meta.json, minus the _template starter)
+# so a registry addition the README does not cover, or a README line the
+# registry does not back, fails the gate; the section must cite the
+# verification reports (docs/PLAN-adapter-verification.md) as its status
+# source and point the extension path at docs/AGENT-PLUGINS.md. (2) the
+# operating-system position — Linux with a systemd user manager supported
+# today, Windows/macOS unsupported and untested, plus a future-plan
+# statement. Red until the sections land (TDD, written first).
+readme_agents_fail=0
+AGENTS_SEC="$(sed -n '/^## Supported agents/,/^## [^S]/p' "$ROOT/README.md")"
+if [[ -z "$AGENTS_SEC" ]]; then
+  bad "README.md lacks a 'Supported agents' section (LOCA-211)"
+  readme_agents_fail=1
+else
+  for agent_dir in "$ROOT"/agents/*/; do
+    agent_name="$(basename "$agent_dir")"
+    [[ "$agent_name" == "_template" ]] && continue
+    agent_id="$(jq -r '.id // empty' "$agent_dir/meta.json" 2>/dev/null)"
+    [[ -z "$agent_id" ]] && continue
+    if grep -qF -- "$agent_id" <<<"$AGENTS_SEC"; then
+      ok "README 'Supported agents' lists shipped adapter '$agent_id'"
+    else
+      bad "README 'Supported agents' omits shipped adapter '$agent_id' (LOCA-211)"
+      readme_agents_fail=1
+    fi
+  done
+  if grep -qF 'docs/AGENT-PLUGINS.md' <<<"$AGENTS_SEC"; then
+    ok "README 'Supported agents' points the extension path at docs/AGENT-PLUGINS.md"
+  else
+    bad "README 'Supported agents' does not point at docs/AGENT-PLUGINS.md (LOCA-211)"
+    readme_agents_fail=1
+  fi
+  if grep -qF 'docs/PLAN-adapter-verification.md' <<<"$AGENTS_SEC"; then
+    ok "README 'Supported agents' cites the verification reports as its status source"
+  else
+    bad "README 'Supported agents' does not cite docs/PLAN-adapter-verification.md — status words must come from the reports, not guesses (LOCA-211)"
+    readme_agents_fail=1
+  fi
+fi
+OS_SEC="$(sed -n '/^### Operating systems/,/^## /p' "$ROOT/README.md")"
+if [[ -z "$OS_SEC" ]]; then
+  bad "README.md lacks an 'Operating systems' subsection (LOCA-211)"
+  readme_agents_fail=1
+else
+  if grep -qiE 'linux' <<<"$OS_SEC" && grep -qiE 'systemd' <<<"$OS_SEC" \
+    && grep -qiE 'supported today|today[^.]*supported|support[^.]*today' <<<"$OS_SEC"; then
+    ok "README states Linux + systemd user manager as the supported platform today"
+  else
+    bad "README's OS position does not state Linux + systemd user manager as supported today (LOCA-211)"
+    readme_agents_fail=1
+  fi
+  if grep -qiE 'windows' <<<"$OS_SEC" && grep -qiE 'macos|mac os|darwin' <<<"$OS_SEC" \
+    && grep -qiE 'unsupported|untested' <<<"$OS_SEC"; then
+    ok "README states Windows/macOS as unsupported and untested"
+  else
+    bad "README's OS position does not state Windows/macOS as unsupported and untested (LOCA-211)"
+    readme_agents_fail=1
+  fi
+  if grep -qiE 'future plan|not scheduled|no port is scheduled|await' <<<"$OS_SEC"; then
+    ok "README states a future-plan position for Windows/macOS"
+  else
+    bad "README's OS position lacks a future-plan statement for Windows/macOS (LOCA-211)"
+    readme_agents_fail=1
+  fi
+fi
+[[ $readme_agents_fail -eq 0 ]] && ok "README states the adapter list (registry-derived) and the OS-support position (LOCA-211)"
+
 echo "== public instructions + private tree boundary (LOCA-200) =="
 # Operator decision (2026-12-22, on LOCA-200): CLAUDE.md carries the board pins
 # and machine specifics, so it stays on the machine and never reaches the public

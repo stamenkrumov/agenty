@@ -92,6 +92,43 @@ left spinning in In Progress.
 - Optionally, a Go toolchain: `install.sh` builds the single binary with one.
   Without it the installer deploys the bash code and says so.
 
+### Operating systems
+
+- **Linux, with a systemd user manager — supported today.** The watcher runs
+  as a systemd *user* service and sessions live in tmux; those are design
+  assumptions, not accident.
+- **Windows and macOS — unsupported and untested.** No part of the framework
+  targets them and no run has exercised them; anything that works there
+  works by luck.
+- **Future plan: none scheduled.** The language research
+  (`docs/RESEARCH-language-migration.md`, `docs/ROADMAP.md` §5) found the
+  barrier is the tmux/systemd coupling, not the language — the Go binary
+  already cross-compiles to darwin. A macOS port would still need a service
+  manager other than systemd (e.g. launchd); Windows would need tmux and
+  systemd replaced outright. Until an operator decides otherwise, plan on
+  Linux.
+
+## Supported agents
+
+The framework runs any coding-agent CLI declared in the agent registry
+(`agents/` — one `meta.json` per adapter: how to launch it, how to observe
+it, where its conversation log lives). Three adapters ship today, and their
+status comes from the end-to-end verification runs recorded in
+[`docs/PLAN-adapter-verification.md`](docs/PLAN-adapter-verification.md) —
+not from guesswork:
+
+| Agent | Status | Engine wiring |
+|---|---|---|
+| **Claude Code** (`claude-code`) | The reference adapter — the framework's baseline; the watcher's parity oracle and this machine's own sessions run on it | Framework-injected: the adapter declares `env-roles`, so the engine URL, API key and model arrive in the session's environment |
+| **OpenCode** (`opencode`) | Verified end to end against the local engine — all four observation layers pass on the re-verified run (2026-12-23) | None: OpenCode keeps its own provider config — point it at the engine the way the report documents |
+| **Pi** (`pi`) | Core loop verified end to end against the local engine (2026-12-23); two open defects sit in the conversation-reading paths — spawn verify can resubmit the prompt, and the transcript reader cannot parse Pi's log format (both tracked in the report) | None: Pi keeps its own provider/model config — point it at the engine the way the report documents |
+
+Adding an agent the catalog does not have is a **plugin**: one adapter
+directory under `~/.config/agenty/agents/<id>/`, merged after the shipped
+tree. The contract and the walkthrough live in
+[`docs/AGENT-PLUGINS.md`](docs/AGENT-PLUGINS.md); the registry's own guide
+is `agents/README.md` and a starter adapter is `agents/_template/`.
+
 ## Install
 
 ```bash
@@ -369,7 +406,8 @@ template:
 2. **New worker behavior** → templates in `templates/`; the watcher seeds them
    into `~/.config/agenty/`.
 3. **New tool or agent** → an entry in `adapters/` or `agents/` plus its
-   registry config (`tools.json` / `agents.json`).
+   registry config (`tools.json` / `agents.json`); the agent-adapter guide
+   is [`docs/AGENT-PLUGINS.md`](docs/AGENT-PLUGINS.md).
 4. **Wrapper knobs** → `AGENTY_*` env vars; document new ones in the command
    header.
 

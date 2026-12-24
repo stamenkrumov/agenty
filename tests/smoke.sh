@@ -5103,6 +5103,37 @@ for tpl in prompt-pull prompt-continue; do
   fi
 done
 
+echo "== prompt-surface sanitization (LOCA-245) =="
+# The shipped prompt surfaces are what every clone of the repo gets and what
+# every spawned session receives, so they carry no board-internal task
+# references and no unconditional machine-specific operator ruling: the
+# mutation discipline is conditional on the operator policy file (which lives
+# outside the repo — config/MUTATION-SUSPENDED.md is operator-private and must
+# stay untracked), and LOCA-* task numbers are board-internal history. Red
+# until LOCA-245 lands (TDD).
+san_fail=0
+if git -C "$ROOT" ls-files --error-unmatch config/MUTATION-SUSPENDED.md >/dev/null 2>&1; then
+  bad "config/MUTATION-SUSPENDED.md is still tracked — the machine-specific operator policy must live outside the repo (LOCA-245)"
+  san_fail=1
+else
+  ok "config/MUTATION-SUSPENDED.md is untracked (operator-private policy)"
+fi
+if grep -rq 'LOCA-[0-9]' "$ROOT/templates/"; then
+  bad "templates/ still carries LOCA-* task references in shipped prompt prose (LOCA-245)"
+  san_fail=1
+else
+  ok "templates/ carries no LOCA-* task references"
+fi
+for f in "$ROOT/templates/prompt-pull.md" "$ROOT/templates/prompt-continue.md" \
+         "$ROOT/templates/skills/mutation-suspension.md" \
+         "$ROOT/go/cmd/agenty/prompts.go" "$ROOT/watchers/task-rotation/watch.sh"; do
+  if grep -q 'MUTATION TESTING IS SUSPENDED' "$f"; then
+    bad "$f still asserts the unconditional mutation suspension (LOCA-245)"
+    san_fail=1
+  fi
+done
+[[ $san_fail -eq 0 ]] && ok "prompt surfaces sanitized: no task refs, no unconditional mutation ruling (LOCA-245)"
+
 echo "== tool catalog (LOCA-42) =="
 # config/tool-catalog.json — the committed, curated BROWSING catalog
 # (PLAN-pluggable-tools §6), produced by bin/collect-tool-catalog and refined

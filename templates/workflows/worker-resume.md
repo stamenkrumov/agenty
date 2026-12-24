@@ -1,6 +1,6 @@
 ---
 name: worker-resume
-description: Task-rotation worker, resume spawn — the session-intent paragraph is the base body; the attached skills carry the rest of the rich production prompt, byte-identical to templates/prompt-continue.md # LOCA-157 re-cut, same reason as worker (PLAN-skills-catalog.md §3.2)
+description: Task-rotation worker, resume spawn — the session-intent paragraph is the base body; the attached skills carry the rest of the rich production prompt, byte-identical to templates/prompt-continue.md; the condensed builtins are the degraded fallback, no longer the oracle
 skills:
 - communication-style
 - context-economy

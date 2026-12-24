@@ -60,7 +60,10 @@
 #   config/notify.template.conf             -> ~/.config/agenty/ (seed if missing;
 #                                   LOCA-124: at mode 0600 — the live file
 #                                   carries the SMTP password once filled in)
-#   config/MUTATION-SUSPENDED.md           -> ~/.config/agenty/ (seed if missing)
+#   (config/MUTATION-SUSPENDED.md is NOT seeded: the mutation-suspension
+#                                   policy is operator-private machine state —
+#                                   it lives only in ~/.config/agenty/, never
+#                                   in the repo; LOCA-245)
 #   .githooks/pre-commit                 -> repo-local core.hooksPath (test gate per commit)
 #   systemd/agenty-watch.service   -> ~/.config/systemd/user/ + daemon-reload + enable
 #                                           (skipped gracefully when no user bus)
@@ -455,7 +458,7 @@ migrate_old_layout() {
     if [[ $DRY -eq 1 ]]; then
       note "would refresh template-derived config files from the renamed templates"
     else
-      for f in watch.conf paca-projects.json MUTATION-SUSPENDED.md; do
+      for f in watch.conf paca-projects.json; do
         [[ -e "$CONF_DIR/$f" ]] || continue
         mv "$CONF_DIR/$f" "$CONF_DIR/$f.bak-pre-rename-$TS"
         note "will re-seed $f (previous copy backed up as $f.bak-pre-rename-$TS)"
@@ -697,7 +700,10 @@ seed_config "$REPO/config/endpoints.json"         "$CONF_DIR/endpoints.json"
 # live file carries the SMTP password once filled in. The template itself names
 # NO credential — <REPLACE_ME:…> placeholders only (secrets hygiene, LOCA-30).
 seed_config "$REPO/config/notify.template.conf"  "$CONF_DIR/notify.conf" 600
-seed_config "$REPO/config/MUTATION-SUSPENDED.md"  "$CONF_DIR/MUTATION-SUSPENDED.md"
+# LOCA-245: the mutation-suspension policy is operator-private machine state —
+# the repo ships no seed for it and install.sh never touches ~/.config/agenty/
+# MUTATION-SUSPENDED.md; the shipped prompts only CONSULT that path (the
+# discipline binds when the file exists, and is inert when it does not).
 # LOCA-57: the custom-watchers definition dir is created EMPTY — the framework
 # ships no definitions (task-rotation and maintenance stay code, not data);
 # users add their own through `agenty watchers add` or the panel. mkdir -p is

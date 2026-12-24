@@ -1,6 +1,6 @@
 ---
 name: project-context
-description: Project context digest — read the per-project history summary before adopting; never repeat done work or past mistakes, honour recorded decisions # LOCA-190 — context-aware scans (docs/PLAN-context-aware-scans.md); joins the context-discipline cluster (context-economy, context-window), shared by both worker workflows
+description: Project context digest — read the per-project history summary before adopting; never repeat done work or past mistakes, honour recorded decisions; joins the context-discipline cluster (context-economy, context-window), shared by both worker workflows
 ---
 
 PROJECT CONTEXT — the framework keeps a per-project **context digest**: a bounded summary of the project's recent history — recently completed tasks, what is in flight or blocked, recent decision-bearing comments, attachment pointers — and of its git history (branch, recent commits, version). Its purpose: you neither repeat done work nor repeat past mistakes, and you understand the decisions already taken on this project. Read it at session start — BEFORE adopting or starting any task — when it exists:

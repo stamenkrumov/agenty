@@ -130,6 +130,8 @@ framework's runtime facts are exported under. Accepted keys:
 | `api-key-default` | the fallback key value when nothing is exported (`${VAR:-default}`). |
 | `model-vars` | array of non-empty strings — every model variable the resolved model is exported to. |
 | `caps` | array of context-window knobs — see below. |
+| `config-content-var` | the variable the rendered config document is exported under (`${VAR:-rendered document}`). |
+| `config-content-template` | the config document as a template — `{{MODEL}}`, `{{BASE_URL}}` and `{{API_KEY}}` are substituted with the resolved facts (an unknown placeholder rides through). Declared together with `config-content-var` — half a pair is a validation error. For agents that take their model ONLY from a config document, never an env var (OpenCode's wiring is `OPENCODE_CONFIG_CONTENT`, LOCA-235). |
 
 Each `caps` entry accepts exactly: `var` (required, non-empty — the
 exported name), `default` (required, non-empty — the value when nothing is
@@ -198,7 +200,9 @@ faking success:
   fleet-wide spawn refusal;
 - no `idle-blank-rests` → never idle;
 - no `launch-flags` role → that feature is skipped for your agent;
-- no `env-roles` key → that export is skipped.
+- no `env-roles` key → that export is skipped — with one exception: the
+  `config-content` pair (LOCA-235) is one mechanism, so declaring half of it
+  is a validation error, never a silent skip.
 
 The shipped `claude-code` adapter's facts are the reference for what a
 fully-declared adapter looks like; `agents/README.md` documents the

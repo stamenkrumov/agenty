@@ -111,10 +111,30 @@ func TestAgentsShippedOpencodeMeta(t *testing.T) {
 		lf.DisallowedTools != "" || lf.NoSkills != "" || lf.ExcludeDynamic != "" || lf.SkipPermissions != "" {
 		t.Errorf("launch-flags must declare no roles: got %+v", lf)
 	}
+	// LOCA-235 (operator decision on the LOCA-227 thread, option A): opencode
+	// declares its engine wiring — the URL and key arrive under the standard
+	// provider env vars (measured 2026-12-23: both are read, and the key gates
+	// provider selection), and the model — which opencode can ONLY take from
+	// its config document, no env var exists — rides in a rendered
+	// config-content template. model-vars stay undeclared: exporting to names
+	// opencode never reads would be dead data.
 	er := a.EnvRoles
-	if er.BaseURLVar != "" || er.APIKeyVar != "" || er.APIKeyDefault != "" ||
-		len(er.ModelVars) != 0 || len(er.Caps) != 0 {
-		t.Errorf("env-roles must be undeclared: got %+v", er)
+	if er.BaseURLVar != "OPENAI_BASE_URL" {
+		t.Errorf("base-url-var: got %q", er.BaseURLVar)
+	}
+	if er.APIKeyVar != "OPENAI_API_KEY" || er.APIKeyDefault != "vllm" {
+		t.Errorf("api-key-var/default: got %q/%q", er.APIKeyVar, er.APIKeyDefault)
+	}
+	if er.ConfigContentVar != "OPENCODE_CONFIG_CONTENT" {
+		t.Errorf("config-content-var: got %q", er.ConfigContentVar)
+	}
+	for _, ph := range []string{"{{MODEL}}", "{{BASE_URL}}", "{{API_KEY}}"} {
+		if !strings.Contains(er.ConfigContentTemplate, ph) {
+			t.Errorf("config-content-template must carry %s: got %q", ph, er.ConfigContentTemplate)
+		}
+	}
+	if len(er.ModelVars) != 0 || len(er.Caps) != 0 {
+		t.Errorf("model-vars/caps must stay undeclared: got %+v", er)
 	}
 	if len(a.LaunchArgs) != 0 || len(a.LaunchEnv) != 0 || len(a.UnsetEnv) != 0 ||
 		a.IdlePrompt != "" || len(a.IdleBlankRests) != 0 || a.McpCacheDir != "" ||

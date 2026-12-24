@@ -778,22 +778,33 @@ func wrapperMain(args []string) {
 	}
 	er := agent.EnvRoles
 	if !harnessMode {
+		// The endpoint's key — read from the env var it names, at resolve
+		// time — replaces the static placeholder as the ${VAR:-default}
+		// fallback; an exported value still wins, and the key travels
+		// nowhere else (no new exposure surface, PLAN §8).
+		keyFallback := er.APIKeyDefault
+		if endpointKey != "" {
+			keyFallback = endpointKey
+		}
 		if er.BaseURLVar != "" {
 			envv = setEnv(envv, er.BaseURLVar, wEnvStrC(er.BaseURLVar, engineURL))
 		}
 		if er.APIKeyVar != "" {
-			// The endpoint's key — read from the env var it names, at resolve
-			// time — replaces the static placeholder as the ${VAR:-default}
-			// fallback; an exported value still wins, and the key travels
-			// nowhere else (no new exposure surface, PLAN §8).
-			keyFallback := er.APIKeyDefault
-			if endpointKey != "" {
-				keyFallback = endpointKey
-			}
 			envv = setEnv(envv, er.APIKeyVar, wEnvStrC(er.APIKeyVar, keyFallback))
 		}
 		for _, mv := range er.ModelVars {
 			envv = setEnv(envv, mv, model)
+		}
+		// LOCA-235 (operator decision on the LOCA-227 thread, option A): an
+		// agent whose model can only arrive through its config document
+		// declares a config-content template — the framework renders its
+		// three facts into it and exports the result under the declared var.
+		// The template is data in meta.json, so env construction stays
+		// adapter-generic; an exported value still wins (the parity
+		// contract), and harness mode keeps endpoint roles unset (LOCA-107).
+		if er.ConfigContentVar != "" {
+			rendered := agentConfigContent(er.ConfigContentTemplate, model, engineURL, keyFallback)
+			envv = setEnv(envv, er.ConfigContentVar, wEnvStrC(er.ConfigContentVar, rendered))
 		}
 	}
 	mcpTimeout := wEnvStrC("MCP_TIMEOUT", "120000")

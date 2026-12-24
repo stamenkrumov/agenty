@@ -498,6 +498,62 @@ func TestAgentsParseMetaLOCA65Keys(t *testing.T) {
 	}
 }
 
+// TestAgentsParseEnvRolesConfigContent — LOCA-235 (operator decision on the
+// LOCA-227 thread, option A): the config-content pair delivers an agent's
+// model through its config document when no env var can carry it. The pair
+// is ONE mechanism: declaring half of it is a config error, never a silent
+// skip (the honesty rule).
+func TestAgentsParseEnvRolesConfigContent(t *testing.T) {
+	const path = "/fixtures/agents/x/meta.json"
+
+	full := `{"id":"x","display-name":"X","binary":"xb",` +
+		`"env-roles":{"config-content-var":"CFG_VAR",` +
+		`"config-content-template":"{\"model\":\"openai/{{MODEL}}\"}"}}`
+	a, err := agentsParseMeta([]byte(full), path)
+	if err != nil {
+		t.Fatalf("full pair: %v", err)
+	}
+	er := a.EnvRoles
+	if er.ConfigContentVar != "CFG_VAR" {
+		t.Errorf("config-content-var: got %q", er.ConfigContentVar)
+	}
+	if er.ConfigContentTemplate != `{"model":"openai/{{MODEL}}"}` {
+		t.Errorf("config-content-template: got %q", er.ConfigContentTemplate)
+	}
+
+	halves := []string{
+		`{"id":"x","display-name":"X","binary":"xb","env-roles":{"config-content-var":"CFG_VAR"}}`,
+		`{"id":"x","display-name":"X","binary":"xb","env-roles":{"config-content-template":"{}"}}`,
+	}
+	for i, h := range halves {
+		if _, err := agentsParseMeta([]byte(h), path); err == nil {
+			t.Errorf("half pair %d: must be an error, got nil", i)
+		} else if !strings.Contains(err.Error(), "config-content") {
+			t.Errorf("half pair %d: error must name config-content: %v", i, err)
+		}
+	}
+}
+
+// TestAgentConfigContentRendering — the renderer is pure string substitution
+// over the template the adapter declares: the framework substitutes its three
+// runtime facts and never interprets the document's format. A placeholder the
+// framework does not own rides through untouched.
+func TestAgentConfigContentRendering(t *testing.T) {
+	const tmpl = `{"model":"openai/{{MODEL}}","options":{"baseURL":"{{BASE_URL}}/v1","apiKey":"{{API_KEY}}"}}`
+	got := agentConfigContent(tmpl, "eng/model-x", "http://localhost:8000", "vllm")
+	want := `{"model":"openai/eng/model-x","options":{"baseURL":"http://localhost:8000/v1","apiKey":"vllm"}}`
+	if got != want {
+		t.Errorf("render = %q, want %q", got, want)
+	}
+	got2 := agentConfigContent(`{"a":"{{OTHER}}","b":"{{MODEL}}"}`, "m", "u", "k")
+	if want2 := `{"a":"{{OTHER}}","b":"m"}`; got2 != want2 {
+		t.Errorf("unknown placeholder must ride through: got %q want %q", got2, want2)
+	}
+	if got3 := agentConfigContent("", "m", "u", "k"); got3 != "" {
+		t.Errorf("empty template: got %q", got3)
+	}
+}
+
 // TestShippedClaudeMetaMatchesDefault pins the drift guard at unit level:
 // the shipped agents/claude-code/meta.json (the repo tree, read relative to
 // the package dir) must parse into EXACTLY the compiled-in defaults in

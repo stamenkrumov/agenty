@@ -167,15 +167,24 @@ func TestAgentsShippedPiMeta(t *testing.T) {
 	if len(a.IdleMarkers) != 1 || a.IdleMarkers[0] != "Working" {
 		t.Errorf("idle-markers: got %q", a.IdleMarkers)
 	}
-	// pi keeps one JSONL per session under ~/.pi/agent/sessions/--<cwd>--/ —
-	// flat files, exactly what convDirFingerprint scans. The template's
-	// leading "-" completes pi's own leading-dash convention: the watcher's
-	// {{PROJECT_ESC}} for /tmp/piprobe is "-tmp-piprobe" (every "/" folded),
-	// so "-{{PROJECT_ESC}}--" expands to "--tmp-piprobe--" verbatim.
-	// KNOWN EDGE: pi also folds "\" and ":" into the directory name;
-	// {{PROJECT_ESC}} folds only "/" — a project path containing those
-	// characters diverges (never seen on this framework's projects).
-	if a.ConvLogDir != `{{HOME}}/.pi/agent/sessions/-{{PROJECT_ESC}}--` {
+	// pi keeps one JSONL per session under <agent-dir>/sessions/--<cwd>--/ —
+	// flat files, exactly what convDirFingerprint scans. The agent dir is
+	// ~/.pi/agent for a bare pi, but a framework-spawned pi runs under
+	// PI_CODING_AGENT_DIR = the config-files dir — and the sessions tree
+	// FOLLOWS the agent dir (measured in LOCA-236's e2e window #2: pi wrote
+	// --tmp-agenty-pi-e2e-236-- under ~/.local/state/agenty/agents/pi/
+	// sessions/, while ~/.pi/agent/sessions/ stayed untouched — and the
+	// spawn verify logged "not confirmed" because it scanned the old root
+	// while the model had in fact answered). The framework only ever
+	// observes framework-spawned sessions, so the declaration pins the
+	// framework root. The template's leading "-" completes pi's own
+	// leading-dash convention: {{PROJECT_ESC}} for /tmp/piprobe is
+	// "-tmp-piprobe" (every "/" folded), so "-{{PROJECT_ESC}}--" expands to
+	// "--tmp-piprobe--" verbatim. KNOWN EDGE: pi also folds "\" and ":"
+	// into the directory name; {{PROJECT_ESC}} folds only "/" — a project
+	// path containing those characters diverges (never seen on this
+	// framework's projects).
+	if a.ConvLogDir != `{{HOME}}/.local/state/agenty/agents/pi/sessions/-{{PROJECT_ESC}}--` {
 		t.Errorf("conv-log-dir: got %q", a.ConvLogDir)
 	}
 	if a.PromptMode != "file" || a.StripPasted {
@@ -327,11 +336,13 @@ func TestAgentsShippedPatternBehavior(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		// projEsc for /tmp/piprobe is "-tmp-piprobe"; verified live on
-		// 2026-12-14: ~/.pi/agent/sessions/ held --tmp-piprobe--/ with flat
-		// <timestamp>_<session-id>.jsonl files — exactly what the verify
-		// probes scan.
+		// 2026-12-14 (bare pi): ~/.pi/agent/sessions/ held --tmp-piprobe--/
+		// with flat <timestamp>_<session-id>.jsonl files. For a
+		// framework-spawned pi the sessions tree follows the agent dir
+		// (LOCA-236 window #2: --tmp-agenty-pi-e2e-236-- under the
+		// framework-owned dir) — which is what the declaration expands to.
 		got := agentConvDir(pi, "-tmp-piprobe")
-		want := filepath.Join(home, ".pi", "agent", "sessions", "--tmp-piprobe--")
+		want := filepath.Join(home, ".local", "state", "agenty", "agents", "pi", "sessions", "--tmp-piprobe--")
 		if got != want {
 			t.Errorf("expansion: got %q, want %q", got, want)
 		}

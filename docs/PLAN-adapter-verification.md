@@ -569,7 +569,16 @@ the same dummy fact opencode declares — so `{{API_KEY}}` renders a non-empty
 placeholder; no export NAMES are declared (pi reads no env vars, and exporting
 to names it never reads would be dead data). The endpoint's key env overrides
 the default whenever one is named. The second window (same task) verified the
-model's actual answer through the injected config.
+model's actual answer through the injected config. That same window caught a
+second interaction: pi's sessions tree FOLLOWS the agent dir — the session
+JSONL landed under the framework-owned dir's `sessions/`, while the adapter's
+`conv-log-dir` still pointed at `~/.pi/agent/sessions/`, so the spawn verify
+scanned an empty root and logged "not confirmed after 3 attempts" even though
+the model had answered. The framework only observes framework-spawned
+sessions, so the declaration is data-fixable: `conv-log-dir` re-rooted to
+`{{HOME}}/.local/state/agenty/agents/pi/sessions/-{{PROJECT_ESC}}--` (the
+same folding convention, the framework root). A bare pi run outside the
+framework keeps `~/.pi/agent` — never observed by framework probes.
 
 This supersedes the method note above ("the engine wiring MUST be the
 two-file native config") for framework-spawned sessions — that config stays

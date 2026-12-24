@@ -86,6 +86,15 @@ invocation).
   substitutes `{{MODEL}}` / `{{BASE_URL}}` / `{{API_KEY}}` into the template
   and exports the rendered document under the declared var; half a pair is
   a validation error. The shipped OpenCode adapter is the worked example.
+- `config-files` — optional: the file variant of engine wiring (LOCA-236),
+  for agents whose config can only arrive as FILES under a config dir.
+  `dir-var` names the variable the framework-owned dir is exported under,
+  `dir` is that dir (a path template), `files` maps file names to templates
+  — the framework substitutes `{{MODEL}}` / `{{BASE_URL}}` / `{{API_KEY}}`,
+  rewrites the dir on every spawn (idempotent by construction) and never
+  touches the user's own config. The three keys declare together — half a
+  block is a validation error. The shipped Pi adapter is the worked example
+  (it exports `PI_CODING_AGENT_DIR`).
 - `unset-env` — optional: environment variables stripped before exec (and
   in the pane's inner shell string — one list, both surfaces).
 - `ready-pattern` / `proc-pattern` / `busy-pattern` / `idle-markers` —

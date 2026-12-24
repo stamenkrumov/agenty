@@ -191,6 +191,42 @@ func TestAgentsShippedPiMeta(t *testing.T) {
 		len(er.ModelVars) != 0 || len(er.Caps) != 0 {
 		t.Errorf("env-roles must be undeclared: got %+v", er)
 	}
+	// LOCA-236 (operator decision on the LOCA-227 thread, option A — the
+	// file variant): pi takes its config ONLY from files under its config
+	// dir — measured 2026-12-23: no base-URL or model env var exists, and
+	// no inline-config env (unlike opencode's OPENCODE_CONFIG_CONTENT). The
+	// framework renders its three facts into the declared templates,
+	// writes them under a framework-owned dir and exports
+	// PI_CODING_AGENT_DIR — zero hand config for a framework-spawned
+	// session. env-roles stay undeclared: exporting to names pi never reads
+	// would be dead data.
+	cf := a.ConfigFiles
+	if cf.DirVar != "PI_CODING_AGENT_DIR" {
+		t.Errorf("config-files dir-var: got %q", cf.DirVar)
+	}
+	if cf.Dir != `{{HOME}}/.local/state/agenty/agents/pi` {
+		t.Errorf("config-files dir: got %q", cf.Dir)
+	}
+	if len(cf.Files) != 2 {
+		t.Fatalf("config-files: got %d files, want 2: %v", len(cf.Files), cf.Files)
+	}
+	for _, ph := range []string{"{{MODEL}}", "{{BASE_URL}}", "{{API_KEY}}"} {
+		if !strings.Contains(cf.Files["models.json"], ph) {
+			t.Errorf("models.json template must carry %s: got %q", ph, cf.Files["models.json"])
+		}
+	}
+	if !strings.Contains(cf.Files["settings.json"], "{{MODEL}}") {
+		t.Errorf("settings.json template must carry {{MODEL}}: got %q", cf.Files["settings.json"])
+	}
+	// The LOCA-235 lesson (435ab78): a placeholder-presence check cannot see
+	// an invalid document — render each template for arbitrary facts and
+	// require valid JSON, so that defect class is covered at unit level.
+	for name, tmpl := range cf.Files {
+		rendered := agentConfigContent(tmpl, "org/model", "http://engine:8000", "k")
+		if !json.Valid([]byte(rendered)) {
+			t.Errorf("%s template must render to valid JSON: %q", name, rendered)
+		}
+	}
 	if len(a.LaunchArgs) != 0 || len(a.LaunchEnv) != 0 || len(a.UnsetEnv) != 0 ||
 		a.IdlePrompt != "" || len(a.IdleBlankRests) != 0 || a.McpCacheDir != "" ||
 		a.McpServersFile != "" || a.McpSettleMarker != "" || a.TrustPrompt != "" {

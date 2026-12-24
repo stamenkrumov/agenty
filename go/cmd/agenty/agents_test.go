@@ -554,6 +554,112 @@ func TestAgentConfigContentRendering(t *testing.T) {
 	}
 }
 
+// TestAgentsParseConfigFiles — LOCA-236 (operator decision on the
+// LOCA-227 thread, option A — the file variant): an agent whose config can
+// only arrive as FILES under a config dir (pi: the models.json provider
+// entry plus the settings.json defaults — measured 2026-12-23: no base-URL
+// or model env var exists, no inline-config env) declares config-files:
+// the dir var the framework exports, the framework-owned dir, and the file
+// templates. The three keys are declared together — half a block is a
+// validation error, exactly like the config-content pair (LOCA-235's
+// discipline).
+func TestAgentsParseConfigFiles(t *testing.T) {
+	const path = "/fixtures/agents/x/meta.json"
+
+	full := `{"id":"x","display-name":"X","binary":"xb",` +
+		`"config-files":{"dir-var":"AGENT_DIR_VAR","dir":"{{HOME}}/.local/state/agenty/agents/x",` +
+		`"files":{"models.json":"{\"model\":\"openai/{{MODEL}}\"}"}}}`
+	a, err := agentsParseMeta([]byte(full), path)
+	if err != nil {
+		t.Fatalf("full block: %v", err)
+	}
+	cf := a.ConfigFiles
+	if cf.DirVar != "AGENT_DIR_VAR" {
+		t.Errorf("dir-var: got %q", cf.DirVar)
+	}
+	if cf.Dir != "{{HOME}}/.local/state/agenty/agents/x" {
+		t.Errorf("dir: got %q", cf.Dir)
+	}
+	if len(cf.Files) != 1 || cf.Files["models.json"] != `{"model":"openai/{{MODEL}}"}` {
+		t.Errorf("files: got %v", cf.Files)
+	}
+
+	incomplete := []string{
+		`{"id":"x","display-name":"X","binary":"xb","config-files":{"dir-var":"V","dir":"{{HOME}}/d"}}`,
+		`{"id":"x","display-name":"X","binary":"xb","config-files":{"dir-var":"V","files":{"f.json":"{}"}}}`,
+		`{"id":"x","display-name":"X","binary":"xb","config-files":{"dir":"{{HOME}}/d","files":{"f.json":"{}"}}}`,
+	}
+	for i, h := range incomplete {
+		if _, err := agentsParseMeta([]byte(h), path); err == nil {
+			t.Errorf("incomplete block %d: must be an error, got nil", i)
+		} else if !strings.Contains(err.Error(), "config-files") {
+			t.Errorf("incomplete block %d: error must name config-files: %v", i, err)
+		}
+	}
+
+	bads := []string{
+		`{"id":"x","display-name":"X","binary":"xb","config-files":{"dir-var":"V","dir":"{{HOME}}/d","files":{"f.json":"{}"},"extra":1}}`,
+		`{"id":"x","display-name":"X","binary":"xb","config-files":{"dir-var":"V","dir":"{{BOGUS}}/d","files":{"f.json":"{}"}}}`,
+		`{"id":"x","display-name":"X","binary":"xb","config-files":{"dir-var":"V","dir":"{{HOME}}/d","files":{}}}`,
+		`{"id":"x","display-name":"X","binary":"xb","config-files":{"dir-var":"V","dir":"{{HOME}}/d","files":{"f.json":42}}}`,
+	}
+	for i, b := range bads {
+		if _, err := agentsParseMeta([]byte(b), path); err == nil {
+			t.Errorf("bad block %d: must be an error, got nil", i)
+		}
+	}
+}
+
+// TestAgentWriteConfigFiles — the writer renders each template with the
+// framework's three facts (the same substitution as the config-content
+// pair) and writes under the dir, creating it when missing; the same
+// rendering on every spawn makes the writes idempotent. A dir path that
+// cannot be created is an error — the caller warns and skips the export,
+// never handing the session a half-written config dir.
+func TestAgentWriteConfigFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := agentTemplateExpand("{{HOME}}/.local/state/agenty/agents/x", "")
+	files := map[string]string{
+		"models.json":   `{"providers":{"vllm":{"baseUrl":"{{BASE_URL}}/v1","apiKey":"{{API_KEY}}","models":[{"id":"{{MODEL}}"}]}}}`,
+		"settings.json": `{"defaultProvider":"vllm","defaultModel":"{{MODEL}}"}`,
+	}
+	if err := agentWriteConfigFiles(dir, files, "eng/model-x", "http://localhost:8000", "k"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "models.json"))
+	if err != nil {
+		t.Fatalf("read models.json: %v", err)
+	}
+	if want := `{"providers":{"vllm":{"baseUrl":"http://localhost:8000/v1","apiKey":"k","models":[{"id":"eng/model-x"}]}}}`; string(got) != want {
+		t.Errorf("models.json = %q, want %q", got, want)
+	}
+	got2, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	if want := `{"defaultProvider":"vllm","defaultModel":"eng/model-x"}`; string(got2) != want {
+		t.Errorf("settings.json = %q, want %q", got2, want)
+	}
+	// Idempotent: the second run rewrites the same bytes without error.
+	if err := agentWriteConfigFiles(dir, files, "eng/model-x", "http://localhost:8000", "k"); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+	got3, _ := os.ReadFile(filepath.Join(dir, "models.json"))
+	if string(got3) != string(got) {
+		t.Errorf("second write changed the bytes: %q", got3)
+	}
+	// A dir path that is a regular file cannot be created — an error, never
+	// a silent half-write the session would inherit.
+	blocker := filepath.Join(home, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("seed blocker: %v", err)
+	}
+	if err := agentWriteConfigFiles(blocker, files, "m", "u", "k"); err == nil {
+		t.Errorf("write into a regular-file path: must be an error, got nil")
+	}
+}
+
 // TestShippedClaudeMetaMatchesDefault pins the drift guard at unit level:
 // the shipped agents/claude-code/meta.json (the repo tree, read relative to
 // the package dir) must parse into EXACTLY the compiled-in defaults in

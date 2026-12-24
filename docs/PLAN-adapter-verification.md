@@ -535,3 +535,36 @@ them). The method notes above say "until LOCA-230 lands" — that guidance is
 superseded; a live pi re-run on the fixed stack rides the next
 framework-spawned pi e2e window (LOCA-236's wiring verification), per
 LOCA-230's resolution comment.
+
+### LOCA-236 addendum — pi engine wiring becomes framework-injected (2026-12-24)
+
+The open design question in the O2 report ("should the framework inject this
+wiring via `env-roles` instead?") is decided and shipped. The operator's
+ruling on the LOCA-227 thread (option a, 2026-12-23) chose the file variant
+for pi: a new optional meta.json block `config-files` — `dir-var` + `dir` +
+`files` — for agents whose config can only arrive as FILES under a config
+dir (measured 2026-12-23: pi 1.10.0 has no base-URL or model env var and no
+inline-config env — the two-file native config above is the only channel).
+The framework substitutes `{{MODEL}}`/`{{BASE_URL}}`/`{{API_KEY}}` into each
+declared template, writes the results under a framework-owned dir
+(`{{HOME}}/.local/state/agenty/agents/pi`) — idempotent on every spawn — and
+exports that dir under `PI_CODING_AGENT_DIR` (verified: pi reads the var as
+the command-line form of `--agent-dir`). The user's own config files are
+never touched; a write failure warns and skips the export (the session runs
+on the agent's own defaults); harness mode keeps endpoint wiring unset
+(LOCA-107). Half a block is a validation error — LOCA-235's discipline.
+
+The shipped pi adapter now declares it (`agents/pi/meta.json`): the
+`models.json` provider entry (baseUrl `{{BASE_URL}}/v1`, api
+`openai-completions`, apiKey `{{API_KEY}}`, one `{{MODEL}}` entry) plus
+`settings.json` (defaultProvider `vllm`, defaultModel `{{MODEL}}`) — the O2
+config rendered from the framework's own facts. On this machine
+`{{API_KEY}}` renders empty (endpoints.json declares no key env) and the
+engine is proven to serve unauthenticated. `env-roles` stays undeclared:
+exporting to names pi never reads would be dead data.
+
+This supersedes the method note above ("the engine wiring MUST be the
+two-file native config") for framework-spawned sessions — that config stays
+the requirement for a bare `pi` run outside the framework. The live pi re-run
+on the fixed stack promised above (the wiring verification) rides LOCA-236;
+its evidence is in that task's resolution comment.

@@ -2,6 +2,14 @@
   "id": "pi",
   "display-name": "Pi",
   "binary": "pi",
+  "config-files": {
+    "dir-var": "PI_CODING_AGENT_DIR",
+    "dir": "{{HOME}}/.local/state/agenty/agents/pi",
+    "files": {
+      "models.json": "{\"providers\":{\"vllm\":{\"baseUrl\":\"{{BASE_URL}}/v1\",\"api\":\"openai-completions\",\"apiKey\":\"{{API_KEY}}\",\"models\":[{\"id\":\"{{MODEL}}\"}]}}}",
+      "settings.json": "{\"defaultProvider\":\"vllm\",\"defaultModel\":\"{{MODEL}}\"}"
+    }
+  },
   "ready-pattern": "(?m)^──{10,}",
   "proc-pattern": "(?m)(^|[^A-Za-z0-9_])pi\\(",
   "idle-markers": ["Working"],

@@ -806,6 +806,22 @@ func wrapperMain(args []string) {
 			rendered := agentConfigContent(er.ConfigContentTemplate, model, engineURL, keyFallback)
 			envv = setEnv(envv, er.ConfigContentVar, wEnvStrC(er.ConfigContentVar, rendered))
 		}
+		// LOCA-236 (the file variant of option A): an agent whose config can
+		// only arrive as FILES under a config dir declares config-files — the
+		// framework renders its three facts into the declared templates,
+		// writes them under the framework-owned dir and exports that dir under
+		// the declared var (pi reads PI_CODING_AGENT_DIR). The user's own
+		// config is never touched; a write failure warns and skips the export
+		// (the session runs on the agent's own defaults), and harness mode
+		// keeps endpoint wiring unset (LOCA-107).
+		if cf := agent.ConfigFiles; cf.DirVar != "" {
+			dir := agentTemplateExpand(cf.Dir, "")
+			if wErr := agentWriteConfigFiles(dir, cf.Files, model, engineURL, keyFallback); wErr != nil {
+				fmt.Fprintf(os.Stderr, "agenty: warning: config-files: %v\n", wErr)
+			} else {
+				envv = setEnv(envv, cf.DirVar, wEnvStrC(cf.DirVar, dir))
+			}
+		}
 	}
 	mcpTimeout := wEnvStrC("MCP_TIMEOUT", "120000")
 	apiTimeoutMS := wEnvStrC("API_TIMEOUT_MS", "1200000")

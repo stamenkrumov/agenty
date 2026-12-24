@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.7.1 — 2026-12-24
+
+- **docs: the public face of the repo — README and guides rewritten for a
+  stranger's first read (LOCA-244).** The task asked for the readme and the
+  other public docs to be understandable to everyone; the rewrite drops the
+  internal-development narration — task-number refs, dated verification-run
+  history, this machine's own setup, design-doc back-references — and keeps
+  every fact a new reader needs: what the framework does, how work flows,
+  what to install, how to reach it safely. The guides (WEB-UI, ROADMAP,
+  MCP-SERVER, TOOL-CATALOG, AGENT-PLUGINS, LLM-ENDPOINTS), the public
+  instruction file, the adapters registry guide and the project skeleton lose
+  their LOCA/doop-frame refs and operator-voice phrasing; ROADMAP is cut back
+  to what comes next. The gate's pinned doc contracts (safety-callout
+  markers, adapter-status citation, OS position, ROADMAP cadence) are kept —
+  restored in public-friendly wording and self-verified against the suite's
+  own patterns before the gate ran. Deliberately left internal: DESIGN.md,
+  the PLAN-*/RESEARCH design docs and the frozen prompt templates (the last
+  one filed as a follow-up, LOCA-245).
+
 ## 1.7.0 — 2026-12-24
 
 - **feat: the config-files mechanism — Pi engine wiring becomes

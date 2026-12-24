@@ -1,9 +1,9 @@
 # The agenty MCP server — `agenty mcp`
 
-Guide for the MCP face of the agenty framework (story LOCA-189; design
-`docs/PLAN-mcp-server.md`). Written for both audiences the server serves:
-**operators** who register it with their own agent, and **worker sessions**
-that receive it automatically from the watcher's spawn path.
+Guide for the MCP face of the agenty framework. Written for both audiences
+the server serves: **users** who register it with their own agent, and
+**worker sessions** that receive it automatically from the watcher's spawn
+path.
 
 The tool table below is **drift-checked**: `tests/smoke.sh` runs the built
 binary's `tools/list` and compares it — both directions — against the table
@@ -34,14 +34,14 @@ the CLI already has (`agenty watch --status`, `agenty skills list`,
   for every agent. Worker sessions get the entry injected at spawn time
   (`LC_WORKER=1`); operators register it once by hand (§2). Worker-session
   prompts also carry an awareness note — the `agenty-mcp` skill attached to
-  the worker and worker-resume workflows (LOCA-207) — so sessions know the
+  the worker and worker-resume workflows — so sessions know the
   server is registered for them and that its authoring tools can create
   custom and single-use workflows for complex tasks.
 
 ### The v1 tool surface
 
-Thirteen tools: six observability/catalog reads (LOCA-192) and seven
-flow-authoring tools (LOCA-193). Results are structured JSON — an agent
+Thirteen tools: six observability/catalog reads and seven flow-authoring
+tools. Results are structured JSON — an agent
 consumes data, never formatted stdout.
 
 <!-- mcp-tool-table:start -->
@@ -166,7 +166,7 @@ composes it like any other entry.
    Throw-away is the normal case: the flow file was scaffolding for one task;
    the compiled workflow is the durable artifact.
 
-**Project-scope storage (LOCA-185).** Project-scoped flows live under the
+**Project-scope storage.** Project-scoped flows live under the
 config dir: `~/.config/agenty/projects/<key>/flows/`, where `<key>`
 identifies the project's directory (its basename plus a short path hash).
 Creating a flow never writes into the checkout — the old `<repo>/.agenty/`

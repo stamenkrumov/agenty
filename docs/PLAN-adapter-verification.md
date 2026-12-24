@@ -558,10 +558,18 @@ The shipped pi adapter now declares it (`agents/pi/meta.json`): the
 `models.json` provider entry (baseUrl `{{BASE_URL}}/v1`, api
 `openai-completions`, apiKey `{{API_KEY}}`, one `{{MODEL}}` entry) plus
 `settings.json` (defaultProvider `vllm`, defaultModel `{{MODEL}}`) — the O2
-config rendered from the framework's own facts. On this machine
-`{{API_KEY}}` renders empty (endpoints.json declares no key env) and the
-engine is proven to serve unauthenticated. `env-roles` stays undeclared:
-exporting to names pi never reads would be dead data.
+config rendered from the framework's own facts. The first e2e window
+(2026-12-24) proved the wiring itself end to end — `PI_CODING_AGENT_DIR` in
+the pane process's environ, the rendered files on disk, pi reading the
+framework dir as its own (it rewrote `settings.json` with its changelog key) —
+and caught one defect: pi REJECTS an empty `apiKey` in its provider config
+("No API key found for the selected model") even though the engine serves
+unauthenticated. The fix: pi declares `env-roles.api-key-default: "vllm"` —
+the same dummy fact opencode declares — so `{{API_KEY}}` renders a non-empty
+placeholder; no export NAMES are declared (pi reads no env vars, and exporting
+to names it never reads would be dead data). The endpoint's key env overrides
+the default whenever one is named. The second window (same task) verified the
+model's actual answer through the injected config.
 
 This supersedes the method note above ("the engine wiring MUST be the
 two-file native config") for framework-spawned sessions — that config stays

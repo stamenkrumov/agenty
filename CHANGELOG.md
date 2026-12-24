@@ -25,7 +25,13 @@ projects: `patch` for fixes/small work, `minor` for a meaningful feature,
   `PI_CODING_AGENT_DIR` — so a framework-spawned pi session needs ZERO hand
   config (measured 2026-12-23: pi has no base-URL or model env var and no
   inline-config env; operator decision: the LOCA-227 thread, option a).
-  Docs in the same task: the README adapter table, `docs/AGENT-PLUGINS.md`,
+  The first e2e window proved the wiring (the dir var in the pane process's
+  environ, the rendered files on disk, pi reading the framework dir as its
+  own) and caught that pi REJECTS an empty apiKey in its provider config —
+  pi now declares `api-key-default: "vllm"`, the same dummy fact opencode
+  declares, so `{{API_KEY}}` always renders non-empty (the endpoint's key
+  env overrides it whenever one is named). Docs in the same task: the README
+  adapter table, `docs/AGENT-PLUGINS.md`,
   `agents/README.md` and the O2 addendum in
   `docs/PLAN-adapter-verification.md`.
 

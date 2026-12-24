@@ -127,7 +127,7 @@ framework's runtime facts are exported under. Accepted keys:
 |---|---|
 | `base-url-var` | the variable the engine base URL is exported under (`${VAR:-engine URL}`). |
 | `api-key-var` | the variable the API key is exported under. |
-| `api-key-default` | the fallback key value when nothing is exported (`${VAR:-default}`). |
+| `api-key-default` | the fallback key value when nothing is exported (`${VAR:-default}`) — and the `{{API_KEY}}` fact for `config-content` / `config-files` rendering when the endpoint names no key env. Pi declares the dummy `vllm` for exactly that: pi REJECTS an empty apiKey in its provider config, even against an engine that needs no auth (measured 2026-12-24). The endpoint's key env overrides the default whenever one is named. |
 | `model-vars` | array of non-empty strings — every model variable the resolved model is exported to. |
 | `caps` | array of context-window knobs — see below. |
 | `config-content-var` | the variable the rendered config document is exported under (`${VAR:-rendered document}`). |

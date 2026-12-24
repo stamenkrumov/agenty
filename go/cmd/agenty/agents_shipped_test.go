@@ -186,10 +186,21 @@ func TestAgentsShippedPiMeta(t *testing.T) {
 		lf.DisallowedTools != "" || lf.NoSkills != "" || lf.ExcludeDynamic != "" || lf.SkipPermissions != "" {
 		t.Errorf("launch-flags must declare no roles: got %+v", lf)
 	}
+	// env-roles declares exactly ONE key — api-key-default "vllm" (the same
+	// dummy fact opencode declares). No export NAMES are declared: pi reads no
+	// env vars, so exporting to names it never reads would be dead data. The
+	// default feeds the config-files rendering — and pi REJECTS an empty
+	// apiKey in its provider config ("No API key found for the selected
+	// model" — measured in LOCA-236's first e2e window, 2026-12-24), even
+	// against an engine that needs no auth. The endpoint's key env overrides
+	// the default whenever one is named.
 	er := a.EnvRoles
-	if er.BaseURLVar != "" || er.APIKeyVar != "" || er.APIKeyDefault != "" ||
-		len(er.ModelVars) != 0 || len(er.Caps) != 0 {
-		t.Errorf("env-roles must be undeclared: got %+v", er)
+	if er.APIKeyDefault != "vllm" {
+		t.Errorf("env-roles api-key-default: got %q, want vllm", er.APIKeyDefault)
+	}
+	if er.BaseURLVar != "" || er.APIKeyVar != "" || er.ConfigContentVar != "" ||
+		er.ConfigContentTemplate != "" || len(er.ModelVars) != 0 || len(er.Caps) != 0 {
+		t.Errorf("env-roles must declare no export names (pi reads no env vars): got %+v", er)
 	}
 	// LOCA-236 (operator decision on the LOCA-227 thread, option A — the
 	// file variant): pi takes its config ONLY from files under its config
@@ -198,8 +209,8 @@ func TestAgentsShippedPiMeta(t *testing.T) {
 	// framework renders its three facts into the declared templates,
 	// writes them under a framework-owned dir and exports
 	// PI_CODING_AGENT_DIR — zero hand config for a framework-spawned
-	// session. env-roles stay undeclared: exporting to names pi never reads
-	// would be dead data.
+	// session. The one env-roles key (api-key-default) exists solely to feed
+	// the {{API_KEY}} fact into those files — see the pin above.
 	cf := a.ConfigFiles
 	if cf.DirVar != "PI_CODING_AGENT_DIR" {
 		t.Errorf("config-files dir-var: got %q", cf.DirVar)

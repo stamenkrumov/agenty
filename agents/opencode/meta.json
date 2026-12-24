@@ -2,6 +2,13 @@
   "id": "opencode",
   "display-name": "OpenCode",
   "binary": "opencode",
+  "env-roles": {
+    "base-url-var": "OPENAI_BASE_URL",
+    "api-key-var": "OPENAI_API_KEY",
+    "api-key-default": "vllm",
+    "config-content-var": "OPENCODE_CONFIG_CONTENT",
+    "config-content-template": "{\"$schema\":\"https://opencode.ai/config.json\",\"model\":\"openai/{{MODEL}}\",\"provider\":{\"openai\":{\"name\":\"Local vLLM\",\"options\":{\"baseURL\":\"{{BASE_URL}}/v1\",\"apiKey\":\"{{API_KEY}}\"},\"models\":{\"{{MODEL}}\":{\"name\":\"{{MODEL}}\"}}}}"
+  },
   "ready-pattern": "ctrl\\+p commands",
   "proc-pattern": "(?m)(^|[^A-Za-z0-9_])opencode\\(",
   "idle-markers": ["esc interrupt"],

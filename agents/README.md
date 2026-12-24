@@ -80,7 +80,12 @@ invocation).
   `default`, `clamp` (an exported value above the model's max_model_len is
   staleness — clamped with a warning), `model-derived` (the default is
   computed as max_model_len − max_model_len/8), `env-from` (the value comes
-  from a framework knob instead, e.g. `AGENTY_MAX_SUBAGENTS`).
+  from a framework knob instead, e.g. `AGENTY_MAX_SUBAGENTS`). The
+  `config-content-var` / `config-content-template` pair (LOCA-235) serves
+  agents that take their model ONLY from a config document: the framework
+  substitutes `{{MODEL}}` / `{{BASE_URL}}` / `{{API_KEY}}` into the template
+  and exports the rendered document under the declared var; half a pair is
+  a validation error. The shipped OpenCode adapter is the worked example.
 - `unset-env` — optional: environment variables stripped before exec (and
   in the pane's inner shell string — one list, both surfaces).
 - `ready-pattern` / `proc-pattern` / `busy-pattern` / `idle-markers` —

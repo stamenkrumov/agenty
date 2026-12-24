@@ -95,6 +95,13 @@ type agentEnvRoles struct {
 	APIKeyDefault string     // "api-key-default"
 	ModelVars     []string   // "model-vars" — every name the resolved model is exported to
 	Caps          []agentCap // "caps"
+	// LOCA-235 (operator decision on the LOCA-227 thread, option A): the
+	// config-content pair — for agents whose model can only arrive through
+	// their config document (no env var exists), the rendered document rides
+	// in an env var. The template is data in meta.json, so env construction
+	// stays adapter-generic.
+	ConfigContentVar      string // "config-content-var"      — the var the rendered document is exported under
+	ConfigContentTemplate string // "config-content-template" — the document template ({{MODEL}}/{{BASE_URL}}/{{API_KEY}})
 }
 
 // agentAdapter is one agents/<id> entry: exactly the capabilities the
@@ -417,6 +424,7 @@ func agentsParseLaunchFlags(raw json.RawMessage, path string) (agentLaunchFlags,
 // agentEnvRoleKeys is the accepted key set inside "env-roles".
 var agentEnvRoleKeys = []string{
 	"base-url-var", "api-key-var", "api-key-default", "model-vars", "caps",
+	"config-content-var", "config-content-template",
 }
 
 func agentsParseEnvRoles(raw json.RawMessage, path string) (agentEnvRoles, error) {
@@ -461,6 +469,17 @@ func agentsParseEnvRoles(raw json.RawMessage, path string) (agentEnvRoles, error
 			return er, err
 		}
 		er.ModelVars = mv
+	}
+	if er.ConfigContentVar, err = get("config-content-var"); err != nil {
+		return er, err
+	}
+	if er.ConfigContentTemplate, err = get("config-content-template"); err != nil {
+		return er, err
+	}
+	// The pair is one mechanism (LOCA-235): half a declaration would export
+	// nothing to render into — a config error, never a silent skip.
+	if (er.ConfigContentVar == "") != (er.ConfigContentTemplate == "") {
+		return er, fmt.Errorf("agents: %s: key %q: config-content-var and config-content-template must be declared together", path, "env-roles")
 	}
 	if v, ok := top["caps"]; ok {
 		caps, err := agentsParseCaps(v, path)
@@ -530,6 +549,20 @@ func agentsParseCaps(raw json.RawMessage, path string) ([]agentCap, error) {
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// agentConfigContent renders one adapter's config-content template (LOCA-235):
+// the framework's three runtime facts — the resolved model, the engine URL and
+// the API key — substituted into the {{MODEL}}/{{BASE_URL}}/{{API_KEY}}
+// placeholders the template declares. Pure string substitution: the document's
+// format is the adapter's business, and a placeholder the framework does not
+// own rides through untouched.
+func agentConfigContent(template, model, engineURL, apiKey string) string {
+	out := template
+	out = strings.ReplaceAll(out, "{{MODEL}}", model)
+	out = strings.ReplaceAll(out, "{{BASE_URL}}", engineURL)
+	out = strings.ReplaceAll(out, "{{API_KEY}}", apiKey)
+	return out
 }
 
 // agentsStringList decodes an optional array-of-strings key.

@@ -364,6 +364,31 @@ deleted; `selected` restored to `claude-code` (verified with
 window. Evidence artifacts in `.mcp/loca209-reverify/` (baseline status,
 spawn log, pane capture, watchers status, DB dumps, reclaim scan).
 
+### LOCA-235 addendum — opencode engine wiring becomes framework-injected (2026-12-24)
+
+The open design question in the O1 report ("should the framework grow
+`env-roles` for opencode?") is decided and shipped. The operator's ruling on
+the LOCA-227 thread (option A, 2026-12-23) adds one optional env-roles pair —
+`config-content-var` + `config-content-template` — for agents whose model can
+only arrive through their config document: the framework substitutes
+`{{MODEL}}`/`{{BASE_URL}}`/`{{API_KEY}}` into the template and exports the
+rendered document under the declared var. The template is data in meta.json,
+so env construction stays adapter-generic; an exported value still wins over
+the rendered document (the parity contract); harness mode keeps endpoint roles
+unset (LOCA-107). Half a pair is a validation error, never a silent skip.
+
+The shipped opencode adapter now declares it (`agents/opencode/meta.json`):
+`OPENAI_BASE_URL` + `OPENAI_API_KEY` (default `vllm`) under the standard
+provider names — both measured read by opencode 1.19.6, and the key gates
+provider selection — plus the O1 config above rendered into
+`OPENCODE_CONFIG_CONTENT`: model as `openai/{{MODEL}}`, baseURL
+`{{BASE_URL}}/v1` (the OpenAI SDK's convention; the resolved engine URL
+carries no `/v1`), and the model registry entry keyed by the resolved model.
+A framework-spawned opencode session needs ZERO hand config (LOCA-235's e2e
+window — evidence in the task thread). The hand config above stays the
+fallback for an operator who exports their own `OPENCODE_CONFIG_CONTENT` —
+that export wins over the rendered template.
+
 ## O2 findings report — pi adapter verified end to end (LOCA-210)
 
 - **Date:** 2026-12-23 · **pi:** 1.10.0 (`@earendil-works/pi-coding-agent`)

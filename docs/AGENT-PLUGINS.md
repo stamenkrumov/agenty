@@ -142,6 +142,24 @@ the var itself, e.g. a framework knob like `AGENTY_MAX_SUBAGENTS`),
 `model-derived` (optional bool — the default is computed as
 `max_model_len − max_model_len/8` when `max_model_len` is known).
 
+**`config-files`** — the file variant of engine wiring (LOCA-236): for
+agents whose config can only arrive as FILES under a config dir (Pi: the
+`models.json` provider entry plus the `settings.json` defaults — measured
+2026-12-23: no base-URL or model env var exists, and no inline-config env).
+The framework renders its three runtime facts into each template, writes them
+under a framework-owned dir and exports that dir under `dir-var` — zero hand
+config for a framework-spawned session, and the user's own config files are
+never touched. All three keys declare together — half a block is a validation
+error, the same discipline as the config-content pair:
+
+| key | meaning |
+|---|---|
+| `dir-var` | the variable the framework-owned dir is exported under (`${VAR:-dir}`). |
+| `dir` | the framework-owned config dir — a path template (`{{HOME}}`/`{{PROJECT_ESC}}`), rewritten with the same bytes on every spawn. |
+| `files` | object of file name → template content — `{{MODEL}}`, `{{BASE_URL}}` and `{{API_KEY}}` are substituted with the resolved facts. At least one entry. |
+
+The shipped Pi adapter is the worked example (it exports `PI_CODING_AGENT_DIR`).
+
 ### Optional boolean
 
 | key | meaning |
@@ -150,8 +168,8 @@ the var itself, e.g. a framework knob like `AGENTY_MAX_SUBAGENTS`),
 
 ### Path placeholders
 
-The path-bearing keys (`conv-log-dir`, `mcp-cache-dir`, `mcp-servers-file`)
-accept exactly two placeholders: `{{HOME}}` (the user's home directory) and
+The path-bearing keys (`conv-log-dir`, `mcp-cache-dir`, `mcp-servers-file`,
+`config-files.dir`) accept exactly two placeholders: `{{HOME}}` (the user's home directory) and
 `{{PROJECT_ESC}}` (the project path as the agent's own session naming
 folds it). An unknown placeholder, or an unterminated `{{`, is a
 validation error naming the file — a path template that silently
@@ -162,8 +180,8 @@ is machine-wide — `{{PROJECT_ESC}}` expands to empty there.)
 
 - **Strict schema, both trees.** Malformed JSON, a non-object top level,
   unknown keys, missing or empty required keys, wrong types, unknown
-  `launch-flags` roles, unknown `env-roles` keys, unknown `caps` keys —
-  all errors naming the offending file.
+  `launch-flags` roles, unknown `env-roles` keys, unknown `caps` keys,
+  unknown `config-files` keys — all errors naming the offending file.
 - **Patterns compile at parse time.** A bad `ready-pattern` or
   `proc-pattern` regexp is a load error, never a nil dereference in a
   probe later.
@@ -202,7 +220,10 @@ faking success:
 - no `launch-flags` role → that feature is skipped for your agent;
 - no `env-roles` key → that export is skipped — with one exception: the
   `config-content` pair (LOCA-235) is one mechanism, so declaring half of it
-  is a validation error, never a silent skip.
+  is a validation error, never a silent skip;
+- no `config-files` → the agent runs on its own defaults; no dir is written
+  or exported. The block itself is one mechanism (LOCA-236) — half a
+  declaration is a validation error, never a silent skip;
 
 The shipped `claude-code` adapter's facts are the reference for what a
 fully-declared adapter looks like; `agents/README.md` documents the

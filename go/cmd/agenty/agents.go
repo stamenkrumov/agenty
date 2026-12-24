@@ -104,6 +104,19 @@ type agentEnvRoles struct {
 	ConfigContentTemplate string // "config-content-template" — the document template ({{MODEL}}/{{BASE_URL}}/{{API_KEY}})
 }
 
+// agentConfigFiles — for agents whose config can only arrive as FILES under a
+// config dir (pi: the models.json provider entry plus the settings.json
+// defaults — measured 2026-12-23: no base-URL or model env var exists, and no
+// inline-config env). The framework renders its three facts into the declared
+// templates, writes them under a framework-owned dir and exports that dir
+// under dir-var — zero hand config for a framework-spawned session, and the
+// user's own config files are never touched.
+type agentConfigFiles struct {
+	DirVar string            // "dir-var" — the var the framework-owned dir is exported under
+	Dir    string            // "dir" — the framework-owned config dir ({{HOME}}/{{PROJECT_ESC}} placeholders)
+	Files  map[string]string // "files" — file name → template content ({{MODEL}}/{{BASE_URL}}/{{API_KEY}} placeholders)
+}
+
 // agentAdapter is one agents/<id> entry: exactly the capabilities the
 // framework needs from a coding agent (the PLAN §2 seam table, extended by
 // LOCA-65 with the launch/env/unset facts the extraction needed). The
@@ -117,6 +130,7 @@ type agentAdapter struct {
 	LaunchEnv       map[string]string // meta "launch-env" — static env, applied before the runtime exports (those win on conflict)
 	LaunchFlags     agentLaunchFlags  // meta "launch-flags"
 	EnvRoles        agentEnvRoles     // meta "env-roles"
+	ConfigFiles     agentConfigFiles  // meta "config-files" — the file variant of engine wiring (LOCA-236); zero value = undeclared
 	UnsetEnv        []string          // meta "unset-env" — scrubbed from the agent's env at exec AND in the pane's inner shell (one list, both places)
 	ReadyPattern    string            // meta "ready-pattern"
 	ProcPattern     string            // meta "proc-pattern"
@@ -143,7 +157,7 @@ type agentAdapter struct {
 var agentMetaKeys = map[string]bool{
 	"id": true, "display-name": true, "binary": true,
 	"launch-args": true, "launch-env": true,
-	"launch-flags": true, "env-roles": true, "unset-env": true,
+	"launch-flags": true, "env-roles": true, "config-files": true, "unset-env": true,
 	"ready-pattern": true, "proc-pattern": true, "busy-pattern": true,
 	"idle-markers": true, "idle-prompt": true, "idle-blank-rests": true,
 	"conv-log-dir":  true,
@@ -265,6 +279,13 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 			return a, err
 		}
 		a.EnvRoles = er
+	}
+	if v, ok := top["config-files"]; ok {
+		cf, err := agentsParseConfigFiles(v, path)
+		if err != nil {
+			return a, err
+		}
+		a.ConfigFiles = cf
 	}
 	if v, ok := top["unset-env"]; ok {
 		names, err := agentsNonEmptyStringList(v, path, "unset-env")
@@ -551,6 +572,62 @@ func agentsParseCaps(raw json.RawMessage, path string) ([]agentCap, error) {
 	return out, nil
 }
 
+// agentConfigFileKeys is the accepted key set inside "config-files". The
+// three keys are one mechanism (LOCA-236): half a block would export a dir
+// that holds nothing, or write files nowhere to point at.
+var agentConfigFileKeys = []string{"dir-var", "dir", "files"}
+
+func agentsParseConfigFiles(raw json.RawMessage, path string) (agentConfigFiles, error) {
+	var cf agentConfigFiles
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return cf, fmt.Errorf("agents: %s: key %q must be an object", path, "config-files")
+	}
+	known := map[string]bool{}
+	for _, k := range agentConfigFileKeys {
+		known[k] = true
+	}
+	for k := range top {
+		if !known[k] {
+			return cf, fmt.Errorf("agents: %s: key %q: unknown key %q (accepted: %s)", path, "config-files", k, strings.Join(agentConfigFileKeys, ", "))
+		}
+	}
+	get := func(key string) (string, error) {
+		v, ok := top[key]
+		if !ok {
+			return "", nil
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			return "", fmt.Errorf("agents: %s: key %q: %q must be a string", path, "config-files", key)
+		}
+		return s, nil
+	}
+	var err error
+	if cf.DirVar, err = get("dir-var"); err != nil {
+		return cf, err
+	}
+	if cf.Dir, err = get("dir"); err != nil {
+		return cf, err
+	}
+	if v, ok := top["files"]; ok {
+		if err := json.Unmarshal(v, &cf.Files); err != nil {
+			return cf, fmt.Errorf("agents: %s: key %q: \"files\" must be an object of string values", path, "config-files")
+		}
+	}
+	// The three keys declare together — exactly like the config-content pair
+	// (LOCA-235's discipline): a block missing one declares nothing usable.
+	if cf.DirVar == "" || cf.Dir == "" || len(cf.Files) == 0 {
+		return cf, fmt.Errorf("agents: %s: key %q: dir-var, dir and files (at least one entry) must be declared together", path, "config-files")
+	}
+	// The dir is a path template — the same placeholder validation the
+	// path-bearing keys get, at parse time.
+	if err := agentsValidatePlaceholders(cf.Dir, path, "config-files.dir"); err != nil {
+		return cf, err
+	}
+	return cf, nil
+}
+
 // agentConfigContent renders one adapter's config-content template (LOCA-235):
 // the framework's three runtime facts — the resolved model, the engine URL and
 // the API key — substituted into the {{MODEL}}/{{BASE_URL}}/{{API_KEY}}
@@ -563,6 +640,32 @@ func agentConfigContent(template, model, engineURL, apiKey string) string {
 	out = strings.ReplaceAll(out, "{{BASE_URL}}", engineURL)
 	out = strings.ReplaceAll(out, "{{API_KEY}}", apiKey)
 	return out
+}
+
+// agentWriteConfigFiles renders each declared template with the framework's
+// three runtime facts (the same substitution as the config-content pair) and
+// writes the result under dir, creating it when missing. Every spawn rewrites
+// the same bytes, so the dir is idempotent by construction — a stale file
+// never survives a later spawn with different facts. A dir that cannot be
+// created (or written) is an error: the caller warns and skips the dir-var
+// export, so a session never inherits a config dir the framework failed to
+// fully write.
+func agentWriteConfigFiles(dir string, files map[string]string, model, engineURL, apiKey string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("config-files: create dir %s: %w", dir, err)
+	}
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		rendered := agentConfigContent(files[n], model, engineURL, apiKey)
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(rendered), 0o644); err != nil {
+			return fmt.Errorf("config-files: write %s: %w", filepath.Join(dir, n), err)
+		}
+	}
+	return nil
 }
 
 // agentsStringList decodes an optional array-of-strings key.

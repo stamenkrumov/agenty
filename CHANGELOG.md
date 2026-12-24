@@ -8,6 +8,23 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.7.3 — 2026-12-24
+
+- **fix: the S50 drain scenario no longer turns red on a loaded gate run
+  (LOCA-246).** The scenario's 30 s redelivery window only had to outlast
+  pass 1's tail, because pass 1 stamps `last_attempt` before its ~15 s
+  verify window runs. On a loaded run pass 1 exceeded 30 s total, pass 2
+  legitimately fell outside the window and re-injected, and five honest
+  assertions went red — an occasional false red on the authoritative gate
+  that blocked unrelated Done gates and forced 30+ min gate re-runs. The
+  window is now 120 s (the assertions stay strict: any re-injection inside
+  the window is still a real regression), and the pre-pass-3 wait is
+  elapsed-aware from the recorded `last_attempt`, so pass 3 fires just
+  after expiry however long the earlier passes took. Verified red-first:
+  the slow-pass-1 condition that turned the old scenario red is green
+  under the new window (tolerance demonstrated for a 60+ s gap), and a
+  bypassed backoff check still turns the scenario red.
+
 ## 1.7.2 — 2026-12-24
 
 - **chore: the shipped prompt surfaces are clean for a public clone

@@ -3392,10 +3392,18 @@ s50_drain_redelivery_backoff() {
   mid=$(seed_message "$proj" "retry me slowly")
   esc="${proj//\//-}"
   local logf="$SB/home/.local/state/agenty/watch.log"
-  # Pass 1: the one allowed attempt. The 30 s backoff keeps the scenario
-  # quick but still outlasts pass 1 (the 15 s verify window + pass overhead);
-  # the production floor is WATCH_MSG_REDELIVER_MIN, default 300 s.
-  run_watch_go "$SB/out1.txt" WATCH_MSG_REDELIVER_MIN=30
+  local msgf="$SB/home/.local/state/agenty/messages/$esc/$mid.json"
+  # LOCA-246: the scenario's window is 120 s, not 30. Pass 1 stamps
+  # last_attempt BEFORE its ~15 s verify window, so the old 30 s margin only
+  # covered pass 1's tail + pass 2's start — on the loaded 2026-12-24 gate
+  # run pass 1 ran past 30 s total, pass 2 legitimately fell outside the
+  # window and five honest assertions went red. 120 s keeps pass 2 inside
+  # the window even when pass 1 lasts 60+ s; the assertions stay strict —
+  # any re-injection inside the window is a real regression (LOCA-135).
+  # The production floor is WATCH_MSG_REDELIVER_MIN, default 300 s.
+  local backoff=120
+  # Pass 1: the one allowed attempt.
+  run_watch_go "$SB/out1.txt" WATCH_MSG_REDELIVER_MIN=$backoff
   n=$(wc -l < "$rec" 2>/dev/null || echo 0)
   [[ "$n" == 1 ]] && ok "attempt 1 reached the REPL" || bad "attempt 1: expected 1 line in $rec, got $n"
   assert_log "not confirmed received" "the honest unconfirmed verdict"
@@ -3408,15 +3416,29 @@ s50_drain_redelivery_backoff() {
   fi
   # Pass 2 (immediately after): inside the backoff — NO re-injection, no
   # second delivery audit (the flood the live watch.log showed).
-  run_watch_go "$SB/out2.txt" WATCH_MSG_REDELIVER_MIN=30
+  run_watch_go "$SB/out2.txt" WATCH_MSG_REDELIVER_MIN=$backoff
   n=$(wc -l < "$rec" 2>/dev/null || echo 0)
   [[ "$n" == 1 ]] && ok "pass 2 inside the backoff: no re-injection" \
     || bad "re-injected inside the backoff: $n lines — expected 1"
   d=$(grep -cF "message: delivering" "$logf" 2>/dev/null || echo 0)
   [[ "$d" == 1 ]] && ok "pass 2: no second delivery audit" || bad "delivery audit lines: $d — expected 1"
   # Wait the backoff out — it expires honestly: one more attempt, not a spin.
-  sleep 15
-  run_watch_go "$SB/out3.txt" WATCH_MSG_REDELIVER_MIN=30
+  # LOCA-246: elapsed-aware — the wait is computed from the RECORDED
+  # last_attempt, so pass 3 fires just after expiry however long passes 1-2
+  # took on a loaded box (a fixed sleep could fire before expiry — turning
+  # the retry assertion red — or burn the scenario's time for nothing).
+  local la la_epoch wait_s
+  la=$(sed -n 's/.*"last_attempt":"\([^"]*\)".*/\1/p' "$msgf" 2>/dev/null | head -n1)
+  la_epoch=$(date -d "$la" +%s 2>/dev/null || echo 0)
+  if (( la_epoch > 0 )); then
+    wait_s=$(( la_epoch + backoff + 2 - $(date +%s) ))
+    (( wait_s > 0 )) && sleep "$wait_s"
+  else
+    # No stamp to measure from (the attempt-record assertion above already
+    # went red): wait the full window from now so pass 3 stays meaningful.
+    sleep $(( backoff + 2 ))
+  fi
+  run_watch_go "$SB/out3.txt" WATCH_MSG_REDELIVER_MIN=$backoff
   n=$(wc -l < "$rec" 2>/dev/null || echo 0)
   [[ "$n" == 2 ]] && ok "after the backoff the retry lands — exactly 2 attempts" \
     || bad "attempts after backoff: $n — expected 2"

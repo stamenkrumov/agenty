@@ -8,6 +8,24 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.5.2 — 2026-12-24
+
+- **Docs: DESIGN.md §23 — the safety model (LOCA-241, O3 of story
+  LOCA-233).** The design document now carries the safety model the way
+  §18 carries the event stream: the threat model (the LLM session on an
+  unsandboxed host is the risk surface; the daemon and watchers are
+  deterministic, gate-tested code), the boundary model (the git-tracked
+  workspace is the autonomous zone; the framework's own machinery is
+  pre-authorized; everything else is outside), the two protocols and
+  their channels (ask-first: task comment + Blocked park → `task.blocked`
+  → the operator's enabled channels; notify-after: resolution comment +
+  lifecycle events), the sanctioned carve-outs, and why the control is
+  prompt-level now with session sandboxing as the later enforcement
+  layer. It cross-references the machinery it builds on — §18, blocked
+  parking, the dependency-hygiene autonomy boundary — and a new smoke
+  section pins the section and its ten content markers. Zero changes to
+  any runtime code.
+
 ## 1.5.1 — 2026-12-24
 
 - **Docs: README safety disclaimer — a visible VM/container recommendation

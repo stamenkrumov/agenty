@@ -10,6 +10,7 @@ package main
 // path's consumption of these metas is tests/go-agent-defaults.sh case 3.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -132,6 +133,14 @@ func TestAgentsShippedOpencodeMeta(t *testing.T) {
 		if !strings.Contains(er.ConfigContentTemplate, ph) {
 			t.Errorf("config-content-template must carry %s: got %q", ph, er.ConfigContentTemplate)
 		}
+	}
+	// The template must render to VALID JSON for any facts — a malformed
+	// config document is the failure the LOCA-235 e2e window caught live: a
+	// missing closing brace made opencode exit 1 at startup, and a
+	// placeholder-presence check cannot see that. This assertion can.
+	rendered := agentConfigContent(er.ConfigContentTemplate, "org/model", "http://engine:8000", "k")
+	if !json.Valid([]byte(rendered)) {
+		t.Errorf("config-content-template must render to valid JSON: %q", rendered)
 	}
 	if len(er.ModelVars) != 0 || len(er.Caps) != 0 {
 		t.Errorf("model-vars/caps must stay undeclared: got %+v", er)

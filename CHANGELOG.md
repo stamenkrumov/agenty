@@ -8,6 +8,22 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.7.2 — 2026-12-24
+
+- **chore: the shipped prompt surfaces are clean for a public clone
+  (LOCA-245).** The worker prompts (pull + continue), the skill and workflow
+  templates and the Go-built-in prompt prose carried this repo's internal
+  content into every clone and every spawned session: LOCA task refs in
+  prose and machine-specific operator overrides (hardware specifics, the
+  mutation-suspension ruling, sibling-project names). All of it is stripped
+  or genericized. The mutation-suspension policy file leaves the tracked
+  tree — it is operator-private machine state that lives only in
+  `~/.config/agenty/`; `install.sh` no longer seeds or touches it, and the
+  shipped prompts only consult that path (the discipline binds when the file
+  exists, and is inert when it does not). The repo screenshot's hostname is
+  masked. A new gate section pins the contract: no task refs and no
+  unconditional mutation ruling may re-enter the shipped prompts.
+
 ## 1.7.1 — 2026-12-24
 
 - **docs: the public face of the repo — README and guides rewritten for a

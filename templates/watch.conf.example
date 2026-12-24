@@ -86,7 +86,7 @@ WATCH_PRIORITY_DEFAULT=5             # unlisted projects
 WATCH_TOP_IDLE_SAMPLES=3             # (legacy) no longer used to gate spawns (gate is slot-based now); kept for back-compat
 WATCH_PREEMPT=1                      # 1 = top project reclaims a lower-priority watcher session only when the box is FULL (no free KV slot) and it has a handoff
 
-# --- context digest (LOCA-190, 2026-12-21) ----------------------------------
+# --- context digest ---------------------------------------------------------
 # The watcher keeps a per-project context digest — a bounded summary of the
 # project's recent board history (completed tasks, in-flight and blocked work,
 # decision-bearing comments, attachment pointers) and its git history (branch,

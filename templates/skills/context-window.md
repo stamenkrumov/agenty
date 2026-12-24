@@ -1,6 +1,6 @@
 ---
 name: context-window
-description: Context-window monitoring — milestone measurements, the 150k/300k bands, compact-or-fresh hygiene # LOCA-160 — the pre-LOCA-159 skeleton's Context Window Monitoring section, adapted for the worker prompt; complements context-economy (turn leanness), shared by both worker workflows
+description: Context-window monitoring — milestone measurements, the 150k/300k bands, compact-or-fresh hygiene; complements context-economy (turn leanness), shared by both worker workflows
 ---
 
 CONTEXT WINDOW MONITORING — the assistant has no direct usage tool, but the live session transcript carries per-call `usage` blocks — measure the current window after each **meaningful milestone**: a task marked Done, a bug reproduced, a build/deploy/verification completed, a large diff or build output reviewed, or BEFORE starting the next task. Report one line per milestone in the reply, e.g. `Context: ~116k (39% of the 300k band) after <PREFIX>-7 Done`. Measure from the agent CLI's conversation log (Claude Code: the most-recent `.jsonl` under `~/.claude/projects/<path-slug>/`, where `<path-slug>` is the project path with `/` and `.` replaced by `-` — e.g. `/home/<user>/work/<project>` → `-home-<user>-work-<project>`; if two sessions run in the same project, match the file by `sessionId` instead):

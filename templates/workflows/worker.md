@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Task-rotation worker, pull spawn — the session-intent paragraph is the base body; the attached skills carry the rest of the rich production prompt, byte-identical to templates/prompt-pull.md # LOCA-157 re-cut the seeds onto the RICH production lineage (what sessions received before LOCA-152); the condensed builtins are the degraded fallback, no longer the oracle
+description: Task-rotation worker, pull spawn — the session-intent paragraph is the base body; the attached skills carry the rest of the rich production prompt, byte-identical to templates/prompt-pull.md; the condensed builtins are the degraded fallback, no longer the oracle
 skills:
 - communication-style
 - context-economy

@@ -1,6 +1,6 @@
 ---
 name: work-process-resume
-description: The resume worker's numbered process — handoff read, board adoption, branch, work-the-task loop, project management, hand-off, blocked parking, paths # verbatim from the rich production prompt-continue.md (LOCA-157); the pull twin is work-process-pull
+description: The resume worker's numbered process — handoff read, board adoption, branch, work-the-task loop, project management, hand-off, blocked parking, paths; the pull twin is work-process-pull
 tools:
 - project-management
 ---

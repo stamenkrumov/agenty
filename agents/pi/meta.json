@@ -2,6 +2,9 @@
   "id": "pi",
   "display-name": "Pi",
   "binary": "pi",
+  "env-roles": {
+    "api-key-default": "vllm"
+  },
   "config-files": {
     "dir-var": "PI_CODING_AGENT_DIR",
     "dir": "{{HOME}}/.local/state/agenty/agents/pi",

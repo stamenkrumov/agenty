@@ -74,8 +74,12 @@ invocation).
   no-skills, exclude-dynamic, skip-permissions). An unknown role is a
   validation error; an absent role means "no flag for it" — never a guess.
 - `env-roles` — optional: the agent's environment contract.
-  `base-url-var` / `api-key-var` (+ `api-key-default`) name the variables
-  the engine URL and key are exported under; `model-vars` lists every model
+  `base-url-var` / `api-key-var` name the variables the engine URL and key
+  are exported under; `api-key-default` is the fallback key value when
+  nothing is exported — and the `{{API_KEY}}` fact for `config-content` /
+  `config-files` rendering (Pi declares the dummy `vllm`: Pi rejects an
+  empty apiKey in its provider config even against an unauthenticated
+  engine); `model-vars` lists every model
   variable; `caps` lists the context-window knobs: `var` (required),
   `default`, `clamp` (an exported value above the model's max_model_len is
   staleness — clamped with a warning), `model-derived` (the default is

@@ -8,6 +8,27 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.7.0 — 2026-12-24
+
+- **feat: the config-files mechanism — Pi engine wiring becomes
+  framework-injected (LOCA-236).** The file variant of the LOCA-227
+  option-A ruling: one new optional meta.json block, `config-files`
+  (`dir-var` + `dir` + `files` — declared together; half a block is a
+  validation error), for agents whose config can only arrive as FILES under
+  a config dir. At spawn the wrapper substitutes `{{MODEL}}`, `{{BASE_URL}}`
+  and `{{API_KEY}}` into each declared template, writes the results under a
+  framework-owned dir (rewritten with the same bytes on every spawn) and
+  exports that dir under the declared var; a write failure warns and skips
+  the export, and harness mode keeps endpoint wiring unset (LOCA-107). The
+  user's own config files are never touched. The shipped Pi adapter declares
+  it — a `models.json` provider entry plus `settings.json` defaults under
+  `PI_CODING_AGENT_DIR` — so a framework-spawned pi session needs ZERO hand
+  config (measured 2026-12-23: pi has no base-URL or model env var and no
+  inline-config env; operator decision: the LOCA-227 thread, option a).
+  Docs in the same task: the README adapter table, `docs/AGENT-PLUGINS.md`,
+  `agents/README.md` and the O2 addendum in
+  `docs/PLAN-adapter-verification.md`.
+
 ## 1.6.0 — 2026-12-24
 
 - **feat: the config-content env-roles pair — opencode engine wiring becomes

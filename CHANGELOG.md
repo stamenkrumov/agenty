@@ -8,6 +8,26 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.6.0 — 2026-12-24
+
+- **feat: the config-content env-roles pair — opencode engine wiring becomes
+  framework-injected (LOCA-235).** Env construction grows one optional adapter
+  pair: `config-content-var` + `config-content-template`. For an agent that
+  takes its model ONLY from its config document — opencode 1.19.6 has no model
+  env var at all (measured) — the framework substitutes `{{MODEL}}`,
+  `{{BASE_URL}}` and `{{API_KEY}}` into the template meta.json declares and
+  exports the rendered document under the declared var. The template is data,
+  so env construction stays adapter-generic; an exported value still wins (the
+  parity contract); harness mode keeps endpoint roles unset (LOCA-107); half a
+  pair is a validation error, never a silent skip. The shipped opencode adapter
+  now declares it — `OPENAI_BASE_URL` + `OPENAI_API_KEY` (default `vllm`) under
+  the standard provider names, plus the O1-proven config rendered into
+  `OPENCODE_CONFIG_CONTENT` — so a framework-spawned opencode session needs
+  ZERO hand config (operator decision: the LOCA-227 thread, option A). Docs in
+  the same task: the README adapter table, `docs/AGENT-PLUGINS.md`,
+  `agents/README.md` and the LOCA-235 addendum in
+  `docs/PLAN-adapter-verification.md`.
+
 ## 1.5.2 — 2026-12-24
 
 - **Docs: DESIGN.md §23 — the safety model (LOCA-241, O3 of story

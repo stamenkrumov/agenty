@@ -5,8 +5,7 @@ URL. It now talks to a **registry**: every LLM API endpoint you may use
 lives in `~/.config/agenty/endpoints.json`, and every surface that needs an
 engine — the wrapper's spawn, the watcher's probes, the CLI, the setup wizard
 and the settings panel and Web UI — asks the same one resolution call "which
-endpoint?" and gets the same answer. This guide is the operator's face of
-the feature: what the file holds, what a flavor is, where the sessions'
+endpoint?" and gets the same answer. This guide covers the feature: what the file holds, what a flavor is, where the sessions'
 model comes from (the instance source), how to add, select and switch
 endpoints, and the honesty rules that decide what the framework will and
 will not claim about an endpoint.

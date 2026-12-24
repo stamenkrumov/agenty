@@ -1,4 +1,4 @@
-# adapters — the tool registry (LOCA-41)
+# adapters — the tool registry
 
 One directory per known tool id. This tree is the SOURCE OF TRUTH for two
 things the runner needs at prompt-production time:
@@ -28,7 +28,7 @@ things the runner needs at prompt-production time:
   `~/.claude.json` `mcpServers` to count as AVAILABLE (the file check, never
   a launch).
 - `required` — informational in v1: the required category is the constant
-  `project-management` (unresolved → spawn refusal, LOCA-40). Exactly one
+  `project-management` (unresolved → spawn refusal). Exactly one
   adapter may carry `required: true`, and tests/smoke.sh drift-checks that it
   is the one the seed config lists first.
 
@@ -37,7 +37,7 @@ Shipped ids: `paca`, `doop`, `playwright`. `taiga`/`unlimited_svg` are
 deliberately NOT adapters: their server entries carry machine-specific
 absolute paths, so "available" would be luck rather than configuration.
 
-## Catalog declarations — `tools:` frontmatter (LOCA-166)
+## Catalog declarations — `tools:` frontmatter
 
 Skills and workflows catalog entries declare the tools they need with a
 `tools:` frontmatter block list — a category name or one of the ids above.
@@ -46,16 +46,14 @@ The declarations are validated against the effective categories
 ids: an unknown reference is a compose/`validate` error, and catalog ids
 (`docs/TOOL-CATALOG.md`) are refused — browsing never feeds resolution.
 `agenty skills show` / `agenty workflows show` render each declaration with
-its resolution status. The declarations feed the story LOCA-164 alignment
-outcomes: strict tool pointers in the composed text (O2 — landed, LOCA-167:
-each resolved category anchors one pointer line at the end of the declaring
-entry's section; a section carrying the category's `{{TOOLS.<category>}}`
-placeholder gets no pointer) and the spawn allowlist merge (O3 — landed,
-LOCA-168: a declared tool's MCP server missing from the effective config is
-merged in from the agent's MCP-server registration file before the lean
-write, so the derived lean config carries it; a declared server registered
-nowhere warns one line and the session still spawns), per
-`docs/PLAN-skills-tools-alignment.md`.
+its resolution status. The declarations drive two behaviors: strict tool
+pointers in the composed text (each resolved category anchors one pointer
+line at the end of the declaring entry's section; a section carrying the
+category's `{{TOOLS.<category>}}` placeholder gets no pointer) and the
+spawn allowlist merge (a declared tool's MCP server missing from the
+effective config is merged in from the agent's MCP-server registration file
+before the lean write, so the derived lean config carries it; a declared
+server registered nowhere warns one line and the session still spawns).
 
 ## Where the prose renders — placeholders
 
@@ -74,9 +72,10 @@ redeploy):
 
 The same rules render `templates/AGENTS.skeleton.md` at onboarding (its
 `{{TOOLS.design}}` block); the skeleton's Paca Board Workflow section stays
-project-specific in v1 — full board-agnostic prompts are docs/ROADMAP.md §3.
+project-specific in v1 — full board-agnostic prompts are a roadmap item
+(docs/ROADMAP.md, "Tool-agnostic adapters").
 
-## Lookup order (runner-side, byte-identical in Go and the bash oracle)
+## Lookup order (runner-side, byte-identical in Go and the bash fallback)
 
 1. `$AGENTY_ADAPTERS_DIR` (explicit override — tests and dev layouts)
 2. the deployed tree: `~/.local/share/agenty/adapters` (exe-relative for the

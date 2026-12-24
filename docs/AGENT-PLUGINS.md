@@ -79,12 +79,12 @@ half-loaded adapter is never acceptable.
 | key | meaning |
 |---|---|
 | `ready-pattern` | Go regexp matching the REPL's ready state (the TUI is drawn). Compiled at parse time — a bad pattern is a load error naming the file. No pattern → the agent is never judged "ready" (honest, never faked). |
-| `proc-pattern` | Go regexp matching the agent's process tree (compiled at parse time, same error rule). No pattern → the watcher can never see the agent as RUNNING. **Known limitation (LOCA-82, open):** without a proc-pattern, zombie reclaim currently cannot distinguish "dead" from "cannot judge" and may reclaim live sessions — declare one whenever your agent has a stable process name. |
-| `busy-pattern` | Go regexp matching the REPL's BUSY state — text that is on screen ONLY while a turn is running (compiled at parse time, same error rule). The drain's mid-turn gate (LOCA-135) and the submission window's in-window busy channel (LOCA-221) need it: the ready footer is persistent chrome — claude shows it mid-turn too — so a footer match alone cannot tell "idle boundary" from "a turn is running". No pattern → the busy signal falls back to `idle-markers`. |
+| `proc-pattern` | Go regexp matching the agent's process tree (compiled at parse time, same error rule). No pattern → the watcher can never see the agent as RUNNING. **Known limitation (open):** without a proc-pattern, zombie reclaim currently cannot distinguish "dead" from "cannot judge" and may reclaim live sessions — declare one whenever your agent has a stable process name. |
+| `busy-pattern` | Go regexp matching the REPL's BUSY state — text that is on screen ONLY while a turn is running (compiled at parse time, same error rule). The drain's mid-turn gate and the submission window's in-window busy channel need it: the ready footer is persistent chrome — claude shows it mid-turn too — so a footer match alone cannot tell "idle boundary" from "a turn is running". No pattern → the busy signal falls back to `idle-markers`. |
 | `idle-prompt` | the prompt glyph the idle probe trims from the pane's last line. |
-| `conv-log-dir` | where the agent keeps its conversation log — an OPTIONAL capability. Accepts the `{{HOME}}` and `{{PROJECT_ESC}}` placeholders. No directory → session verify degrades honestly: the spawn logs one line ("submission verify skipped — agent … declares no conversation-log dir"), and the verify window instead watches the pane's busy signal — a running turn counts as proof the Enter landed, so a fast turn no longer reads as a lost Enter and the prompt is never re-typed into a working session (LOCA-221). Only when no evidence appears at all does the not-submitted error name the missing capability and what was observed, instead of promising a reclaim that cannot see it. |
+| `conv-log-dir` | where the agent keeps its conversation log — an OPTIONAL capability. Accepts the `{{HOME}}` and `{{PROJECT_ESC}}` placeholders. No directory → session verify degrades honestly: the spawn logs one line ("submission verify skipped — agent … declares no conversation-log dir"), and the verify window instead watches the pane's busy signal — a running turn counts as proof the Enter landed, so a fast turn no longer reads as a lost Enter and the prompt is never re-typed into a working session. Only when no evidence appears at all does the not-submitted error name the missing capability and what was observed, instead of promising a reclaim that cannot see it. |
 | `mcp-cache-dir` | the agent's per-server MCP log cache root (same placeholders) — OPTIONAL capability. |
-| `mcp-servers-file` | where the agent registers its MCP servers — the tools resolver reads it for availability (LOCA-80; the shipped claude-code adapter declares `{{HOME}}/.claude.json`). Same placeholders, but the file is machine-wide, so `{{PROJECT_ESC}}` expands to empty. Not declared → every tool reads as missing (honest, never guessed) and `tools check --probe` reports the gap instead of confirming a server. |
+| `mcp-servers-file` | where the agent registers its MCP servers — the tools resolver reads it for availability (the shipped claude-code adapter declares `{{HOME}}/.claude.json`). Same placeholders, but the file is machine-wide, so `{{PROJECT_ESC}}` expands to empty. Not declared → every tool reads as missing (honest, never guessed) and `tools check --probe` reports the gap instead of confirming a server. |
 | `mcp-settle-marker` | the log line inside that cache that means "connected". Without cache dir + marker, the spawn logs one honest "settle skipped" line and sends the prompt. |
 | `trust-prompt` | the folder-trust menu text the spawn accepts with Enter. Absent → the check never fires. |
 | `prompt-mode` | how prompts reach the agent; the shipped adapters declare `file` (the prompt-file mode — the spawn types the prompt into the TUI). |
@@ -127,11 +127,11 @@ framework's runtime facts are exported under. Accepted keys:
 |---|---|
 | `base-url-var` | the variable the engine base URL is exported under (`${VAR:-engine URL}`). |
 | `api-key-var` | the variable the API key is exported under. |
-| `api-key-default` | the fallback key value when nothing is exported (`${VAR:-default}`) — and the `{{API_KEY}}` fact for `config-content` / `config-files` rendering when the endpoint names no key env. Pi declares the dummy `vllm` for exactly that: pi REJECTS an empty apiKey in its provider config, even against an engine that needs no auth (measured 2026-12-24). The endpoint's key env overrides the default whenever one is named. |
+| `api-key-default` | the fallback key value when nothing is exported (`${VAR:-default}`) — and the `{{API_KEY}}` fact for `config-content` / `config-files` rendering when the endpoint names no key env. Pi declares the dummy `vllm` for exactly that: pi REJECTS an empty apiKey in its provider config, even against an engine that needs no auth. The endpoint's key env overrides the default whenever one is named. |
 | `model-vars` | array of non-empty strings — every model variable the resolved model is exported to. |
 | `caps` | array of context-window knobs — see below. |
 | `config-content-var` | the variable the rendered config document is exported under (`${VAR:-rendered document}`). |
-| `config-content-template` | the config document as a template — `{{MODEL}}`, `{{BASE_URL}}` and `{{API_KEY}}` are substituted with the resolved facts (an unknown placeholder rides through). Declared together with `config-content-var` — half a pair is a validation error. For agents that take their model ONLY from a config document, never an env var (OpenCode's wiring is `OPENCODE_CONFIG_CONTENT`, LOCA-235). |
+| `config-content-template` | the config document as a template — `{{MODEL}}`, `{{BASE_URL}}` and `{{API_KEY}}` are substituted with the resolved facts (an unknown placeholder rides through). Declared together with `config-content-var` — half a pair is a validation error. For agents that take their model ONLY from a config document, never an env var (OpenCode's wiring is `OPENCODE_CONFIG_CONTENT`). |
 
 Each `caps` entry accepts exactly: `var` (required, non-empty — the
 exported name), `default` (required, non-empty — the value when nothing is
@@ -142,10 +142,10 @@ the var itself, e.g. a framework knob like `AGENTY_MAX_SUBAGENTS`),
 `model-derived` (optional bool — the default is computed as
 `max_model_len − max_model_len/8` when `max_model_len` is known).
 
-**`config-files`** — the file variant of engine wiring (LOCA-236): for
+**`config-files`** — the file variant of engine wiring: for
 agents whose config can only arrive as FILES under a config dir (Pi: the
-`models.json` provider entry plus the `settings.json` defaults — measured
-2026-12-23: no base-URL or model env var exists, and no inline-config env).
+`models.json` provider entry plus the `settings.json` defaults — no
+base-URL or model env var exists, and no inline-config env).
 The framework renders its three runtime facts into each template, writes them
 under a framework-owned dir and exports that dir under `dir-var` — zero hand
 config for a framework-spawned session, and the user's own config files are
@@ -208,21 +208,21 @@ agent ids, so a plugin's missing capabilities degrade honestly instead of
 faking success:
 
 - no `ready-pattern` → never "ready";
-- no `proc-pattern` → never RUNNING (and see the LOCA-82 note above);
+- no `proc-pattern` → never RUNNING (and see the known-limitation note above);
 - no `conv-log-dir` → verify skipped with one logged line at spawn;
 - no `mcp-cache-dir` / `mcp-settle-marker` → settle skipped, logged once;
 - no `mcp-servers-file` → tool availability cannot be judged: every tool
   reads as missing (never guessed) and `tools check --probe` names the gap;
-  the spawn gate skips its required-category check as UNVERIFIABLE
-  (LOCA-224) — an absent registration file is absence of evidence, never a
+  the spawn gate skips its required-category check as UNVERIFIABLE — an
+  absent registration file is absence of evidence, never a
   fleet-wide spawn refusal;
 - no `idle-blank-rests` → never idle;
 - no `launch-flags` role → that feature is skipped for your agent;
 - no `env-roles` key → that export is skipped — with one exception: the
-  `config-content` pair (LOCA-235) is one mechanism, so declaring half of it
+  `config-content` pair is one mechanism, so declaring half of it
   is a validation error, never a silent skip;
 - no `config-files` → the agent runs on its own defaults; no dir is written
-  or exported. The block itself is one mechanism (LOCA-236) — half a
+  or exported. The block itself is one mechanism — half a
   declaration is a validation error, never a silent skip;
 
 The shipped `claude-code` adapter's facts are the reference for what a

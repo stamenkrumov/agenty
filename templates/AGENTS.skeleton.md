@@ -1,6 +1,6 @@
 <!--
 templates/AGENTS.skeleton.md — the shared project ruleset for every
-watcher-managed project (LOCA-7, 2026-12-07; recorded in docs/ROADMAP.md §2).
+watcher-managed project.
 
 One standard everywhere: the watcher rotates worker sessions across projects
 on the same board conventions, so the engineering discipline — TDD, a
@@ -8,7 +8,7 @@ verification gate, a commit hook that runs the tests, the per-task git flow,
 deploying the latest version at the end of each completed task — must not
 depend on which project a session happens to land in.
 
-LOCA-159 (2026-12-19) re-cut this file to that end: the common development
+This file was re-cut to that end: the common development
 process — board workflow, sprint model, task adoption, the per-task loop and
 its Done gate, handoff behavior, branch mechanics, verification discipline —
 now lives in ONE place: the agenty skills attached to the worker workflows
@@ -18,13 +18,13 @@ conventions, verification gate, git-flow values, deploy mechanics and release
 procedure that the skills read. A project's AGENTS.md points at the process;
 it does not copy it.
 
-LOCA-213 (2026-12-23) renamed this skeleton and made AGENTS.md the canonical
+AGENTS.md is the canonical
 project-instruction file: every supported agent CLI (claude-code ≥2.1,
 opencode, pi) reads AGENTS.md natively, and when a project carries BOTH
 AGENTS.md and CLAUDE.md the agents diverge — claude-code reads CLAUDE.md and
 drops AGENTS.md, opencode/pi read AGENTS.md and drop CLAUDE.md — so a project
 keeps ONE instruction file (AGENTS.md), never a parallel CLAUDE.md. The only
-exception is the agenty repo itself (LOCA-200): a public, sanitized AGENTS.md
+exception is the agenty repo itself: a public, sanitized AGENTS.md
 plus a git-ignored, machine-local CLAUDE.md overlay carrying the operator's
 private pins, which claude sessions read in preference (it is a superset).
 
@@ -37,17 +37,18 @@ How to apply:
     wording and structure, keeping each project's own specifics — commands,
     ports, stack conventions, live-verification paths, deploy mechanics,
     incident notes — in the project's sections. Project specifics are never
-    overridden. Projects still carrying the pre-LOCA-159 process sections
+    overridden. Projects still carrying the old process sections
     re-align on their next touch: the process prose they duplicate is now
     delivered by the skills at spawn, so the copy in AGENTS.md only drifts.
     A project whose instruction file is still named CLAUDE.md migrates it by
     renaming — `git mv CLAUDE.md AGENTS.md` plus an internal-reference sweep
-    (LOCA-213) — and then keeps no CLAUDE.md at all: the two-file shape makes
+    — and then keeps no CLAUDE.md at all: the two-file shape makes
     the agents read different instructions for the same project. The agenty
     repo itself is the only exception (its git-ignored CLAUDE.md is the
-    LOCA-200 private overlay, not a parallel instruction file).
+    machine-private overlay, not a parallel instruction file).
   • {{BOARD_WORKFLOW}} marks where the future tool-agnostic adapter layer
-    (docs/ROADMAP.md §3) renders the board section. v0 ships the shared Paca
+    (docs/ROADMAP.md — "Tool-agnostic adapters") renders the board section.
+    v0 ships the shared Paca
     pins as the universal section, so the marker is a comment only.
   • {{TOOLS.<category>}} placeholders (v1: {{TOOLS.design}}) render the
     framework's tool prose from the adapters registry (agenty repo
@@ -88,7 +89,7 @@ adoption and selection, the per-task loop and its Done gate, branch and
 version mechanics, handoff behavior, blocked parking, verification
 discipline and the test-quality rules, context economy and context-window
 monitoring, the story procedure, the code-review workflow and dependency
-hygiene (LOCA-160). The skills ship with the framework (agenty repo
+hygiene. The skills ship with the framework (agenty repo
 `templates/skills/`, attached by `templates/workflows/worker*.md`) and are
 the single source of truth for process rules: a process change lands there,
 never in a project's AGENTS.md.
@@ -115,7 +116,7 @@ reference.
 ## Board pins — <PROJECT> (<PREFIX>)
 
 <!-- {{BOARD_WORKFLOW}} — adapter-rendered for non-Paca boards
-     (docs/ROADMAP.md §3); v0 ships the shared Paca pins as the universal
+     (docs/ROADMAP.md — "Tool-agnostic adapters"); v0 ships the shared Paca pins as the universal
      section. -->
 
 The board process itself — sprint model, adoption order, blocked parking,

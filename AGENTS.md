@@ -6,7 +6,7 @@ LLM engine and rotates them around task boards.
 
 This is the **public instructions file** — the canonical instruction file of
 this repository, and the one every supported agent CLI (Claude Code ≥ 2.1,
-OpenCode, Pi) loads natively. It carries the same rules the operator's machine
+OpenCode, Pi) loads natively. It carries the same rules each machine
 follows through its local `CLAUDE.md`, with every private identifier removed:
 no board pins, no remote URLs, no machine specifics. Those values live on each
 machine (the local `CLAUDE.md`, `~/.config/agenty/`) and are deliberately not
@@ -15,7 +15,7 @@ way. The local `CLAUDE.md` is a machine-private overlay, never a parallel
 instruction file: when both files exist Claude Code reads `CLAUDE.md` and
 drops `AGENTS.md` (OpenCode and Pi do the reverse), so a watcher-managed
 project keeps `AGENTS.md` alone — the full model and the migration path are in
-the README's "Project instruction files" section (LOCA-213).
+the README's "Project instruction files" section.
 
 ## What this repository is
 
@@ -46,8 +46,7 @@ adapter defines *which CLI runs it* — any worker type runs on the selected
 agent. Custom watchers keep their direct `PROMPT=workflow:<name>` references
 (documented against the model, not routed through the registry); the
 `maintenance` and `single` workflows stay catalog-only extension points with
-no type until a spawn surface wires them. Rationale and history:
-`docs/PLAN-worker-workflow-relation.md`.
+no type until a spawn surface wires them.
 
 ## The process rules live in the skills
 

@@ -1,4 +1,4 @@
-# The tool catalog (LOCA-42)
+# The tool catalog
 
 The catalog is the framework's **browsing surface for open-source MCP tools**:
 a committed, curated list of real projects per tool category (project

@@ -1314,7 +1314,7 @@ fi
 
 echo "== engineering-ruleset skeleton (LOCA-7, re-cut by LOCA-159) =="
 # templates/AGENTS.skeleton.md is the shared project ruleset every
-# watcher-managed project is built from (LOCA-7; docs/ROADMAP.md §2). Since
+# watcher-managed project is built from (LOCA-7). Since
 # LOCA-159 the skeleton carries ONLY project-specific content: the common
 # development process (board workflow, sprint model, task adoption, the
 # per-task loop, handoff behavior, branch mechanics, verification discipline)

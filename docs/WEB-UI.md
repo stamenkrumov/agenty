@@ -1,11 +1,10 @@
-# Web UI — access guide (LOCA-92, updated by LOCA-96, LOCA-125, LOCA-126, LOCA-127, LOCA-139, LOCA-154 and LOCA-182)
+# Web UI — access guide
 
 How to turn on, reach and safely operate the web UI (`agenty ui`) — the
 browser face over the whole framework: what is running, what the daemon
-decided, and steering it when needed. Design rationale and the API
-reference live in `docs/PLAN-web-ui.md`; the runtime design section is
-`docs/DESIGN.md` §17. This guide is the operator's map: **read the
-security sections before you expose the port.**
+decided, and steering it when needed. The runtime design section is
+`docs/DESIGN.md` §17. This guide is the map for whoever runs the machine:
+**read the security sections before you expose the port.**
 
 ## What it is
 
@@ -15,10 +14,10 @@ app — three static assets, no network fetches — serving the operational
 API. Sign-in is the machine's own OS account through the system PAM
 stack; sessions are in-memory tokens (a restart signs everyone out).
 
-It is **additive**: `agenty watch --status` stays the decision oracle,
-the CLI stays, and `agenty panel` (localhost-first settings) keeps its
-own port, its own cookie and its own sessions. A panel token never
-authorizes the UI, and vice versa.
+It is **additive**: `agenty watch --status` stays the authoritative
+decision table, the CLI stays, and `agenty panel` (localhost-first
+settings) keeps its own port, its own cookie and its own sessions. A
+panel token never authorizes the UI, and vice versa.
 
 ## Enabling it
 
@@ -32,7 +31,7 @@ systemctl --user start agenty-ui     # or: enable --now in one step
 
 Without that opt-in `install.sh` deploys nothing UI-related and nothing
 starts at boot. An existing `agenty-ui.service` is never overwritten —
-a differing file is left in place for the operator to resolve. To run it
+a differing file is left in place for you to resolve. To run it
 without systemd at all: `agenty ui` in a terminal (same bind policy
 applies), or `agenty ui -d` as a background session that survives a
 dropped ssh connection (The background session, below).
@@ -52,7 +51,7 @@ start works too. A bind change takes effect only on restart.
 | `UI_PORT` | `8421` | port to listen on |
 | `UI_SESSION_MINUTES` | `480` | session-token lifetime (8 h) |
 | `UI_TLS_CERT` / `UI_TLS_KEY` | — | TLS certificate + key (both files or neither) |
-| `UI_ALLOW_INSECURE` | — | legacy — kept so existing configs keep parsing (LOCA-96) |
+| `UI_ALLOW_INSECURE` | — | legacy — kept so existing configs keep parsing |
 
 Two **command-line flags** narrow the bind scope for one run, and they
 override `UI_BIND` from the file and the environment (the most explicit
@@ -72,7 +71,7 @@ untouched keys survive; re-saving the same values is a no-op). Saving a
 bind/port/TLS change answers `restart_required` — the bind policy reacts
 on the next start, never live.
 
-## The background session (LOCA-139)
+## The background session
 
 A plain `agenty ui` lives and dies with the terminal that started it —
 fine on a console, not sustainable over ssh from a phone, where a dropped
@@ -109,17 +108,16 @@ exactly like the foreground start, and the confirmation carries the same
 URL and sign-in guidance. The foreground path is untouched — `agenty ui`
 without `-d` registers no record and stops with Ctrl-C as before.
 
-## The bind policy — warn and allow (LOCA-96)
+## The bind policy — warn and allow
 
 The default bind is `0.0.0.0`, so a plain `agenty ui` on a reachable
 network **starts and logs a loud warning** — it no longer refuses. (This
-is the operator's ask of 2026-12-15, replacing the LOCA-87 fail-closed
-guard: such tools typically run on machines not directly reachable from
-the internet, and the refusal blocked the operator's own use.) The
-warning names the exposure, says so when the UI serves cleartext (no
-TLS pair configured), and lists the ways to narrow the scope:
-`--local`, `--network <addr>` or `UI_BIND=127.0.0.1` — plus the firewall
-expectation below.
+replaced an earlier fail-closed guard: such tools typically run on
+machines not directly reachable from the internet, and the refusal
+blocked legitimate use.) The warning names the exposure, says so when
+the UI serves cleartext (no TLS pair configured), and lists the ways to
+narrow the scope: `--local`, `--network <addr>` or `UI_BIND=127.0.0.1` —
+plus the firewall expectation below.
 
 What is still a refusal: a half-configured or broken TLS pair — never a
 silent downgrade to cleartext, even on a loopback bind. TLS remains the
@@ -169,10 +167,9 @@ ss -tlnp | grep 8421        # who is listening, on which address
 
 ## Cleartext on the network — what it exposes, stated plainly
 
-Since LOCA-96 a non-loopback bind without a TLS pair is the default and
-starts with the loud warning, so this section is about the situation the
-warning describes. What serving cleartext beyond this machine means in
-practice:
+A non-loopback bind without a TLS pair is the default and starts with the
+loud warning, so this section is about the situation the warning
+describes. What serving cleartext beyond this machine means in practice:
 
 - **Your machine password travels in cleartext** at sign-in — anyone
   on the network path between you and the box can read it, and the
@@ -186,9 +183,9 @@ practice:
   cleartext beyond this machine.
 
 Keep the bind on a trusted, segmented LAN you control, prefer a loopback
-bind plus an SSH tunnel when the client and server are the same
-operator, and configure the TLS pair when the network is not yours to
-trust. `UI_ALLOW_INSECURE=1` is the old opt-in's knob — it still parses
+bind plus an SSH tunnel when the client and server are yours, and
+configure the TLS pair when the network is not yours to trust.
+`UI_ALLOW_INSECURE=1` is the old opt-in's knob — it still parses
 (existing configs and environments keep working) but no longer gates
 anything: the bind starts with the warning either way.
 
@@ -220,23 +217,22 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
 | **Workflows** | the **prompt face** — every session kind with its protection badge (`shipped · protected`, `overlay of …`, `yours`), extends chain, attached skills, and the compose preview: the exact bytes a spawn receives, cut into its parts | attach / detach a skill, create a workflow, reset an overlay to factory, delete your own entries |
 | **Skills** | the skill catalog with the same protection badges, descriptions and the workflows each skill is used by; detail pane with body, extends line and overlay note | edit a skill (your catalog; shipped names get an overlay), reset an overlay, delete your own entries |
-| **Builder** | the flows list over both scopes — All / Project / Global filter, rows with the block summary (blocks, conditions, loops), the origin chip and open / export / delete; the flow editor embedded from the same assets `agenty builder` serves (LOCA-182) | create a flow, open it in the editor, export it, delete it (the editor saves, validates and compiles) |
+| **Builder** | the flows list over both scopes — All / Project / Global filter, rows with the block summary (blocks, conditions, loops), the origin chip and open / export / delete; the flow editor embedded from the same assets `agenty builder` serves | create a flow, open it in the editor, export it, delete it (the editor saves, validates and compiles) |
 
-## The skills catalog screens (LOCA-153 CLI, LOCA-154 Web UI)
+## The skills catalog screens
 
-The **Workflows** and **Skills** screens (doop frames 47/48; the final form
-in frame 51) are the browser face of the catalog the CLI already drives
-(`agenty workflows`, `agenty skills`). On the ui face they lead the
-**Configure** group, ahead of Settings; on the panel face they are nav
-entries of their own, the way Notifications is. The "Skills" in these screens
-are **agenty skills** — the catalog's prompt-composition units — not the
-agent CLIs' native skills concept (Claude Code skills): agent-native skills
-are a different thing, and the two are unrelated.
+The **Workflows** and **Skills** screens are the browser face of the
+catalog the CLI already drives (`agenty workflows`, `agenty skills`). On
+the ui face they lead the **Configure** group, ahead of Settings; on the
+panel face they are nav entries of their own, the way Notifications is.
+The "Skills" in these screens are **agenty skills** — the catalog's
+prompt-composition units — not the agent CLIs' native skills concept
+(Claude Code skills): agent-native skills are a different thing, and the
+two are unrelated.
 
-Since LOCA-158 the Workflows screen is the **prompt face**: the legacy Agent
-& Prompts screen is retired, and every fresh session's prompt is composed
-from a workflow and the skills attached to it — so this screen shows the
-exact bytes a spawn receives, part by part.
+The Workflows screen is the **prompt face**: every fresh session's prompt
+is composed from a workflow and the skills attached to it — so this screen
+shows the exact bytes a spawn receives, part by part.
 
 - **Workflows** lists every session kind — shipped seeds and your own — with
   its protection badge (`shipped · protected`, `overlay of <name>`, or
@@ -246,8 +242,7 @@ exact bytes a spawn receives, part by part.
   the CLI prints the same cut: `agenty workflows compose <name> --sections`.
   A declared tool category that resolves adds its own green-ruled pointer
   section (category → resolved tool → MCP server) where the declaring entry
-  ends (LOCA-167). From there you attach or detach a skill, or create a new
-  workflow.
+  ends. From there you attach or detach a skill, or create a new workflow.
 - **Skills** lists the catalog with one-line descriptions and the workflows
   each skill is attached to; the detail pane shows the body, the extends
   line, the file the entry lives in, and — for a shipped seed — where your
@@ -273,18 +268,17 @@ application/json`):
 | `GET /api/workflows/{name}/compose` | the composed text section by section — byte-identical to `agenty workflows compose <name>` |
 | `POST /api/workflows/{name}/attach` · `…/detach` | copy-on-write: the overlay gains or loses the skill, the seed untouched |
 
-The entry JSON carries the declared `tools:` (LOCA-166) — forward-compatible
-metadata; the screens do not render it yet, and the editor does not expose it
-as a structured field (file + `$EDITOR` + the CLI remain the authoring
-surface — `docs/PLAN-skills-tools-alignment.md` §6).
+The entry JSON carries the declared `tools:` — forward-compatible metadata;
+the screens do not render it yet, and the editor does not expose it as a
+structured field (file + `$EDITOR` + the CLI remain the authoring surface).
 
-## The Builder section (LOCA-182)
+## The Builder section
 
-The **Builder** screen (doop frame drLBP4nMzr) brings the visual flow
-builder into the signed-in web UI. It joins the **Configure** group after
-Skills (on the panel face it is a nav entry of its own); the standalone
-builder face (`agenty builder`, LOCA-180/181) stays as it is — the section
-mounts the same embedded assets, so both faces render the same editor.
+The **Builder** screen brings the visual flow builder into the signed-in
+web UI. It joins the **Configure** group after Skills (on the panel face it
+is a nav entry of its own); the standalone builder face (`agenty builder`)
+stays as it is — the section mounts the same embedded assets, so both faces
+render the same editor.
 
 - The list shows every flow in both scopes — project
   (`~/.config/agenty/projects/<key>/flows/`) and global (`~/.config/agenty/flows/`) — with
@@ -297,8 +291,8 @@ mounts the same embedded assets, so both faces render the same editor.
   face serves, in an iframe on the same origin — its fetches carry the
   session cookie. **Export** (both the list row's button and the editor's)
   downloads the flow as an `agenty.export/v1` bundle — the one portable
-  file shape `agenty flows import` accepts (LOCA-186); the server stamps
-  the envelope, so the browser never re-defines the bundle shape. Saving,
+  file shape `agenty flows import` accepts; the server stamps the
+  envelope, so the browser never re-defines the bundle shape. Saving,
   validating and compiling happen in the editor, exactly as on the
   standalone face.
 
@@ -313,31 +307,31 @@ document is inert without the API.
 |---|---|
 | `GET /api/flows` | the list: every flow in both scopes, project first, with the block summary — or the parse error |
 | `POST /api/flows` | create the starter skeleton (`{name, scope?}` — project by default; 409 if it already exists) |
-| `GET /api/flows/{name}?scope=` | one flow in full — with `?bundle=1` the `agenty.export/v1` bundle instead (LOCA-186) |
+| `GET /api/flows/{name}?scope=` | one flow in full — with `?bundle=1` the `agenty.export/v1` bundle instead |
 | `PUT /api/flows/{name}?scope=` | save the flow document (schema-parsed; its name must match the route's) |
 | `DELETE /api/flows/{name}?scope=` | delete the flow |
 | `POST /api/flows/{name}/validate` · `…/compile` | the validator's findings; compile writes the workflow to the user catalog and returns its text and path |
-| `POST /api/flows/{name}/export` | the body's flow document as an `agenty.export/v1` bundle (LOCA-186 — the editor's export button) |
+| `POST /api/flows/{name}/export` | the body's flow document as an `agenty.export/v1` bundle (the editor's export button) |
 
-## Notifications settings (LOCA-125, browser channel LOCA-126, email channel LOCA-127)
+## Notifications settings
 
-The **Notifications** screen (doop frame 40) is where the two delivery
-channels and their shared filter live: the browser card (permission state,
-the one-press opt-in, a test notification), the email card (host, port,
-security, from, recipients, password, test mail) and the filter list of
-event kinds that both channels read. It reads and writes
-`~/.config/agenty/notify.conf` through `/api/config/notify` — the same
-line-preserving writer as every other conf face: comments and untouched
-keys survive, re-saving the same values is a no-op, and the password is
-write-only (masked on every read, the `********` sentinel keeps the stored
-value, never echoed and never logged).
+The **Notifications** screen is where the two delivery channels and their
+shared filter live: the browser card (permission state, the one-press
+opt-in, a test notification), the email card (host, port, security, from,
+recipients, password, test mail) and the filter list of event kinds that
+both channels read. It reads and writes `~/.config/agenty/notify.conf`
+through `/api/config/notify` — the same line-preserving writer as every
+other conf face: comments and untouched keys survive, re-saving the same
+values is a no-op, and the password is write-only (masked on every read,
+the `********` sentinel keeps the stored value, never echoed and never
+logged).
 
 On the panel face it is a nav entry of its own; on the ui face it hangs off
 the Settings hub. The General screen's old read-only Notifications card —
 the one pointing at a user-level mail utility outside the framework — is
 replaced by a link to this screen.
 
-### The browser channel (LOCA-126, doop frames 41/42)
+### The browser channel
 
 The channel is live. While a UI tab is open, a loop (every 15 s, and again
 whenever the tab becomes visible) reads the event stream through
@@ -353,7 +347,7 @@ history: delivery baselines on the stream's newest event the first time the
 channel is armed, and a key set in `localStorage` keeps the same event from
 showing twice.
 
-The card restates the four permission states (frame 41): **not asked yet**,
+The card restates the four permission states: **not asked yet**,
 **allowed**, **blocked**, **unsupported**. Permission is asked for in
 exactly one place — the "Enable notifications" press — and never on page
 load; the press first queries `navigator.permissions.query` (no dialog)
@@ -371,7 +365,7 @@ Honest scope, stated on the screen itself: browser delivery needs an open
 tab (in-tab delivery, not Web Push — a closed tab means the event waits in
 `events.log`), which is exactly what the email channel below is for.
 
-### The email channel (LOCA-127)
+### The email channel
 
 The channel is live. Every event that lands on the stream gets a delivery
 attempt when the email card is enabled and the kind passes the shared
@@ -384,15 +378,14 @@ stream.
 The card's knobs write through the same conf face: host, port, security
 (`starttls`, `tls` or `none`), from address, comma-separated recipients and
 the password (write-only like every secret — masked on every read, the
-`********` sentinel keeps the stored value). TLS is required unless the
-operator explicitly picks `none`: a server that does not offer STARTTLS
-fails the send rather than silently downgrading to cleartext, and bounded
-deadlines (10 s dial, 30 s conversation) keep a dead mail host from ever
-stalling a watcher decision. Every send — the test mail included — is
-audited to `watch.log` in the steering lines' format (`[<ts>]
-[<project|*>] notify: email <kind> → N recipients`, or `FAILED: <reason>`);
-a broken mail path can never turn a successful stream append into a failed
-decision.
+`********` sentinel keeps the stored value). TLS is required unless you
+explicitly pick `none`: a server that does not offer STARTTLS fails the
+send rather than silently downgrading to cleartext, and bounded deadlines
+(10 s dial, 30 s conversation) keep a dead mail host from ever stalling a
+watcher decision. Every send — the test mail included — is audited to
+`watch.log` in the steering lines' format (`[<ts>] [<project|*>] notify:
+email <kind> → N recipients`, or `FAILED: <reason>`); a broken mail path
+can never turn a successful stream append into a failed decision.
 
 **Send test mail** fires one sample to the configured recipients and
 answers honestly: 200 with the recipient count, 400 naming the knob that is
@@ -405,17 +398,15 @@ ever carries it.
 Two steering capabilities live on the API but not on a screen yet:
 **spawn** (one spawn now through the daemon's guard chain) and the
 **daemon controls** (run one pass now / restart, `POST
-/api/ui/daemon`) — the dedicated *Watcher & daemon* operational screen
-from the design (doop frame 27) is the separate outcome task **LOCA-94**
-and is not implemented yet; until it lands, those actions are reachable
-only from the CLI and the API. The nav's **Watcher** entry opens the
-panel's Watcher settings screen (cadence knobs, valves, and — since
-LOCA-158 — the rotation-policy knobs `WATCH_ALLOW_ATTACHED_ROTATION` and
-`WATCH_DRY_RUN`, doop frame 52), not that screen. Nothing on the UI
-re-decides: the watcher's decision logic is untouched; the UI reads state
-and writes the same markers the CLI writes.
+/api/ui/daemon`) — a dedicated *Watcher & daemon* operational screen is
+planned; until it lands, those actions are reachable only from the CLI
+and the API. The nav's **Watcher** entry opens the panel's Watcher
+settings screen (cadence knobs, valves, and the rotation-policy knobs
+`WATCH_ALLOW_ATTACHED_ROTATION` and `WATCH_DRY_RUN`), not that screen.
+Nothing on the UI re-decides: the watcher's decision logic is untouched;
+the UI reads state and writes the same markers the CLI writes.
 
-The **session chat API** (LOCA-131) is API-first in the same way: `GET
+The **session chat API** is API-first in the same way: `GET
 /api/ui/transcript/<project>` serves the session's conversation log as an
 incremental event batch — each poll returns only what is new since the last,
 with the cursor to send back, the session's liveness flag, and an honest
@@ -423,26 +414,25 @@ capability gap (`no-conv-log` / `no-conv-files`) when the transcript is not
 available. `GET`/`POST /api/ui/message/<project>` read and write the
 project's operator-message inbox: one JSON file per message under
 `~/.local/state/agenty/messages/<escaped project path>/`, each stamped
-`queued` at the POST and `delivered` when the watcher's drain (LOCA-133)
-hands it to the session.
+`queued` at the POST and `delivered` when the watcher's drain hands it to
+the session.
 
-The drain itself (LOCA-133) runs on the watcher's own tick, in the pass
-where nothing else acts on the session, and only when the session sits at
-its idle REPL boundary — watcher-owned, not attached to by a human, and no
-busy marker on screen. The busy signal is what makes "idle boundary" mean
-that (LOCA-135): the ready footer is persistent chrome — claude shows it
-mid-turn too — so the gate carries the adapter's busy indicator
-(`busy-pattern`, e.g. "esc to interrupt", plus the `idle-markers` list) to
-tell "a turn is running" from "waiting for input". A mid-turn message
-simply waits for the next idle boundary; that wait *is* the mid-turn
-experience from the operator's side. Delivery injects the oldest queued
-message through the watcher's existing chunked send, wrapped in the marker
-protocol `[operator message — read and keep in mind] … [/operator message]`,
-verifies it with the conversation-log freshness check (the spawn verify's
-machinery, with a bounded read — the last MiB of each log per pass — and
-the busy-REPL guard on the true busy signal), and stamps `delivered` +
-RFC3339 atomically. An unconfirmed delivery is never stamped — the message
-stays queued, and a per-message redelivery backoff
+The drain itself runs on the watcher's own tick, in the pass where nothing
+else acts on the session, and only when the session sits at its idle REPL
+boundary — watcher-owned, not attached to by a human, and no busy marker on
+screen. The busy signal is what makes "idle boundary" mean that: the ready
+footer is persistent chrome — claude shows it mid-turn too — so the gate
+carries the adapter's busy indicator (`busy-pattern`, e.g. "esc to
+interrupt", plus the `idle-markers` list) to tell "a turn is running" from
+"waiting for input". A mid-turn message simply waits for the next idle
+boundary; that wait *is* the mid-turn experience. Delivery injects the
+oldest queued message through the watcher's existing chunked send, wrapped
+in the marker protocol `[operator message — read and keep in mind] …
+[/operator message]`, verifies it with the conversation-log freshness check
+(the spawn verify's machinery, with a bounded read — the last MiB of each
+log per pass — and the busy-REPL guard on the true busy signal), and
+stamps `delivered` + RFC3339 atomically. An unconfirmed delivery is never
+stamped — the message stays queued, and a per-message redelivery backoff
 (`WATCH_MSG_REDELIVER_MIN`, default 300 s) paces the next attempt, so an
 unconfirmable message can never flood; every attempt is recorded ON the
 message (attempts + timestamp), which survives a watcher restart. Every
@@ -451,44 +441,43 @@ precedes the injection), and the pull/continue prompts carry the matching
 standing-guidance sentence, so a message that lands between turns shapes
 the work it interrupts.
 
-The chat-style Sessions screen that consumes these routes (**LOCA-132**,
-doop frames 43–46 on canvas `MgQy45lKWS`) renders the transcript as a live
-conversation: operator turns as accent cards, assistant text as the stream,
-tool calls as chips whose dot and state follow the reader's own done /
-failed / running truth, framework and system notices as hairline banners
-interleaved with the conversation in time order. It polls on the app's
-~2 s rhythm, dedupes by stable event id, and yields auto-scroll the moment
-the operator scrolls up (a jump-to-latest button resumes following). The
-pane tail is never lost: a "Raw terminal" toggle shows it (with its own way
-back), and in a capability gap (`no-conv-log` / `no-conv-files`) it is the
-only conversation view — an honest note names the gap and the tail carries
-the screen. Below the stream sits the composer: it posts to the message
-route, shows the inbox's queued / delivered stamps under the box, and one
-line says plainly where the words land — queued for the turn boundary while
-a tool runs, at the next idle boundary otherwise. A page reload replays the
-tab's cached events (the reader's cursor is server-side state and
-`since` is advisory, so a reloaded tab would otherwise watch an empty
-stream) and then follows live from there.
+The chat-style Sessions screen that consumes these routes renders the
+transcript as a live conversation: your turns as accent cards, assistant
+text as the stream, tool calls as chips whose dot and state follow the
+reader's own done / failed / running truth, framework and system notices
+as hairline banners interleaved with the conversation in time order. It
+polls on the app's ~2 s rhythm, dedupes by stable event id, and yields
+auto-scroll the moment you scroll up (a jump-to-latest button resumes
+following). The pane tail is never lost: a "Raw terminal" toggle shows it
+(with its own way back), and in a capability gap (`no-conv-log` /
+`no-conv-files`) it is the only conversation view — an honest note names
+the gap and the tail carries the screen. Below the stream sits the
+composer: it posts to the message route, shows the inbox's queued /
+delivered stamps under the box, and one line says plainly where the words
+land — queued for the turn boundary while a tool runs, at the next idle
+boundary otherwise. A page reload replays the tab's cached events (the
+reader's cursor is server-side state and `since` is advisory, so a reloaded
+tab would otherwise watch an empty stream) and then follows live from there.
 
 ## The audit trail
 
 Every steering action is written to `~/.local/state/agenty/watch.log`
 **before** the action runs, with the acting user and the action —
-`steer: pause by <user> (ui)`, `daemon: pass by <user> (ui)` — so an
-operator reading the log later can see who did what when. The session
-chat's writes follow the same discipline: queuing an operator message
-(`POST /api/ui/message/<project>`, LOCA-131) appends `message: queued by
-<user> (ui) — <the message's first line>` **before** the inbox file
-exists, so a refusal and a mid-write crash both leave the trace of who
-asked for what. Only the first line rides in the log (capped, ellipsis
-marked) — the full text stays in the inbox file, never in watch.log.
-The Activity screen's log tail reads the same file. Request logging is
-method/path/status only: no bodies, no credentials.
+`steer: pause by <user> (ui)`, `daemon: pass by <user> (ui)` — so anyone
+reading the log later can see who did what when. The session chat's writes
+follow the same discipline: queuing an operator message
+(`POST /api/ui/message/<project>`) appends `message: queued by <user> (ui)
+— <the message's first line>` **before** the inbox file exists, so a
+refusal and a mid-write crash both leave the trace of who asked for what.
+Only the first line rides in the log (capped, ellipsis marked) — the full
+text stays in the inbox file, never in watch.log. The Activity screen's log
+tail reads the same file. Request logging is method/path/status only: no
+bodies, no credentials.
 
 ## Relationship to the CLI and the panel
 
-- `agenty watch --status` stays the byte-parity oracle for watcher
-  decisions; the parity harnesses never invoke the UI.
+- `agenty watch --status` stays the authoritative view of what the watcher
+  decides; the test suite's parity harnesses never invoke the UI.
 - `agenty panel` is unchanged: its own localhost face on port 8420, its
   own screens, its own sessions. The UI's Settings section is those
   screens' faces on the same routes — one sign-in covers both, but the

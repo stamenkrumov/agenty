@@ -1766,6 +1766,11 @@ fi
   && ok "copy mode: maintenance watcher installed" || bad "copy mode: maintenance.sh missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
   && ok "copy mode: maintenance.conf seeded" || bad "copy mode: maintenance.conf not seeded"
+# LOCA-250: the audit scheduler's conf seeds the same way (only when missing,
+# never overwritten); its AUDIT_ON_CALENDAR is the render source of the
+# installed audit timer's cadence (the maintenance timer's LOCA-81 pattern).
+[[ -f "$TMPHOME/.config/agenty/audit.conf" ]] \
+  && ok "copy mode: audit.conf seeded" || bad "copy mode: audit.conf not seeded"
 # LOCA-158: the legacy prompt files are no longer seeded — the Workflows
 # screen is the prompt face and the spawn chain is compose → builtin, so a
 # fresh install leaves no prompt-*.md in the config dir.
@@ -2896,6 +2901,111 @@ sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
 grep -qE '^OnCalendar=\*-\*-\* \*:00:00$' "$MAINT_TIMER" \
   && ok "maint cadence: conf without the key falls back to hourly default" \
   || bad "maint cadence: missing key did not fall back to the default"
+
+# LOCA-250: the audit scheduler's cadence tunable and units — the audit
+# mirror of the maintenance test above. Checks: the shipped default is DAILY
+# 04:00 (an audit pass is a long, agent-heavy run — it belongs overnight; the
+# idle gate at run time decides whether the box is free), the conf template
+# ships AUDIT_ON_CALENDAR at the same default, the service carries the
+# house-rule shape (oneshot, %h-portable, bounded, no [Install]), a sandbox
+# install lands both units, re-runs stay idempotent, a conf cadence wins
+# (stable render), a conf without the key falls back to the shipped default,
+# and the live conf is never overwritten. Skips cleanly without a Go
+# toolchain — install.sh then deploys the bash fallback and no audit units
+# with it (a timer firing `agenty audit scan --timer` against the wrapper
+# would fail on every fire).
+AUDIT_TIMER="$TMPHOME6/.config/systemd/user/agenty-audit.timer"
+AUDIT_SERVICE="$TMPHOME6/.config/systemd/user/agenty-audit.service"
+AUDIT_CONF_LIVE="$TMPHOME6/.config/agenty/audit.conf"
+
+grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$ROOT/systemd/agenty-audit.timer" \
+  && ok "audit cadence: shipped default is daily 04:00" \
+  || bad "audit cadence: shipped default is not daily 04:00"
+if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-audit.timer"; then
+  bad "audit cadence: timer has an inline comment after a value (house rule)"
+else
+  ok "audit cadence: timer has no inline comments after values"
+fi
+grep -qE '^AUDIT_ON_CALENDAR="\*-\*-\* 04:00:00"' "$ROOT/config/audit.template.conf" \
+  && ok "audit cadence: conf template ships AUDIT_ON_CALENDAR at the daily default" \
+  || bad "audit cadence: conf template does not ship AUDIT_ON_CALENDAR at the daily default"
+if [[ ! -f "$ROOT/systemd/agenty-audit.service" ]]; then
+  bad "audit cadence: agenty-audit.service is missing from the repo"
+else
+  grep -qE '^Type=oneshot$' "$ROOT/systemd/agenty-audit.service" \
+    && ok "audit unit: service is oneshot" || bad "audit unit: service is not oneshot"
+  grep -qE '^ExecStart=%h/\.local/bin/agenty audit scan --timer$' "$ROOT/systemd/agenty-audit.service" \
+    && ok "audit unit: service ExecStart runs the timer pass via the %h binary" \
+    || bad "audit unit: service ExecStart missing or wrong"
+  grep -qE '^Nice=19$' "$ROOT/systemd/agenty-audit.service" \
+    && ok "audit unit: service Nice=19" || bad "audit unit: service missing Nice=19"
+  grep -qE '^MemoryMax=' "$ROOT/systemd/agenty-audit.service" \
+    && ok "audit unit: service MemoryMax set" || bad "audit unit: service missing MemoryMax"
+  if grep -q '^\[Install\]' "$ROOT/systemd/agenty-audit.service"; then
+    bad "audit unit: service must carry no [Install] (timer-or-hand start only)"
+  else
+    ok "audit unit: service has no [Install] (never enabled standalone)"
+  fi
+fi
+grep -qE '^Persistent=false$' "$ROOT/systemd/agenty-audit.timer" \
+  && ok "audit cadence: timer does not replay missed fires" \
+  || bad "audit cadence: timer replays missed fires"
+
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "audit cadence" "no Go toolchain — audit units are not installed (bash fallback)"
+else
+  # 1) install lands both units with the shipped default cadence
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "audit cadence: install exits 0" || bad "audit cadence: install exited non-zero"
+  grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$AUDIT_TIMER" \
+    && ok "audit cadence: installed timer fires daily 04:00 by default" \
+    || bad "audit cadence: installed timer is not daily 04:00 by default"
+  grep -q 'audit scan --timer' "$AUDIT_SERVICE" \
+    && ok "audit cadence: installed service runs the timer pass" \
+    || bad "audit cadence: installed service does not run the timer pass"
+
+  # 2) idempotence: a re-run with no conf change adds no unit backups
+  bk_before="$(find "$TMPHOME6" -name 'agenty-audit.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "audit cadence: re-run exits 0" || bad "audit cadence: re-run exited non-zero"
+  bk_after="$(find "$TMPHOME6" -name 'agenty-audit.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  [[ "$bk_before" == "$bk_after" ]] \
+    && ok "audit cadence: re-run idempotent (no new backups)" \
+    || bad "audit cadence: re-run created backups — not idempotent"
+
+  # 3) configurable: the live conf's cadence wins, and the render is stable
+  #    (a second run with the same conf adds no backup)
+  sed -i 's|^AUDIT_ON_CALENDAR=.*|AUDIT_ON_CALENDAR="Mon *-*-* 06:00:00"|' "$AUDIT_CONF_LIVE"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "audit cadence: conf-cadence run exits 0" || bad "audit cadence: conf-cadence run exited non-zero"
+  grep -qE '^OnCalendar=Mon \*-\*-\* 06:00:00$' "$AUDIT_TIMER" \
+    && ok "audit cadence: live-conf cadence installed (period configurable)" \
+    || bad "audit cadence: live-conf cadence was ignored"
+  bk_before="$(find "$TMPHOME6" -name 'agenty-audit.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "audit cadence: conf-cadence re-run exits 0" || bad "audit cadence: conf-cadence re-run exited non-zero"
+  bk_after="$(find "$TMPHOME6" -name 'agenty-audit.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  [[ "$bk_before" == "$bk_after" ]] \
+    && ok "audit cadence: conf-driven render is stable (no new backups)" \
+    || bad "audit cadence: conf-driven render is not stable"
+
+  # 4) back-compat: a conf without the key falls back to the shipped default
+  grep -v '^AUDIT_ON_CALENDAR=' "$AUDIT_CONF_LIVE" > "$AUDIT_CONF_LIVE.new" \
+    && mv "$AUDIT_CONF_LIVE.new" "$AUDIT_CONF_LIVE"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "audit cadence: no-key-conf run exits 0" || bad "audit cadence: no-key-conf run exited non-zero"
+  grep -qE '^OnCalendar=\*-\*-\* 04:00:00$' "$AUDIT_TIMER" \
+    && ok "audit cadence: conf without the key falls back to the daily default" \
+    || bad "audit cadence: missing key did not fall back to the default"
+
+  # 5) the live conf is never overwritten — a user edit survives every re-run
+  printf '# user marker — must survive re-installs\n' >> "$AUDIT_CONF_LIVE"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "audit cadence: never-overwrite run exits 0" || bad "audit cadence: never-overwrite run exited non-zero"
+  grep -q 'user marker' "$AUDIT_CONF_LIVE" \
+    && ok "audit cadence: live conf never overwritten (user edit survives)" \
+    || bad "audit cadence: install overwrote the live audit.conf"
+fi
 
 echo "== maintenance seed coverage (LOCA-117) =="
 # LOCA-117 (2026-12-17, generalized in LOCA-198): the seed template's

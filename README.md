@@ -224,6 +224,13 @@ agenty audit scan      # run one audit pass now: deterministic evidence
                        # resolved endpoint — every patch it returns is
                        # re-verified with git apply --check before it is
                        # stored; writes scans/<scan_id>.json
+agenty audit scan --timer
+                      # the scheduled pass (agenty-audit.timer, daily 04:00
+                      # by default): the same pass behind the busy gate and
+                      # its bounded retry window; a busy box that exhausts
+                      # the window skips the cycle honestly (exit 0)
+agenty audit --status # the scheduler's status: cadence + next fire, the
+                       # timer's state, idle-gate knobs, last pass
 agenty audit --json    # machine-readable on any of the above
 
 agenty setup           # configuration wizard (endpoints, agents, board map)

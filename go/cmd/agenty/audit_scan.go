@@ -184,21 +184,71 @@ func auditResolveAgentForScan() (agentAdapter, string) {
 // the pass
 // ---------------------------------------------------------------------------
 
-// auditCmdScan runs one pass NOW. Exit: 0 when the agent half ran and its
-// output parsed (zero findings is a clean bill, not a failure); 1 when the
-// pass could not complete the agent half (no launch path, no agent, no
-// endpoint, no brief, a failed run, unparseable output).
+// auditCmdScan dispatches the pass. Manual (no flag): the lock applies and
+// contention refuses honestly — a terminal never hangs on another pass.
+// `--timer` (LOCA-250 — what agenty-audit.service runs): the scheduler
+// wrapper around the same pass — busy deferral with a bounded retry window,
+// the pass lock folded into the retry, the outcome recorded in
+// scheduler.json. Exit for both: 0 when the agent half ran and its output
+// parsed (zero findings is a clean bill, not a failure); 1 when the pass
+// could not complete the agent half (no launch path, no agent, no endpoint,
+// no brief, a failed run, unparseable output). A timer pass whose retry
+// window a busy box exhausted exits 0 — the honest skip the maintenance
+// watcher's skipped cycle makes; the reason is recorded, the next fire
+// retries.
 func auditCmdScan(args []string, jsonOut bool) {
-	if len(args) > 0 {
-		auditFail(jsonOut, "", fmt.Sprintf("agenty audit scan takes no arguments (got %q)", args[0]))
+	timer := false
+	for _, a := range args {
+		if a == "--timer" {
+			timer = true
+			continue
+		}
+		auditFail(jsonOut, "", fmt.Sprintf("agenty audit scan takes no arguments (got %q)", a))
 	}
 	c := loadCfg()
 	scanStart := time.Now().UTC()
+	if timer {
+		auditScanScheduled(c, scanStart, jsonOut) // exits with the pass verdict
+		return
+	}
+	// The manual pass: the pass lock serialises it against a timer pass
+	// (two passes never overlap — LOCA-141's discipline, audit_sched.go).
+	hold, err := auditTryPassLock(c)
+	if err != nil {
+		auditFail(jsonOut, "", err.Error())
+	}
+	rec, code := auditRunPass(c, scanStart, jsonOut)
+	hold()
+	auditSaveSchedState(c, auditSchedPass{
+		Kind: "manual", Outcome: auditOutcomeForCode(code),
+		At:     time.Now().UTC().Format(time.RFC3339),
+		Reason: rec.AgentRun.Reason,
+		ScanID: rec.ScanID,
+	})
+	os.Exit(code)
+}
+
+// auditRunPass runs ONE pass — the collectors (audit_collect.go), the brief,
+// the one-shot agent run, the ingest — writes the scan record and returns it
+// with the pass's exit code. It NEVER exits: the manual CLI path and the
+// scheduler path (LOCA-250) each own their exit and the scheduler state
+// around it — the pre-scheduler auditCmdScan owned its own os.Exit, which a
+// wrapping gate could not survive (the handoff's "pass-lock seam").
+func auditRunPass(c cfg, scanStart time.Time, jsonOut bool) (*auditScanRecord, int) {
 	scanID := auditScanID(scanStart)
 	rec := auditScanRecord{
 		ScanID:    scanID,
 		StartedAt: scanStart.Format(time.RFC3339),
 		LaunchBin: c.AgentyBin,
+	}
+
+	// fail is the honest-fail path before the agent half can run: the reason
+	// goes into the record, the record is written, the summary printed, exit
+	// code 1 — the caller exits (auditScanFail's shape, minus its os.Exit).
+	fail := func(reason string) (*auditScanRecord, int) {
+		rec.AgentRun = auditAgentRunRecord{Reason: reason}
+		auditFinishScan(c, scanID, scanStart, &rec, jsonOut, 1)
+		return &rec, 1
 	}
 
 	// ---- 1. the apply root: the repository patches verify against (and the
@@ -219,13 +269,11 @@ func auditCmdScan(args []string, jsonOut bool) {
 	// ---- 3. the brief template — the agent half cannot run without it.
 	tmplPath := auditScanPromptPath()
 	if tmplPath == "" {
-		auditScanFail(c, scanID, scanStart, &rec, jsonOut,
-			"scan brief template not found (set AGENTY_AUDIT_SCAN_PROMPT or deploy templates/audit/scan-prompt.md)")
+		return fail("scan brief template not found (set AGENTY_AUDIT_SCAN_PROMPT or deploy templates/audit/scan-prompt.md)")
 	}
 	tmplRaw, err := os.ReadFile(tmplPath)
 	if err != nil {
-		auditScanFail(c, scanID, scanStart, &rec, jsonOut,
-			fmt.Sprintf("scan brief unreadable (%s): %v", tmplPath, err))
+		return fail(fmt.Sprintf("scan brief unreadable (%s): %v", tmplPath, err))
 	}
 
 	// ---- 4. resolve the agent and the endpoint — for the record and the
@@ -233,18 +281,16 @@ func auditCmdScan(args []string, jsonOut bool) {
 	// inputs, so the record cannot disagree with the run.
 	agent, agentErr := auditResolveAgentForScan()
 	if agentErr != "" {
-		auditScanFail(c, scanID, scanStart, &rec, jsonOut, "agent does not resolve: "+agentErr)
+		return fail("agent does not resolve: " + agentErr)
 	}
 	rec.Agent = agent.ID
 	rec.AgentBinary = agent.Binary
 	if _, err := exec.LookPath(agent.Binary); err != nil {
-		auditScanFail(c, scanID, scanStart, &rec, jsonOut,
-			fmt.Sprintf("agent binary %q not found on PATH", agent.Binary))
+		return fail(fmt.Sprintf("agent binary %q not found on PATH", agent.Binary))
 	}
 	epOutcome, epErr := endpointsResolve(agentsConfDir(), os.Getenv, defaultEndpointProbe)
 	if epErr != nil {
-		auditScanFail(c, scanID, scanStart, &rec, jsonOut,
-			"endpoint resolution failed: "+epErr.Error())
+		return fail("endpoint resolution failed: " + epErr.Error())
 	}
 	switch {
 	case epOutcome.Override != nil:
@@ -257,8 +303,7 @@ func auditCmdScan(args []string, jsonOut bool) {
 	default:
 		// A seeded registry that resolves to nothing: the wrapper would die on
 		// it (the launch-surface refusal) — the scan says so before spawning.
-		auditScanFail(c, scanID, scanStart, &rec, jsonOut,
-			"no endpoint resolves: "+epOutcome.Reason)
+		return fail("no endpoint resolves: " + epOutcome.Reason)
 	}
 
 	// ---- 5. the scratch copy — what the agent verifies patches against. Made
@@ -305,21 +350,13 @@ func auditCmdScan(args []string, jsonOut bool) {
 	}
 
 	// The record is written and the summary printed; THEN the scratch copy
-	// goes with the pass and the exit code ends it (os.Exit runs no defers).
+	// goes with the pass. The record and the code come back to the caller —
+	// it owns the exit and the scheduler state (LOCA-250).
 	code := auditFinishScan(c, scanID, scanStart, &rec, jsonOut, exitCodeForScan(&rec))
 	if scratch != "" {
 		os.RemoveAll(scratch)
 	}
-	os.Exit(code)
-}
-
-// auditScanFail is the honest-fail path before the agent half can run: the
-// reason goes into the record, the record is written, the summary printed,
-// exit 1. Used by every pre-spawn refusal — the scan never dies silently.
-func auditScanFail(c cfg, scanID string, start time.Time, rec *auditScanRecord, jsonOut bool, reason string) {
-	rec.AgentRun = auditAgentRunRecord{Reason: reason}
-	auditFinishScan(c, scanID, start, rec, jsonOut, 1)
-	os.Exit(1)
+	return &rec, code
 }
 
 // exitCodeForScan is the pass's verdict: 0 when the agent half ran and its

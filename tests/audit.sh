@@ -17,6 +17,16 @@
 # collector visible in the record without aborting the pass, and the
 # resolved endpoint/model proven to reach the agent (nothing hardcoded).
 #
+# LOCA-250 adds the scheduler's face of the same store: `agenty audit scan
+# --timer` behind the busy-deferral idle gate (the Go mirror of
+# maintenance.sh's box_idle), the bounded retry window (defer → flip the
+# stub's engine load → ran), the pass lock (a manual scan REFUSES while a
+# pass holds it; a timer pass folds the contention into its retry window),
+# the scheduler state (scheduler.json: ran / deferred / skipped, never a
+# scan record for a skipped cycle) and `agenty audit --status` (cadence,
+# timer state, drift, last pass — the read-only face, fresh-HOME and
+# post-run).
+#
 # Hermetic by construction: throwaway HOMEs, env -i for every run, fixture
 # findings written straight into the store, a throwaway git repo with a real
 # patch for the apply paths. Nothing here touches the live install, the
@@ -471,7 +481,7 @@ s = socket.socket()
 s.bind(("127.0.0.1", 0))
 print(s.getsockname()[1])
 s.close()')"
-python3 - "$STUB_PORT" > "$SUITE/stub-server.log" 2>&1 <<'PY' &
+python3 - "$STUB_PORT" "$SUITE/stub-load.txt" > "$SUITE/stub-server.log" 2>&1 <<'PY' &
 import http.server, json, sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -480,6 +490,29 @@ class H(http.server.BaseHTTPRequestHandler):
                                "data": [{"id": "stub-model-1", "object": "model"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/metrics":
+            # LOCA-250: the scheduler's idle gate reads engine load from
+            # here. The load file is read per request — the scenarios flip
+            # it live; missing or unreadable reads as idle ("0 0"), the stub
+            # never invents load. The LOCA-249 passes never request it.
+            try:
+                with open(sys.argv[2]) as f:
+                    parts = f.read().split()
+            except OSError:
+                parts = []
+            r = parts[0] if len(parts) > 0 else "0"
+            w = parts[1] if len(parts) > 1 else "0"
+            body = ("# HELP vllm:num_requests_running gauge\n"
+                    "# TYPE vllm:num_requests_running gauge\n"
+                    "vllm:num_requests_running %s\n"
+                    "# HELP vllm:num_requests_waiting gauge\n"
+                    "# TYPE vllm:num_requests_waiting gauge\n"
+                    "vllm:num_requests_waiting %s\n" % (r, w)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -667,8 +700,11 @@ line-two" ]]; then
 else
   bad "the scan modified the repository"
 fi
+# LOCA-250: the manual pass is a scheduled pass now — it takes the pass lock
+# and records the outcome in scheduler.json, so both are expected store
+# residents (the allowlist predates the scheduler).
 unexpected="$(cd "$H_SCAN" && find . -type f | sed 's|^\./||' \
-  | grep -vE '^\.config/agenty/endpoints\.json$|^\.local/state/agenty/audit/(findings\.jsonl|patches/[^/]+\.patch|scans/[^/]+\.json)$' || true)"
+  | grep -vE '^\.config/agenty/endpoints\.json$|^\.local/state/agenty/audit/(findings\.jsonl|scheduler\.json|\.pass\.lock|patches/[^/]+\.patch|scans/[^/]+\.json)$' || true)"
 if [[ -z "$unexpected" ]]; then
   ok "the pass touched nothing outside its own store (acceptance a)"
 else
@@ -724,6 +760,251 @@ PY
   bad "unparsed-output record wrong: $v"
 else
   ok "unparseable agent output exits 1 and the record says why"
+fi
+
+# =========================================================================
+echo "== scheduler: timer pass, idle gate, retry window, lock, status (LOCA-250) =="
+# =========================================================================
+# The scheduled face of the same engine (docs/PLAN-self-monitoring.md §2.4).
+# Each scenario gets a throwaway HOME seeded with the stub endpoint, a
+# sustained-idle watch state and its own audit.conf; the stub engine above
+# answers /metrics from $SUITE/stub-load.txt, which the scenarios flip live.
+printf '0 0' > "$SUITE/stub-load.txt"
+# the fixtures the two scenarios above overwrote — a clean bill is enough
+# for the scheduler (a pass that ran is the assertion, not its findings)
+printf '[]\n' > "$SUITE/stub-agent-output.json"
+
+sched_home() { # $1=HOME [$2..=audit.conf lines] — a fresh scheduler HOME
+  local h="$1"; shift
+  seed_scan_home "$h"
+  mkdir -p "$h/.local/state/agenty/watch" "$h/.local/state/agenty/audit"
+  # idle_run 99 — the sustained-idle signal is above any threshold; the
+  # scenarios below close the gate through the conditions they mean to test
+  printf '{"idle_run":99}' > "$h/.local/state/agenty/watch/global.json"
+  if [[ $# -gt 0 ]]; then printf '%s\n' "$@" > "$h/.config/agenty/audit.conf"; fi
+}
+
+run_timer() { # $1=HOME — one `agenty audit scan --timer` under env -i
+  local h="$1"
+  env -i HOME="$h" PATH="$SUITE/stubbin:/usr/bin:/bin" \
+    AGENTY_AUDIT_REPO="$REPO_SCAN" AGENTY_BIN="$AG" \
+    AGENTY_AUDIT_SCAN_PROMPT="$ROOT/templates/audit/scan-prompt.md" \
+    AGENTY_AUDIT_SCAN_TIMEOUT=60 \
+    "$AG" audit scan --timer 2>&1
+}
+
+sched_field() { # $1=HOME $2=field (kind|outcome|scan_id|reason) — one
+  # recorded-pass field, or empty when no state file exists. A single field
+  # per call on purpose: bash `read` with a tab IFS collapses the EMPTY
+  # scan_id field of skipped/deferred passes and shifts the reason into it.
+  python3 - "$1/.local/state/agenty/audit/scheduler.json" "$2" 2>/dev/null <<'PY'
+import json, sys
+try:
+    l = json.load(open(sys.argv[1])).get("last", {})
+except Exception:
+    sys.exit(1)
+print(l.get(sys.argv[2], ""))
+PY
+}
+
+# --- S1: an idle box runs the timer pass — recorded, with a scan record
+H_S1="$SUITE/h-sched-idle"
+sched_home "$H_S1" 'AUDIT_RETRY_WINDOW_MIN=0'
+out="$(run_timer "$H_S1")"; rc=$?
+k1="$(sched_field "$H_S1" kind)"; o1="$(sched_field "$H_S1" outcome)"; id1="$(sched_field "$H_S1" scan_id)"
+if [[ $rc -ne 0 ]]; then
+  bad "timer pass on an idle box (rc=$rc): $(tail -c 300 <<<"$out")"
+elif [[ "$k1" != timer || "$o1" != ran || -z "$id1" ]]; then
+  bad "scheduler state after idle timer pass = '$k1/$o1/$id1', want timer/ran/<scan id>"
+elif [[ -z "$(ls "$H_S1/.local/state/agenty/audit/scans/" 2>/dev/null | head -1)" ]]; then
+  bad "idle timer pass left no scan record"
+else
+  ok "timer pass on an idle box: exit 0, state timer/ran, scan record written"
+fi
+
+# --- S2: a busy box with window 0 skips the cycle honestly — exit 0, no
+# scan record (a deferral is scheduler state, not a run's record)
+H_S2="$SUITE/h-sched-busy"
+sched_home "$H_S2" 'AUDIT_RETRY_WINDOW_MIN=0'
+printf '2 0' > "$SUITE/stub-load.txt"
+out="$(run_timer "$H_S2")"; rc=$?
+k2="$(sched_field "$H_S2" kind)"; o2="$(sched_field "$H_S2" outcome)"; r2="$(sched_field "$H_S2" reason)"
+if [[ $rc -ne 0 ]]; then
+  bad "busy timer pass exited $rc — a skipped cycle must exit 0 (the maintenance skip semantics)"
+elif [[ "$k2" != timer || "$o2" != skipped ]]; then
+  bad "scheduler state after busy timer pass = '$k2/$o2', want timer/skipped"
+elif ! grep -q '2 running' <<<"$r2"; then
+  bad "skip reason does not name the engine load: '$r2'"
+elif [[ ! "$(ls "$H_S2/.local/state/agenty/audit/scans/" 2>/dev/null | head -1)" == "" ]]; then
+  bad "a skipped cycle must leave NO scan record"
+elif ! grep -q 'cycle skipped' <<<"$out"; then
+  bad "skipped cycle did not say so on stdout: $(tail -c 300 <<<"$out")"
+else
+  ok "busy box + window 0: honest skip (exit 0), reason names the load, no scan record"
+fi
+printf '0 0' > "$SUITE/stub-load.txt"
+
+# --- S3: the spawn-backoff condition — an untagged future backoff closes
+# the gate (fail-safe), a tagged waiting state (noop) does not
+H_S3="$SUITE/h-sched-backoff"
+sched_home "$H_S3" 'AUDIT_RETRY_WINDOW_MIN=0'
+future=$(( $(date +%s) + 3600 ))
+printf '{"backoff_until": %d}\n' "$future" > "$H_S3/.local/state/agenty/watch/proj-aaa.json"
+out="$(run_timer "$H_S3")"; rc=$?
+o3="$(sched_field "$H_S3" outcome)"; r3="$(sched_field "$H_S3" reason)"
+if [[ $rc -ne 0 || "$o3" != skipped || "$(grep -c untagged <<<"$r3")" -eq 0 ]]; then
+  bad "untagged future backoff (rc=$rc, $o3): reason '$r3' — want a skipped pass naming it"
+else
+  ok "untagged future backoff_until closes the gate (fail-safe: spawn pending)"
+fi
+printf '{"backoff_until": %d, "backoff_kind": "noop"}\n' "$future" > "$H_S3/.local/state/agenty/watch/proj-aaa.json"
+out="$(run_timer "$H_S3")"; rc=$?
+o3b="$(sched_field "$H_S3" outcome)"
+if [[ $rc -ne 0 || "$o3b" != ran ]]; then
+  bad "noop-tagged backoff (rc=$rc, $o3b): a tagged WAITING state must not close the gate (LOCA-116)"
+else
+  ok "noop-tagged future backoff is a wait, not product work — the pass runs"
+fi
+
+# --- S4: the bounded retry window — busy defers, the flip within the window
+# runs the pass (AUDIT_RETRY_MIN=0 rides the 100ms floor, no hot spin)
+H_S4="$SUITE/h-sched-retry"
+sched_home "$H_S4" 'AUDIT_RETRY_MIN=0' 'AUDIT_RETRY_WINDOW_MIN=2'
+printf '2 0' > "$SUITE/stub-load.txt"
+run_timer "$H_S4" > "$SUITE/sched-retry.out" 2>&1 &
+RETRY_PID=$!
+deferred=0
+deadline=$(( $(date +%s) + 15 ))
+while [[ $(date +%s) -lt $deadline ]]; do
+  if grep -q '"outcome": "deferred"' "$H_S4/.local/state/agenty/audit/scheduler.json" 2>/dev/null; then
+    deferred=1; break
+  fi
+  sleep 0.2
+done
+# the box goes idle mid-window — the next retry must run the pass
+printf '0 0' > "$SUITE/stub-load.txt"
+wait "$RETRY_PID"; rc=$?
+o4="$(sched_field "$H_S4" outcome)"; id4="$(sched_field "$H_S4" scan_id)"
+if [[ $deferred -ne 1 ]]; then
+  bad "busy timer pass never recorded a deferral inside the window"
+elif [[ $rc -ne 0 || "$o4" != ran || -z "$id4" ]]; then
+  bad "defer-then-idle timer pass (rc=$rc, $o4): want ran with a scan id"
+elif ! grep -q 'retrying at' "$SUITE/sched-retry.out"; then
+  bad "deferral did not journal its retry time: $(tail -c 300 "$SUITE/sched-retry.out")"
+else
+  ok "busy → deferred (state + journal) → box idle → pass ran, inside the window"
+fi
+printf '0 0' > "$SUITE/stub-load.txt"
+
+# --- S5: the pass lock — a manual scan REFUSES while a pass holds it (a
+# terminal never hangs), a timer pass folds the contention into its window,
+# and releasing the holder lets the next pass through
+H_S5="$SUITE/h-sched-lock"
+sched_home "$H_S5" 'AUDIT_RETRY_WINDOW_MIN=0'
+LOCKFILE="$H_S5/.local/state/agenty/audit/.pass.lock"
+MARKER="$SUITE/lock-held.marker"
+rm -f "$MARKER"
+python3 - "$LOCKFILE" "$MARKER" > "$SUITE/lock-holder.log" 2>&1 <<'PY' &
+import fcntl, sys, time
+path, marker = sys.argv[1], sys.argv[2]
+open(path, "a").close()
+f = open(path, "a+")
+fcntl.flock(f, fcntl.LOCK_EX)
+open(marker, "w").write("1")
+time.sleep(60)
+PY
+LOCK_PID=$!
+held=0
+deadline=$(( $(date +%s) + 10 ))
+while [[ $(date +%s) -lt $deadline ]]; do
+  [[ -f "$MARKER" ]] && { held=1; break; }
+  sleep 0.2
+done
+if [[ $held -ne 1 ]]; then
+  bad "external lock holder never took the pass lock: $(cat "$SUITE/lock-holder.log" 2>/dev/null)"
+else
+  out_m="$(env -i HOME="$H_S5" PATH="$SUITE/stubbin:/usr/bin:/bin" \
+    AGENTY_AUDIT_REPO="$REPO_SCAN" AGENTY_BIN="$AG" \
+    AGENTY_AUDIT_SCAN_PROMPT="$ROOT/templates/audit/scan-prompt.md" \
+    AGENTY_AUDIT_SCAN_TIMEOUT=60 "$AG" audit scan 2>&1)"; rc_m=$?
+  if [[ $rc_m -ne 1 ]] || ! grep -q 'pass lock' <<<"$out_m"; then
+    bad "manual scan under a held lock (rc=$rc_m): $(tail -c 300 <<<"$out_m") — want an honest refusal naming the lock"
+  else
+    ok "manual scan refuses while the pass lock is held (exit 1, names the lock)"
+  fi
+  out_t="$(run_timer "$H_S5")"; rc_t=$?
+  o5="$(sched_field "$H_S5" outcome)"; r5="$(sched_field "$H_S5" reason)"
+  if [[ $rc_t -ne 0 || "$o5" != skipped ]] || ! grep -q 'pass lock' <<<"$r5"; then
+    bad "timer pass under a held lock (rc=$rc_t, $o5): want a skipped cycle naming the lock ($r5)"
+  else
+    kill "$LOCK_PID" 2>/dev/null || true; wait "$LOCK_PID" 2>/dev/null || true
+    out_t2="$(run_timer "$H_S5")"; rc_t2=$?
+    o5b="$(sched_field "$H_S5" outcome)"
+    if [[ $rc_t2 -ne 0 || "$o5b" != ran ]]; then
+      bad "timer pass after release (rc=$rc_t2, $o5b): a released lock must not wedge the store"
+    else
+      ok "held lock: timer folds it into a skip; release lets the next pass run"
+    fi
+  fi
+fi
+kill "$LOCK_PID" 2>/dev/null || true
+wait "$LOCK_PID" 2>/dev/null || true
+
+# --- S6: `agenty audit --status` — the read-only face, fresh HOME and
+# post-run, plus the installed-timer cadence and its drift note
+H_S6="$SUITE/h-sched-status"
+mkdir -p "$H_S6"
+out="$(run_cli "$H_S6" audit --status)"; rc=$?
+if [[ $rc -ne 0 ]] || ! grep -q 'MISSING' <<<"$out" || ! grep -q 'shipped default' <<<"$out" \
+   || ! grep -q 'not installed' <<<"$out" || ! grep -q 'none recorded' <<<"$out"; then
+  bad "fresh-HOME status (rc=$rc): $(tail -c 400 <<<"$out")"
+else
+  ok "fresh HOME: --status says MISSING conf, shipped default cadence, no timer, no pass"
+fi
+jout="$(run_cli "$H_S6" audit --status --json)"
+printf '%s' "$jout" > "$SUITE/status.json"
+if ! v="$(python3 - "$SUITE/status.json" <<'PY' 2>&1
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["conf"]["seeded"] is False, s["conf"]
+assert s["cadence"]["source"] == "shipped default", s["cadence"]
+assert s["cadence"]["value"] == "*-*-* 04:00:00", s["cadence"]
+assert s["timer"]["installed"] is False and s["last_pass"] is None, s
+PY
+)"; then
+  bad "fresh-HOME status --json wrong: $v"
+else
+  ok "fresh HOME: --status --json carries the same facts"
+fi
+# post-run face on S1's HOME: the ran pass is the last pass, scan id and all
+out="$(run_cli "$H_S1" audit --status)"
+if [[ -n "$id1" ]] && ! grep -qF "$id1" <<<"$out"; then
+  bad "post-run status lost the scan id: $(tail -c 400 <<<"$out")"
+elif ! grep -q 'last pass: ran' <<<"$out"; then
+  bad "post-run status does not render the ran pass: $(tail -c 400 <<<"$out")"
+else
+  ok "post-run: --status renders the last pass (kind, outcome, scan id)"
+fi
+# the installed-timer face: unit + wants symlink → cadence source and drift
+H_S7="$SUITE/h-sched-drift"
+sched_home "$H_S7"
+mkdir -p "$H_S7/.config/systemd/user/timers.target.wants"
+cp "$ROOT/systemd/agenty-audit.timer" "$H_S7/.config/systemd/user/agenty-audit.timer"
+ln -sf "$H_S7/.config/systemd/user/agenty-audit.timer" \
+       "$H_S7/.config/systemd/user/timers.target.wants/agenty-audit.timer"
+printf 'AUDIT_ON_CALENDAR="*-*-* 04:00:00"\n' > "$H_S7/.config/agenty/audit.conf"
+out="$(run_cli "$H_S7" audit --status)"
+if ! grep -q 'installed timer' <<<"$out" || ! grep -q 'enabled' <<<"$out" || grep -q 'cadence drift' <<<"$out"; then
+  bad "installed-timer status (matching conf): $(tail -c 400 <<<"$out")"
+else
+  ok "installed timer: cadence source is the unit, enabled via wants, no drift"
+fi
+printf 'AUDIT_ON_CALENDAR="*-*-* 06:00:00"\n' > "$H_S7/.config/agenty/audit.conf"
+out="$(run_cli "$H_S7" audit --status)"
+if ! grep -q 'cadence drift' <<<"$out" || ! grep -q 'install.sh' <<<"$out"; then
+  bad "conf/unit disagreement did not render the drift note: $(tail -c 400 <<<"$out")"
+else
+  ok "conf edited without re-install: --status names the drift and the fix"
 fi
 
 kill "$STUB_SRV" 2>/dev/null || true

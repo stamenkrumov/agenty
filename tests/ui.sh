@@ -1427,6 +1427,26 @@ else
   bad "renderer wiring missing:$wire_fail"
 fi
 
+# LOCA-253: the audit faces must not leave the shell's "loading…" placeholder
+# up, and opening a finding must REPLACE the list, not stack under it. go()
+# appends the placeholder; the three audit renderers only ever append to #view,
+# so the renderAudit dispatch has to clear #view before handing off — the same
+# way every other screen's renderer replaces the placeholder (renderSessions
+# and friends do `v.innerHTML = ''` before appending). If the clear is gone,
+# every audit face keeps showing "loading…" and the detail view stacks below
+# the still-rendered list; this check fails. The placeholder premise is pinned
+# too, so the check cannot go vacuous if go() ever stops inserting it.
+if ! grep -qF '<div class="loading">loading…</div>' <<<"$js_body"; then
+  bad "app.js no longer inserts the loading placeholder — the LOCA-253 check premise is gone"
+else
+  audit_fn="$(awk '/^async function renderAudit\(v\) \{$/,/^\}$/' <<<"$js_body")"
+  if [[ -n "$audit_fn" && "$audit_fn" == *"v.innerHTML = ''"* ]]; then
+    ok "the audit dispatch replaces the loading placeholder (LOCA-253)"
+  else
+    bad "renderAudit does not clear #view — the loading placeholder survives every audit face and the detail view stacks under the list (LOCA-253)"
+  fi
+fi
+
 # -------------------------------------- ui.conf precedence + file opt-in
 # The file wins over the environment (watch.conf's contract): env says
 # UI_BIND=0.0.0.0 UI_PORT=$EPORT, the file says UI_BIND=127.0.0.1

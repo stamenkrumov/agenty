@@ -3842,6 +3842,12 @@ function diffHtml(text) {
 let auditMode = { view: 'list', id: '' };
 
 async function renderAudit(v) {
+  // LOCA-253: the three audit faces only ever append to #view, so the shell's
+  // "loading…" placeholder (appended by go()) used to survive on every audit
+  // face, and opening a finding stacked the detail under the still-rendered
+  // list. Clear #view once here, for the dispatch — the way every other
+  // screen's renderer replaces the placeholder (renderSessions and friends).
+  v.innerHTML = '';
   const q = new URLSearchParams(location.search);
   if (q.get('id')) auditMode = { view: 'detail', id: q.get('id') };
   else if (q.get('view') === 'schedule') auditMode = { view: 'schedule', id: '' };

@@ -219,6 +219,11 @@ agenty audit           # the self-audit: findings about the framework's own
                        # setup, grouped by severity; `audit apply <id>` runs
                        # the finding's stored patch (git only, no model),
                        # `audit dismiss <id>` records a dismissal
+agenty audit scan      # run one audit pass now: deterministic evidence
+                       # collectors, then a one-shot agent run on the
+                       # resolved endpoint — every patch it returns is
+                       # re-verified with git apply --check before it is
+                       # stored; writes scans/<scan_id>.json
 agenty audit --json    # machine-readable on any of the above
 
 agenty setup           # configuration wizard (endpoints, agents, board map)

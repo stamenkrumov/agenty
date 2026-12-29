@@ -8,6 +8,19 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.11.1 — 2026-12-29
+
+- **fix: the audit web UI no longer leaves the "loading…" placeholder up,
+  and opening a finding replaces the list instead of stacking under it
+  (LOCA-253).** The audit screen's three faces (list, detail, schedule) are
+  rendered through one dispatch that only ever appends to `#view`, so the
+  shell's "loading…" placeholder — which the navigation helper appends before
+  any renderer runs — survived on every audit face, and opening a finding
+  stacked the detail below the still-rendered list. The dispatch now clears
+  `#view` first, the same way every other screen's renderer replaces the
+  placeholder. The UI suite pins both the placeholder premise and the clear,
+  so the check cannot go vacuous if either side changes.
+
 ## 1.11.0 — 2026-12-29
 
 - **feat: the audit web UI screen and panel API — badge, findings list,

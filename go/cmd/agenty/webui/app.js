@@ -3751,6 +3751,313 @@ async function renderBuilder(v) {
   });
 }
 
+// -------------------------------------------------------------------- audit
+// LOCA-251 (doop frames 57–59 on canvas MgQy45lKWS): the findings screen,
+// the finding's detail & apply, and the schedule card — three views over one
+// store. The sidebar badge reads the same unseen count the CLI's hint line
+// reads, and the list marks everything seen exactly the way `agenty audit`
+// does when it lists.
+const AUDIT_TONE = { error: 'danger', warning: 'info', info: 'neutral' };
+
+const fmtDur = (ms) => {
+  if (!ms || ms <= 0) return '—';
+  const s = Math.round(ms / 1000);
+  if (s >= 60) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${s}s`;
+};
+
+const fmtClock = (iso) => {
+  if (!iso) return '—';
+  const t = new Date(iso);
+  return isNaN(t.getTime()) ? '—' : t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+};
+
+const fmtStamp = (iso) => {
+  if (!iso) return '—';
+  const t = new Date(iso);
+  return isNaN(t.getTime()) ? '—' : t.toLocaleString();
+};
+
+async function auditFindings(mark, full) {
+  const q = [];
+  if (mark) q.push('mark=seen');
+  if (full) q.push('full=1');
+  const r = await api('/api/audit/findings' + (q.length ? '?' + q.join('&') : ''));
+  if (!r.ok) throw new Error((r.body && r.body.error) || `findings failed (${r.status})`);
+  return r.body;
+}
+
+// auditBadge fills the sidebar pill from the unseen count. Silent on failure:
+// a screen that cannot read the store must not break the nav.
+async function auditBadge() {
+  const el = document.querySelector('[data-audit-badge]');
+  if (!el) return;
+  try {
+    const d = await auditFindings(false, false);
+    if (d.unseen > 0) { el.textContent = `${d.unseen} new`; el.hidden = false; }
+    else el.hidden = true;
+  } catch (e) { el.hidden = true; }
+}
+
+// auditScan runs one pass and reports it on the card that asked: the POST
+// starts the subprocess (the same path the timer takes), the GET is polled
+// until it finishes, then the screen re-renders from the store.
+async function auditScan(cardEl, btn) {
+  if (btn) btn.disabled = true;
+  const r = await api('/api/audit/scan', { method: 'POST' });
+  if (!r.ok && r.status !== 202) {
+    statusLine(cardEl, (r.body && r.body.error) || `scan refused (${r.status})`, false);
+    if (btn) btn.disabled = false;
+    return;
+  }
+  statusLine(cardEl, 'scan running — the pass is agent-heavy and takes minutes…', true);
+  for (let i = 0; i < 600; i++) { // ~20 min ceiling; the pass lock refuses a second pass anyway
+    await new Promise((res) => setTimeout(res, 2000));
+    const s = await api('/api/audit/scan');
+    if (!s.ok) break;
+    if (!s.body.running) {
+      const why = s.body.reason ? ` — ${s.body.reason}` : '';
+      statusLine(cardEl, `scan finished (exit ${s.body.exit_code})${why}`, s.body.exit_code === 0);
+      break;
+    }
+  }
+  auditBadge();
+  go('audit');
+}
+
+// diffHtml colours a stored patch the way frame 58 shows it: added lines
+// green, removed red, the diff's own header dim.
+function diffHtml(text) {
+  return (text || '').split('\n').map((line) => {
+    let cls = '';
+    if (line.startsWith('+')) cls = 'd-add';
+    else if (line.startsWith('-')) cls = 'd-del';
+    else if (line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++')) cls = 'd-hdr';
+    return cls ? `<span class="${cls}">${esc(line)}</span>` : esc(line);
+  }).join('\n');
+}
+
+// auditMode is the in-screen view state: the list, one finding's detail, or
+// the schedule. Deep links arrive as ?id= / ?view=schedule on the route.
+let auditMode = { view: 'list', id: '' };
+
+async function renderAudit(v) {
+  const q = new URLSearchParams(location.search);
+  if (q.get('id')) auditMode = { view: 'detail', id: q.get('id') };
+  else if (q.get('view') === 'schedule') auditMode = { view: 'schedule', id: '' };
+  if (auditMode.view === 'detail') return renderAuditDetail(v);
+  if (auditMode.view === 'schedule') return renderAuditSchedule(v);
+  return renderAuditList(v);
+}
+
+function auditBack(v) {
+  const back = h('<button class="crumb" type="button">‹ Audit</button>');
+  back.addEventListener('click', () => { auditMode = { view: 'list', id: '' }; renderAudit(v); });
+  v.appendChild(back);
+}
+
+function auditMetaLine(d) {
+  const ls = d.last_scan || {};
+  const parts = [`scan <b>${esc(fmtStamp(ls.started_at))}</b>`];
+  if (ls.model) parts.push(`model <b>${esc(ls.model)}</b>`);
+  if (ls.duration_ms) parts.push(`duration <b>${esc(fmtDur(ls.duration_ms))}</b>`);
+  if (d.cadence && d.cadence.value) {
+    parts.push(`cadence <b>${esc(d.cadence.value)}</b> (${esc(d.cadence.source)})`);
+  }
+  parts.push(`store <b>${esc(d.store)}/</b>`);
+  return h(`<p class="audit-meta">${parts.join(' · ')}</p>`);
+}
+
+async function renderAuditList(v) {
+  // the list marks everything seen, exactly the way `agenty audit` does —
+  // the badge then clears on its next read.
+  const d = await auditFindings(true, false);
+  auditBadge();
+  const head = screenHeader('Audit',
+    'Once a day the framework audits its own setup — prompts, watchers, flows, endpoints, config — and records what it finds. Every fixable finding carries a stored git patch; the button applies exactly that patch, deterministically. No model runs at apply time.',
+    (d.last_scan ? badge('ok', 'last scan ' + fmtClock(d.last_scan.started_at)) : badge('neutral', 'no scan yet')) +
+    '<button class="btn btn-secondary btn-sm" id="au-scan" type="button">Scan now</button>');
+  v.appendChild(head);
+  v.appendChild(auditMetaLine(d));
+  const c = d.counts || {};
+  const grid = h('<div class="stat-grid"></div>');
+  grid.appendChild(h(statCard('accent', 'NEW', c.new || 0, 'unseen since the last visit')));
+  grid.appendChild(h(statCard('danger', 'ERROR', c.error || 0, 'broken — fix before it bites')));
+  grid.appendChild(h(statCard('ink', 'WARNING', c.warning || 0, 'non-optimal — worth a look')));
+  grid.appendChild(h(statCard('ok', 'INFO', c.info || 0, 'noticed, nothing to do')));
+  v.appendChild(grid);
+
+  const rows = (d.findings || []).map((f) => {
+    const tone = AUDIT_TONE[f.severity] || 'neutral';
+    const done = f.status === 'applied' || f.status === 'dismissed';
+    const hasPatch = !!(f.action && f.action.patch);
+    const meta = `${esc(f.area)} · found ${esc(fmtClock(f.ts))} · ${esc(f.status)}` +
+      (hasPatch ? ' · patch stored' : ' · needs a human');
+    const acts = [];
+    if (hasPatch && !done) {
+      acts.push(`<button class="btn btn-secondary btn-sm" data-au-apply="${esc(f.id)}" type="button">Apply fix</button>`);
+    }
+    if (!done) {
+      acts.push(`<button class="btn btn-ghost btn-sm" data-au-dismiss="${esc(f.id)}" type="button">Dismiss</button>`);
+    } else {
+      acts.push(badge(done ? 'ok' : 'neutral', f.status));
+    }
+    return `<div class="find-row${done ? ' done' : ''}" data-au-open="${esc(f.id)}">
+      <span class="badge badge-${tone} badge-dot">${esc(f.severity)}</span>
+      <div class="find-info"><span class="find-title">${esc(f.title)}</span>
+        <span class="find-meta">${meta}</span></div>
+      <div class="find-actions">${acts.join('')}</div>
+    </div>`;
+  }).join('');
+  const cardEl = card('Findings', 'newest scan first — one row per finding; the detail and the stored patch open on the row',
+    rows || '<p class="empty">No findings yet — run a scan to populate the store.</p>', { tight: true });
+  v.appendChild(cardEl);
+
+  v.querySelectorAll('[data-au-open]').forEach((row) => {
+    row.addEventListener('click', (ev) => {
+      if (ev.target.closest('button')) return; // the row's own actions win
+      auditMode = { view: 'detail', id: row.dataset.auOpen };
+      renderAudit(v);
+    });
+  });
+  v.querySelectorAll('[data-au-apply]').forEach((btn) => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const r = await api('/api/audit/apply', { method: 'POST', body: { id: btn.dataset.auApply } });
+    if (r.ok) { auditBadge(); go('audit'); return; }
+    // a stale patch changes nothing and says why: the row keeps its action
+    // and the card carries the git output (frame 58's stale end state).
+    statusLine(cardEl, (r.body && r.body.error) || `apply failed (${r.status})`, false);
+    btn.disabled = false;
+  }));
+  v.querySelectorAll('[data-au-dismiss]').forEach((btn) => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const r = await api('/api/audit/dismiss', { method: 'POST', body: { id: btn.dataset.auDismiss } });
+    if (r.ok) { auditBadge(); go('audit'); return; }
+    statusLine(cardEl, (r.body && r.body.error) || `dismiss failed (${r.status})`, false);
+    btn.disabled = false;
+  }));
+  $('#au-scan').addEventListener('click', () => auditScan(cardEl, $('#au-scan')));
+}
+
+async function renderAuditDetail(v) {
+  auditBack(v);
+  const d = await auditFindings(false, true);
+  const f = (d.findings || []).find((x) => x.id === auditMode.id);
+  if (!f) {
+    v.appendChild(h(`<section class="card"><div class="card-body">
+      <p class="err-text">No finding with that id — it may have rotated out of the store.</p>
+    </div></section>`));
+    return;
+  }
+  v.appendChild(screenHeader(f.title,
+    `${esc(f.severity)} · ${esc(f.area)} · scan ${esc(f.scan_id)} · found ${esc(fmtStamp(f.ts))}`,
+    badge(AUDIT_TONE[f.severity] || 'neutral', f.status)));
+  const grid = h('<div class="card-grid"></div>');
+
+  const left = card('What the scan found', 'what the scan saw, and the fix in words',
+    `<p>${esc(f.detail)}</p>` +
+    (f.action && f.action.text ? `<p class="audit-meta">fix: <b>${esc(f.action.text)}</b></p>` : ''));
+  grid.appendChild(left);
+
+  const right = h('<div></div>');
+  const patchCard = card('Stored patch', 'a git-format diff, stored beside the finding; the button applies exactly this',
+    f.action && f.action.patch
+      ? `<pre class="code-block">${diffHtml(f.patch_text)}</pre>` +
+        '<div class="card-actions" style="margin-top:var(--space-3)">' +
+        `<button class="btn btn-primary btn-sm" id="au-apply" type="button">Apply fix</button>` +
+        '<button class="btn btn-ghost btn-sm" id="au-dismiss" type="button">Dismiss</button></div>' +
+        '<p class="faint" style="margin-top:var(--space-2)">Apply runs <span class="mono">git apply --check</span> first, then <span class="mono">git apply</span> in the framework repository; the finding is recorded applied and its row dims. The patch never runs a model.</p>'
+      : '<p class="empty">This finding carries no patch — it needs a human.</p>');
+  right.appendChild(patchCard);
+  right.appendChild(card('End states', 'the two outcomes the click can produce',
+    `<div class="endstate"><span class="badge badge-ok badge-dot">applied</span>
+       <div class="end-body"><span class="end-title">Patch applied cleanly</span>
+         <span class="end-note">the finding is recorded applied, its row dims and the badge drops</span></div></div>
+     <div class="endstate"><span class="badge badge-danger badge-dot">stale</span>
+       <div class="end-body"><span class="end-title">Patch no longer applies</span>
+         <span class="end-note">--check failed at click time — the finding stays open, the action is offered again after the next scan</span></div></div>`));
+  grid.appendChild(right);
+  v.appendChild(grid);
+
+  const applyBtn = $('#au-apply');
+  if (applyBtn) applyBtn.addEventListener('click', async () => {
+    applyBtn.disabled = true;
+    const r = await api('/api/audit/apply', { method: 'POST', body: { id: f.id } });
+    if (r.ok) { auditBadge(); go('audit'); return; }
+    statusLine(patchCard, (r.body && r.body.error) || `apply failed (${r.status})`, false);
+    applyBtn.disabled = false;
+  });
+  const disBtn = $('#au-dismiss');
+  if (disBtn) disBtn.addEventListener('click', async () => {
+    disBtn.disabled = true;
+    const r = await api('/api/audit/dismiss', { method: 'POST', body: { id: f.id } });
+    if (r.ok) { auditBadge(); go('audit'); return; }
+    statusLine(patchCard, (r.body && r.body.error) || `dismiss failed (${r.status})`, false);
+    disBtn.disabled = false;
+  });
+}
+
+async function renderAuditSchedule(v) {
+  auditBack(v);
+  v.appendChild(screenHeader('Schedule & terminal',
+    'The scan is a timer on this box, not a service elsewhere: daily by default, delayed while product work runs, and the same store feeds the CLI and the web UI. The terminal is the whole feature — the screen is a convenience over it.', ''));
+  const grid = h('<div class="card-grid"></div>');
+
+  const conf = await api('/api/config/audit');
+  if (!conf.ok) throw new Error((conf.body && conf.body.error) || `config failed (${conf.status})`);
+  const keys = conf.body.keys || {};
+  const k = (name) => (keys[name] && keys[name].value) || '';
+  const schedCard = card('Schedule', 'seeded once at install, edited in place, never overwritten',
+    settingRow('Cadence', 'when the timer fires — a systemd OnCalendar expression; the default is 04:00 local',
+      fieldInput('au-cadence', 'on calendar', k('AUDIT_ON_CALENDAR'), '', 'text')) +
+    settingRow('Delay when busy', 'the idle gate reads the watcher\'s load samples; a scan never starts while product work runs',
+      fieldInput('au-idle', 'idle samples', k('AUDIT_IDLE_SAMPLES'), '', 'text')) +
+    settingRow('Retry interval', 'minutes between retries while the box stays busy',
+      fieldInput('au-retry', 'retry minutes', k('AUDIT_RETRY_MIN'), '', 'text')) +
+    settingRow('Retry window', 'bounded retry window while the box stays busy; 0 skips the scan',
+      fieldInput('au-window', 'retry window (minutes)', k('AUDIT_RETRY_WINDOW_MIN'), '', 'text')) +
+    settingRow('Run', 'one pass now — the same path the timer takes',
+      '<button class="btn btn-secondary btn-sm" id="au-scan" type="button">Scan now</button>'),
+    { foot: `<span class="faint">Settings live in <span class="mono">~/.config/agenty/audit.conf</span> — the same line-preserving writer as every other conf.</span>` });
+  const saveBtn = h('<button class="btn btn-primary btn-sm" id="au-save" type="button">Save</button>');
+  schedCard.querySelector('.card-actions').appendChild(saveBtn);
+  grid.appendChild(schedCard);
+
+  grid.appendChild(card('In the terminal', 'what the user types; the screen shows the same store',
+    `<pre class="code-block"><span class="d-prompt">$ agenty audit</span>
+error  watcher  stale maint target — gone dir   new
+warning prompts  worker prompt 214 lines        new
+warning flows    nightly-triage names removed tool  new
+info    config   notify.conf has no recipients  seen
+<span class="d-prompt">$ agenty audit apply 9f2c1e7b</span>
+<span class="d-ok">applied 9f2c1e7b — git apply clean, finding recorded</span>
+
+<span class="d-prompt">$ agenty watch --status</span>
+… the decision table, as always …
+3 new audit findings — agenty audit</pre>
+    <p class="faint" style="margin-top:var(--space-2)"><span class="mono">--json</span> on any of them for scripting. The dim line under other commands is the only nudge the CLI ever gives.</p>`));
+  v.appendChild(grid);
+
+  $('#au-save').addEventListener('click', async () => {
+    const btn = $('#au-save');
+    btn.disabled = true;
+    const body = {
+      AUDIT_ON_CALENDAR: $('#au-cadence').value,
+      AUDIT_IDLE_SAMPLES: $('#au-idle').value,
+      AUDIT_RETRY_MIN: $('#au-retry').value,
+      AUDIT_RETRY_WINDOW_MIN: $('#au-window').value,
+    };
+    const r = await api('/api/config/audit', { method: 'PUT', body });
+    btn.disabled = false;
+    if (!r.ok) { statusLine(schedCard, (r.body && r.body.error) || `save failed (${r.status})`, false); return; }
+    const n = (r.body.changed || []).length;
+    statusLine(schedCard, n ? `saved — ${n} knob${n === 1 ? '' : 's'} changed` +
+      (r.body.backup ? ' (backup kept)' : '') : 'saved — nothing changed', true);
+  });
+  $('#au-scan').addEventListener('click', () => auditScan(schedCard, $('#au-scan')));
+}
+
+
 const renderers = {
   dashboard: renderDashboard,
   sessions: renderSessions,
@@ -3770,6 +4077,7 @@ const renderers = {
   workflows: renderWorkflows,
   skills: renderSkills,
   builder: renderBuilder,
+  audit: renderAudit,
 };
 
 // ------------------------------------------------------------------- boot
@@ -3797,6 +4105,7 @@ async function boot() {
   const uname = sess.user || '';
   $('#sb-ava').textContent = uname ? uname.charAt(0).toUpperCase() : '';
   $('#sb-uname').textContent = uname + ' @ ' + (document.body.dataset.hostname || '');
+  auditBadge(); // LOCA-251: the sidebar pill from the unseen count
   notifyStartDelivery(); // LOCA-126: in-tab delivery while this tab is open
   await go(renderers[screen] ? screen : 'overview');
 }

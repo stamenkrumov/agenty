@@ -1908,3 +1908,96 @@ the three gate conditions, the engine read, the lock — rides Go unit tests
 behind the same suite; `tests/smoke.sh` pins the conf seed, the shipped
 default cadence, the unit shapes, the render-from-conf, its idempotence and
 the never-overwrite contract.
+
+## 27. The audit face — the web UI Audit screen and the panel API (added 2026-12-29, LOCA-251)
+
+### Context
+
+§24–26 shipped the self-audit's substance: the store, the CLI, the scan
+engine and the schedule. What an operator actually sits in front of is a
+screen. This section is the story's fourth outcome
+(`docs/PLAN-self-monitoring.md` §4.4): the Audit screen on both UI faces and
+the routes it reads and writes. The design reference is doop canvas
+`MgQy45lKWS` frames 57–59; the implementation follows them.
+
+The rule the whole section is built on: **the screen is a face, not a second
+implementation.** Every route lands on handlers in
+`go/cmd/agenty/panel_audit.go` that read and write the same store the CLI
+writes (`~/.local/state/agenty/audit/`), and both faces mount those same
+handlers — so a click in the browser and a command in a terminal are the same
+operation, and neither can drift from the other.
+
+### The routes
+
+| Route | Guard | Does |
+|---|---|---|
+| `GET /api/audit/findings` | auth | the store: findings worst-first, the unseen count, the per-severity counts, the malformed lines skipped, when the last pass ran. `?mark=seen` marks everything new as seen (the CLI's list behaviour — the badge clears on the next read); `?full=1` inlines each patch's text, read at answer time so a patch that moved reads as empty rather than as a stale copy |
+| `POST /api/audit/scan` | auth + json | start one pass now — 202, or 409 while one is already running |
+| `GET /api/audit/scan` | auth | the polled answer: running, the exit code, what the pass concluded, its output tail |
+| `POST /api/audit/apply` | auth + json | `{id}` — check then apply the stored patch; 400 without an id, 404 for an unknown one, 409 when it carries no patch, the patch file is gone, or it no longer applies |
+| `POST /api/audit/dismiss` | auth + json | `{id}` — record the dismissal |
+| `GET /api/config/audit` | auth | the four knobs plus the scheduler's live status |
+| `PUT /api/config/audit` | auth + json | write the submitted knobs through the line-preserving writer |
+
+The ui face keeps a route table of its own (`ui.go`) rather than inheriting
+the panel's, so the audit routes are registered there explicitly — the same
+handlers, the same guards, under the UI's own sign-in. Missing that mount is
+what the suite caught: the routes answered `no such endpoint` on one face
+while working on the other.
+
+### The order and the counts
+
+`auditOrder` sorts severity (error → warning → info), then newest first, then
+id — the same order the CLI's list prints, so the screen and the terminal
+agree row for row. The counts the screen shows are computed per read, not
+cached: `unseen` is the badge, the severity counts are the stats strip.
+
+### Apply — the stored bytes, no model
+
+Apply is deterministic by construction: `git apply --check` first, then
+`git apply`, against the root `auditApplyRoot()` resolves — `AGENTY_AUDIT_REPO`
+when set, else the repository the process runs in. No model, no re-derivation:
+the patch is the file the pass stored and re-verified at ingest. A patch that
+fails the check changes nothing and the finding stays open, reported as
+*stale* — the honest answer when the tree moved under the finding. The patch
+file is kept either way; only the finding's status changes.
+
+### The scan button — a pass in the background, polled
+
+A pass is agent-heavy and minutes long, so the POST starts it and returns;
+the screen polls `GET /api/audit/scan` until it finishes. The subprocess is
+this binary's own `audit scan` — the same code path the timer takes — and the
+answer is read back from the store (`scheduler.json`, `scans/<id>.json`)
+rather than parsed out of the subprocess's output, so what the screen reports
+is what the pass concluded, however it was started. The job state is
+in-process and deliberately not the store: a panel restart loses it, and the
+honest answer then is "not running".
+
+### The schedule card — the conf face
+
+The card round-trips `~/.config/agenty/audit.conf` through the panel's
+line-preserving writer: only the submitted keys change, comments and unknown
+keys survive, a save that changes nothing writes nothing, and the replaced
+file is backed up. The four knobs are the scheduler's own (§26) — cadence,
+idle samples, retry minutes, retry window — and the card shows the scheduler's
+live status beside them, so the operator edits the file the timer reads and
+sees what the timer will do with it. A first save seeds the template first,
+never writing a bare file of just the submitted keys.
+
+### Verification
+
+`tests/panel.sh`'s audit section proves the face end to end hermetically: the
+401/415 gates over all seven routes, the list's order and counts against a
+fixture store (including a malformed line, reported and skipped), `?full=1`'s
+patch text, apply against a throwaway git repo on a dedicated panel instance
+(`AGENTY_AUDIT_REPO`) — applied, stale with the file unchanged, the 400/404/409
+shapes — dismiss, `?mark=seen`, the scan route's gate and polled shape, the
+config GET's four knobs and live status, the PUT's line preservation
+(comment, unknown key, untouched keys), its no-op re-save, an unknown knob's
+400, the cross-face agreement with `agenty audit --status --json`, and the
+seed's mode and its never-overwrite contract. `tests/ui.sh` pins the screen
+itself: the nav order, the badge, the shell's renderers, and the routes' gate
+on the ui face. `panel_audit_test.go` pins the two things a refactor would
+silently break — the embedded template against the tracked
+`config/audit.template.conf` byte for byte, and the conf round trip through
+the writer into the scheduler's own reader.

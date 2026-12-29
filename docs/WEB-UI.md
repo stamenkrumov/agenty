@@ -213,6 +213,7 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 |---|---|---|
 | **Dashboard** | engine / sessions / watcher / queue stat cards; the projects table (the `--status` decision table rendered); log tail; machine facts | — |
 | **Sessions** | the per-project list; the selected session's chat-style transcript (the raw pane tail one toggle away), markers and decision trace | pause / resume / rotate / stop |
+| **Audit** | the self-audit's findings, worst-first, with the unseen count the sidebar badge carries; the detail view with the evidence and the stored patch; the schedule card (cadence, idle gate, retry window) | apply a finding's patch, dismiss one, start a pass now, edit the audit schedule |
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
 | **Settings** | the access & security card, signed-in sessions, and the panel screens folded in under one sign-in — including the Notifications screen | whatever the panel screens edit (config writes) |
 | **Workflows** | the **prompt face** — every session kind with its protection badge (`shipped · protected`, `overlay of …`, `yours`), extends chain, attached skills, and the compose preview: the exact bytes a spawn receives, cut into its parts | attach / detach a skill, create a workflow, reset an overlay to factory, delete your own entries |
@@ -312,6 +313,53 @@ document is inert without the API.
 | `DELETE /api/flows/{name}?scope=` | delete the flow |
 | `POST /api/flows/{name}/validate` · `…/compile` | the validator's findings; compile writes the workflow to the user catalog and returns its text and path |
 | `POST /api/flows/{name}/export` | the body's flow document as an `agenty.export/v1` bundle (the editor's export button) |
+
+## The self-audit screen
+
+The **Audit** screen is the browser face of the self-audit — the pass that
+reads this framework's own setup and files findings about it. It joins the
+**Operate** group between Watcher and Activity (on the panel face it is a nav
+entry of its own). Nothing here re-derives the analysis: the screen reads the
+findings store the CLI writes — `~/.local/state/agenty/audit/`, with the
+patches beside it — and performs the same three things the terminal does, so a
+click and a command stay the same operation.
+
+The screen has three views, all reached from the list:
+
+- **The list** carries the findings worst-first — errors, then warnings, then
+  info, newest first inside a group — one row per finding with its area, its
+  title and its status. Opening the screen marks everything unseen as seen,
+  which is what clears the sidebar badge; the findings stay listed, so
+  dismissing one is a decision, not a disappearance.
+- **The detail** shows what the pass found and the fix in words, then the
+  stored patch as a diff. **Apply fix** runs `git apply --check` and then
+  `git apply` against the tree the audit resolves as its apply root — the
+  repository the process runs in, or `AGENTY_AUDIT_REPO` — with no model in
+  the loop: the bytes the pass verified, applied as they are. A patch that no
+  longer fits is refused and the finding stays open for the next pass; the
+  card spells out both end states (**applied** and **stale**) before you click.
+  **Dismiss** records the decision not to act.
+- **The schedule** card round-trips `~/.config/agenty/audit.conf` through the
+  line-preserving writer the other config cards use: the timer cadence
+  (`AUDIT_ON_CALENDAR`), how long the box must stay idle before a pass runs
+  (`AUDIT_IDLE_SAMPLES`), the retry interval (`AUDIT_RETRY_MIN`) and the
+  bounded retry window (`AUDIT_RETRY_WINDOW_MIN`). Comments and keys the
+  screen does not know survive a save, and a save that changes nothing writes
+  nothing. **Scan now** starts one pass — the same path the timer takes — and
+  the card polls until it finishes, then reports what it concluded.
+
+The routes follow the panel's pattern — every one authenticates (401 without
+a session) and its mutations JSON-guard their body (415 without
+`Content-Type: application/json`) — and are mounted verbatim on both faces,
+`agenty panel` and `agenty ui` alike:
+
+| Route | Does |
+|---|---|
+| `GET /api/audit/findings` | the store: findings worst-first, the unseen count, the per-severity counts, the malformed lines skipped, and when the last pass ran. `?mark=seen` marks everything new as seen; `?full=1` inlines each patch's text for the detail view |
+| `POST /api/audit/scan` · `GET /api/audit/scan` | start one pass now (202; 409 while one runs) and poll it — running, exit code, what it concluded, its output tail |
+| `POST /api/audit/apply` | `{id}` — check then apply the stored patch; 400 without an id, 404 for an unknown one, 409 when it carries no patch or no longer applies |
+| `POST /api/audit/dismiss` | `{id}` — record the dismissal |
+| `GET /api/config/audit` · `PUT /api/config/audit` | the four knobs plus the scheduler's live status (cadence and where it came from, the timer's installed state, drift, the last pass); the PUT writes them line-preservingly, seeding the template first when the file is absent |
 
 ## Notifications settings
 

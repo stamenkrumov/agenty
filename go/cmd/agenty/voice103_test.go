@@ -18,6 +18,12 @@ package main
 //   - the machine-facing markers: the board-comment audit trail ("Audit
 //     trail") and the config-file headers ("written by …" — a file on disk,
 //     not a terminal surface or a help text),
+//   - the config-seed mirrors — notify.go's notifyTemplate and
+//     panel_audit.go's auditTemplate, the byte-identical copies of the
+//     tracked config/*.template.conf files (pinned by
+//     TestAuditTemplateMatchesTrackedFile). The text inside them is a file
+//     on disk — the same world as the "written by" headers above — not
+//     copy this package renders,
 //   - prompts.go — the agent-facing session prompts, not a human surface.
 //
 // Anything else fails: a new internal reference in terminal or screen copy is
@@ -30,6 +36,10 @@ import (
 	"strings"
 	"testing"
 )
+
+// mirrorBacktick is the raw-string delimiter, spelled as a hex escape so this
+// test's own source carries no literal backtick inside a string literal.
+const mirrorBacktick = "\x60"
 
 func TestVoiceAuditNoInternalRefs(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -48,7 +58,29 @@ func TestVoiceAuditNoInternalRefs(t *testing.T) {
 		scanned++
 		lines := strings.Split(string(data), "\n")
 		curFunc := ""
+		inMirror := false
 		for i, raw := range lines {
+			trimmed := strings.TrimSpace(raw)
+			// 6. A config-seed mirror — checked first because it is a REGION,
+			//    not a line. The text between a mirror's declaration and its
+			//    closing backtick is the tracked template's own bytes: a file
+			//    on disk (exemption 4's world), not copy this package renders.
+			//    The region is tracked on every line, not only the flagged ones,
+			//    so a reference deeper inside a mirror is still covered; a
+			//    mirror that closes early only makes this guard stricter.
+			if inMirror {
+				if strings.HasSuffix(trimmed, mirrorBacktick) {
+					inMirror = false
+				}
+				continue
+			}
+			if strings.Contains(trimmed, "Template = "+mirrorBacktick) {
+				if !strings.HasSuffix(trimmed, mirrorBacktick) {
+					inMirror = true
+				}
+				// The declaration line's own tail is template content too.
+				continue
+			}
 			if !strings.Contains(raw, "LOCA-") {
 				// Still track the enclosing function for the exemption below.
 				if strings.HasPrefix(raw, "func ") {
@@ -59,7 +91,6 @@ func TestVoiceAuditNoInternalRefs(t *testing.T) {
 			if strings.HasPrefix(raw, "func ") {
 				curFunc = funcNameOf(raw)
 			}
-			trimmed := strings.TrimSpace(raw)
 			// 1. A full-line comment — the intended home (R1).
 			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
 				continue

@@ -1510,7 +1510,7 @@ fi
 
 # --- (1) every /ui/<screen> route works under BOTH commands
 SCREENS91="dashboard sessions activity daemon overview general setup watcher \
-custom-watchers mcp tools agents endpoints settings notifications"
+custom-watchers mcp tools agents endpoints settings notifications audit"
 s91_fail=""
 for s in $SCREENS91; do
   for pair in "ui:$U91PORT" "panel:$PPORT"; do
@@ -2419,6 +2419,120 @@ code="$(http_code DELETE "$B182/api/flows/smoke-flow?scope=project" -H "$AUTH182
 [[ ! -f "$FLOWS182_PROJ/smoke-flow.json" ]] \
   && ok "the deleted flow's file is gone" \
   || bad "smoke-flow.json survived the delete"
+
+# ------------------------------------------------- LOCA-251: the audit screen
+# The ui face's half of the audit screen (doop frames 57-59): the Monitor
+# group's entry between Watcher and Activity carrying the unseen-findings
+# badge, the route behind this sign-in, and the audit API answering on the ui
+# server the way every other panel route it carries does (LOCA-91). The store
+# is a fixture in this throwaway HOME; AGENTY_AUDIT_REPO points at a path that
+# does not exist, so nothing here can reach a real tree even by accident.
+# The panel face's own round trips (apply, dismiss, the conf writer) are
+# pinned in tests/panel.sh — this section pins the ui face's contract.
+A251PORT="$(free_port)"
+AU251_STORE="$HOME_DIR/.local/state/agenty/audit"
+mkdir -p "$AU251_STORE"
+printf '{"id":"ui-a1","scan_id":"scan-ui251","ts":"2026-12-29T09:00:00Z","area":"config","severity":"error","title":"endpoint default model is gone","detail":"fixture","action":{"text":"fixture","patch":""},"status":"new"}\n{"id":"ui-a2","scan_id":"scan-ui251","ts":"2026-12-29T08:00:00Z","area":"repo","severity":"info","title":"working tree carries edits","detail":"fixture","action":{"text":"fixture","patch":""},"status":"dismissed"}\n' \
+  > "$AU251_STORE/findings.jsonl"
+launch_ui "$SUITE/audit251.log" UI_BIND=127.0.0.1 UI_PORT="$A251PORT" UI_ALLOW_INSECURE=1 \
+  AGENTY_AUDIT_REPO="$SUITE/no-such-repo-251"
+a251pid="$(last_pid)"
+if ! wait_ready "$a251pid" "http://127.0.0.1:$A251PORT"; then
+  bad "LOCA-251 ui launch did not become ready: $(sed -n '1,4p' "$SUITE/audit251.log" | tr '\n' ';')"
+fi
+A251="http://127.0.0.1:$A251PORT"
+a251_login="$(curl -s --max-time 5 -X POST "$A251/api/login" -H 'Content-Type: application/json' \
+  --data "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}")"
+A251_TOKEN="$(printf '%s' "$a251_login" | grep -o '"token":"[^"]*"' | head -1 | cut -d'"' -f4)"
+A251_AUTH="Authorization: Bearer $A251_TOKEN"
+if [[ -z "$A251_TOKEN" ]]; then
+  bad "LOCA-251 section could not log in: $(printf '%s' "$a251_login" | head -c 160)"
+fi
+
+# (1) the nav entry: the Monitor group's Audit, between Watcher and Activity,
+#     with the badge span — on BOTH faces (the shell carries two navs and the
+#     face decides which one shows)
+a251_shell="$(curl -s --max-time 5 "$A251/ui/audit")"
+# The frame's sidebar is flat (Dashboard, Sessions, Watcher, Audit, Activity,
+# Settings); the live ui nav groups it, and the Operate group holds Watcher
+# (the daemon screen since LOCA-94) and Activity around the new entry.
+a251_watch_line="$(grep -n 'data-nav="daemon"' <<<"$a251_shell" | head -1 | cut -d: -f1)"
+a251_audit_line="$(grep -n 'data-nav="audit"' <<<"$a251_shell" | head -1 | cut -d: -f1)"
+a251_act_line="$(grep -n 'data-nav="activity"' <<<"$a251_shell" | head -1 | cut -d: -f1)"
+if [[ -n "$a251_watch_line" && -n "$a251_audit_line" && -n "$a251_act_line" \
+      && "$a251_watch_line" -lt "$a251_audit_line" && "$a251_audit_line" -lt "$a251_act_line" ]]; then
+  ok "the Audit nav entry sits between Watcher and Activity (frame 57's order)"
+else
+  bad "the Audit nav entry is missing or out of order (watcher=$a251_watch_line audit=$a251_audit_line activity=$a251_act_line)"
+fi
+# The shell is face-conditional ({{if eq .Face "ui"}}), so the document this
+# server sends carries ONE nav — and its Audit entry carries the badge. The
+# panel face's own copy is pinned in tests/panel.sh.
+if grep -q 'data-nav="audit"' <<<"$a251_shell" \
+   && grep -q 'data-audit-badge' <<<"$a251_shell"; then
+  ok "the ui face's Audit entry carries the unseen-findings badge span"
+else
+  bad "the ui face's Audit entry or its badge span is missing"
+fi
+a251_css="$(curl -s --max-time 5 "$A251/ui/app.css")"
+a251_navpat="body\\[data-screen=\"audit\"\\][[:space:]]+\\.nav-item\\[data-nav=\"audit\"\\]"
+if [[ "$a251_css" =~ $a251_navpat ]]; then
+  ok "the nav active-state CSS highlights the audit screen"
+else
+  bad "the nav active-state CSS misses the audit screen"
+fi
+
+# (2) the API rides the ui sign-in: refused without it, answering with it —
+#     and the list carries the fixture store with the count the badge reads
+a251_gate_fail=""
+for route in /api/audit/findings /api/audit/scan /api/config/audit; do
+  [[ "$(http_code GET "$A251$route")" == "401" ]] || a251_gate_fail="$a251_gate_fail $route"
+done
+if [[ -z "$a251_gate_fail" ]]; then
+  ok "the audit API is auth'd on the ui server (401 without a session)"
+else
+  bad "audit API answered without a session:$a251_gate_fail"
+fi
+a251_list="$(curl -s --max-time 5 -H "$A251_AUTH" "$A251/api/audit/findings")"
+a251_list_err="$(printf '%s' "$a251_list" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+ids = [f["id"] for f in d["findings"]]
+assert d["ok"] is True, d
+assert ids == ["ui-a1","ui-a2"], ids
+assert d["unseen"] == 1, d["unseen"]
+assert d["counts"]["error"] == 1 and d["counts"]["info"] == 1, d["counts"]
+assert d["last_scan"] is None, d["last_scan"]
+' 2>&1)"
+if [[ -z "$a251_list_err" ]]; then
+  ok "GET /api/audit/findings answers on the ui server with the fixture store"
+else
+  bad "ui findings list wrong: $a251_list_err | $(printf '%s' "$a251_list" | head -c 200)"
+fi
+a251_conf="$(curl -s --max-time 5 -H "$A251_AUTH" "$A251/api/config/audit")"
+a251_conf_err="$(printf '%s' "$a251_conf" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True, d
+for k in ("AUDIT_ON_CALENDAR","AUDIT_IDLE_SAMPLES","AUDIT_RETRY_MIN","AUDIT_RETRY_WINDOW_MIN"):
+    assert k in d["keys"], "%s missing: %s" % (k, sorted(d["keys"]))
+assert d["status"]["cadence"]["value"] == "*-*-* 04:00:00", d["status"]["cadence"]
+' 2>&1)"
+if [[ -z "$a251_conf_err" ]]; then
+  ok "GET /api/config/audit reports the four knobs and the cadence on an unseeded machine"
+else
+  bad "ui audit config wrong: $a251_conf_err | $(printf '%s' "$a251_conf" | head -c 200)"
+fi
+
+# (3) the screen ships in the served app: the renderer, the badge fill and
+#     the detail/schedule views the frames design
+a251_js="$(curl -s --max-time 5 "$A251/ui/app.js")"
+if [[ "$a251_js" == *"renderAudit"* && "$a251_js" == *"auditBadge"* \
+      && "$a251_js" == *"renderAuditSchedule"* && "$a251_js" == *"data-audit-badge"* ]]; then
+  ok "the served app carries the audit renderer, the schedule view and the badge fill"
+else
+  bad "served app.js missing the audit renderer, schedule view or badge fill"
+fi
 
 # ------------------------------------------------------------- hygiene
 leak=""

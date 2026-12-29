@@ -1953,6 +1953,456 @@ code="$(http_code GET "$BASE/api/workflows/nope" -H "$CAT_AUTH")"
 [[ "$code" == "404" ]] && ok "an unknown workflow name is 404" \
                       || bad "unknown workflow name returned $code (want 404)"
 
+# ------------------------------------- LOCA-251: the audit face e2e
+# The browser half of the findings store the CLI owns (doop frames 57-59):
+# the seven routes behind the same auth and JSON guard as every other panel
+# route, the findings list in the CLI's own order with the unseen count the
+# sidebar badge reads, the apply flow's end states (applied, stale, no patch,
+# unknown id), the dismiss, and the schedule card's round trip through the
+# line-preserving writer — comments, untouched keys and an operator's own
+# unknown key included, agreeing with the scheduler's own reader.
+#
+# The pass itself is NOT run here: `agenty audit scan` needs an engine and an
+# agent (audit.sh owns that fixture), so this section pins the scan route's
+# own contract — the gate, the JSON guard and the polled state's shape — and
+# leaves the pass to the CLI suites.
+#
+# Hermeticity: a second panel instance on its own port, launched with
+# AGENTY_AUDIT_REPO pointing at a throwaway git repo built here, so an apply
+# can never reach the real tree even though the suite runs inside it. The two
+# git-dependent checks skip when git is not on PATH; the rest still run.
+AU251PORT="$(python3 -c 'import socket
+s=socket.socket()
+s.bind(("127.0.0.1",0))
+print(s.getsockname()[1])
+s.close()')"
+AU251="http://127.0.0.1:$AU251PORT"
+AU251_STORE="$HOME_DIR/.local/state/agenty/audit"
+AU251_CONF="$CONF_DIR/audit.conf"
+REPO251="$SUITE/repo251"
+mkdir -p "$AU251_STORE/patches"
+
+# the throwaway apply target: one committed file, a real patch (git's own
+# diff) and one whose context is not in the file
+HAVE_GIT251=1
+command -v git >/dev/null 2>&1 || HAVE_GIT251=0
+if [[ "$HAVE_GIT251" == "1" ]]; then
+  mkdir -p "$REPO251"
+  git_fx() { local -a _e=(env); local _v
+    for _v in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+             GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE \
+             GIT_PREFIX GIT_CONFIG_PARAMETERS; do _e+=(-u "$_v"); done
+    "${_e[@]}" git "$@"; }
+  git_fx -C "$REPO251" init -q 2>/dev/null || git_fx -C "$REPO251" init
+  git_fx -C "$REPO251" config user.email audit@test
+  git_fx -C "$REPO251" config user.name audit
+  printf 'default=model-old\n' > "$REPO251/app.conf"
+  git_fx -C "$REPO251" add app.conf
+  git_fx -C "$REPO251" commit -qm seed
+  sed -i 's/model-old/model-new/' "$REPO251/app.conf"
+  git_fx -C "$REPO251" diff > "$SUITE/apply251.patch"
+  git_fx -C "$REPO251" checkout -- app.conf
+  printf -- '--- a/app.conf\n+++ b/app.conf\n@@ -1 +1 @@\n-this line is not in the file\n+replacement\n' > "$SUITE/stale251.patch"
+  cp "$SUITE/apply251.patch"  "$AU251_STORE/patches/f-ap.patch"
+  cp "$SUITE/stale251.patch"  "$AU251_STORE/patches/f-st.patch"
+fi
+
+# the store fixture: findings spread over the three severities and nine
+# timestamps so the order is unambiguous, two of them carrying patches, one
+# with none, one already dismissed, plus a malformed line
+au_mkfinding() { # id area severity title status ts [patch]
+  python3 - "$@" <<'PY'
+import json, sys
+i, area, sev, title, status, ts = sys.argv[1:7]
+patch = sys.argv[7] if len(sys.argv) > 7 else ""
+print(json.dumps({
+    "id": i, "scan_id": "scan-panel251", "ts": ts, "area": area,
+    "severity": sev, "title": title, "detail": "panel fixture for " + i,
+    "action": {"text": "panel fixture action for " + i, "patch": patch},
+    "status": status,
+}))
+PY
+}
+au_status() { # id — the finding's stored status
+  python3 - "$AU251_STORE/findings.jsonl" "$1" <<'PY'
+import json, sys
+for ln in open(sys.argv[1]):
+    ln = ln.strip()
+    if not ln:
+        continue
+    try:
+        f = json.loads(ln)
+    except ValueError:
+        continue
+    if f.get("id") == sys.argv[2]:
+        print(f.get("status", ""))
+        break
+PY
+}
+{
+  au_mkfinding f-e2 config  error   "endpoint default model is gone" new      "2026-12-29T10:00:00Z"
+  au_mkfinding f-e1 config  error   "watcher cadence past advice"    new      "2026-12-29T09:00:00Z"
+  au_mkfinding f-w2 prompts warning "prompt surface past length"     new      "2026-12-29T09:20:00Z"
+  au_mkfinding f-w1 prompts warning "doc drift in the guide"         new      "2026-12-29T07:00:00Z"
+  au_mkfinding f-i1 repo    info    "working tree carries edits"     new      "2026-12-29T08:30:00Z"
+  au_mkfinding f-ap config  error   "app.conf keeps a dead default"   new     "2026-12-29T08:00:00Z" "patches/f-ap.patch"
+  au_mkfinding f-st config  error   "patch that cannot apply"          new     "2026-12-29T07:30:00Z" "patches/f-st.patch"
+  au_mkfinding f-np config  warning "informational only"              new      "2026-12-29T06:00:00Z"
+  au_mkfinding f-dm config  info    "already dismissed"             dismissed "2026-12-29T05:00:00Z"
+  printf '{"id":"f-bad","scan_id":"scan-panel251","ts":"2026-12-29T08:00:00Z","area":"kitchen","severity":"warning","title":"bad area","detail":"","action":{"text":"","patch":""},"status":"new"}\n'
+} > "$AU251_STORE/findings.jsonl"
+
+# the schedule conf fixture: the template's shape, one comment the operator
+# kept and one key that is not ours — the writer must carry all of it
+cat > "$AU251_CONF" <<'CONF'
+# audit.conf — self-monitoring scheduler configuration (LOCA-250).
+#
+# A comment the operator kept from the template.
+AUDIT_ON_CALENDAR="*-*-* 04:00:00"
+AUDIT_IDLE_SAMPLES=10
+AUDIT_RETRY_MIN=30
+AUDIT_RETRY_WINDOW_MIN=480
+# an unknown key is the operator's — the writer must carry it
+AUDIT_SOMETHING_ELSE=keep-me
+CONF
+
+# the second instance: its own port, its own apply target
+env -i HOME="$HOME_DIR" PATH="$SUITE/bin:/usr/bin:/bin" \
+  PANEL_PORT="$AU251PORT" PANEL_BIND=127.0.0.1 SMOKE_SUDO_PW="$SMOKE_PW" \
+  AGENTY_AUDIT_REPO="$REPO251" \
+  "$SUITE/bin/agenty" panel > "$SUITE/panel6.log" 2>&1 &
+AU251_PID=$!
+au251_ready=0
+for i in $(seq 1 50); do
+  if ! kill -0 "$AU251_PID" 2>/dev/null; then break; fi
+  if [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "$AU251/api/health" 2>/dev/null)" == "200" ]]; then
+    au251_ready=1; break
+  fi
+  sleep 0.1
+done
+if [[ "$au251_ready" != "1" ]]; then
+  bad "LOCA-251 audit panel did not become ready:$(sed -n '1,6p' "$SUITE/panel6.log" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+au251_login="$(curl -s --max-time 5 -X POST "$AU251/api/login" \
+  -H 'Content-Type: application/json' \
+  --data "{\"username\":\"$MACHINE_USER\",\"password\":\"$SMOKE_PW\"}")"
+AU251_AUTH="Authorization: Bearer $(json_get "$au251_login" token)"
+if [[ -z "$AU251_AUTH" ]]; then
+  bad "LOCA-251 could not sign in: $(printf '%s' "$au251_login" | head -c 160)"
+fi
+
+# (1) the gate: every audit route refuses an unauthenticated caller — and an
+#     unauthenticated POST /api/audit/scan must not spawn a pass either
+au_gate_fail=""
+while read -r m p; do
+  [[ -z "$m" ]] && continue
+  [[ "$(http_code "$m" "$AU251$p")" == "401" ]] || au_gate_fail="$au_gate_fail $m$p"
+done <<'ROUTES'
+GET /api/audit/findings
+POST /api/audit/scan
+GET /api/audit/scan
+POST /api/audit/apply
+POST /api/audit/dismiss
+GET /api/config/audit
+PUT /api/config/audit
+ROUTES
+if [[ -z "$au_gate_fail" ]]; then
+  ok "all seven audit routes refuse an unauthenticated caller (401)"
+else
+  bad "audit routes answered without a session:$au_gate_fail"
+fi
+
+# (2) the JSON guard on the write routes — a non-JSON body never reaches the
+#     handler (and never starts a pass)
+for gp in "POST /api/audit/apply" "POST /api/audit/scan" "PUT /api/config/audit"; do
+  gpm="${gp%% *}"; gpp="${gp##* }"
+  code="$(http_code "$gpm" "$AU251$gpp" -H "$AU251_AUTH" -H 'Content-Type: text/plain' --data 'x=1')"
+  [[ "$code" == "415" ]] && ok "$gpm $gpp without a JSON body gets 415" \
+                         || bad "$gpm $gpp without a JSON body returned $code (want 415)"
+done
+
+# (3) the list: the CLI's order (severity groups worst-first, newest inside a
+#     group), the counts the stat cards read, the unseen count the badge
+#     reads, and the malformed line reported instead of swallowed
+au_list="$(curl -s --max-time 5 -H "$AU251_AUTH" "$AU251/api/audit/findings")"
+au_list_err="$(printf '%s' "$au_list" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+ids = [f["id"] for f in d["findings"]]
+want = ["f-e2","f-e1","f-ap","f-st","f-w2","f-w1","f-np","f-i1","f-dm"]
+assert d["ok"] is True, d
+assert ids == want, "order %s != %s" % (ids, want)
+assert d["unseen"] == 8, "unseen %s" % d["unseen"]
+c = d["counts"]
+assert (c["error"], c["warning"], c["info"], c["new"]) == (4, 3, 2, 8), c
+assert len(d["malformed"]) == 1, d["malformed"]
+assert "f-bad" in d["malformed"][0].get("Raw", ""), d["malformed"]
+assert d["last_scan"] is None, d["last_scan"]
+' 2>&1)"
+if [[ -z "$au_list_err" ]]; then
+  ok "GET /api/audit/findings: severity order, counts, unseen and the malformed line"
+else
+  bad "findings list wrong: $au_list_err | $(printf '%s' "$au_list" | head -c 200)"
+fi
+
+# (4) ?full=1 inlines the stored patch's text — the detail view's diff — and
+#     only for the findings that carry one
+au_full="$(curl -s --max-time 5 -H "$AU251_AUTH" "$AU251/api/audit/findings?full=1")"
+au_full_err="$(printf '%s' "$au_full" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+text = {f["id"]: f.get("patch_text", "") for f in d["findings"] if f.get("action", {}).get("patch")}
+assert "model-new" in text.get("f-ap", ""), sorted(text)
+assert "not in the file" in text.get("f-st", ""), sorted(text)
+assert all("patch_text" not in f for f in d["findings"] if not f.get("action", {}).get("patch"))
+' 2>&1)"
+if [[ -z "$au_full_err" ]]; then
+  ok "?full=1 inlines the patch text for the findings that carry one"
+else
+  bad "full findings wrong: $au_full_err | $(printf '%s' "$au_full" | head -c 200)"
+fi
+
+# (5) the apply flow's refusals first — both answer before any git call
+code="$(http_code POST "$AU251/api/audit/apply" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' --data '{"id":"f-nope"}')"
+[[ "$code" == "404" ]] && ok "an unknown finding id is 404" \
+                       || bad "unknown finding id returned $code (want 404)"
+code="$(http_code POST "$AU251/api/audit/apply" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' --data '{"id":"f-np"}')"
+[[ "$code" == "409" ]] && ok "a finding with no patch is refused (409)" \
+                       || bad "no-patch apply returned $code (want 409)"
+code="$(http_code POST "$AU251/api/audit/apply" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' --data '{}')"
+[[ "$code" == "400" ]] && ok "an apply without an id is 400" \
+                       || bad "id-less apply returned $code (want 400)"
+
+if [[ "$HAVE_GIT251" == "1" ]]; then
+  # the success path: the check gate, then the apply, then the record — and
+  # the patch file is LEFT IN PLACE (the CLI's own guarantee)
+  au_ap="$(curl -s --max-time 30 -X POST "$AU251/api/audit/apply" -H "$AU251_AUTH" \
+    -H 'Content-Type: application/json' --data '{"id":"f-ap"}')"
+  au_ap_err="$(printf '%s' "$au_ap" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True, d
+assert d["state"] == "applied", d
+assert d["id"] == "f-ap", d
+' 2>&1)"
+  if [[ -z "$au_ap_err" ]] && grep -q 'model-new' "$REPO251/app.conf"; then
+    ok "POST /api/audit/apply runs git apply --check then applies the patch"
+  else
+    bad "apply success path: $au_ap_err file=[$(cat "$REPO251/app.conf" 2>/dev/null)]"
+  fi
+  [[ "$(au_status f-ap)" == "applied" ]] \
+    && ok "a successful apply records the finding applied" \
+    || bad "finding status after apply = $(au_status f-ap), want applied"
+  [[ -f "$AU251_STORE/patches/f-ap.patch" ]] \
+    && ok "the patch file is left in place after a successful apply" \
+    || bad "the patch file vanished after apply"
+
+  # the stale end state: a patch that no longer applies changes nothing and
+  # says so (frame 58's stale row) — 409 with state "stale", never a 500
+  au_before251="$(cat "$REPO251/app.conf")"
+  au_stale="$(curl -s --max-time 30 -X POST "$AU251/api/audit/apply" -H "$AU251_AUTH" \
+    -H 'Content-Type: application/json' --data '{"id":"f-st"}' -w '\n%{http_code}')"
+  au_stale_code="${au_stale##*$'\n'}"
+  au_stale_body="${au_stale%$'\n'*}"
+  if [[ "$au_stale_code" == "409" ]] && grep -q '"state":"stale"' <<<"$au_stale_body" \
+     && [[ "$(cat "$REPO251/app.conf")" == "$au_before251" ]]; then
+    ok "a patch that fails git apply --check is refused as stale and changes nothing"
+  else
+    bad "stale apply: code=$au_stale_code body=$(printf '%s' "$au_stale_body" | head -c 200)"
+  fi
+  [[ "$(au_status f-st)" == "new" ]] \
+    && ok "a failed check records nothing (the finding stays new)" \
+    || bad "finding status after a failed check = $(au_status f-st), want new"
+else
+  skip "the git apply e2e (applied + stale)" "no git on PATH"
+fi
+
+# (6) the dismiss records "seen, not doing"
+au_dm="$(curl -s --max-time 5 -X POST "$AU251/api/audit/dismiss" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' --data '{"id":"f-i1"}')"
+au_dm_err="$(printf '%s' "$au_dm" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True and d["status"] == "dismissed", d
+' 2>&1)"
+if [[ -z "$au_dm_err" ]] && [[ "$(au_status f-i1)" == "dismissed" ]]; then
+  ok "POST /api/audit/dismiss records the finding dismissed"
+else
+  bad "dismiss wrong: $au_dm_err status=$(au_status f-i1)"
+fi
+
+# (7) ?mark=seen is the CLI's list behaviour: everything new moves to seen
+#     (the badge clears) and the answer says how many moved
+au_seen="$(curl -s --max-time 5 -H "$AU251_AUTH" "$AU251/api/audit/findings?mark=seen")"
+au_seen_err="$(printf '%s' "$au_seen" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["moved"] >= 1, d["moved"]
+assert d["unseen"] == 0, d["unseen"]
+' 2>&1)"
+if [[ -z "$au_seen_err" ]]; then
+  ok "?mark=seen moves everything new and clears the unseen count"
+else
+  bad "mark=seen wrong: $au_seen_err | $(printf '%s' "$au_seen" | head -c 200)"
+fi
+
+# (8) the scan route's own contract: the polled state is honest when no pass
+#     has run (the pass itself is audit.sh's — see the section header)
+au_scan="$(curl -s --max-time 5 -H "$AU251_AUTH" "$AU251/api/audit/scan")"
+au_scan_err="$(printf '%s' "$au_scan" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True, d
+assert d["running"] is False, d
+assert "last" in d, d
+' 2>&1)"
+if [[ -z "$au_scan_err" ]]; then
+  ok "GET /api/audit/scan reports the polled state honestly (no pass running)"
+else
+  bad "scan state wrong: $au_scan_err | $(printf '%s' "$au_scan" | head -c 200)"
+fi
+
+# (9) the schedule card's conf face: the read reports the knobs and the
+#     cadence the scheduler itself reads, the save is the line-preserving
+#     writer, and what comes back parses through the scheduler's OWN reader
+au_conf="$(curl -s --max-time 5 -H "$AU251_AUTH" "$AU251/api/config/audit")"
+au_conf_err="$(printf '%s' "$au_conf" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True, d
+keys = d["keys"]
+for k in ("AUDIT_ON_CALENDAR","AUDIT_IDLE_SAMPLES","AUDIT_RETRY_MIN","AUDIT_RETRY_WINDOW_MIN"):
+    assert k in keys, "%s missing from the knob read: %s" % (k, sorted(keys))
+st = d["status"]
+assert st["cadence"]["value"] == "*-*-* 04:00:00", st["cadence"]
+assert st["cadence"]["source"] == "audit.conf", st["cadence"]
+assert st["conf"]["retry_window_min"] == 480, st["conf"]
+assert st["timer"]["installed"] is False, st["timer"]
+' 2>&1)"
+if [[ -z "$au_conf_err" ]]; then
+  ok "GET /api/config/audit reports the four knobs and the scheduler's cadence"
+else
+  bad "audit config GET wrong: $au_conf_err | $(printf '%s' "$au_conf" | head -c 200)"
+fi
+
+au_put="$(curl -s --max-time 5 -X PUT "$AU251/api/config/audit" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' \
+  --data '{"AUDIT_ON_CALENDAR":"Mon *-*-* 04:00:00","AUDIT_RETRY_WINDOW_MIN":"240"}')"
+au_put_err="$(printf '%s' "$au_put" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True, d
+assert sorted(d["changed"]) == ["AUDIT_ON_CALENDAR","AUDIT_RETRY_WINDOW_MIN"], d["changed"]
+assert d["backup"], "a changed save must leave a backup"
+' 2>&1)"
+if [[ -z "$au_put_err" ]] \
+   && grep -q '^# A comment the operator kept from the template\.$' "$AU251_CONF" \
+   && grep -q '^AUDIT_SOMETHING_ELSE=keep-me$' "$AU251_CONF" \
+   && grep -q '^AUDIT_ON_CALENDAR="Mon \*-\*-\* 04:00:00"$' "$AU251_CONF" \
+   && grep -q '^AUDIT_RETRY_WINDOW_MIN=240$' "$AU251_CONF" \
+   && grep -q '^AUDIT_RETRY_MIN=30$' "$AU251_CONF" \
+   && grep -q '^AUDIT_IDLE_SAMPLES=10$' "$AU251_CONF"; then
+  ok "PUT /api/config/audit saves the knobs and keeps comments and the operator's key"
+else
+  bad "audit.conf save wrong: $au_put_err file:$(tr '\n' ';' < "$AU251_CONF")"
+fi
+
+au_put2="$(curl -s --max-time 5 -X PUT "$AU251/api/config/audit" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' \
+  --data '{"AUDIT_ON_CALENDAR":"Mon *-*-* 04:00:00","AUDIT_RETRY_WINDOW_MIN":"240"}')"
+au_put2_err="$(printf '%s' "$au_put2" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True, d
+assert d["changed"] == [], d["changed"]
+assert d["backup"] is None, d["backup"]
+' 2>&1)"
+if [[ -z "$au_put2_err" ]]; then
+  ok "re-saving the same values changes nothing (no backup, no rewrite)"
+else
+  bad "a no-op re-save changed something: $au_put2_err"
+fi
+
+au_unk="$(curl -s --max-time 5 -X PUT "$AU251/api/config/audit" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' --data '{"AUDIT_NOT_A_KNOB":"1"}' -w '\n%{http_code}')"
+au_unk_code="${au_unk##*$'\n'}"
+au_unk_body="${au_unk%$'\n'*}"
+if [[ "$au_unk_code" == "400" ]] && grep -q 'not a known audit.conf knob' <<<"$au_unk_body"; then
+  ok "a key that is not an audit.conf knob is refused (400)"
+else
+  bad "unknown knob returned $au_unk_code: $(printf '%s' "$au_unk_body" | head -c 160)"
+fi
+
+# the two faces must agree on the same file: the scheduler's own reader, run
+# as a command, sees exactly what the card wrote
+au_cli="$(env -i HOME="$HOME_DIR" PATH=/usr/bin:/bin AGENTY_AUDIT_CONF="$AU251_CONF" \
+  "$SUITE/bin/agenty" audit --status --json 2>&1)"
+au_cli_err="$(printf '%s' "$au_cli" | python3 -c '
+import sys, json
+s = sys.stdin.read()
+d = json.loads(s[s.index("{"):])
+assert d["cadence"]["value"] == "Mon *-*-* 04:00:00", d["cadence"]
+assert d["conf"]["retry_window_min"] == 240, d["conf"]
+assert d["conf"]["retry_min"] == 30, d["conf"]
+' 2>&1)"
+if [[ -z "$au_cli_err" ]]; then
+  ok "the scheduler's own reader agrees with what the card saved"
+else
+  bad "scheduler reader disagreed: $au_cli_err | $(printf '%s' "$au_cli" | head -c 200)"
+fi
+
+# the seed path: a machine install.sh has not run yet still gets the shipped
+# template on its first save — never a bare file of the submitted keys
+rm -f "$AU251_CONF"
+au_seed="$(curl -s --max-time 5 -X PUT "$AU251/api/config/audit" -H "$AU251_AUTH" \
+  -H 'Content-Type: application/json' --data '{"AUDIT_IDLE_SAMPLES":"7"}')"
+au_seed_err="$(printf '%s' "$au_seed" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["ok"] is True, d
+assert d["changed"] == ["AUDIT_IDLE_SAMPLES"], d["changed"]
+' 2>&1)"
+if [[ -z "$au_seed_err" && -f "$AU251_CONF" \
+      && "$(stat -c '%a' "$AU251_CONF")" == "644" ]] \
+   && grep -q 'install.sh seeds this template' "$AU251_CONF" \
+   && grep -q '^AUDIT_IDLE_SAMPLES=7$' "$AU251_CONF"; then
+  ok "a first save on an unseeded machine seeds the shipped template (mode 0644)"
+else
+  bad "seed path wrong: $au_seed_err mode=$(stat -c '%a' "$AU251_CONF" 2>/dev/null)"
+fi
+
+# (10) the screen: the route, the nav entry with its badge span, the
+#      active-state CSS row (the LOCA-43 lesson) and the renderer in the
+#      served app
+au_shell="$(curl -s --max-time 5 "$AU251/ui/audit")"
+if [[ "$(http_code GET "$AU251/ui/audit")" == "200" \
+      && "$au_shell" == *'data-screen="audit"'* \
+      && "$au_shell" == *'data-nav="audit"'* \
+      && "$au_shell" == *'data-audit-badge'* ]]; then
+  ok "GET /ui/audit serves the marked shell with the Audit nav entry and badge"
+else
+  bad "GET /ui/audit did not serve the audit screen (LOCA-251 route missing?)"
+fi
+au_css="$(curl -s --max-time 5 "$AU251/ui/app.css")"
+au_navpat="body\\[data-screen=\"audit\"\\][[:space:]]+\\.nav-item\\[data-nav=\"audit\"\\]"
+if [[ "$au_css" =~ $au_navpat ]]; then
+  ok "the nav active-state CSS highlights the audit screen"
+else
+  bad "the nav active-state CSS misses the audit screen"
+fi
+au_js="$(curl -s --max-time 5 "$AU251/ui/app.js")"
+if [[ "$au_js" == *"renderAudit"* && "$au_js" == *"auditBadge"* ]]; then
+  ok "the served app carries the audit renderer and the badge fill"
+else
+  bad "served app.js missing the audit renderer or the badge fill"
+fi
+
+kill "$AU251_PID" 2>/dev/null
+wait "$AU251_PID" 2>/dev/null
+
 # ------------------------------------- start-up card on a terminal (LOCA-100)
 # docs/PLAN-cli-ux-guidance.md §3.5 (frame 29's treatment on the panel's
 # localhost face): on a TERMINAL the start is the brand banner + the guidance
@@ -2099,7 +2549,7 @@ fi
 # ------------------------------------------------------------ log hygiene
 leak=""
 for secret in "$SMOKE_PW" "$WRONG_PW" "$FAKE_KEY" "$FAKE_DOOP" "$ROTATED_KEY"; do
-  if grep -qF "$secret" "$SUITE/panel.log" "$SUITE/panel2.log" "$SUITE/panel3.log" "$SUITE/panel4.log" "$SUITE/panel5.log" "$SUITE/status.log" "$SUITE/stop-term.log" "$SUITE/stop-int.log" 2>/dev/null; then
+  if grep -qF "$secret" "$SUITE/panel.log" "$SUITE/panel2.log" "$SUITE/panel3.log" "$SUITE/panel4.log" "$SUITE/panel5.log" "$SUITE/panel6.log" "$SUITE/status.log" "$SUITE/stop-term.log" "$SUITE/stop-int.log" 2>/dev/null; then
     leak="$leak $secret"
   fi
 done

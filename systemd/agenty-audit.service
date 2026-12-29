@@ -1,0 +1,27 @@
+[Unit]
+Description=agenty self-audit pass (scheduled scan → findings store + patches)
+# Report-and-propose only: the pass collects evidence, asks a one-shot agent
+# run for findings, ingests them with every patch re-verified through
+# `git apply --check`; it never applies a patch itself (design:
+# docs/PLAN-self-monitoring.md §2.4, §6).
+
+[Service]
+Type=oneshot
+# %h = this user's home (systemd user-unit specifier) — keeps the unit portable.
+# The busy-deferral idle gate, its bounded retry window and the pass lock all
+# live in the binary (go/cmd/agenty/audit_sched.go); the unit just invokes it.
+ExecStart=%h/.local/bin/agenty audit scan --timer
+Nice=19
+CPUWeight=10
+# The idle-retry loop can hold the pass for hours inside the bounded window;
+# a long scan must never be killed by a start timeout.
+TimeoutStartSec=infinity
+# The pass runs one agent session through the engine plus collectors; cap
+# memory so a long pass cannot starve agent sessions or the GPU box (the
+# maintenance unit's bound, scaled down: an audit pass is one agent run, not
+# parallel project scans).
+MemoryHigh=4G
+MemoryMax=8G
+# No [Install] section on purpose: the service is started only by the timer
+# (agenty-audit.timer) or by hand — enabling it standalone would fire an
+# audit pass at every boot.

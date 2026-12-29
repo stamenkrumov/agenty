@@ -1780,3 +1780,131 @@ bill (exit 0), and unparseable output failing the pass honestly (exit 1,
 the record says why). The engine's pure functions — the parser, id
 generation, the timeout knob, the collector isolation, the record shape —
 ride Go unit tests behind the same suite.
+
+## 26. The audit scheduler — timer pass, idle gate, retry window, pass lock (added 2026-12-29, LOCA-250)
+
+### Context
+
+§25 shipped the scan engine — the pass itself. This section is the third
+outcome of the self-monitoring story (`docs/PLAN-self-monitoring.md` §2.4):
+the schedule that runs the pass on its own. `agenty-audit.timer` fires
+`agenty audit scan --timer` (daily at 04:00 by default) and everything
+around the pass lives in `go/cmd/agenty/audit_sched.go`: the conf, the busy
+gate, the bounded retry window, the pass lock, the scheduler state and the
+read-only status face. The design mirrors the dependency-maintenance
+watcher end to end — same knobs renamed `AUDIT_*`, same three-condition idle
+gate, same skip semantics — because the audit pass is agent-heavy and must
+never compete with product work for the box.
+
+### The conf — `~/.config/agenty/audit.conf`
+
+Seeded once by `install.sh` from `config/audit.template.conf` and NEVER
+overwritten — edit the live file in place. `AUDIT_ON_CALENDAR` (default
+`*-*-* 04:00:00`) is a systemd OnCalendar expression rendered into the
+installed timer's single `OnCalendar=` line by install.sh (the maintenance
+timer's LOCA-81 pattern: no key, or an empty value, keeps the shipped
+default). `AUDIT_IDLE_SAMPLES` (10), `AUDIT_RETRY_MIN` (30) and
+`AUDIT_RETRY_WINDOW_MIN` (480; 0 = skip immediately) bound the gate and its
+retry loop. The Go parser reads `KEY=value` / `KEY="value"` lines with
+inline comments the way bash sources them (a quoted value keeps everything
+up to its closing quote; an unquoted one loses everything after ` #`), so
+both faces read the conf identically. `AGENTY_AUDIT_CONF` overrides the
+path (tests, dev layouts).
+
+### The busy-deferral idle gate — a Go mirror of `box_idle`
+
+`auditBoxIdle` asks the same three conditions in the same order, with the
+same fail-safe cardinal rule (unknown ≠ idle) and the same honest skips:
+
+1. the rotation watcher's sustained-idle signal (`watch/global.json`
+   `idle_run` ≥ `AUDIT_IDLE_SAMPLES`) — only when the resolved engine has a
+   metrics surface (a metrics-less flavor can never accumulate the signal;
+   LOCA-85);
+2. no project state file with a FUTURE `backoff_until` that is not a tagged
+   waiting state — `noop`/`board-empty` pass (LOCA-116); an untagged or
+   unknown-kind future backoff closes the gate, fail-safe;
+3. a live engine probe (one GET of the resolved contract's metrics path,
+   never a hardcoded vLLM read — LOCA-74): an unreachable engine reads as
+   BUSY (the gate exists to protect product work), a load above zero reads
+   as BUSY, and a flavor that DECLARES no metrics surface is an honest
+   skip, never a fail-safe busy.
+
+The harness instance (LOCA-115) has no engine at all: the engine evidence
+abstains and the gate rests on condition 2 alone. The engine contract is
+resolved once per check through `resolveEngineProbe` — never re-derived
+mid-pass (the LOCA-83 precedent).
+
+### The bounded retry window and the skip
+
+`auditWaitForIdle` retries inside the window (`AUDIT_RETRY_MIN` between
+attempts; `AUDIT_RETRY_MIN=0` rides a 100 ms floor, never a hot spin) and
+gives up honestly at the deadline: a skipped cycle EXITS 0 — the
+maintenance watcher's skip semantics, because the next fire retries either
+way. Each deferral is recorded (scheduler state `deferred` + a journal line
+naming the retry time); the window exhaustion names the gate's last reason
+(`skipped`). A skipped cycle leaves NO scan record — a scan record is one
+RUN's record; the deferral lives in the state and the journal.
+
+### The pass lock
+
+`audit/.pass.lock` serialises every pass (the LOCA-141 discipline). WHERE
+THE SURFACE DIFFERS, SO DOES THE SEMANTICS: the maintenance watcher BLOCKS
+on its lock (a second pass waits); the audit's MANUAL pass REFUSES instead —
+a terminal that hangs for the length of a pass is not honest, and the
+refusal names what holds the lock (`agenty audit: another audit pass holds
+the pass lock …`). The TIMER pass folds lock contention into its retry loop
+(a held lock is a not-ready reason like any other; the window bounds it).
+The lock is a kernel `flock` on the store file: a killed pass never wedges
+the store. The seam that makes this possible: `auditRunPass` (the former
+scan body, no exits) is shared by both faces — the manual CLI path wraps it
+with its own refuse-if-held lock, the timer path with the gate + wait loop.
+
+### The scheduler state and `agenty audit --status`
+
+`audit/scheduler.json` records the last pass as data — kind
+(`timer|manual`), outcome (`ran|deferred|skipped|failed`), when, why and
+the scan id when a pass ran. `agenty audit --status` renders it (and
+`--json` marshals the same struct): the cadence and its source (installed
+timer > audit.conf > shipped default), the timer's installed/enabled state,
+a drift note when the installed unit and the live conf disagree (the fix is
+`./install.sh`), the idle-gate knobs, the next fire (a pointer to
+`systemctl --user list-timers` — the exact timestamp lives in systemd) and
+the last pass. The face is read-only and SUBPROCESS-FREE: every line comes
+from files under HOME, so it renders identically inside a throwaway HOME —
+the test suite's contract — and on the live machine.
+
+### Install and deploy
+
+`install.sh` seeds the conf, installs `agenty-audit.{service,timer}` into
+`~/.config/systemd/user/` (rendering the timer's cadence from the live
+conf), daemon-reloads once and enables the TIMER only (the service has no
+`[Install]` — enabling it standalone would fire an audit pass at every
+boot). Both units ship ONLY in Go mode: a bash-fallback deploy has no
+audit engine, and a timer firing `agenty audit scan --timer` against the
+wrapper would fail on every fire — the installer says so and skips them.
+The service carries the house-rule bounds (Type=oneshot, `%h`-portable
+ExecStart, Nice=19, CPUWeight=10, TimeoutStartSec=infinity — the retry loop
+can hold the pass for hours — MemoryHigh=4G/MemoryMax=8G so a long pass
+cannot starve agent sessions). `uninstall.sh` disables, backs up and removes
+both units like the rest.
+
+### Verification
+
+`tests/audit.sh`'s scheduler section (wired into `tests/smoke.sh`) proves
+the behavior hermetically end to end against the stub engine — which now
+also answers `/metrics` from a load file the scenarios flip live: an idle
+box runs the timer pass (state `timer/ran`, scan record written); a busy
+box with a zero window skips honestly (exit 0, the reason names the load,
+NO scan record); an untagged future `backoff_until` closes the gate while a
+`noop`-tagged one does not (LOCA-116); a busy box defers (state + journal)
+and the flip inside the window runs the pass; a held lock makes the manual
+scan refuse (exit 1, names the lock) and the timer fold it into a skip that
+a release lets through; `--status` renders the fresh-HOME face (MISSING
+conf, shipped default, no timer, no pass — both faces), the post-run face
+(the ran pass with its scan id) and the installed-timer cadence with its
+drift note. The scheduler's pure logic — conf parse and defaults, the wait
+loop's defer/give-up arithmetic against a fake clock, the state round trip,
+the three gate conditions, the engine read, the lock — rides Go unit tests
+behind the same suite; `tests/smoke.sh` pins the conf seed, the shipped
+default cadence, the unit shapes, the render-from-conf, its idempotence and
+the never-overwrite contract.

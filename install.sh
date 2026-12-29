@@ -50,6 +50,10 @@
 #                                   the repo as frozen lineage anchors)
 #   templates/watch.conf.example           -> ~/.config/agenty/watch.conf (seed)
 #   watchers/maintenance/maintenance.conf -> ~/.config/agenty/maintenance.conf (seed)
+#   config/audit.template.conf            -> ~/.config/agenty/audit.conf (seed;
+#                                   LOCA-250: the audit scheduler's knobs —
+#                                   AUDIT_ON_CALENDAR in the live file is
+#                                   rendered into agenty-audit.timer here)
 #   ~/.config/agenty/watchers.d/           -> created EMPTY (LOCA-57: custom
 #                                   watcher definitions are always user-created;
 #                                   the framework ships none)
@@ -74,6 +78,14 @@
 #                                           maintenance.conf overrides the
 #                                           cadence — LOCA-81, hourly since
 #                                           LOCA-119)
+#   systemd/agenty-audit.{service,timer}
+#                            -> ~/.config/systemd/user/ + daemon-reload; only
+#                                           the TIMER is enabled (DAILY 04:00
+#                                           by default; AUDIT_ON_CALENDAR in
+#                                           the live audit.conf overrides the
+#                                           cadence). Installed ONLY in Go
+#                                           mode — a bash-fallback deploy has
+#                                           no audit engine (LOCA-250)
 #   systemd/agenty-custom.{service,timer}
 #                            -> ~/.config/systemd/user/ + daemon-reload; only the
 #                                           TIMER is enabled (every minute →
@@ -704,6 +716,13 @@ seed_config "$REPO/config/endpoints.json"         "$CONF_DIR/endpoints.json"
 # live file carries the SMTP password once filled in. The template itself names
 # NO credential — <REPLACE_ME:…> placeholders only (secrets hygiene, LOCA-30).
 seed_config "$REPO/config/notify.template.conf"  "$CONF_DIR/notify.conf" 600
+# LOCA-250: the audit scheduler config (docs/PLAN-self-monitoring.md §2.4).
+# Seeded only when missing like every other machine config. AUDIT_ON_CALENDAR
+# in the live file is rendered into agenty-audit.timer by install.sh (the
+# maintenance timer's LOCA-81 pattern); the binary reads the same file at
+# every scheduled pass — a removed or empty key falls back to the shipped
+# default in both faces.
+seed_config "$REPO/config/audit.template.conf"  "$CONF_DIR/audit.conf"
 # LOCA-245: the mutation-suspension policy is operator-private machine state —
 # the repo ships no seed for it and install.sh never touches ~/.config/agenty/
 # MUTATION-SUSPENDED.md; the shipped prompts only CONSULT that path (the
@@ -1015,11 +1034,47 @@ if [[ -n "$maint_cadence" ]]; then
   maint_timer_src="$maint_timer_tmp"
   note "maintenance timer cadence: $maint_cadence (from maintenance.conf)"
 fi
+# LOCA-250: the audit timer's cadence — the same LOCA-81 pattern for the
+# audit scheduler: AUDIT_ON_CALENDAR in the live audit.conf (seeded once,
+# never overwritten) is a systemd OnCalendar expression rendered into
+# agenty-audit.timer below. No key (or an empty value) keeps the shipped
+# default on the template's line: DAILY 04:00. The render replaces exactly
+# that one line, so re-runs stay idempotent (identical-content check below,
+# no new backups).
+audit_timer_src="$REPO/systemd/agenty-audit.timer"
+audit_timer_tmp=""
+audit_cadence=""
+if [[ -f "$CONF_DIR/audit.conf" ]]; then
+  audit_cadence="$(
+    ( set +u
+      # shellcheck disable=SC1090
+      source "$CONF_DIR/audit.conf" >/dev/null 2>&1 || true
+      printf '%s' "${AUDIT_ON_CALENDAR:-}" )
+  )"
+fi
+if [[ -n "$audit_cadence" ]]; then
+  audit_timer_tmp="$(mktemp "${TMPDIR:-/tmp}/agenty-audit-timer.XXXXXX")"
+  trap 'rm -f "$maint_timer_tmp" "$audit_timer_tmp"' EXIT
+  sed "s|^OnCalendar=.*|OnCalendar=$audit_cadence|" \
+    "$audit_timer_src" > "$audit_timer_tmp"
+  audit_timer_src="$audit_timer_tmp"
+  note "audit timer cadence: $audit_cadence (from audit.conf)"
+fi
 for u in agenty-maintenance.service agenty-maintenance.timer \
-         agenty-custom.service agenty-custom.timer; do
+         agenty-custom.service agenty-custom.timer \
+         agenty-audit.service agenty-audit.timer; do
   unit_dst="$SYSTEMD_DIR/$u"
   unit_src="$REPO/systemd/$u"
   [[ "$u" == "agenty-maintenance.timer" ]] && unit_src="$maint_timer_src"
+  [[ "$u" == "agenty-audit.timer" ]] && unit_src="$audit_timer_src"
+  # LOCA-250: the audit units ship only with the Go binary — a bash-fallback
+  # deploy has no audit engine, and a timer firing `agenty audit scan --timer`
+  # against the wrapper would fail on every fire. The conf seed above still
+  # runs (harmless data; the binary reads it when Go mode returns).
+  if [[ "$u" == agenty-audit.* && $GO_MODE -eq 0 ]]; then
+    note "skipped $u — no Go toolchain (bash fallback has no audit engine)"
+    continue
+  fi
   if [[ $HAVE_BUS -eq 0 ]]; then
     note "warning: no user bus — $u NOT installed (code+config above are fine)"
   elif [[ -e "$unit_dst" ]] && cmp -s "$unit_src" "$unit_dst"; then
@@ -1065,6 +1120,22 @@ if [[ $ENABLE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
   fi
 elif [[ $ENABLE -eq 1 && $DRY -eq 1 ]]; then
   note "would run: systemctl --user enable agenty-custom.timer"
+fi
+# LOCA-250: the audit timer — the same enable pattern (only the timer is
+# enabled; the service has no [Install] and is run by the timer or by hand).
+# Go mode only, matching the unit-install guard above.
+if [[ $ENABLE -eq 1 && $GO_MODE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
+  if systemctl --user enable agenty-audit.timer >/dev/null 2>&1; then
+    if [[ -n "$audit_cadence" ]]; then
+      note "enabled agenty-audit.timer — next audit pass: next fire at $audit_cadence (audit.conf)"
+    else
+      note "enabled agenty-audit.timer — next audit pass: next daily fire at 04:00"
+    fi
+  else
+    note "warning: timer enable failed — run: systemctl --user enable agenty-audit.timer"
+  fi
+elif [[ $ENABLE -eq 1 && $GO_MODE -eq 1 && $DRY -eq 1 ]]; then
+  note "would run: systemctl --user enable agenty-audit.timer"
 fi
 
 # --------------------------------------------- background ui refresh (LOCA-234)
@@ -1142,6 +1213,7 @@ Next steps:
   * use the wrapper:     cd <project> && agenty
   * list sessions:        agenty --list
   * maintenance status:  ~/.local/share/agenty/maintenance.sh --status
+  * audit status:       agenty audit --status   (cadence, last pass, knobs)
   * custom watchers:    agenty watchers list   (defs: ~/.config/agenty/watchers.d/)
 EOF
 

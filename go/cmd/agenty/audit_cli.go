@@ -11,6 +11,12 @@ package main
 //	agenty audit scan          run one audit pass now (LOCA-249): the
 //	                           collectors, a one-shot agent run through the
 //	                           wrapper, ingest with patch re-verification
+//	agenty audit scan --timer  the scheduled pass (LOCA-250 — what
+//	                           agenty-audit.service runs): busy deferral
+//	                           with a bounded retry window, the pass lock,
+//	                           the outcome recorded in scheduler.json
+//	agenty audit --status      the scheduler's status (LOCA-250): cadence
+//	                           and next fire, last pass, idle-gate knobs
 //	agenty audit --json         machine-readable output on any of them
 //
 // Apply is deterministic and nothing else: the stored patch runs through
@@ -43,6 +49,14 @@ usage:
                                hand it to a one-shot agent run, ingest the
                                findings it returns (every patch re-verified);
                                writes scans/<scan_id>.json
+  agenty audit scan --timer    the scheduled pass (agenty-audit.service):
+                               the same pass behind the busy-deferral idle
+                               gate and its bounded retry window, serialised
+                               by the pass lock; a busy box that exhausts the
+                               window skips the cycle honestly (exit 0)
+  agenty audit --status        the scheduler's status: the cadence and next
+                               fire, the timer's state, the idle-gate knobs
+                               and the last pass (read-only)
   agenty audit --json          machine-readable output on any of the above
 
 the store lives in ~/.local/state/agenty/audit/ — findings.jsonl, patches/
@@ -75,6 +89,8 @@ func auditMain(args []string) {
 		auditCmdDismiss(rest[1:], jsonOut)
 	case "scan":
 		auditCmdScan(rest[1:], jsonOut)
+	case "--status", "status":
+		auditCmdStatus(jsonOut)
 	case "-h", "--help", "help":
 		auditUsage()
 		os.Exit(0)

@@ -1286,19 +1286,22 @@ else
 fi
 [[ $help_fail -eq 0 ]] && ok "watch help text is agent-neutral (LOCA-79)"
 
-echo "== mcp-keep template capability slots (LOCA-22) =="
+echo "== mcp-keep template capability slots (LOCA-22, framework slot LOCA-255) =="
 # The template a fresh box's mcp-keep.json is created from (install.sh never
 # seeds it — the secret file stays out of the repo) must cover one server per
-# core capability slot: board (paca), browser (playwright), design (doop).
+# core capability slot: framework (agenty — the framework's own MCP server,
+# the mandatory core set LOCA-255 pins), board (paca), browser (playwright),
+# design (doop).
 # The 2026-12-07 penpot->doop swap (LOCA-13) updated the live mcp-keep.json
 # but not the template (found during LOCA-21), so a fresh machine silently
 # lost the design slot and the operator had to hand-add the entry. Guard the
 # slot coverage so a future tool swap cannot leave the template behind again,
 # and pin the doop auth value to a placeholder — a doop token need not match
 # the credential-shaped patterns the secrets check above greps for. Red until
-# the doop entry lands (TDD, written before the fix).
+# the doop entry lands (TDD, written before the fix); the framework slot is
+# red until the agenty entry lands in the template (LOCA-255, same TDD).
 tpl="config/mcp-keep.template.json"
-for pair in "board:paca" "browser:playwright" "design:doop"; do
+for pair in "framework:agenty" "board:paca" "browser:playwright" "design:doop"; do
   slot="${pair%%:*}"; srv="${pair##*:}"
   if grep -qE "\"$srv\"[[:space:]]*:" "$tpl"; then
     ok "template registers $srv ($slot slot)"
@@ -6276,18 +6279,26 @@ else
   (( mcp191_fail == 0 )) && ok "agenty MCP server core pinned (LOCA-191)"
 fi
 
-echo "== agenty MCP integration (LOCA-194) =="
+echo "== agenty MCP integration (LOCA-194, extended by LOCA-255) =="
 # LOCA-194 (outcome 4 of story LOCA-189, docs/PLAN-mcp-server.md §4/§5):
 # the two registration paths that make `agenty mcp` real for its audiences.
-# Worker injection: the spawn-time lean merge appends the built-in `agenty`
-# server entry (command agenty, args ["mcp"]) for watcher-spawned sessions
-# (LC_WORKER=1 — the framework's existing marker); AGENTY_MCP=off stays the
-# kill switch for all injection; the entry rides the LOCA-168 merge's write
-# path and never overwrites an operator-registered entry. The gate pins the
-# gate matrix, the entry shape, the lean-write ride-along, the no-overwrite
-# rule, coexistence with the declared merge, and the parity-safety pin (gate
-# off → the merged write stays byte-identical to writeLeanMCP — the byte-diff
-# harness scrubs LC_WORKER, so the frozen oracle path cannot drift).
+# LOCA-255 extends the injection half: the mandatory core set — agenty
+# (framework-owned definition, injected), paca and doop (operator-owned,
+# guaranteed by the never-drop carry-over) — rides the spawn-time lean merge
+# for EVERY agenty-managed session, interactive and watcher-spawned alike
+# (LC_WORKER no longer gates); AGENTY_MCP=off stays the kill switch for all
+# injection; the entry rides the LOCA-168 merge's write path and never
+# overwrites an operator-registered entry; a lean rewrite never drops a core
+# entry the previous lean held (carry-over), and a lean lacking the
+# framework-owned entry forces a refresh (the parity harness's D20 sentinel
+# carries agenty for that reason — same fixture-carries-agenty discipline as
+# the source configs). The gate pins the gate matrix, the pinned set, the
+# entry shape, the lean-write ride-along, the no-overwrite rule,
+# coexistence with the declared merge, the never-drop carry-over, the
+# freshness trigger, and the parity-safety pin (source already carries the
+# core entry → the merged write stays byte-identical to writeLeanMCP — the
+# byte-diff harness's fixtures carry agenty, so the frozen oracle path
+# cannot drift).
 # Operator face: `agenty mcp --print-config` prints a ready-to-paste
 # registration snippet for the resolved agent — claude-code's three forms
 # (the claude mcp add line, the project .mcp.json, the user-config
@@ -6305,16 +6316,22 @@ else
   MIC194_LOG="$(mktemp)"
   mic194_fail=0
   if ! ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
-           "$SMOKE_GO" test ./cmd/agenty/ -run 'TestMcpBuiltin|TestSpawnMcpInject|TestMcpRegistrationSnippet|TestMcpPrintConfig|TestMcpUsageMentions|TestMcpMainPrintConfig' -count=1 -v ) >"$MIC194_LOG" 2>&1; then
+           "$SMOKE_GO" test ./cmd/agenty/ -run 'TestMcpCore|TestSpawnMcpCore|TestLeanRewrite|TestMcpRegistrationSnippet|TestMcpPrintConfig|TestMcpUsageMentions|TestMcpMainPrintConfig' -count=1 -v ) >"$MIC194_LOG" 2>&1; then
     bad "agenty MCP integration: go test failed — $(tail -5 "$MIC194_LOG" | tr '\n' ';')"
     mic194_fail=1
   fi
-  for mic194_tn in TestMcpBuiltinInjectGate \
-                   TestMcpBuiltinServerAddsShape \
-                   TestSpawnMcpInjectRidesLeanWrite \
-                   TestSpawnMcpInjectNeverOverwrites \
-                   TestSpawnMcpInjectWithDeclaredAdds \
-                   TestSpawnMcpInjectParitySilence \
+  for mic194_tn in TestMcpCoreInjectGate \
+                   TestMcpCoreSetPinned \
+                   TestMcpCoreServerAddsShape \
+                   TestMcpCoreLeanMissing \
+                   TestSpawnMcpCoreInjectRidesLeanWrite \
+                   TestSpawnMcpCoreInjectNeverOverwrites \
+                   TestSpawnMcpCoreInjectWithDeclaredAdds \
+                   TestSpawnMcpCoreParityByteIdentity \
+                   TestLeanRewriteNeverDropsCore \
+                   TestLeanRewriteSourceWinsOverStaleLean \
+                   TestLeanRewriteNeverDropIsCoreOnly \
+                   TestLeanRewriteUnparseableOldLean \
                    TestMcpRegistrationSnippetClaudeCode \
                    TestMcpRegistrationSnippetOpenCode \
                    TestMcpRegistrationSnippetDegradesReadably \
@@ -6329,7 +6346,7 @@ else
     fi
   done
   rm -f "$MIC194_LOG"
-  (( mic194_fail == 0 )) && ok "agenty MCP integration pinned (LOCA-194)"
+  (( mic194_fail == 0 )) && ok "agenty MCP integration pinned (LOCA-194, LOCA-255)"
 fi
 
 echo "== agenty MCP docs drift (LOCA-195) =="

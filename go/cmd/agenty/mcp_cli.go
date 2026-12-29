@@ -135,9 +135,8 @@ func mcpRegistrationSnippet(agentID, declaredFile string) string {
 
    "agenty": { "command": "agenty", "args": ["mcp"] }
 
-Worker sessions the watcher spawns get this entry injected automatically
-(LC_WORKER=1); AGENTY_MCP=off disables the injection. docs/MCP-SERVER.md is
-the guide.
+Every agenty-managed session gets this entry injected at spawn time;
+AGENTY_MCP=off disables the injection. docs/MCP-SERVER.md is the guide.
 `, target)
 	case "opencode":
 		cfg := filepath.Join(os.Getenv("HOME"), ".config", "opencode", "opencode.json")
@@ -154,9 +153,8 @@ config file %s (or opencode.json at the project root) under the "mcp" key:
      }
    }
 
-Worker sessions the watcher spawns get the agenty entry injected
-automatically; AGENTY_MCP=off disables the injection. docs/MCP-SERVER.md is
-the guide.
+Every agenty-managed session gets the agenty entry injected at spawn
+time; AGENTY_MCP=off disables the injection. docs/MCP-SERVER.md is the guide.
 `, cfg)
 	default:
 		name := agentID

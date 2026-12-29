@@ -1,5 +1,11 @@
 {
   "mcpServers": {
+    "agenty": {
+      "command": "agenty",
+      "args": [
+        "mcp"
+      ]
+    },
     "playwright": {
       "type": "stdio",
       "command": "playwright-mcp",

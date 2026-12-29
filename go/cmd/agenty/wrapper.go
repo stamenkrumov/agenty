@@ -927,14 +927,17 @@ func wrapperMain(args []string) {
 			// adapter — the one the session actually runs under (the lineage
 			// override when a respawn carries one) — not the observation
 			// selection, which this resolve above already owns.
-			adds := mergeDeclaredServersForSpawn(mcpConfig, agentMcpServersFile(agent), wWarn)
-			// LOCA-194: the built-in `agenty` entry rides the SAME step (plan
-			// §4/§5) — worker sessions (LC_WORKER=1) get the status/authoring
-			// tools with zero operator setup; AGENTY_MCP=off stays the kill
-			// switch for all injection; the write path never overwrites an
-			// operator-registered "agenty" entry. Why built-in rather than seed
-			// config: mcpBuiltinServerAdds below.
-			adds = append(adds, mcpBuiltinServerAdds()...)
+			declared := mergeDeclaredServersForSpawn(mcpConfig, agentMcpServersFile(agent), wWarn)
+			// LOCA-255: the mandatory core set rides the SAME step (LOCA-194
+			// plan §4/§5, extended beyond worker spawns) — every agenty-managed
+			// session, interactive or watcher-spawned, gets the framework's own
+			// server entry with zero operator setup; AGENTY_MCP=off stays the
+			// kill switch for all injection; the write path never overwrites an
+			// operator-registered entry of the same name. The pinned set, the
+			// framework-owned definitions and the never-drop carry-over live in
+			// mcp_core.go — one place for later servers (websearch, LOCA-256)
+			// to join.
+			adds := append(declared, mcpCoreServerAdds()...)
 			srcNewer := true
 			if fi, err := os.Stat(lean); err == nil {
 				if si, err2 := os.Stat(mcpConfig); err2 == nil {
@@ -943,7 +946,19 @@ func wrapperMain(args []string) {
 			} else {
 				srcNewer = true
 			}
-			if srcNewer || len(adds) > 0 {
+			// LOCA-255: the freshness force counts the DECLARED adds only
+			// (LOCA-168 semantics) — the core entry must not force a rewrite by
+			// its mere presence in the adds list, or the frozen -nt skip the
+			// oracle performs on an up-to-date lean file would never fire. The
+			// core entry forces a rewrite exactly when the lean file itself
+			// lacks a framework-owned core entry (mcpCoreLeanMissing): the
+			// derived file must carry the framework's own server, so a lean
+			// that lost it (a pre-LOCA-255 artifact) or never had it is
+			// refreshed on this spawn. Same harness discipline as the source
+			// fixtures carrying `agenty`: go-only behavior stays inert on the
+			// frozen path (the D20 sentinel carries the core entry for that
+			// reason).
+			if srcNewer || len(declared) > 0 || mcpCoreLeanMissing(lean) {
 				if err := writeLeanMCPMerged(mcpConfig, lean, adds); err != nil {
 					wDie("cannot write lean MCP config " + lean + ": " + err.Error())
 				}
@@ -1468,6 +1483,11 @@ func writeLeanFromRoot(root *oValue, dst string, adds []mcpServerAdd) error {
 		target.keys = append(target.keys, add.name)
 		target.vals = append(target.vals, add.val)
 	}
+	// LOCA-255: the never-drop guarantee — a rewrite must never lose a
+	// mandatory core entry the previous lean file held (the shared lean state
+	// is not a function of which session type last rewrote it). Core-only:
+	// everything else follows the source, as always.
+	mcpCoreCarryNeverDrop(target, dst)
 	filtered := filterKey(target, "penpot")
 	out := root
 	if target == root.object {
@@ -1621,53 +1641,12 @@ func mergeDeclaredServersForSpawn(srcPath, regFile string, warn func(string)) []
 }
 
 // ---------------------------------------------------------------------------
-// Built-in agenty entry (LOCA-194, plan §4/§5) — worker injection
+// The mandatory MCP core set (LOCA-255) lives in mcp_core.go — the pinned
+// names, the framework-owned definitions, the injection gate and the
+// never-drop carry-over, in one place. (LOCA-194's worker-only built-in
+// injection lived here; LOCA-255 extended it to every agenty-managed launch
+// and moved it to mcp_core.go.)
 // ---------------------------------------------------------------------------
-
-// mcpBuiltinInjectOn is the injection gate. The injection targets worker
-// sessions — the ones a watcher (or any automation) spawns with LC_WORKER=1,
-// the framework's existing marker for a watcher-spawned session (actions.go
-// runAgenty, the watchers.go custom engine, the bash watcher's
-// `env LC_WORKER=1`). Interactive and parity-harness runs (LC_WORKER unset
-// or not "1") get nothing: the byte-diff parity harness scrubs LC_WORKER
-// from every compared scenario, so the frozen oracle path stays frozen — the
-// same discipline the declared merge's catalog gate carries. AGENTY_MCP=off
-// is the kill switch for ALL injection: the spawn's config-resolution step
-// already passes no MCP config at all when it is set, and the gate re-checks
-// it here so the kill switch is pinned in one place (and testable) instead
-// of living only in the caller's structure.
-func mcpBuiltinInjectOn() bool {
-	return os.Getenv("LC_WORKER") == "1" && wEnvStrC("AGENTY_MCP", "on") != "off"
-}
-
-// mcpBuiltinServerAdds is the built-in entry itself — one server,
-// {"command": "agenty", "args": ["mcp"]} — riding the same merge step and
-// lean write as the declared servers, so it inherits the config-resolution
-// order (AGENTY_MCP_CONFIG → .agenty-mcp.json → global mcp-keep.json) and
-// the write path's no-overwrite semantics: an operator-registered "agenty"
-// entry in the source config wins; the built-in only lands when absent.
-//
-// Why built-in rather than seed config: the entry must reach every worker
-// session with zero operator setup — a seed-config entry would depend on a
-// file that may not exist and would be one more thing to keep in sync.
-// Built-in, the framework owns it, the existing kill switch governs it, and
-// the entry stays minimal: the v1 tool list rides the server itself, not the
-// config (command + args is all a stdio server entry carries).
-func mcpBuiltinServerAdds() []mcpServerAdd {
-	if !mcpBuiltinInjectOn() {
-		return nil
-	}
-	return []mcpServerAdd{{
-		name: "agenty",
-		val: &oValue{kind: 0, object: &oObject{
-			keys: []string{"command", "args"},
-			vals: []*oValue{
-				{kind: 2, str: "agenty"},
-				{kind: 1, array: []*oValue{{kind: 2, str: "mcp"}}},
-			},
-		}},
-	}}
-}
 
 // ---- order-preserving JSON (python json.load/dump fidelity) ----
 

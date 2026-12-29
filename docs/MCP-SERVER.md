@@ -31,12 +31,15 @@ the CLI already has (`agenty watch --status`, `agenty skills list`,
   error, never a stack trace. A handler that panics is contained and fails
   the same way. Malformed requests get spec-shaped JSON-RPC errors.
 - **Registration:** `command: agenty`, `args: ["mcp"]` — the same two facts
-  for every agent. Worker sessions get the entry injected at spawn time
-  (`LC_WORKER=1`); operators register it once by hand (§2). Worker-session
-  prompts also carry an awareness note — the `agenty-mcp` skill attached to
-  the worker and worker-resume workflows — so sessions know the
-  server is registered for them and that its authoring tools can create
-  custom and single-use workflows for complex tasks.
+  for every agent. Every agenty-managed session gets the entry injected at
+  spawn time, interactive and watcher-spawned alike (LOCA-255: the
+  mandatory core set — `agenty`, `paca`, `doop` — is guaranteed in every
+  session's effective config, and the lean rewrite never drops a core
+  entry); operators register it once by hand (§2). Worker-session prompts
+  also carry an awareness note — the `agenty-mcp` skill attached to the
+  worker and worker-resume workflows — so sessions know the server is
+  registered for them and that its authoring tools can create custom and
+  single-use workflows for complex tasks.
 
 ### The v1 tool surface
 
@@ -207,12 +210,17 @@ still overrides the project directory.
 - **Tools missing from `tools/list`.** Stale binary: the registry is static
   and built at startup. Rebuild/redeploy (`./install.sh` from the repo on
   `main`) and restart the client session.
-- **Injection not appearing in a worker session.** Three facts, in order:
-  the session must be watcher-spawned (`LC_WORKER=1` — a session a human
-  started by hand gets nothing); `AGENTY_MCP` must not be `off`; and the
-  entry rides the spawn-time lean-merge write path, never overwriting an
-  operator-registered entry of the same name. `agenty mcp --print-config`
-  prints the registration facts for the resolved agent.
+- **Injection not appearing in a session.** Three facts, in order: the
+  session must be agenty-managed (launched through the `agenty` wrapper —
+  interactive and watcher-spawned alike, since LOCA-255); `AGENTY_MCP`
+  must not be `off` (the kill switch removes all injection); and the entry
+  rides the spawn-time lean-merge write path, never overwriting an
+  operator-registered entry of the same name. A core entry missing from an
+  up-to-date lean file forces a rewrite to refresh it; to genuinely remove
+  a core entry, delete the lean file (`~/.config/agenty/mcp-keep.lean.json`)
+  — the next spawn rebuilds it from the source alone.
+  `agenty mcp --print-config` prints the registration facts for the resolved
+  agent.
 - **Catalog collisions.** `workflows_new` on an existing user workflow name
   is refused — delete it first (`agenty workflows delete <name>`) or choose
   another name; a same-named shipped seed is shadowed by identity, the seed

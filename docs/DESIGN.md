@@ -1605,3 +1605,77 @@ recorded in the resolution comment and rides the event stream. The
 watcher, the spawn flow and the Done gate are untouched. The model is
 pinned by the smoke suite: the skill and its attachment (LOCA-239), the
 README disclaimer (LOCA-240), and this section (LOCA-241).
+
+## 24. The self-audit — findings store, `agenty audit` CLI and the hint line (added 2026-12-29, LOCA-248)
+
+### Context
+
+Story LOCA-247 (`docs/PLAN-self-monitoring.md`) asked for a background job
+that audits the framework's own setup with the framework's own agent and
+model, records the findings in a structured log, shows them in the CLI and
+the web UI, and attaches to every fixable finding a deterministic,
+programmatically applied fix: a stored git-format patch an action button
+applies — no model at apply time. This section is the first outcome's
+current-state description: the store and the terminal face. The scan engine
+that fills the store, the daily timer and the web UI screen land as the
+story's later outcomes and read from the same store.
+
+### The store
+
+`~/.local/state/agenty/audit/` — the same file shape as the event stream
+beside it (§18): `findings.jsonl`, one JSON object per finding, every key
+always present: `id`, `scan_id`, `ts` (RFC3339 UTC), `area`
+(prompts | watchers | flows | endpoints | config | engine | repo),
+`severity` (info | warning | error), `title`, `detail`, `action`
+(`{text, patch}` — the patch is a path inside the store, `patches/<id>.patch`,
+empty when the finding carries no deterministic fix), `status`
+(new | seen | applied | dismissed). Patches live as `patches/<id>.patch`;
+one scan record per pass as `scans/<scan_id>.json`, the oldest rotating out
+past 30. The log is size-capped (1 MiB; `AGENTY_AUDIT_MAX_BYTES` overrides)
+and at the cap becomes `findings.jsonl.1` — ONE backup generation — with a
+fresh file after it, exactly like `events.log`.
+
+Ingest is strict: a malformed finding is refused with a reason naming the
+bad field and writes nothing — not even the directory. A corrupt line that
+reaches the file anyway (hand edit, a crash mid-write) is never silently
+dropped either: every read reports it with its line number and reason, and
+a status rewrite carries the raw line forward.
+
+### The CLI
+
+```
+agenty audit                 list findings newest-first, grouped by severity; marks them seen
+agenty audit apply <id>      verify the stored patch with git apply --check, then apply it; record applied
+agenty audit dismiss <id>    record a finding dismissed
+agenty audit --json          machine-readable output on any of the above
+```
+
+Apply is deterministic and nothing else: the stored patch runs through
+`git apply` in the target tree — the framework repository, resolved from
+`AGENTY_AUDIT_REPO` or the repository the command runs inside — and no model
+is involved. The check comes first: a patch that fails `git apply --check`
+changes nothing, records nothing, and says why. On success the finding is
+recorded applied and the patch file is left in place. Listing marks every
+unseen finding seen; the unseen count is what the hint line and (later) the
+web UI's badge read.
+
+### The hint line
+
+The discreet nudge: one dim line under the other status-rendering commands
+(`agenty watch --status` and friends) when findings are unseen —
+`3 new audit findings — agenty audit`. It appears only when the count is
+above zero, never on `agenty audit` itself, and never in `--json` output.
+The read is read-only: an absent store renders nothing, so the daemon's
+byte-parity contract with the bash oracle (§verification) holds — the
+parity fixtures' HOMEs carry no findings.
+
+### Verification
+
+`tests/audit.sh` (wired into `tests/smoke.sh`) proves the behavior
+hermetically: throwaway HOMEs, fixture findings written straight into the
+store, a throwaway git repo with a real patch for the apply paths — success,
+failed `--check` (nothing changes, nothing recorded), patchless and unknown
+ids refused, the malformed-line reporting and preservation, the seen
+marking, `--json` shapes, and the hint line's three rules. The store's
+internals — validation, ingest rejection, rotation, the scan-record cap,
+the apply-root resolution — ride Go unit tests behind the same suite.

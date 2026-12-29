@@ -215,6 +215,12 @@ agenty context [dir]   # the project's context digest — recent board history
 
 agenty notify tail     # the recent event stream — what the framework noticed
 
+agenty audit           # the self-audit: findings about the framework's own
+                       # setup, grouped by severity; `audit apply <id>` runs
+                       # the finding's stored patch (git only, no model),
+                       # `audit dismiss <id>` records a dismissal
+agenty audit --json    # machine-readable on any of the above
+
 agenty setup           # configuration wizard (endpoints, agents, board map)
 agenty tools           # pluggable-tools registry; `tools refresh` rebuilds the catalog
 agenty agents          # agent adapter registry

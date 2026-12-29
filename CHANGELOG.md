@@ -8,6 +8,22 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.8.0 — 2026-12-29
+
+- **feat: the audit findings store, `agenty audit` and the unseen-findings
+  hint (LOCA-248).** The first outcome of the self-monitoring story: the
+  framework now keeps what it notices about its own setup in a capped,
+  rotated findings store (`~/.local/state/agenty/audit/` — `findings.jsonl`
+  plus `patches/` and `scans/`), exposes it through `agenty audit` (list
+  grouped by severity, `apply` that verifies the stored patch with
+  `git apply --check` before anything is touched, `dismiss`, `--json` on any
+  of them) and shows one dim line under other status-rendering commands —
+  `N new audit findings — agenty audit` — only while findings are unseen.
+  Malformed store lines are rejected at ingest with a logged reason, never
+  silently dropped; the new `tests/audit.sh` behavior suite runs inside
+  `tests/smoke.sh` (hermetic: throwaway HOME, fixture findings, a real patch
+  in a temp dir). README and DESIGN.md §24 document the surface.
+
 ## 1.7.4 — 2026-12-29
 
 - **docs: the self-monitoring story plan — the agenty audit (LOCA-247).** A

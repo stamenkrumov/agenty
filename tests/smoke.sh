@@ -88,7 +88,7 @@ git_fx() {
 }
 
 SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
-         install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh .githooks/pre-commit)
+         install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh tests/audit.sh .githooks/pre-commit)
 
 echo "== syntax =="
 for f in "${SCRIPTS[@]}"; do
@@ -7076,6 +7076,26 @@ else
     ok "notify event stream green"
   else
     bad "notify event stream failed (its output is above)"
+  fi
+fi
+
+echo "== self-audit findings + CLI (tests/audit.sh) =="
+# LOCA-248: the self-monitoring foundation's hermetic proof (docs/
+# PLAN-self-monitoring.md §2.2) — the findings store (JSONL log with its
+# patch dir and scan records, malformed lines rejected at ingest with a
+# logged reason), the `agenty audit` CLI (list grouped by severity and
+# marking seen, apply with git apply --check first, dismiss, --json), and
+# the dim hint line under other status-rendering commands. Same gate block
+# as the notify suite — a behavior check with a toolchain build step, so
+# the pre-commit hook keeps the fast suite only; SKIPs cleanly without a
+# toolchain.
+if [[ "${AGENTY_SKIP_WATCHER_SUITE:-0}" == "1" ]]; then
+  skip "self-audit findings + CLI" "caller keeps the fast suite only (pre-commit)"
+else
+  if bash tests/audit.sh; then
+    ok "self-audit findings + CLI green"
+  else
+    bad "self-audit findings + CLI failed (its output is above)"
   fi
 fi
 

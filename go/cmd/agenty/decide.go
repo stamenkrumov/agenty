@@ -1950,4 +1950,11 @@ func (w *watcher) printStatus() {
 	if len(w.dState) == 0 {
 		fmt.Printf("(no projects discovered — scanning: %s)\n", w.cfg.ScanDirs)
 	}
+	// LOCA-248: the discreet nudge — one dim line under the status table
+	// when the self-audit store holds unseen findings. Read-only by
+	// construction: an absent store (every parity fixture's) renders
+	// nothing, so the byte-parity contract with the oracle holds.
+	if hint := auditHintLine(w.cfg); hint != "" {
+		fmt.Println(hint)
+	}
 }

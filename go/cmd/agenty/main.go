@@ -200,6 +200,15 @@ func main() {
 		contextMain(args[1:])
 		return
 	}
+	// LOCA-248: same Go-only precedent — the self-audit CLI (docs/
+	// PLAN-self-monitoring.md §2.2–3, story LOCA-247) is the findings
+	// store's terminal face; the bash oracle and the parity harnesses keep
+	// ignoring `agenty audit`, and the usage text above stays oracle-verbatim
+	// (audit has its own help, never a usageText line).
+	if len(args) > 0 && args[0] == "audit" {
+		auditMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

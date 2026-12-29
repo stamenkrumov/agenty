@@ -204,9 +204,11 @@ func auditCollectFlows(ctx *auditCollectCtx) auditEvidenceBlock {
 	return b
 }
 
-// auditConfFiles are the conf files the engine reads (plan §2.1). mcp-keep.json
-// is checked as JSON beside them — it is config too, just a different shape.
-var auditConfFiles = []string{"watch.conf", "maintenance.conf", "notify.conf", "panel.conf"}
+// auditConfFiles are the conf files the engine reads (plan §2.1) — audit.conf
+// joined the list with the audit scheduler (LOCA-250): the scan must check the
+// conf that configures the scan. mcp-keep.json is checked as JSON beside them —
+// it is config too, just a different shape.
+var auditConfFiles = []string{"watch.conf", "maintenance.conf", "notify.conf", "panel.conf", "audit.conf"}
 
 // auditCollectConfigs parses every config file: conf shape (KEY=VALUE lines,
 // comments and blanks skipped — the same line rule applyConf documents) and
@@ -226,16 +228,37 @@ func auditCollectConfigs(ctx *auditCollectCtx) auditEvidenceBlock {
 			b.Items = append(b.Items, fmt.Sprintf("FAIL %s: unreadable: %v", name, err))
 			continue
 		}
+		// Bash-sourced confs carry multi-line arrays — maintenance.conf's
+		// MAINT_TARGETS=( ...) is one line per (repo, ecosystem) by design,
+		// and maintenance.sh sources the file as bash. The KEY=VALUE rule below
+		// is the shape applyConf documents; an array block (NAME=( ... )) is
+		// valid bash config, so its entries and closing paren ride unchecked —
+		// a broken array fails bash's own parser, the consumer that matters.
+		inArray := false
 		for i, line := range strings.Split(string(raw), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if inArray {
+				if strings.HasSuffix(trimmed, ")") {
+					inArray = false
+				}
 				continue
 			}
 			eq := strings.Index(trimmed, "=")
 			if eq <= 0 || !isIdent(strings.TrimSpace(trimmed[:eq])) {
 				bad++
 				b.Items = append(b.Items, fmt.Sprintf("FAIL %s:%d: not a KEY=VALUE assignment: %s", name, i+1, trimmed))
+				continue
 			}
+			if strings.TrimSpace(trimmed[eq+1:]) == "(" {
+				inArray = true // bash array start: NAME=( — entries ride until the closing )
+			}
+		}
+		if inArray {
+			bad++
+			b.Items = append(b.Items, fmt.Sprintf("FAIL %s: bash array opened but never closed — file ends inside the block", name))
 		}
 	}
 	// The MCP keep-list: JSON-valid when present, honestly missing when not.
@@ -305,6 +328,36 @@ const (
 	auditPromptSizeCeil  = 256 * 1024
 )
 
+// auditPromptFrontmatterOnly reports whether raw is frontmatter-only catalog
+// data: a --- block whose closing --- rides, followed by nothing but blanks
+// and comments. Such a surface is complete by shape however small it is — the
+// shipped single.md (empty base body on purpose, PLAN-skills-catalog.md §2)
+// and task-rotation.md (the worker-type registry entry LOCA-214 resolves
+// through catalog data) are exactly this. A surface WITH body content stays
+// under the size floor: a chopped body is still the truncation the floor
+// exists to catch, and an unclosed frontmatter block is flagged by the same
+// rule (the helper returns false when the closing --- never arrives).
+func auditPromptFrontmatterOnly(raw string) bool {
+	if !strings.HasPrefix(raw, "---\n") {
+		return false
+	}
+	closed := false
+	for _, ln := range strings.Split(raw[4:], "\n") {
+		t := strings.TrimSpace(ln)
+		if !closed {
+			if t == "---" {
+				closed = true
+			}
+			continue
+		}
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		return false
+	}
+	return closed
+}
+
 // auditCollectPromptSurfaces checks the shipped prompt surfaces: presence and
 // length in the repo tree (the source of truth) and the deployed share tree's
 // presence (copy mode). Length bounds are the two constants above.
@@ -349,7 +402,16 @@ func auditCollectPromptSurfaces(ctx *auditCollectCtx) auditEvidenceBlock {
 			continue
 		}
 		rel, _ := filepath.Rel(ctx.RepoRoot, path)
-		if st.Size() < auditPromptSizeFloor || st.Size() > auditPromptSizeCeil {
+		suspect := st.Size() < auditPromptSizeFloor || st.Size() > auditPromptSizeCeil
+		if suspect && st.Size() < auditPromptSizeFloor {
+			// Under the floor: complete frontmatter-only catalog data is not
+			// truncation — only a surface with body content, or an unclosed
+			// frontmatter block, is suspect down there.
+			if raw, rErr := os.ReadFile(path); rErr == nil && auditPromptFrontmatterOnly(string(raw)) {
+				suspect = false
+			}
+		}
+		if suspect {
 			bad++
 			b.Items = append(b.Items, fmt.Sprintf("SUSPECT %s: %d bytes (advised %d–%d)", rel, st.Size(), auditPromptSizeFloor, auditPromptSizeCeil))
 		}
@@ -438,7 +500,12 @@ func auditCollectStateDir(ctx *auditCollectCtx) auditEvidenceBlock {
 		return b
 	}
 	b.Items = append(b.Items, "state dir present: "+state)
-	for _, rel := range []string{"watch.log", "watch/watch.lock.gen2"} {
+	// watch.log and the daemon lock both sit at the state root: main.go's
+	// LockFile and watch.sh's LOCK_FILE name $LCState/watch.lock.gen2 (the
+	// watch/ subdirectory holds session state, not the lock). Checking
+	// watch/watch.lock.gen2 here reported a running, logging watcher as one
+	// that never ran.
+	for _, rel := range []string{"watch.log", "watch.lock.gen2"} {
 		p := filepath.Join(state, rel)
 		if _, err := os.Stat(p); err != nil {
 			b.Items = append(b.Items, "MISSING "+rel+" (watcher never ran on this box?)")
@@ -484,6 +551,12 @@ func auditCollectRepoGit(ctx *auditCollectCtx) auditEvidenceBlock {
 	} else {
 		b.Items = append(b.Items, "working tree clean")
 	}
+	// The baseline verdict: the repo resolved, git ran, the tree was read. The
+	// version check below is the only thing that can still flip it (a
+	// disagreement sets b.OK = false). Without this line the block rides Go's
+	// zero value and a healthy box always reads ok:false — the scan record
+	// carried ok:false while every item it listed was clean.
+	b.OK = true
 	// VERSION vs the top CHANGELOG entry — the version source of truth is the
 	// VERSION file; the changelog's top "## x.y.z" must match it.
 	versionRaw, vErr := os.ReadFile(filepath.Join(ctx.RepoRoot, "VERSION"))
@@ -508,6 +581,8 @@ func auditCollectRepoGit(ctx *auditCollectCtx) auditEvidenceBlock {
 		} else {
 			b.Items = append(b.Items, fmt.Sprintf("version agreement: VERSION=%s matches CHANGELOG top", version))
 		}
+	} else {
+		b.Items = append(b.Items, "VERSION or CHANGELOG.md unreadable — version agreement not checked")
 	}
 	return b
 }

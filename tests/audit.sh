@@ -27,6 +27,12 @@
 # timer state, drift, last pass — the read-only face, fresh-HOME and
 # post-run).
 #
+# LOCA-254 adds the healthy-box face: the first production scan's five
+# findings were the collectors' own false alarms, so a fixture of a healthy
+# box must come back as a clean bill from every collector — and two negative
+# controls (a malformed audit.conf, a truncated prompt with body content)
+# prove the fixes did not blunt the checks.
+#
 # Hermetic by construction: throwaway HOMEs, env -i for every run, fixture
 # findings written straight into the store, a throwaway git repo with a real
 # patch for the apply paths. Nothing here touches the live install, the
@@ -583,13 +589,13 @@ cat > "$SUITE/stub-agent-output.json" <<'EOF'
 ]
 EOF
 
-run_scan() { # $1=HOME — one `agenty audit scan` under env -i
-  local h="$1"; shift
+run_scan() { # $1=HOME [$2=repo root — defaults to the LOCA-249 scan fixture repo]
+  local h="$1" r="${2:-$REPO_SCAN}"
   env -i HOME="$h" PATH="$SUITE/stubbin:/usr/bin:/bin" \
-    AGENTY_AUDIT_REPO="$REPO_SCAN" AGENTY_BIN="$AG" \
+    AGENTY_AUDIT_REPO="$r" AGENTY_BIN="$AG" \
     AGENTY_AUDIT_SCAN_PROMPT="$ROOT/templates/audit/scan-prompt.md" \
     AGENTY_AUDIT_SCAN_TIMEOUT=60 \
-    "$AG" audit scan "$@" 2>&1
+    "$AG" audit scan 2>&1
 }
 
 out="$(run_scan "$H_SCAN")"; rc=$?
@@ -761,6 +767,159 @@ PY
 else
   ok "unparseable agent output exits 1 and the record says why"
 fi
+
+# =========================================================================
+echo "== healthy box: the five collectors produce zero false findings (LOCA-254) =="
+# =========================================================================
+# The first production scan (LOCA-252 verification) stored five findings that
+# were ALL the collectors' own false alarms on a healthy machine. This section
+# pins the fix hermetically: a fixture of a healthy box — a clean git repo with
+# VERSION == CHANGELOG, the watcher lock at the state root (where main.go's
+# LockFile and watch.sh's LOCK_FILE actually write it), the five conf files
+# including maintenance.conf's documented multi-line MAINT_TARGETS array, and
+# the two intentionally minimal frontmatter-only catalog templates — must come
+# back as a clean bill from every collector. Two negative controls prove the
+# fixes did not blunt the checks: a malformed audit.conf is still caught (it
+# joined the checked list with LOCA-250), and a truncated prompt WITH body
+# content is still SUSPECT (the size floor keeps its truncation-catching power).
+H_HEALTHY="$SUITE/h-healthy"; REPO_HEALTHY="$SUITE/repo-healthy"
+mkdir -p "$REPO_HEALTHY" \
+         "$H_HEALTHY/.config/agenty" "$H_HEALTHY/.local/state/agenty/audit" \
+         "$H_HEALTHY/.local/share/agenty/workflows" "$H_HEALTHY/.local/share/agenty/skills"
+git_fx -C "$REPO_HEALTHY" init -q 2>/dev/null || git_fx -C "$REPO_HEALTHY" init
+git_fx -C "$REPO_HEALTHY" config user.email audit@test
+git_fx -C "$REPO_HEALTHY" config user.name audit
+# the repo's script inventory — valid bash, so scripts-syntax passes
+for s in bin/agenty bin/mcp-doctor bin/collect-tool-catalog \
+         watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh \
+         install.sh uninstall.sh; do
+  mkdir -p "$REPO_HEALTHY/$(dirname "$s")"
+  printf '#!/usr/bin/env bash\n# fixture: %s\ntrue\n' "$s" > "$REPO_HEALTHY/$s"
+  chmod +x "$REPO_HEALTHY/$s"
+done
+# version agreement — the repo-git collector's own comparison
+printf '1.2.3\n' > "$REPO_HEALTHY/VERSION"
+printf '# Changelog\n\n## 1.2.3 — fixture release\n\n- a healthy box\n' > "$REPO_HEALTHY/CHANGELOG.md"
+# the prompt surfaces: the two frozen anchors carry real prose; the two catalog
+# templates are the shipped minimal shape — frontmatter only, under the floor
+mkdir -p "$REPO_HEALTHY/templates/workflows" "$REPO_HEALTHY/templates/skills" \
+         "$REPO_HEALTHY/templates/workers" "$REPO_HEALTHY/templates/audit"
+{ for i in 1 2 3 4 5 6 7 8 9 10; do
+    echo "anchor line $i — the prompt carries real prose above the size floor"
+  done; } > "$REPO_HEALTHY/templates/prompt-continue.md"
+cp "$REPO_HEALTHY/templates/prompt-continue.md" "$REPO_HEALTHY/templates/prompt-pull.md"
+cat > "$REPO_HEALTHY/templates/workflows/single.md" <<'EOF'
+---
+name: single
+description: Interactive single session — opt-in injection, empty base body on purpose
+---
+EOF
+cat > "$REPO_HEALTHY/templates/workers/task-rotation.md" <<'EOF'
+---
+display-name: Task-rotation worker
+workflows:
+  - pull: worker
+  - resume: worker-resume
+---
+EOF
+git_fx -C "$REPO_HEALTHY" add -A
+git_fx -C "$REPO_HEALTHY" commit -qm healthy-fixture
+# the watcher's log and lock AT THE STATE ROOT — the false alarm checked
+# watch/watch.lock.gen2, a path nothing writes (LOCA-254 finding 2)
+: > "$H_HEALTHY/.local/state/agenty/watch.log"
+: > "$H_HEALTHY/.local/state/agenty/watch.lock.gen2"
+# the five conf files, healthy: KEY=VALUE plus maintenance.conf's documented
+# multi-line bash array (finding 3) and audit.conf (finding 4)
+seed_scan_home "$H_HEALTHY"
+printf 'WATCH_INTERVAL_SEC=30\n' > "$H_HEALTHY/.config/agenty/watch.conf"
+cat > "$H_HEALTHY/.config/agenty/maintenance.conf" <<'EOF'
+# maintenance.conf — one line per (repo, ecosystem): "<dir>|<ecosystem>|<subdir>"
+MAINT_TARGETS=(
+  "$HOME/work/alpha|gradle|."
+  "$HOME/work/alpha|npm|frontend/alpha"
+  "$HOME/work/beta|none|."
+  # a comment inside the array — bash ignores it, the parser must too
+  "$HOME/work/gamma|pip|."
+)
+MAINT_DRY_RUN=false
+EOF
+printf 'NOTIFY_ENABLED=true\n' > "$H_HEALTHY/.config/agenty/notify.conf"
+printf 'PANEL_PORT=8421\n' > "$H_HEALTHY/.config/agenty/panel.conf"
+printf 'AUDIT_ON_CALENDAR=true\nAUDIT_IDLE_GATE_MIN=10\n' > "$H_HEALTHY/.config/agenty/audit.conf"
+printf '{}\n' > "$H_HEALTHY/.config/agenty/mcp-keep.json"
+
+# --- the healthy run: a clean bill from every collector
+printf '[]\n' > "$SUITE/stub-agent-output.json"
+out="$(run_scan "$H_HEALTHY" "$REPO_HEALTHY")"; rc=$?
+if [[ $rc -ne 0 || -z "$(ls "$H_HEALTHY/.local/state/agenty/audit/scans/" 2>/dev/null | head -1)" ]]; then
+  bad "healthy-box scan (rc=$rc): $(tail -c 300 <<<"$out")"
+elif ! v="$(python3 - "$H_HEALTHY/.local/state/agenty/audit" <<'PY' 2>&1
+import json, os, sys
+store = sys.argv[1]
+r = json.load(open(os.path.join(store, "scans", sorted(os.listdir(os.path.join(store, "scans")))[-1])))
+blocks = {b["name"]: b for b in r["collectors"]}
+for name, b in blocks.items():
+    assert b["ok"] is True, "block %s is not ok on a healthy box: %r" % (name, b)
+g = blocks["repo-git"]
+assert any("working tree clean" in i for i in g.get("items", [])), "the clean tree is not reported: %r" % g
+assert any("version agreement" in i and "1.2.3" in i for i in g.get("items", [])), "version agreement missing: %r" % g
+s = blocks["state-dir"]
+assert not any("MISSING" in i and "watch.lock.gen2" in i for i in s.get("items", [])), "the root-level lock reads as missing: %r" % s
+c = blocks["config-parses"]
+assert not any(i.startswith("FAIL") for i in c.get("items", [])), "the healthy confs (incl. the bash array) were flagged: %r" % c
+p = blocks["prompt-surfaces"]
+assert not any("SUSPECT" in i for i in p.get("items", [])), "the frontmatter-only templates were flagged: %r" % p
+PY
+)"; then
+  bad "healthy-box evidence wrong: $v"
+else
+  ok "a healthy box is a clean bill: every collector ok (repo-git verdict, root-level lock, bash array, minimal templates)"
+fi
+
+# --- negative control A: audit.conf IS checked — a malformed line is caught
+# (before LOCA-254 the collector never looked at audit.conf at all)
+printf 'AUDIT_ON_CALENDAR=true\nthis line is not an assignment\n' > "$H_HEALTHY/.config/agenty/audit.conf"
+out="$(run_scan "$H_HEALTHY" "$REPO_HEALTHY")"
+if ! v="$(python3 - "$H_HEALTHY/.local/state/agenty/audit" <<'PY' 2>&1
+import json, os, sys
+store = sys.argv[1]
+r = json.load(open(os.path.join(store, "scans", sorted(os.listdir(os.path.join(store, "scans")))[-1])))
+c = [b for b in r["collectors"] if b["name"] == "config-parses"][0]
+assert c["ok"] is False, "a malformed audit.conf did not fail the config block: %r" % c
+assert any("audit.conf" in i and i.startswith("FAIL") for i in c.get("items", [])), "the failure does not name audit.conf: %r" % c
+PY
+)"; then
+  bad "audit.conf coverage control wrong: $v"
+else
+  ok "audit.conf is checked: a malformed line fails the config block naming the file (LOCA-254 finding 4)"
+fi
+printf 'AUDIT_ON_CALENDAR=true\nAUDIT_IDLE_GATE_MIN=10\n' > "$H_HEALTHY/.config/agenty/audit.conf"
+
+# --- negative control B: the size floor keeps its power — a surface WITH body
+# content under the floor is still SUSPECT (the exemption is frontmatter-only
+# catalog data, not chopped prose)
+cat > "$REPO_HEALTHY/templates/workflows/truncated.md" <<'EOF'
+---
+name: truncated
+description: a chopped surface — the floor must still catch it
+---
+body that got cut off mid-sentence
+EOF
+out="$(run_scan "$H_HEALTHY" "$REPO_HEALTHY")"
+if ! v="$(python3 - "$H_HEALTHY/.local/state/agenty/audit" <<'PY' 2>&1
+import json, os, sys
+store = sys.argv[1]
+r = json.load(open(os.path.join(store, "scans", sorted(os.listdir(os.path.join(store, "scans")))[-1])))
+p = [b for b in r["collectors"] if b["name"] == "prompt-surfaces"][0]
+assert p["ok"] is False, "the truncated surface passed the floor: %r" % p
+assert any("SUSPECT" in i and "truncated.md" in i for i in p.get("items", [])), "the truncated surface is not named: %r" % p
+PY
+)"; then
+  bad "prompt-floor control wrong: $v"
+else
+  ok "the floor still catches truncation: a sub-floor surface WITH body content is SUSPECT (LOCA-254 finding 5)"
+fi
+rm "$REPO_HEALTHY/templates/workflows/truncated.md"
 
 # =========================================================================
 echo "== scheduler: timer pass, idle gate, retry window, lock, status (LOCA-250) =="

@@ -8,6 +8,28 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.11.2 — 2026-12-30
+
+- **fix: the audit collectors no longer report false problems on a healthy
+  machine (LOCA-254).** The first production scan stored five findings, and
+  every one was the engine's own alarm: the repo-git check never set its ok
+  verdict on the success path, so a clean tree always read as a failure; the
+  state-dir check looked for the watcher lock one directory below where both
+  the daemon and the bash watcher actually write it, calling a running,
+  logging watcher one that "never ran"; the config parser rejected the
+  maintenance watcher's documented multi-line `MAINT_TARGETS` bash array (nine
+  false failures on a healthy file); the parser's file list predated
+  `audit.conf`, so the conf the audit scheduler itself reads went unchecked;
+  and the prompt size floor flagged the two intentionally minimal
+  frontmatter-only catalog templates as truncated. All five are fixed — the
+  fixes ride the store's own self-verified patches, applied through
+  `agenty audit apply`, and the five findings are recorded applied. The
+  audit suite gains a healthy-box fixture that pins the whole set: a healthy
+  box now comes back as a clean bill from every collector, while two negative
+  controls prove the fixes did not blunt the checks — a malformed
+  `audit.conf` is still caught, and a sub-floor prompt with body content is
+  still SUSPECT, so the floor keeps its truncation-catching power.
+
 ## 1.11.1 — 2026-12-29
 
 - **fix: the audit web UI no longer leaves the "loading…" placeholder up,

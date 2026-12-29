@@ -8,6 +8,22 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.12.0 — 2026-12-30
+
+- **feat: every agenty-managed session carries the mandatory MCP core set
+  (LOCA-255).** The framework's own server (`agenty`), the board (`paca`)
+  and the design tool (`doop`) are now guaranteed in every session's
+  effective MCP config, whatever the launch kind. The spawn-time injection
+  (LOCA-194, worker-only) rides every launch with the MCP gate open —
+  `LC_WORKER` no longer gates it — and a lean-file rewrite never drops a
+  core entry the previous lean file held. `AGENTY_MCP=off` stays the kill
+  switch for all injection; an operator-registered entry of the same name
+  always wins; the pinned set and the framework-owned definitions live in
+  one place (`go/cmd/agenty/mcp_core.go`) so later servers join by adding a
+  member. The registration template ships the `agenty` entry, and the docs,
+  worker prompts and awareness skill now describe injection for every
+  agenty-managed session.
+
 ## 1.11.2 — 2026-12-30
 
 - **fix: the audit collectors no longer report false problems on a healthy

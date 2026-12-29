@@ -735,6 +735,18 @@ func (s *uiServer) routes() http.Handler {
 	mux.HandleFunc("POST /api/flows/{name}/validate", s.requireAuth(p.jsonGuard(p.handleBuilderFlowValidate)))
 	mux.HandleFunc("POST /api/flows/{name}/compile", s.requireAuth(p.jsonGuard(p.handleBuilderFlowCompile)))
 	mux.HandleFunc("POST /api/flows/{name}/export", s.requireAuth(p.jsonGuard(p.handleBuilderFlowExport)))
+	// LOCA-251 (doop frames 57-59): the audit face rides the same mount rule —
+	// the ui's Audit screen (the sidebar entry with its unseen-findings
+	// badge) is those routes' face under the UI's own sign-in. The handlers are
+	// the panel's verbatim (panel_audit.go) over the same findings store, so a
+	// screen action and a terminal command stay the same operation.
+	mux.HandleFunc("GET /api/audit/findings", s.requireAuth(p.handleAuditFindingsGet))
+	mux.HandleFunc("POST /api/audit/scan", s.requireAuth(p.jsonGuard(p.handleAuditScanPost)))
+	mux.HandleFunc("GET /api/audit/scan", s.requireAuth(p.handleAuditScanGet))
+	mux.HandleFunc("POST /api/audit/apply", s.requireAuth(p.jsonGuard(p.handleAuditApply)))
+	mux.HandleFunc("POST /api/audit/dismiss", s.requireAuth(p.jsonGuard(p.handleAuditDismiss)))
+	mux.HandleFunc("GET /api/config/audit", s.requireAuth(p.handleAuditConfigGet))
+	mux.HandleFunc("PUT /api/config/audit", s.requireAuth(p.jsonGuard(p.handleAuditConfigPut)))
 	// The embedded shell and its assets — the settings screens of the panel
 	// ride here unchanged; the new operational screens land on this mux in
 	// LOCA-88..90. LOCA-126: the service worker at root scope, before the

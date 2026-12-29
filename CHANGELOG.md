@@ -8,6 +8,28 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.11.0 — 2026-12-29
+
+- **feat: the audit web UI screen and panel API — badge, findings list,
+  apply flow, schedule (LOCA-251).** The fourth outcome of the
+  self-monitoring story: the audit becomes visible where the operator lives
+  — the browser. A new **Audit** screen on both UI faces, composed from the
+  canvas's own component system (design reference: doop frames 57–59): the
+  sidebar entry carries an unseen-findings badge that clears when findings
+  are seen, the list groups findings newest-first by severity with severity
+  chips and Apply/Dismiss on every fixable row, and the detail view shows
+  the evidence, the stored patch and its two end states (applied /
+  stale-at-click). Apply runs exactly the deterministic apply the CLI runs
+  — `git apply --check` then apply, no model at click time — so a patch that
+  fails the check shows the stale state and changes nothing. The schedule
+  card reads and writes `audit.conf` through the panel's line-preserving
+  writer, so comments and unknown keys survive the round trip. The panel
+  API (`/api/audit/findings`, `/api/audit/scan`, `/api/audit/apply`,
+  `/api/audit/dismiss`, `/api/config/audit`) sits behind the existing auth
+  and json guards. UI and panel checks land in `tests/ui.sh` and
+  `tests/panel.sh`; README, docs/WEB-UI.md and docs/DESIGN.md are updated
+  in the same task.
+
 ## 1.10.0 — 2026-12-29
 
 - **feat: the audit scheduler — timer pass, idle gate, retry window and

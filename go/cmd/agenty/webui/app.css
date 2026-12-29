@@ -182,6 +182,10 @@ body[data-screen="overview"] .nav-item[data-nav="overview"],
 body[data-screen="general"]  .nav-item[data-nav="general"],
 body[data-screen="setup"]    .nav-item[data-nav="setup"],
 body[data-screen="watcher"] .nav-item[data-nav="watcher"],
+/* LOCA-251 (doop frame 57): the audit screen carries its own entry on BOTH
+   faces — the ui face's Monitor group and the panel's flat nav — so the
+   highlight group covers it like the catalog screens. */
+body[data-screen="audit"]  .nav-item[data-nav="audit"],
 /* LOCA-94: the ui face's Operate → Watcher entry is the daemon screen. */
 body[data-screen="daemon"] .nav-item[data-nav="daemon"],
 body[data-screen="custom-watchers"] .nav-item[data-nav="custom-watchers"],
@@ -1093,3 +1097,77 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
   border: 1px solid var(--color-line); border-radius: var(--radius-md);
   background: var(--color-surface);
 }
+
+/* -------------------------------------------------- audit screen (LOCA-251) */
+/* doop frames 57–59 on canvas MgQy45lKWS. The sidebar badge is the "new
+   content" highlight the story asks for: a pill in the entry's own row,
+   filled by app.js from /api/audit/findings on every screen, so the count is
+   current wherever the operator stands and clears once the findings are seen. */
+.nav-badge {
+  margin-left: auto; flex: none;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(232, 163, 61, 0.45); background: rgba(232, 163, 61, 0.12);
+  color: var(--color-accent); font: 600 var(--text-xs)/1.4 var(--font-mono);
+}
+.nav-badge[hidden] { display: none; }
+.nav-badge::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; flex: none;
+}
+
+/* the mono fact line under the screen header — scan, model, duration, next
+   and the store's path, exactly as frame 57's second line reads. */
+.audit-meta {
+  margin: var(--space-2) 0 0; font-family: var(--font-mono);
+  font-size: var(--text-xs); color: var(--color-faint);
+}
+.audit-meta b { color: var(--color-ink); font-weight: 600; }
+
+/* the detail view's way back (frame 58 opens with "‹ Audit"). */
+.crumb {
+  display: inline-block; margin-bottom: var(--space-3);
+  color: var(--color-muted); font-size: var(--text-sm); cursor: pointer;
+  background: none; border: 0; padding: 0; font-family: inherit;
+}
+.crumb:hover { color: var(--color-accent); }
+
+/* one finding row: severity chip, title + meta, the row's actions. An
+   applied or dismissed finding keeps its row and dims it — the record of
+   what happened stays on the screen, as frame 58's end states promise. */
+.find-row {
+  display: flex; align-items: center; gap: var(--space-4);
+  padding: 12px var(--space-4);
+  border-bottom: 1px solid var(--color-line);
+  cursor: pointer;
+}
+.find-row:last-child { border-bottom: none; }
+.find-row:hover { background: var(--color-raised); }
+.find-row.done { opacity: 0.55; }
+.find-row .find-info { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.find-row .find-title { font-weight: 600; font-size: var(--text-md); color: var(--color-ink); }
+.find-row .find-meta { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-faint); }
+.find-row .find-actions { display: flex; gap: var(--space-2); flex: none; }
+
+/* the evidence and patch blocks: mono, horizontally scrollable, carrying the
+   diff colours the frame shows — added lines green, removed red, the diff
+   header dim. */
+.code-block {
+  margin: var(--space-3) 0 0; padding: var(--space-3);
+  background: var(--color-ground); border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  font: var(--text-xs)/1.7 var(--font-mono); color: var(--color-muted);
+  white-space: pre; overflow-x: auto; max-height: 320px; overflow-y: auto;
+}
+.code-block .d-add   { color: var(--color-ok); }
+.code-block .d-del   { color: var(--color-danger); }
+.code-block .d-hdr   { color: var(--color-faint); }
+.code-block .d-prompt { color: var(--color-accent); }
+.code-block .d-ok    { color: var(--color-ok); }
+
+/* the detail's end-state list (frame 58, under the patch card). */
+.endstate { display: flex; gap: var(--space-3); align-items: flex-start; padding: 10px 0; }
+.endstate + .endstate { border-top: 1px solid var(--color-line); }
+.endstate .end-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.endstate .end-title { font-weight: 600; font-size: var(--text-sm); color: var(--color-ink); }
+.endstate .end-note { color: var(--color-muted); font-size: var(--text-xs); }

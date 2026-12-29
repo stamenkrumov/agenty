@@ -42,6 +42,12 @@ package main
 //	GET    /api/workflows/<name>/compose   the composed text, sections labelled as the CLI shows them
 //	POST   /api/workflows/<name>/attach|detach   {skill} — copy-on-write overlay edits
 //	GET/PUT/DELETE /api/skills[/<name>]   the same shape for the skill catalog
+//	GET  /api/audit/findings      the findings store (?mark=seen lists-and-marks)
+//	POST /api/audit/scan          start one pass now (background; GET = state)
+//	GET  /api/audit/scan           the pass state the screen polls
+//	POST /api/audit/apply         git apply --check then apply, then record
+//	POST /api/audit/dismiss       record a finding dismissed
+//	GET/PUT /api/config/audit     the schedule knobs (line-preserving writer)
 //
 // Security posture (LOCA-30/31, hardened by LOCA-32): loopback bind by
 // default — a non-loopback bind is REFUSED unless PANEL_ALLOW_NON_LOOPBACK=1
@@ -548,6 +554,18 @@ func (p *panel) routes() http.Handler {
 	// LOCA-217 (doop frame 56): the worker-type registry's panel face —
 	// read-only, so requireAuth alone like the catalog reads.
 	mux.HandleFunc("GET /api/workers", p.requireAuth(p.handleWorkersGet))
+	// LOCA-251 (doop frames 57–59): the audit face — the findings store and
+	// the schedule card over the same store the CLI owns (panel_audit.go).
+	// Reads ride requireAuth alone; every mutation carries the json guard
+	// like the rest of the panel's writes. The scan is a background pass, so
+	// POST starts it and GET reports its state — neither blocks a request.
+	mux.HandleFunc("GET /api/audit/findings", p.requireAuth(p.handleAuditFindingsGet))
+	mux.HandleFunc("POST /api/audit/scan", p.requireAuth(p.jsonGuard(p.handleAuditScanPost)))
+	mux.HandleFunc("GET /api/audit/scan", p.requireAuth(p.handleAuditScanGet))
+	mux.HandleFunc("POST /api/audit/apply", p.requireAuth(p.jsonGuard(p.handleAuditApply)))
+	mux.HandleFunc("POST /api/audit/dismiss", p.requireAuth(p.jsonGuard(p.handleAuditDismiss)))
+	mux.HandleFunc("GET /api/config/audit", p.requireAuth(p.handleAuditConfigGet))
+	mux.HandleFunc("PUT /api/config/audit", p.requireAuth(p.jsonGuard(p.handleAuditConfigPut)))
 	// LOCA-182 (doop frame drLBP4nMzr): the Builder section's flows API —
 	// the standalone builder face's routes over the same core (builder_core
 	// .go), behind this face's sign-in. The editor document and its two

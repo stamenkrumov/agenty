@@ -94,6 +94,9 @@ var uiScreens = map[string]bool{
 	// user catalog through the panel's catalog API (panel_catalog.go).
 	"workflows": true,
 	"skills":    true,
+	// LOCA-251 (doop frames 57–59): the audit screen — the findings store,
+	// the apply flow and the schedule card, over the panel's audit API.
+	"audit": true,
 	// LOCA-182 (doop frame drLBP4nMzr): the Builder section — the flows list
 	// over both scopes and the flow editor embedded as a screen from the same
 	// assets `agenty builder` serves (panel_builder.go mounts the editor

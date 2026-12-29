@@ -9,6 +9,14 @@
 # patch file left in place after a successful apply, unseen findings
 # driving the hint.
 #
+# LOCA-249 adds the scan engine's face of the same store: `agenty audit
+# scan` against a stub agent (a stub "engine" answers the vllm probe, a stub
+# agent binary records what the wrapper launched it with) — findings +
+# patches + one scan record into a throwaway HOME, a patch that fails
+# git apply --check dropped at ingest with the reason logged, a broken
+# collector visible in the record without aborting the pass, and the
+# resolved endpoint/model proven to reach the agent (nothing hardcoded).
+#
 # Hermetic by construction: throwaway HOMEs, env -i for every run, fixture
 # findings written straight into the store, a throwaway git repo with a real
 # patch for the apply paths. Nothing here touches the live install, the
@@ -425,6 +433,300 @@ if [[ $rc -ne 0 ]]; then
 else
   bad "unknown subcommand accepted"
 fi
+if grep -q "audit scan" <<<"$(run_cli "$H_EMPTY" audit --help 2>&1)"; then
+  ok "agenty audit --help documents the scan subcommand"
+else
+  bad "audit help does not document scan"
+fi
+
+# =========================================================================
+echo "== scan: stub-agent one-shot pass (LOCA-249 acceptance a–d) =="
+# =========================================================================
+# The scan's shape is pinned here end to end, hermetically: a throwaway HOME,
+# a throwaway git repository as the apply target (with a DELIBERATELY BROKEN
+# script so the scripts-syntax collector fails visibly without aborting the
+# pass), a stub "engine" answering the vllm probe, and a stub agent binary
+# recording what the framework's wrapper actually launched it with. The stub
+# agent returns two fixture findings — one with a patch that applies, one with
+# a patch that cannot — so the ingest's re-verification is exercised in the
+# same run. Nothing here touches the live install, the running watcher, real
+# config or real credentials.
+H_SCAN="$SUITE/h-scan"; REPO_SCAN="$SUITE/repo-scan"
+mkdir -p "$H_SCAN" "$REPO_SCAN/bin"
+git_fx -C "$REPO_SCAN" init -q 2>/dev/null || git_fx -C "$REPO_SCAN" init
+git_fx -C "$REPO_SCAN" config user.email audit@test
+git_fx -C "$REPO_SCAN" config user.name audit
+printf 'line-one\nline-two\n' > "$REPO_SCAN/README.md"
+# the deliberately broken script — a genuinely unparsable file (an unterminated
+# quote), so bash -n must fail on it. (`if [ ; then` would PARSE — `[` is just a
+# command name at parse time; that is not a syntax error.)
+printf '#!/usr/bin/env bash\necho "never closed\n' > "$REPO_SCAN/bin/agenty"
+chmod +x "$REPO_SCAN/bin/agenty"
+git_fx -C "$REPO_SCAN" add -A
+git_fx -C "$REPO_SCAN" commit -qm seed
+
+# --- the stub engine: the vllm flavor probes GET /v1/models; 200 = reachable
+STUB_PORT="$(python3 -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()')"
+python3 - "$STUB_PORT" > "$SUITE/stub-server.log" 2>&1 <<'PY' &
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = json.dumps({"object": "list",
+                               "data": [{"id": "stub-model-1", "object": "model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+STUB_SRV=$!
+# wait for the listener without sleeping on an unguarded tool
+if ! python3 - "$STUB_PORT" <<'PY'
+import socket, sys, time
+port = int(sys.argv[1])
+deadline = time.time() + 10
+while time.time() < deadline:
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+        s.close()
+        sys.exit(0)
+    except OSError:
+        time.sleep(0.2)
+sys.exit(1)
+PY
+then
+  bad "stub engine did not come up: $(cat "$SUITE/stub-server.log" 2>/dev/null)"
+fi
+
+# the seeded registry — the scan (and the wrapper it spawns) must resolve
+# THIS endpoint and THIS model pin; a hardcoded model or URL fails below.
+# Every scan HOME gets its own seed (env -i wipes everything between runs).
+seed_scan_home() { # $1=HOME
+  mkdir -p "$1/.config/agenty"
+  printf '{"instance":"endpoint","candidates":["stub"],"selected":"stub","endpoints":{"stub":{"name":"stub engine","flavor":"vllm","base_url":"http://127.0.0.1:%s","api_key_env":"","model":"stub-model-1"}}}' \
+    "$STUB_PORT" > "$1/.config/agenty/endpoints.json"
+}
+seed_scan_home "$H_SCAN"
+
+# --- the stub agent: records argv + exported env + cwd, prints the fixture
+mkdir -p "$SUITE/stubbin"
+cat > "$SUITE/stubbin/claude" <<EOF
+#!/usr/bin/env bash
+# The stub agent (LOCA-249). The paths below are absolute, baked at creation —
+# the run itself is env -i hermetic, so nothing else can reach it.
+{
+  printf 'ARGV:'; printf ' %q' "\$@"; printf '\n'
+  env | sort
+  printf 'CWD:%s\n' "\$(pwd)"
+} > "$SUITE/stub-agent-record.txt"
+exec cat "$SUITE/stub-agent-output.json"
+EOF
+chmod +x "$SUITE/stubbin/claude"
+
+# the fixture findings: a good patch (real context, applies) and a bad one
+# (context that is not in the file — git apply --check must fail on it)
+cat > "$SUITE/stub-agent-output.json" <<'EOF'
+[
+  {"id":"stub-good","area":"repo","severity":"info",
+   "title":"README carries a draft line","detail":"line-two is a draft placeholder",
+   "action":{"text":"replace the draft line",
+             "patch":"--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n line-one\n-line-two\n+line-two-final\n"}},
+  {"id":"stub-bad","area":"repo","severity":"warning",
+   "title":"a patch that cannot apply","detail":"the context is wrong on purpose",
+   "action":{"text":"this patch must be dropped at ingest",
+             "patch":"--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n not-in-the-file\n-line-two\n+line-two-final\n"}}
+]
+EOF
+
+run_scan() { # $1=HOME — one `agenty audit scan` under env -i
+  local h="$1"; shift
+  env -i HOME="$h" PATH="$SUITE/stubbin:/usr/bin:/bin" \
+    AGENTY_AUDIT_REPO="$REPO_SCAN" AGENTY_BIN="$AG" \
+    AGENTY_AUDIT_SCAN_PROMPT="$ROOT/templates/audit/scan-prompt.md" \
+    AGENTY_AUDIT_SCAN_TIMEOUT=60 \
+    "$AG" audit scan "$@" 2>&1
+}
+
+out="$(run_scan "$H_SCAN")"; rc=$?
+SCAN_DIR="$H_SCAN/.local/state/agenty/audit"
+if [[ $rc -eq 0 ]]; then
+  ok "scan exits 0 when the agent half ran and its output parsed"
+else
+  bad "stub scan (rc=$rc): $(tail -c 400 <<<"$out")"
+fi
+
+# --- acceptance b: the bad patch is dropped, the finding kept without the
+# patch, the reason logged — and the dropped patch file is gone (no orphan)
+if ! v="$(python3 - "$SCAN_DIR" <<'PY' 2>&1
+import json, os, sys
+store = sys.argv[1]
+lines = [ln for ln in open(os.path.join(store, "findings.jsonl")).read().splitlines() if ln.strip()]
+fs = [json.loads(ln) for ln in lines]
+byid = {f["id"]: f for f in fs}
+assert len(fs) == 2, "findings = %d, want 2 (one good patch, one bad)" % len(fs)
+g, b = byid["stub-good"], byid["stub-bad"]
+assert g["action"]["patch"] == "patches/stub-good.patch", "good patch ref wrong: %r" % g["action"]
+assert g["status"] == "new" and g["scan_id"].startswith("scan-"), "good finding fields wrong"
+assert b["action"]["patch"] == "", "bad patch kept: %r" % b["action"]
+assert "dropped" in b["action"]["text"].lower(), "drop reason missing from the finding: %r" % b["action"]["text"]
+files = sorted(os.listdir(os.path.join(store, "patches")))
+assert files == ["stub-good.patch"], "patches dir = %r — the dropped patch must leave no orphan" % files
+PY
+)"; then
+  bad "ingest verification wrong: $v"
+else
+  ok "the good patch is stored and referenced; the bad one is dropped with no orphan file"
+  ok "the dropped finding is kept WITHOUT its patch action and says why"
+fi
+
+# --- the scan record: counts, resolved endpoint/model, collector failure
+# visible (acceptance c), the drop logged with its reason (acceptance b)
+REC="$(ls "$SCAN_DIR/scans/" 2>/dev/null | head -1)"
+if [[ -n "$REC" ]] && ! v="$(python3 - "$SCAN_DIR/scans/$REC" "$STUB_PORT" <<'PY' 2>&1
+import json, sys
+r = json.load(open(sys.argv[1]))
+port = sys.argv[2]
+ar = r["agent_run"]
+assert ar["ran"] is True and ar["ok"] is True, "agent run record wrong: %r" % ar
+c = r["counts"]
+assert (c["findings_returned"], c["findings_stored"], c["patches_kept"],
+        c["patches_dropped"], c["findings_rejected"]) == (2, 2, 1, 1, 0), "counts wrong: %r" % c
+assert r["model"] == "stub-model-1", "model wrong (hardcoded?): %r" % r["model"]
+assert r["endpoint_id"] == "stub" and r["endpoint_source"] == "registry", "endpoint identity wrong: %r" % (r["endpoint_id"], r["endpoint_source"])
+assert r["endpoint"] == "http://127.0.0.1:%s" % port, "endpoint URL wrong: %r" % r["endpoint"]
+assert r["agent"] == "claude-code" and r["agent_binary"] == "claude", "agent identity wrong: %r" % (r["agent"], r["agent_binary"])
+assert len(r["dropped"]) == 1 and r["dropped"][0]["id"] == "stub-bad" and r["dropped"][0]["reason"], "drop not logged: %r" % r["dropped"]
+syn = [blk for blk in r["collectors"] if blk["name"] == "scripts-syntax"]
+assert syn and syn[0]["ok"] is False, "the broken collector is not visible in the record: %r" % (syn,)
+assert any("FAIL bash -n bin/agenty" in i for i in syn[0].get("items", [])), "broken script not named: %r" % syn[0]
+assert "scratch" in r.get("scratch", ""), "scratch not recorded: %r" % r.get("scratch")
+PY
+)"; then
+  bad "scan record wrong: $v"
+else
+  ok "the scan record carries counts, the resolved endpoint/model and the drop reason"
+  ok "the broken collector's failure is visible in the record — the pass completed anyway (acceptance c)"
+fi
+
+# --- acceptance d: what the stub agent actually received — the resolved
+# endpoint and model pin through the adapter's env roles, the brief rendered
+# (placeholders substituted, evidence included), and it ran in the scratch
+if ! v="$(python3 - "$SUITE/stub-agent-record.txt" "$STUB_PORT" "$H_SCAN" <<'PY' 2>&1
+import re, sys
+rec_path, port, home = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = open(rec_path).read().splitlines()
+env = {}
+for ln in lines:
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", ln)
+    if m:
+        env[m.group(1)] = m.group(2)
+argv = lines[0]
+assert env.get("ANTHROPIC_BASE_URL") == "http://127.0.0.1:%s" % port, \
+    "base URL wrong (hardcoded?): %r" % env.get("ANTHROPIC_BASE_URL")
+assert env.get("ANTHROPIC_MODEL") == "stub-model-1", \
+    "model wrong (hardcoded?): %r" % env.get("ANTHROPIC_MODEL")
+assert env.get("LC_WORKER") == "1", "the run is not marked automated: %r" % env.get("LC_WORKER")
+assert env.get("AGENTY_MCP") == "off", "MCP gate not skipped: %r" % env.get("AGENTY_MCP")
+assert " -p " in argv or argv.endswith(" -p"), "headless -p mode missing from argv"
+assert "agenty self-audit" in argv, "the brief did not reach the agent"
+for ph in ("{{EVIDENCE}}", "{{SCAN_ID}}", "{{SCRATCH}}"):
+    assert ph not in argv, "placeholder %s was not substituted" % ph
+assert "scripts-syntax" in argv, "the evidence never reached the brief"
+cwd = next(l for l in lines if l.startswith("CWD:"))[4:]
+assert cwd.startswith(home + "/.local/state/agenty/audit/scratch/"), "the agent did not run in the scratch copy: %r" % cwd
+PY
+)"; then
+  bad "the launched agent saw the wrong world: $v"
+else
+  ok "the agent was launched with the resolved endpoint, the model pin and the rendered brief (acceptance d)"
+  ok "the agent ran inside the scratch copy"
+fi
+
+# --- acceptance a: the scratch copy is gone, the apply target untouched, and
+# the throwaway HOME holds nothing but the scan's own store
+if find "$H_SCAN/.local/state/agenty/scratch" -mindepth 1 -type d 2>/dev/null | grep -q .; then
+  bad "the scratch copy survived the pass"
+else
+  ok "the scratch copy is removed when the pass ends"
+fi
+if [[ "$(cat "$REPO_SCAN/README.md")" == "line-one
+line-two" ]]; then
+  ok "the scan never modified the apply target — ingest only verifies (git apply --check)"
+else
+  bad "the scan modified the repository"
+fi
+unexpected="$(cd "$H_SCAN" && find . -type f | sed 's|^\./||' \
+  | grep -vE '^\.config/agenty/endpoints\.json$|^\.local/state/agenty/audit/(findings\.jsonl|patches/[^/]+\.patch|scans/[^/]+\.json)$' || true)"
+if [[ -z "$unexpected" ]]; then
+  ok "the pass touched nothing outside its own store (acceptance a)"
+else
+  bad "the scan touched unexpected files: $unexpected"
+fi
+
+# --- zero findings is a clean bill, not a failure
+H_SCAN2="$SUITE/h-scan-empty"; mkdir -p "$H_SCAN2"
+seed_scan_home "$H_SCAN2"
+printf '[]\n' > "$SUITE/stub-agent-output.json"
+out2="$(run_scan "$H_SCAN2")"; rc2=$?
+REC2="$(ls "$H_SCAN2/.local/state/agenty/audit/scans/" 2>/dev/null | head -1)"
+if [[ $rc2 -ne 0 || -z "$REC2" ]]; then
+  bad "empty-array scan (rc=$rc2, rec=$REC2): $(tail -c 300 <<<"$out2")"
+elif ! v="$(python3 - "$H_SCAN2/.local/state/agenty/audit" <<'PY' 2>&1
+import json, os, sys
+store = sys.argv[1]
+r = json.load(open(os.path.join(store, "scans", sorted(os.listdir(os.path.join(store, "scans")))[-1])))
+c = r["counts"]
+assert c["findings_returned"] == 0 and c["findings_stored"] == 0 and c["patches_kept"] == 0, c
+assert r["agent_run"]["ok"] is True, "the empty array must still be a completed run"
+p = os.path.join(store, "findings.jsonl")
+if os.path.exists(p):
+    assert not [ln for ln in open(p).read().splitlines() if ln.strip()], "an empty array wrote findings"
+PY
+)"; then
+  bad "empty-array record wrong: $v"
+else
+  ok "an empty findings array is a clean bill: exit 0, record written, no findings"
+fi
+
+# --- unparseable agent output: the pass fails honestly and the record says why
+H_SCAN3="$SUITE/h-scan-unparsed"; mkdir -p "$H_SCAN3"
+seed_scan_home "$H_SCAN3"
+printf 'Sorry, I cannot produce findings right now.\n' > "$SUITE/stub-agent-output.json"
+out3="$(run_scan "$H_SCAN3")"; rc3=$?
+REC3="$(ls "$H_SCAN3/.local/state/agenty/audit/scans/" 2>/dev/null | head -1)"
+if [[ $rc3 -ne 1 || -z "$REC3" ]]; then
+  bad "unparsed-output scan (rc=$rc3, rec=$REC3): $(tail -c 300 <<<"$out3")"
+elif ! v="$(python3 - "$H_SCAN3/.local/state/agenty/audit" <<'PY' 2>&1
+import json, os, sys
+store = sys.argv[1]
+r = json.load(open(os.path.join(store, "scans", sorted(os.listdir(os.path.join(store, "scans")))[-1])))
+ar = r["agent_run"]
+assert ar["ran"] is True and ar["ok"] is False, "the failed parse must be recorded: %r" % ar
+assert "json array" in ar.get("reason", "").lower(), "the reason must name the problem: %r" % ar.get("reason")
+assert r["counts"]["findings_stored"] == 0, r["counts"]
+p = os.path.join(store, "findings.jsonl")
+if os.path.exists(p):
+    assert not [ln for ln in open(p).read().splitlines() if ln.strip()], "unparsed output wrote findings"
+PY
+)"; then
+  bad "unparsed-output record wrong: $v"
+else
+  ok "unparseable agent output exits 1 and the record says why"
+fi
+
+kill "$STUB_SRV" 2>/dev/null || true
 
 result
 [[ $FAIL -eq 0 ]]

@@ -664,6 +664,10 @@ deploy_adapters "$REPO/templates/skills"    "$SHARE_DIR/skills"
 # LOCA-214: the worker-type registry seeds (templates/workers/, the third
 # catalog family) ride the same generic tree refresher.
 deploy_adapters "$REPO/templates/workers"   "$SHARE_DIR/workers"
+# LOCA-249: the audit scan brief — `agenty audit scan` resolves it exe-relative
+# (share tree first, then the repo tree in dev layouts). Plain code deploy:
+# idempotent, backed up when it differs, dry-run aware.
+deploy_code "$REPO/templates/audit/scan-prompt.md" "$SHARE_DIR/audit/scan-prompt.md" 644
 # LOCA-42: the tool catalog deploys with the code — curated BROWSING data
 # (`agenty tools catalog` reads it exe-relative; `agenty tools refresh` writes
 # a local overlay that never affects resolution) plus the collector it runs,

@@ -8,6 +8,32 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.9.0 — 2026-12-29
+
+- **feat: the audit scan engine — evidence collectors, the one-shot agent
+  pass and patch re-verification (LOCA-249).** The second outcome of the
+  self-monitoring story: `agenty audit scan` now runs a pass on demand —
+  eight failure-isolated collectors (script syntax, flow schema, config
+  parsing, the endpoint registry, prompt surfaces, secrets hygiene, the state
+  directory, the repository's git state) gather evidence, then a one-shot run
+  of the framework's own agent on the framework's own resolved endpoint turns
+  it into findings. The launch path is the wrapper itself (`--in-session`,
+  headless `-p`, `AGENTY_MCP=off`) — reused, not reinvented — with the agent
+  working in a throwaway scratch copy of the apply root that the pass removes
+  at the end. The brief (`templates/audit/scan-prompt.md`, deployed with the
+  code) demands every patch as diff text self-verified with `git apply
+  --check`; on arrival the harness re-verifies each one against the apply
+  root and drops a patch that fails — the finding is kept without the patch
+  action and the reason is logged in the finding and the scan record. One
+  record per pass (`scans/<scan_id>.json`): when, how long, the resolved
+  model and endpoint, the agent, the collector outcomes, the run's outcome,
+  the counts and every drop with its reason. Exit 0 when the agent half ran
+  and parsed (zero findings is a clean bill); 1 with the reason recorded when
+  it could not. `tests/audit.sh` proves it hermetically end to end (stub
+  engine + stub agent: good and bad patches, a broken collector, an empty
+  array, unparseable output, nothing hardcoded, nothing touched outside the
+  store); README and DESIGN.md §25 document the surface.
+
 ## 1.8.0 — 2026-12-29
 
 - **feat: the audit findings store, `agenty audit` and the unseen-findings

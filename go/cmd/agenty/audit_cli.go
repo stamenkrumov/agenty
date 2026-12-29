@@ -8,6 +8,9 @@ package main
 //	agenty audit apply <id>     verify the stored patch with git apply
 //	                            --check, then apply it; record applied
 //	agenty audit dismiss <id>   record a finding dismissed
+//	agenty audit scan          run one audit pass now (LOCA-249): the
+//	                           collectors, a one-shot agent run through the
+//	                           wrapper, ingest with patch re-verification
 //	agenty audit --json         machine-readable output on any of them
 //
 // Apply is deterministic and nothing else: the stored patch runs through
@@ -36,6 +39,10 @@ usage:
   agenty audit apply <id>      verify the stored patch with git apply
                                --check, then apply it; record applied
   agenty audit dismiss <id>    record a finding dismissed
+  agenty audit scan            run one audit pass now: collect evidence,
+                               hand it to a one-shot agent run, ingest the
+                               findings it returns (every patch re-verified);
+                               writes scans/<scan_id>.json
   agenty audit --json          machine-readable output on any of the above
 
 the store lives in ~/.local/state/agenty/audit/ — findings.jsonl, patches/
@@ -66,6 +73,8 @@ func auditMain(args []string) {
 		auditCmdApply(rest[1:], jsonOut)
 	case "dismiss":
 		auditCmdDismiss(rest[1:], jsonOut)
+	case "scan":
+		auditCmdScan(rest[1:], jsonOut)
 	case "-h", "--help", "help":
 		auditUsage()
 		os.Exit(0)

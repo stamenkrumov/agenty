@@ -110,6 +110,9 @@ remove_if_repo_link "$SHARE/workers"
 # repo like the rest — same conservative rule.
 remove_if_repo_link "$SHARE/tool-catalog.json"
 remove_if_repo_link "$HOME/.local/bin/collect-tool-catalog"
+# LOCA-249: the audit scan brief deploys from the repo like the rest — same
+# conservative rule (a link into this repo is removed; a copy stays).
+remove_if_repo_link "$SHARE/audit/scan-prompt.md"
 
 step "Kept"
 cat <<'EOF'

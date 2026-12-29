@@ -1679,3 +1679,104 @@ ids refused, the malformed-line reporting and preservation, the seen
 marking, `--json` shapes, and the hint line's three rules. The store's
 internals — validation, ingest rejection, rotation, the scan-record cap,
 the apply-root resolution — ride Go unit tests behind the same suite.
+
+## 25. The scan engine — evidence collectors, the one-shot agent pass and patch re-verification (added 2026-12-29, LOCA-249)
+
+### Context
+
+§24 shipped the first outcome of the self-monitoring story
+(`docs/PLAN-self-monitoring.md`): the findings store and the terminal face.
+This section is the second outcome's current-state description — the engine
+that fills the store. A scan is one pass in two halves: deterministic
+collectors gather evidence about the machine's agenty setup, then a one-shot
+run of the framework's own agent on the framework's own resolved endpoint
+turns that evidence into findings, each fixable one carrying a git-format
+patch. The harness re-verifies every patch on arrival and writes one scan
+record per pass. The daily timer (outcome 3) and the web UI screen (outcome
+4) build on this engine; nothing here schedules or displays.
+
+### The collectors
+
+`audit_collect.go` — eight failure-isolated blocks, run in plan order:
+script syntax (the repo's bash inventory under `bash -n`), flow schema
+(every `*.json` under both flow scopes through the loader), config parsing
+(the seeded `.conf` files' `KEY=VALUE` shape and the MCP allowlist's JSON
+validity), the endpoint registry (the one `endpointsResolve` call, with its
+outcome and skipped candidates), prompt surfaces (the brief templates' size
+bounds and the deployed catalog's presence), secrets hygiene (the credential
+shape scan over tracked files), the state directory (its files' presence),
+and the repository's git state (branch, working tree, VERSION against the
+changelog's top entry). Each collector returns one evidence block
+(`name`, `ok`, `note`, `items`); a collector that fails — or panics — yields
+its block with the reason and never aborts the pass. The registry is a
+parameter, so tests inject stubs.
+
+### The one-shot agent run
+
+The launch path is reused, not reinvented: the scan spawns the framework's
+own wrapper (`AGENTY_BIN`, falling back to the installed `agenty`) with
+`--in-session`, the headless `-p` mode and the brief as the prompt — the
+same shape the watcher's headless spawns use. The wrapper owns agent
+resolution, endpoint resolution, the env-roles exports and the exec; the
+scan resolves both itself only to name them in the record and to fail
+honestly before spawning, with the same calls the wrapper makes, so the
+record can never disagree with the run. The child runs with `LC_WORKER=1`
+and `AGENTY_MCP=off` (the audit agent needs no MCP servers, and off keeps
+the wrapper from writing any config beside the scan's own store).
+
+The brief is `templates/audit/scan-prompt.md`, deployed with the code and
+resolved env-first (`AGENTY_AUDIT_SCAN_PROMPT`) then exe-relative: it hands
+the agent the collected evidence as JSON, a scratch copy of the apply root
+to work in, and the output contract — exactly one JSON array of findings,
+each with a patch as full diff text (never a path) that the agent must
+self-verify with `git apply --check` inside the scratch copy before returning.
+The scratch copy (`cp -a` of the apply root under the store's `scratch/`) is
+removed when the pass ends; stale dirs from killed passes are cleaned at the
+start of the next. A timeout bound (`AGENTY_AUDIT_SCAN_TIMEOUT`, default
+900 s) keeps a wedged run from hanging the pass.
+
+### Ingest — the harness has the last word
+
+The agent's output is parsed leniently (fences stripped, the outermost array
+extracted) but never trusted: every patch is re-verified with the same
+`git apply --check` the apply button runs (§24), against the apply root —
+the scratch copy's check is the agent's, the ingest's is the harness's, and
+both are the same check. A patch that fails is dropped and the finding is
+kept WITHOUT the patch action, with the reason appended to the action text
+and logged in the record; the dropped patch file is removed, so a drop
+never leaves an orphan. Store refusals (a finding the schema rejects) are
+logged the same way. A missing apply root drops every patch with its reason
+but still runs the evidence half.
+
+### The scan record
+
+One record per pass, `scans/<scan_id>.json` (the store's 30-record cap
+rotates oldest first): when and how long, the resolved model and endpoint
+(id, URL, source — registry | override | harness), the agent (id, binary)
+and the launch binary, the scratch path, the collector blocks verbatim (a
+failed collector is visible here), the agent run's outcome (ran, ok, reason,
+exit code, output size, stderr tail), the counts (blocks, returned, stored,
+patches kept/dropped, rejected) and every drop and rejection with its
+reason. Exit discipline: 0 when the agent half ran and its output parsed —
+zero findings is a clean bill, not a failure; 1 when the pass could not
+complete it (no launch path, no agent, no endpoint, no brief, a failed run,
+unparseable output), each with the reason recorded.
+
+### Verification
+
+`tests/audit.sh`'s scan section (wired into `tests/smoke.sh`) proves the
+behavior hermetically end to end: a stub engine answers the vllm probe, a
+stub agent binary records what the wrapper actually launched it with and
+returns fixture findings — one with a patch that applies, one with a patch
+that cannot. The suite pins: the good patch stored and referenced, the bad
+one dropped with no orphan file and the reason logged, the resolved
+endpoint and model pin reaching the agent through the adapter's env roles
+(nothing hardcoded), the brief rendered with its placeholders substituted,
+the agent running inside the scratch copy and the copy removed after, the
+broken collector's failure visible in the record without aborting the pass,
+the apply target untouched (ingest only verifies), the throwaway HOME
+holding nothing but the scan's own store, an empty findings array a clean
+bill (exit 0), and unparseable output failing the pass honestly (exit 1,
+the record says why). The engine's pure functions — the parser, id
+generation, the timeout knob, the collector isolation, the record shape —
+ride Go unit tests behind the same suite.

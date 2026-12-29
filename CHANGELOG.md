@@ -8,6 +8,33 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.10.0 — 2026-12-29
+
+- **feat: the audit scheduler — timer pass, idle gate, retry window and
+  pass lock (LOCA-250).** The third outcome of the self-monitoring story:
+  the framework's own audit now runs on its own. `agenty-audit.timer` fires
+  `agenty audit scan --timer` daily at 04:00 by default, behind the same
+  busy-deferral idle gate the dependency-maintenance watcher uses — the
+  sustained-idle signal, the spawn-backoff condition and a live engine
+  probe, with the same fail-safe rule (unknown ≠ idle) and honest skips
+  (a metrics-less flavor, a harness instance) — and the same bounded retry
+  window (30-minute retries inside 8 hours, both tunable in
+  `~/.config/agenty/audit.conf`, seeded once and never overwritten). A
+  busy box that exhausts the window skips the cycle honestly (exit 0, the
+  reason recorded) instead of hammering; the next fire retries. The pass
+  lock (`audit/.pass.lock`, a kernel flock) serialises timer and manual
+  passes — the manual pass REFUSES while one is held (a terminal never
+  hangs), the timer folds contention into its retry loop, and the scan
+  body is now one shared entry (`auditRunPass`) both faces wrap.
+  `audit/scheduler.json` records the last pass (kind, outcome, when, why,
+  scan id); `agenty audit --status` renders the scheduler read-only and
+  subprocess-free — cadence and its source, the timer's state, a drift note
+  when the installed unit and the live conf disagree, the idle-gate knobs
+  and the last pass. install.sh seeds the conf, installs both units (Go
+  mode only — the bash fallback has no audit engine) rendering the cadence
+  from the live conf like the maintenance timer, and enables the timer
+  only; uninstall.sh disables and removes them like the rest.
+
 ## 1.9.0 — 2026-12-29
 
 - **feat: the audit scan engine — evidence collectors, the one-shot agent

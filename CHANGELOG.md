@@ -8,6 +8,22 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.7.4 — 2026-12-29
+
+- **docs: the self-monitoring story plan — the agenty audit (LOCA-247).** A
+  plan for the daily self-audit the story asks for: an LLM scan of the
+  framework's own setup (prompts, watchers, flows, endpoints, config) that
+  records findings with a severity each into a structured JSON store, every
+  fixable finding carrying a stored git-format patch that a deterministic
+  button applies — `git apply --check` first, no model at apply time — shown
+  in the CLI (`agenty audit`, plus a discreet hint line under other commands)
+  and in a new web UI section with an unseen-findings badge. The scan runs on
+  a daily systemd timer that defers while the box is busy. Design produced in
+  doop (canvas "agenty — settings panel", page "Self-monitoring audit
+  (LOCA-247)", frames 57–59) before any implementation task. Outcome tasks
+  LOCA-248…251 and the final verification task LOCA-252 sit in the active
+  sprint's Todo lane in dependency order.
+
 ## 1.7.3 — 2026-12-24
 
 - **fix: the S50 drain scenario no longer turns red on a loaded gate run

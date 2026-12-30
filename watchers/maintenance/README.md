@@ -12,7 +12,10 @@ truth where the design text below it disagrees). Revised once more on
 weekly → daily), then on 2026-12-17 by **LOCA-119** (cadence daily → **hourly**
 by default — see §When it runs) and by **LOCA-121** (operator ruling: the
 watcher files **stable upgrade targets only** — see "LOCA-121 revision"
-below). The task-rotation watcher is unaffected by this document.
+below), and on 2026-12-30 by **LOCA-260** (the context-aware, AI-powered
+maintainer — see "LOCA-260 revision" below, which is the current truth where
+the design text disagrees about what a target's ecosystems ARE). The
+task-rotation watcher is unaffected by this document.
 
 ## Goal (the operator redirect)
 
@@ -429,6 +432,52 @@ untouched, `status.json` records the error, the pass stays green), M37 (the
 pure match core: version ranges, the family rule, case-insensitivity,
 exact-version CVEs, a malformed corpus line never fatal).
 
+## LOCA-260 revision (2026-12-30): the context-aware AI-powered maintainer
+
+The watcher is an **AI-powered maintainer that runs regularly**: every pass
+reads each target's CONTENTS instead of trusting a stale label, resolves its
+scan toolchains dynamically, and flags its own blind spots — including its
+own missing pieces. What changed:
+
+- **Ecosystem detection from contents** — `auto` targets (the legacy `none`
+  spelling keeps working as its alias) are scanned for what they actually
+  hold: Go modules (`go.mod`/`go.work`), Gradle (`build.gradle*` /
+  `settings.gradle*`), npm (`package.json`), pip (`pyproject.toml`,
+  `requirements*.txt`, `setup.py/cfg`, `Pipfile`), Rust (`Cargo.toml`). A
+  target is inert ONLY when detection VERIFIES no markers exist — never
+  assumed. `agenty` itself is no longer inert: its Go module is detected
+  and scanned.
+- **Go ecosystem** — currency via the module proxy (`MAINT_GO_PROXY_BASE`,
+  overridable for mirrors/tests) against the go.mod's DIRECT requires
+  (indirect requires are transitive noise — govulncheck covers their
+  vulnerabilities); vulnerabilities via `govulncheck -json`, filed through
+  the same add_finding security path as the npm audit findings.
+- **Dynamic toolchain resolution** — a scan runs with the toolchain the
+  project DECLARATES when there is one (`.nvmrc` / `engines.node` against
+  the nvm tree), else the service PATH, else the highest nvm-installed copy,
+  else the well-known install locations. Every resolution is logged with
+  its winning step — the choice is auditable, never magic.
+- **Tool-gap findings** — an ecosystem that is present but unscannable (npm
+  off PATH, no Gradle wrapper, no Go toolchain) is a MISCONFIGURATION, never
+  a silent "0 findings": the pass files a `toolgap` task (Todo lane) with
+  remediation guidance, and re-files it every pass until the tool resolves.
+- **Static security analysis (SAST)** — over EVERY target dir, ecosystem or
+  not (a bash-only project is exactly the case the old watcher reported as
+  "nothing to check"): committed secrets (AWS access keys, private key
+  material, GitHub/Slack tokens), injection-prone patterns (`os.system`,
+  `shell=True`, `eval` on an expansion), insecure config (`chmod 777`,
+  debug flags enabled). Matched VALUES are redacted by construction — the
+  scanner emits `rule|severity|file:line` and nothing else — and the
+  report-and-schedule hard limit applies in full: the analysis reads
+  project code, never writes it. `MAINT_SAST=off` disables it.
+- **Coverage gaps stay honest** — Rust is detected and named in the
+  report's "Coverage gaps" section until a scanner is wired; a framework
+  capability gap is never filed as a project task.
+
+The primitives live in `watchers/maintenance/ecosystems.sh` (deployed and
+sourced beside the watcher — the LOCA-259 library pattern: a missing library
+leaves the LOCA-260 faces inert, every entry point guarded).
+
 ## What it watches
 
 Every repo listed in `~/.config/agenty/paca-projects.json` (the operator's
@@ -436,11 +485,13 @@ own set lives in their live config, not in this repo — e.g. `web-app`,
 `cli-tool`). Each project's
 **own board** carries its own maintenance tasks — a project's dependency
 updates are implemented by that project's worker sessions, under that
-project's conventions and gate suite. Per-project ecosystems are detected
-at enablement and listed in `watchers/maintenance/maintenance.conf`
-(repo → gradle / npm / pip), so adding a project or ecosystem is a one-line
-edit. `agenty` is bash + stdlib-only Go → an inert entry (no external
-dependencies to track).
+project's conventions and gate suite. Per-project ecosystems are listed in
+`watchers/maintenance/maintenance.conf` (repo → gradle / npm / pip / go /
+auto), so adding a project or ecosystem is a one-line edit; an `auto` (or
+legacy `none`) entry scans whatever the dir's CONTENTS declare (LOCA-260).
+`agenty` carries a Go module — its entry detects and scans it; a repo with
+no ecosystem markers anywhere is verified inert, and its code-level
+security analysis (SAST) still runs.
 
 **Coverage guard (LOCA-47, 2026-12-12):** the watcher secures a project only
 when it appears in BOTH files above — the board map and `MAINT_TARGETS`.
@@ -448,7 +499,11 @@ Every pass and `--status` reports drift in either direction: a board-map
 project with no target never scans, a target with no board map can never
 file its findings. Inert (`none`) targets are exempt — they check nothing
 and need no board. A project can therefore never silently fall out of the
-maintenance loop; the warning names the file and the one-line fix.
+maintenance loop; the warning names the file and the one-line fix. Since
+LOCA-260 the exemption reads precisely: a target whose detection VERIFIES it
+holds no ecosystem markers checks nothing and needs no board; an `auto`
+target whose detection FINDS ecosystems files through the project's board
+map like any declared target.
 
 ## When it runs
 
@@ -511,6 +566,21 @@ Per project, per enabled ecosystem:
   (not installed today; its install needs operator approval — deferred to
   v0.1 together with an install-free OSV.dev API cross-check for gradle
   coordinates).
+- **Go** (LOCA-260) — module-proxy version lists (`@v/list`) against the
+  go.mod's direct requires, resolved to the highest stable within the
+  current major line (the LOCA-145 compatible-line rule, shared with every
+  other ecosystem); `govulncheck -json ./...` for vulnerabilities, one task
+  per advisory id. The currency half is pure file + proxy reads — it runs
+  even when the go toolchain is absent (the toolgap finding says so).
+- **Code-level security analysis (SAST, LOCA-260)** — every target dir,
+  ecosystem or not: the rule table in `ecosystems.sh` (committed secrets,
+  injection-prone patterns, insecure config), one task per rule with the
+  first hits named and the rest counted; matched values redacted by
+  construction. Report-and-schedule only — the hard limit applies in full.
+- **Tool gaps (LOCA-260)** — when a declared ecosystem's scan tool cannot
+  resolve, the gap itself is the finding: a `toolgap` task with remediation
+  guidance (Todo lane), re-filed every pass until the tool resolves.
+  "Scan unavailable" never reads as a silent zero.
 - **LTS currency (LOCA-37)** — pure file reads, no toolchain needed: Node
   (`.nvmrc`, or `package.json` `engines.node`) and the JVM (root
   `build.gradle(.kts)` `sourceCompatibility` / `targetCompatibility` /
@@ -519,7 +589,10 @@ Per project, per enabled ecosystem:
   nothing (conservative).
 
 v0 needs **no new tooling installs**: everything above is either built into
-the ecosystems or injected externally.
+the ecosystems or injected externally. Since LOCA-260 the Go scanner
+(`govulncheck`) is an optional external tool — when it is absent the pass
+does not fail and does not stay silent: it files the toolgap finding above
+and keeps running the currency half, which needs no toolchain.
 
 ## What it does with findings — Paca tasks in a maintenance sprint
 

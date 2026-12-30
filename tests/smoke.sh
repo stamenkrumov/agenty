@@ -88,7 +88,7 @@ git_fx() {
 }
 
 SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
-         watchers/maintenance/nvd.sh
+         watchers/maintenance/nvd.sh watchers/maintenance/ecosystems.sh
          install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh tests/audit.sh .githooks/pre-commit)
 
 echo "== syntax =="
@@ -1239,6 +1239,41 @@ for marker in 'WAITING ON the main task' 'one approval per migration' \
 done
 [[ $chk146_fail -eq 0 ]] && ok "stack-migration choreography markers present (LOCA-146)"
 
+echo "== context-aware maintainer markers (LOCA-260) =="
+# The operator's redirect (2026-12-30): the maintenance watcher is an
+# AI-powered maintainer that runs regularly, watches each project in its own
+# context, flags its own blind spots (including missing tools) and analyzes
+# code for security — version currency is one input, not the job. The markers
+# guard that the purpose statement, the detection layer, the toolgap findings
+# and the SAST scan all live in the shipped code and docs, so a future edit
+# cannot silently drop the contract. The behavior itself is proven red-first
+# by tests/watcher.sh M38–M43. Red until the evolution lands (TDD).
+m260_fail=0
+[[ -f watchers/maintenance/ecosystems.sh ]] \
+  && ok "LOCA-260: the ecosystems library ships" \
+  || { bad "LOCA-260: watchers/maintenance/ecosystems.sh missing"; m260_fail=1; }
+for marker in 'toolgap' 'MAINT_SAST' 'eco_detect' 'sast_scan' 'inert ecosystem'; do
+  if grep -qF "$marker" watchers/maintenance/maintenance.sh; then
+    ok "LOCA-260 marker present in maintenance.sh: '$marker'"
+  else
+    bad "LOCA-260 marker missing in maintenance.sh: '$marker'"
+    m260_fail=1
+  fi
+done
+if grep -qF 'AI-powered maintainer that runs regularly' watchers/maintenance/README.md; then
+  ok "LOCA-260: the README states the maintainer purpose from the top"
+else
+  bad "LOCA-260: README purpose statement missing"
+  m260_fail=1
+fi
+if grep -qF 'detect from contents' watchers/maintenance/maintenance.conf; then
+  ok "LOCA-260: the conf template documents content-based detection"
+else
+  bad "LOCA-260: conf template detection wording missing"
+  m260_fail=1
+fi
+[[ $m260_fail -eq 0 ]] && ok "context-aware maintainer markers present (LOCA-260)"
+
 echo "== skills catalog naming note (LOCA-155) =="
 # The skills catalog (story LOCA-148, plan docs/PLAN-skills-catalog.md —
 # §2's "Naming note") is framework-level prompt composition: its units are
@@ -1770,6 +1805,10 @@ fi
   && ok "copy mode: maintenance watcher installed" || bad "copy mode: maintenance.sh missing/not executable"
 [[ -f "$TMPHOME/.config/agenty/maintenance.conf" ]] \
   && ok "copy mode: maintenance.conf seeded" || bad "copy mode: maintenance.conf not seeded"
+# LOCA-260: the sourced ecosystems library (detection, toolchain resolution,
+# SAST rules) deploys beside maintenance.sh and nvd.sh, non-executable (644).
+[[ -f "$TMPHOME/.local/share/agenty/ecosystems.sh" ]] \
+  && ok "copy mode: ecosystems library installed" || bad "copy mode: ecosystems.sh missing"
 # LOCA-250: the audit scheduler's conf seeds the same way (only when missing,
 # never overwritten); its AUDIT_ON_CALENDAR is the render source of the
 # installed audit timer's cadence (the maintenance timer's LOCA-81 pattern).

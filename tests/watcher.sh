@@ -577,7 +577,21 @@ write_maint_conf() { # $@ = target specs "dir|ecosystem|subdir"
     echo "MAINT_NVD_KEY_FILE=\"$SB/home/.config/agenty/nvd.env\""
     echo "MAINT_NVD_PACE_MS=0"
     echo "MAINT_NVD_RETRY_WAIT_S=0"
+    # LOCA-260 hermeticity: EVERY sandboxed pass points the Go module proxy at
+    # a fixture tree under $SUITE/live (absent unless the scenario wrote one —
+    # write_goproxy_list), so a fetch fails rc≠0 and the Go currency scan
+    # conservatively skips the module. Same pattern as the maven/pypi bases.
+    echo "MAINT_GO_PROXY_BASE=\"file://$SUITE/live/goproxy\""
   } > "$conf"
+}
+
+# LOCA-260: a Go module-proxy @v/list fixture — the version list the currency
+# scan reads for one module (github.com/example/dep → goproxy/github.com/
+# example/dep/@v/list). One version per line, exactly the proxy wire format.
+write_goproxy_list() { # $1=module $2..=versions
+  local mod="$1"; shift
+  mkdir -p "$SUITE/live/goproxy/$mod/@v"
+  printf '%s\n' "$@" > "$SUITE/live/goproxy/$mod/@v/list"
 }
 
 # LOCA-259: the machine-level NVD key — the operator's credential file, the
@@ -3872,6 +3886,12 @@ s57_done_pull_skipped_when_unmapped() {
 #       stable target (the filter is on the target only). LOCA-140 extends it
 #       with the Maven dot-separated CR form (8.0.0.CR3 — the vodoravno
 #       hibernate-jcache case), checked both on the function and end to end.
+#   M38–M43 the context-aware maintainer (LOCA-260): ecosystem detection from
+#       contents (Go included), Go currency via the module proxy + govulncheck,
+#       toolgap misconfiguration findings (present-but-unscannable is a
+#       finding, never a silent zero), SAST code analysis (redacted values,
+#       report-and-schedule hard limit checksummed), dynamic nvm toolchain
+#       resolution, and the honest rust coverage gap.
 
 m01_idle_gate_skip() {
   echo "== M01 busy box → the cycle is skipped, nothing is scanned or written =="
@@ -5885,6 +5905,265 @@ m37_nvd_match_core() {
     || bad "M37: exact-version match failed — got: $res"
 }
 
+# LOCA-260 — the context-aware maintainer. M38–M43 prove the six acceptance
+# criteria hermetically (no live network, no real tooling):
+#   M38 Go ecosystem — detection from go.mod contents, currency via the module
+#       proxy fixture (compatible-line resolution rides the shared path),
+#       govulncheck vulns filed through the security lane; indirect requires
+#       never file currency (transitive noise)
+#   M39 present-but-unscannable → toolgap MISCONFIGURATION findings (npm off
+#       PATH, Go toolchain absent, gradlew missing) with remediation guidance —
+#       "scan unavailable" never reads as a silent zero; the proxy-based Go
+#       currency still files with the toolchain absent (it needs no toolchain)
+#   M40 SAST — committed-secret / injection / insecure-config rules fire, the
+#       secret VALUE is redacted from the task text, a critical SAST finding
+#       mails, and the pass provably never edits project code (the
+#       report-and-schedule hard limit, checksummed before/after)
+#   M41 dynamic toolchain resolution — the .nvmrc-declared nvm node wins over
+#       the PATH npm; a project without a declaration falls back to PATH
+#   M42 rust detected — scanner not wired: an honest coverage gap in the log
+#       and the report, never a board task for a framework capability gap
+#   M43 auto detection — go + npm + pip all detected from contents in one
+#       project, each scanned, each rendered as its own report section
+
+m38_go_detection_currency_vulns() {
+  echo "== M38 Go ecosystem — detection, proxy currency, govulncheck (LOCA-260) =="
+  new_sandbox m38
+  local proj; proj=$(new_project proj1)
+  # An AUTO (legacy "none") target: the ecosystem is detected from contents.
+  write_maint_conf "$proj|none|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # The project's real stack: a Go module with one direct + one indirect require.
+  cat > "$proj/go.mod" <<'EOF'
+module example.com/proj1
+
+go 1.24
+
+require (
+	github.com/example/dep v1.0.0
+	github.com/example/indirect v0.5.0 // indirect
+)
+EOF
+  # Proxy fixture: a newer stable within the line + a cross-major one — the
+  # compatible-line rule must file v1.2.0 and signal nothing here.
+  write_goproxy_list github.com/example/dep v1.0.0 v1.2.0 v2.0.0
+  # Scenario-local go + govulncheck stubs FIRST on PATH (the sandbox HOME has
+  # no toolchain; the stubs make the pass deterministic on any machine).
+  mkdir -p "$SUITE/scen-m38-bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SUITE/scen-m38-bin/go"
+  cat > "$SUITE/scen-m38-bin/govulncheck" <<EOF
+#!/usr/bin/env bash
+printf 'govulncheck cwd=%s args=%s\n' "\$PWD" "\$*" >> "$SUITE/live/govuln-calls.log"
+cat "$SUITE/live/govuln-report.json"
+EOF
+  chmod +x "$SUITE/scen-m38-bin/go" "$SUITE/scen-m38-bin/govulncheck"
+  cat > "$SUITE/live/govuln-report.json" <<'EOF'
+{"vulnerabilities":[{"id":"GO-2023-1571","link":"https://vuln.go.dev/ID/GO-2023-1571.html","fixed":"v1.2.3"}],
+ "findings":[{"vulnerability_id":"GO-2023-1571","package_name":"github.com/example/dep","symbol_name":"Do","file_name":"dep.go","line":10}]}
+EOF
+  run_maint "$SB/out1.txt" --once PATH="$SUITE/scen-m38-bin:$SUITE/stubbin:$PATH"
+  assert_out "$SB/out1.txt" "detected ecosystems" "M38: detection from contents is logged"
+  assert_out "$SB/out1.txt" "go" "M38: the go ecosystem was detected from go.mod"
+  local titles; titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  [[ "$titles" == *"deps(go): github.com/example/dep v1.0.0 → v1.2.0"* ]] \
+    && ok "M38: currency filed at the within-line stable target" \
+    || bad "M38: go currency finding missing/wrong — titles: $titles"
+  [[ "$titles" == *"sec(go): GO-2023-1571"* ]] \
+    && ok "M38: the govulncheck vulnerability filed through the security lane" \
+    || bad "M38: govulncheck finding missing — titles: $titles"
+  [[ "$titles" != *"indirect"* ]] \
+    && ok "M38: the indirect require filed no currency task (transitive noise)" \
+    || bad "M38: an indirect require filed a task"
+  [[ "$titles" != *"toolgap"* ]] \
+    && ok "M38: no toolgap with the toolchain present" \
+    || bad "M38: unexpected toolgap finding"
+  grep -q "cwd=$proj" "$SUITE/live/govuln-calls.log" 2>/dev/null \
+    && ok "M38: govulncheck ran in the project root" \
+    || bad "M38: govulncheck call not recorded"
+}
+
+m39_toolgap_misconfiguration_findings() {
+  echo "== M39 present-but-unscannable → toolgap findings, never a silent zero (LOCA-260) =="
+  new_sandbox m39
+  local jsproj goproj gradproj
+  jsproj=$(new_project jsproj); goproj=$(new_project goproj); gradproj=$(new_project gradproj)
+  write_maint_conf "$jsproj|npm|." "$goproj|none|." "$gradproj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$jsproj" "$goproj" "$gradproj"
+  printf '{"name":"jsproj","version":"1.0.0"}\n' > "$jsproj/package.json"
+  cat > "$goproj/go.mod" <<'EOF'
+module example.com/goproj
+
+go 1.24
+
+require github.com/example/dep v1.0.0
+EOF
+  write_goproxy_list github.com/example/dep v1.0.0 v1.2.0
+  printf 'plugins {\n  id "java"\n}\n' > "$gradproj/build.gradle"
+  # PATH WITHOUT the suite stubbin: no npm, no go, no govulncheck, no pip —
+  # only the base system (/usr/bin:/bin: jq, curl, git, flock, coreutils).
+  # Every ecosystem below is present but unscannable; the pre-LOCA-260 shape
+  # logged "scan unavailable" and filed NOTHING (the 333-pass npm blind spot).
+  run_maint "$SB/out1.txt" --once PATH="/usr/bin:/bin"
+  local titles; titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  local n; n=$(printf '%s\n' "$titles" | grep -c '^toolgap' || true); n=${n:-0}
+  [[ "$n" == 3 ]] \
+    && ok "M39: three toolgap findings (npm, go, gradlew) — the gap IS the finding" \
+    || bad "M39: expected 3 toolgap tasks, got $n — titles: $titles"
+  [[ "$titles" == *"deps(go): github.com/example/dep v1.0.0 → v1.2.0"* ]] \
+    && ok "M39: the proxy-based Go currency still files with the toolchain absent" \
+    || bad "M39: go currency finding missing — titles: $titles"
+  jq -rs 'map(.description|tostring)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null \
+    | grep -q 'Remediation' \
+    && ok "M39: remediation guidance travels with the task" \
+    || bad "M39: no remediation guidance in the filed descriptions"
+}
+
+m40_sast_static_security_analysis() {
+  echo "== M40 SAST — secrets/injection/insecure-config, redacted, report-only (LOCA-260) =="
+  new_sandbox m40
+  local proj; proj=$(new_project proj1)
+  # An inert-by-contents target (no manifests) — code-level analysis still
+  # runs: SAST is ecosystem-independent (the bash-only project is exactly the
+  # case the old watcher reported as "nothing to check").
+  write_maint_conf "$proj|none|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  mkdir -p "$proj/src" "$proj/scripts"
+  # Planted findings: the AWS docs' EXAMPLE key (published, never a real
+  # credential), injection-shaped Python, a world-writable chmod; plus a
+  # clean file proving the scanner is selective.
+  printf 'package main\n\nconst awsKey = "AKIAIOSFODNN7EXAMPLE"\n' > "$proj/src/config.go"
+  printf 'import os, subprocess\n\nos.system(cmd)\nsubprocess.run(cmd, shell=True)\n' > "$proj/src/run.py"
+  printf '#!/usr/bin/env bash\nchmod 777 "$DIR"\necho ok\n' > "$proj/scripts/setup.sh"
+  printf 'package main\n\nfunc main() {}\n' > "$proj/src/clean.go"
+  local before after
+  before=$(cat "$proj"/src/* "$proj"/scripts/* | sha256sum)
+  run_maint "$SB/out1.txt" --once
+  local titles; titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 3 && "$titles" == *"sast-aws-key"* && "$titles" == *"sast-shell-injection"* && "$titles" == *"sast-chmod-777"* ]] \
+    && ok "M40: three SAST rules fire (aws-key, shell-injection, chmod-777); the clean file files nothing" \
+    || bad "M40: SAST findings wrong — n=$n titles: $titles"
+  jq -rs 'map(.description|tostring)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null \
+    | grep -q 'AKIAIOSFODNN7EXAMPLE' \
+    && bad "M40: the secret VALUE leaked into the task description — it must be redacted" \
+    || ok "M40: the secret value is redacted from the task text"
+  grep -qi 'critical' "$SUITE/live/notify.log" 2>/dev/null \
+    && ok "M40: the critical SAST finding mails (critical-security rule)" \
+    || bad "M40: no spark-mail for the critical SAST finding"
+  after=$(cat "$proj"/src/* "$proj"/scripts/* | sha256sum)
+  [[ "$before" == "$after" ]] \
+    && ok "M40: the pass never edited project code (report-and-schedule hard limit)" \
+    || bad "M40: project code changed during the pass — the hard limit regressed"
+  assert_out "$SB/home/.local/state/agenty/maintenance/last-report.md" "## proj1 (code)" \
+    "M40: the report renders the code-analysis section"
+}
+
+m41_dynamic_toolchain_resolution() {
+  echo "== M41 dynamic toolchain resolution — .nvmrc-declared nvm node wins (LOCA-260) =="
+  new_sandbox m41
+  local proj fallback; proj=$(new_project proj1); fallback=$(new_project proj2)
+  write_maint_conf "$proj|npm|." "$fallback|npm|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj" "$fallback"
+  printf '{"name":"proj1","version":"1.0.0"}\n' > "$proj/package.json"
+  printf '22\n' > "$proj/.nvmrc"
+  printf '{"name":"proj2","version":"1.0.0"}\n' > "$fallback/package.json"
+  # A fake nvm tree in the SANDBOX HOME (the live machine's nvm is invisible):
+  # the declared major 22 is installed; the stub records every call.
+  mkdir -p "$SB/home/.nvm/versions/node/v22.5.0/bin"
+  cat > "$SB/home/.nvm/versions/node/v22.5.0/bin/npm" <<EOF
+#!/usr/bin/env bash
+printf 'nvm-npm %s\n' "\$*" >> "$SUITE/live/nvm-npm-calls.log"
+case "\${1:-}" in
+  outdated) [[ -f "$SUITE/live/npm-outdated.json" ]] && cat "$SUITE/live/npm-outdated.json" ;;
+  audit) [[ -f "$SUITE/live/npm-audit.json" ]] && cat "$SUITE/live/npm-audit.json" ;;
+esac
+exit 0
+EOF
+  chmod +x "$SB/home/.nvm/versions/node/v22.5.0/bin/npm"
+  write_maint_npm '{"left-pad":{"current":"1.0.0","latest":"1.1.0"}}' ''
+  run_maint "$SB/out1.txt" --once
+  [[ -e "$SUITE/live/nvm-npm-calls.log" ]] \
+    && ok "M41: the .nvmrc-declared nvm npm was used for proj1 (declared version wins over PATH)" \
+    || bad "M41: nvm npm not used — resolution fell through to PATH"
+  [[ -e "$SUITE/live/npm-calls.log" ]] \
+    && ok "M41: the undeclared project fell back to the PATH npm" \
+    || bad "M41: no PATH npm call recorded for proj2"
+  assert_out "$SB/out1.txt" "v22.5.0" "M41: the resolution log names the resolved toolchain"
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 2 ]] \
+    && ok "M41: both projects' currency findings filed (2 tasks)" \
+    || bad "M41: expected 2 created tasks, got $n"
+}
+
+m42_rust_detection_coverage_gap() {
+  echo "== M42 rust detected — honest coverage gap, no task for a framework gap (LOCA-260) =="
+  new_sandbox m42
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|none|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  printf '[package]\nname = "proj1"\nversion = "0.1.0"\n' > "$proj/Cargo.toml"
+  run_maint "$SB/out1.txt" --once
+  local report="$SB/home/.local/state/agenty/maintenance/last-report.md"
+  assert_out "$SB/out1.txt" "rust" "M42: the rust detection is logged"
+  assert_out "$report" "Coverage gaps" "M42: the report carries the coverage-gap section"
+  assert_out "$report" "rust" "M42: the gap names rust"
+  [[ ! -e "$SUITE/live/created-tasks.jsonl" ]] \
+    && ok "M42: the gap is report-only — no board task for a framework capability gap" \
+    || bad "M42: unexpected task creation for the rust gap"
+}
+
+m43_detects_all_ecosystems_from_contents() {
+  echo "== M43 auto detection — go + npm + pip from contents, each scanned (LOCA-260) =="
+  new_sandbox m43
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|none|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  printf 'module example.com/proj1\n\ngo 1.24\n' > "$proj/go.mod"
+  printf '{"name":"proj1","version":"1.0.0"}\n' > "$proj/package.json"
+  printf '[project]\nname = "proj1"\n' > "$proj/pyproject.toml"
+  # Scenario-local tool stubs: go + govulncheck present (no toolgap noise),
+  # pip present (m19 pattern), npm via the suite stub — every detected
+  # ecosystem's scan RUNS; with no fixtures the honest result is zero findings.
+  mkdir -p "$SUITE/scen-m43-bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SUITE/scen-m43-bin/go"
+  printf '#!/usr/bin/env bash\nprintf %s\n' '{"vulnerabilities":[],"findings":[]}' > "$SUITE/scen-m43-bin/govulncheck"
+  chmod +x "$SUITE/scen-m43-bin/go" "$SUITE/scen-m43-bin/govulncheck"
+  cat > "$SUITE/stubbin/pip" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == "list" ]] || exit 0
+printf 'pip list\n' >> "$SUITE/live/pip-calls.log"
+[[ -f "$SUITE/live/pip-outdated.json" ]] && cat "$SUITE/live/pip-outdated.json"
+exit 0
+EOF
+  chmod +x "$SUITE/stubbin/pip"
+  run_maint "$SB/out1.txt" --once PATH="$SUITE/scen-m43-bin:$SUITE/stubbin:$PATH"
+  assert_out "$SB/out1.txt" "detected ecosystems from contents: go, npm, pip" \
+    "M43: all three ecosystems detected and named in one line"
+  local report="$SB/home/.local/state/agenty/maintenance/last-report.md"
+  assert_out "$report" "## proj1 (go)" "M43: the go section rendered"
+  assert_out "$report" "## proj1 (npm)" "M43: the npm section rendered"
+  assert_out "$report" "## proj1 (pip)" "M43: the pip section rendered"
+  assert_out "$report" "## proj1 (code)" "M43: the code-analysis section rendered"
+}
+
 # S61 — LOCA-222: a session's liveness is judged under the agent IT was
 # spawned with, not under whoever the selection points at today. The incident
 # (2026-12-22 19:11): `agenty agents select opencode` — a sanctioned op —
@@ -6337,7 +6616,13 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m34_nvd_no_key_skips_gracefully
   m35_nvd_refresh_match_and_dedupe
   m36_nvd_refresh_failure_fails_closed
-  m37_nvd_match_core)
+  m37_nvd_match_core
+  m38_go_detection_currency_vulns
+  m39_toolgap_misconfiguration_findings
+  m40_sast_static_security_analysis
+  m41_dynamic_toolchain_resolution
+  m42_rust_detection_coverage_gap
+  m43_detects_all_ecosystems_from_contents)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

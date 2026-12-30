@@ -37,6 +37,23 @@
 # the layer INERT for the pass — never invented coverage — and the report and
 # --status name the layer's state either way.
 #
+# The context-aware maintainer (LOCA-260, 2026-12-30): this watcher is an
+# AI-powered maintainer that runs regularly — every pass reads each target's
+# CONTENTS to detect its ecosystems (Go modules, Gradle, npm, pip; Rust is
+# detected and named as a coverage gap until a scanner is wired), resolves
+# scan toolchains dynamically (nvm-installed versions, project-declared
+# .nvmrc / engines.node, the service PATH, the well-known install locations),
+# and runs a code-level security analysis (SAST — committed secrets,
+# injection-prone patterns, insecure config) over EVERY target, redacted by
+# construction and report-and-schedule only (the hard limit below applies in
+# full: values never leave the file, project code is never edited). A tool
+# that cannot resolve is itself a finding (kind "toolgap"): an ecosystem that
+# is present but unscannable is a misconfiguration, never a silent "0
+# findings". Targets declared "none" (alias "auto") run the same detection —
+# a target is inert ONLY when detection verifies it holds no ecosystem
+# markers. The detection / resolution / SAST primitives live in the sourced
+# library watchers/maintenance/ecosystems.sh (LOCA-259's library pattern).
+#
 # Lane routing (LOCA-37, operator directive 2026-12-10): CRITICAL maintenance —
 # security vulnerability fixes, dependency updates, tech-stack LTS upgrades —
 # is created directly in the maintenance sprint's Todo lane; nice-to-haves are
@@ -130,6 +147,18 @@ MAINT_JAVA_LTS_MAJOR="${MAINT_JAVA_LTS_MAJOR:-21}"
 # either is the conservative fallback, never a pass failure.
 MAINT_MAVEN_BASE="${MAINT_MAVEN_BASE:-https://repo1.maven.org/maven2}"
 MAINT_PYPI_BASE="${MAINT_PYPI_BASE:-https://pypi.org/pypi}"
+# LOCA-260: the module proxy the Go currency check reads version lists from
+# (same override-for-mirrors/tests discipline as the two bases above: a
+# file:// base with fixture trees is how tests/watcher.sh stubs it
+# hermetically). A fetch failure is the conservative fallback, never a pass
+# failure.
+MAINT_GO_PROXY_BASE="${MAINT_GO_PROXY_BASE:-https://proxy.golang.org}"
+# LOCA-260: the code-level security analysis (SAST) over every target —
+# committed secrets, injection-prone patterns, insecure config. Report-and-
+# schedule ONLY (the hard limit applies in full: matched values are redacted
+# from every output, project code is never edited). MAINT_SAST=off disables
+# the analysis; the report still names the ecosystem scans that ran.
+MAINT_SAST="${MAINT_SAST:-on}"
 # LOCA-146: stack family rules — "prefix|Family Name" entries that group the
 # cross-major stack signals into stack families (one migration main per
 # family). They are checked FIRST and override the built-in rules (Spring
@@ -164,6 +193,18 @@ NVD_ACTIVE="${NVD_ACTIVE:-0}"
 NVD_SKIP_NOTE="${NVD_SKIP_NOTE:-}"
 NVD_CORPUS_CVES="${NVD_CORPUS_CVES:-0}"
 NVD_WATERMARK="${NVD_WATERMARK:-}"
+
+# LOCA-260: the ecosystems library — SOURCED, never executed, beside this
+# script (install.sh deploys both; a missing library leaves detection,
+# dynamic toolchain resolution and the SAST analysis inert, every entry point
+# guarded with `command -v` — the LOCA-259 library pattern). Sourced AFTER
+# the conf block so the live conf's MAINT_GO_PROXY_BASE / MAINT_SAST win
+# over the defaults above.
+ECO_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ecosystems.sh"
+if [[ -f "$ECO_LIB" ]]; then
+  # shellcheck disable=SC1090
+  source "$ECO_LIB"
+fi
 
 # ------------------------------------------------------------------ modes
 MODE="once"
@@ -441,9 +482,24 @@ CTX_GIT_ROOT=""
 GIT_BUMP_SHA=""
 CTX_DIGESTS=()
 CTX_DROPS=()
+# LOCA-260: report sections — "base|eco" entries pushed DURING the scan in
+# scan order. A detected ecosystem (or the SAST pass) may not match any
+# declared target line, so the report renders from what was ACTUALLY scanned,
+# not from the conf. SEEN_SECTION dedupes; RUST_GAPS names the
+# detected-but-uncovered ecosystems for the report's coverage-gaps section.
+SECTIONS=()
+declare -A SEEN_SECTION=()
+RUST_GAPS=()
+declare -A SEEN_RUST=()
+# LOCA-260: the npm binary the scan actually uses — tool_resolve may pick an
+# nvm-installed copy over the PATH one; empty = unresolved (the toolgap path).
+NPM_BIN=""
 
-major_of() { # leading integer of a version ("3.0-rc5" → 3; garbage → 0)
-  if [[ "$1" =~ ^([0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '0'; fi
+major_of() { # leading integer of a version ("3.0-rc5" → 3, "v1.2.3" → 1; garbage → 0)
+  # LOCA-260: the optional "v" prefix — Go module versions are v-prefixed
+  # ("v1.2.3"). A v-blind major_of read every Go major as 0, so the LOCA-145
+  # same-line gate let a cross-major version through as "the same line".
+  if [[ "$1" =~ ^v?([0-9]+) ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '0'; fi
 }
 
 # LOCA-121 (operator ruling on vodoravno VODO-584, 2026-12-17): STABLE-ONLY
@@ -510,6 +566,9 @@ ver_ge() { # $1 >= $2 ? rc 0 when true (equal cores count as "meets")
   (( ${#rb[@]} > n )) && n=${#rb[@]}
   for ((i = 0; i < n; i++)); do
     na="${ra[i]:-0}"; nb="${rb[i]:-0}"
+    # LOCA-260: strip Go's "v" prefix first — segment 0 of "v2.0.0" would
+    # otherwise strip to 0 and a v2.0.0 would compare older than a v1.9.0.
+    na="${na#v}"; nb="${nb#v}"
     na="${na%%[!0-9]*}"; nb="${nb%%[!0-9]*}"
     na=$((10#${na:-0})); nb=$((10#${nb:-0}))
     (( na > nb )) && return 0
@@ -541,7 +600,10 @@ ver_ge() { # $1 >= $2 ? rc 0 when true (equal cores count as "meets")
 
 fetch_versions_npm() { # $1=package → newline-separated versions; rc≠0 = unavailable
   local out
-  out=$(npm view "$1" versions --json 2>/dev/null) || return 1
+  # LOCA-260: the resolved npm binary (tool_resolve may have picked an
+  # nvm-installed copy over the PATH one); the fallback keeps the old shape
+  # when the library is absent.
+  out=$("${NPM_BIN:-npm}" view "$1" versions --json 2>/dev/null) || return 1
   [[ -n "$out" ]] || return 1
   # A single-version package can answer a bare string, not an array — jq's
   # ?-suppressed iteration then yields nothing and the caller falls back.
@@ -609,11 +671,17 @@ pick_line_target() {
 resolve_currency_target() { # $1=eco $2=coord $3=cur $4=reg_tgt → verdict on stdout
   local eco="$1" comp="$2" cur="$3" vers=""
   # No usable current → no derivable major line → the registry target stands.
-  [[ "$cur" =~ ^[0-9] ]] || { printf 'fallback:cur-unparseable\n'; return 0; }
+  # The optional "v" prefix is Go's version shape (LOCA-260).
+  [[ "$cur" =~ ^v?[0-9] ]] || { printf 'fallback:cur-unparseable\n'; return 0; }
   case "$eco" in
     npm)     vers=$(fetch_versions_npm "$comp" 2>/dev/null) || vers="" ;;
     gradle)  vers=$(fetch_versions_maven "$comp" 2>/dev/null) || vers="" ;;
     pip)     vers=$(fetch_versions_pypi "$comp" 2>/dev/null) || vers="" ;;
+    # LOCA-260: the Go module proxy — guarded like the NVD layer (a missing
+    # library leaves the resolution inert; the conservative fallback stands).
+    go)      if command -v fetch_versions_go >/dev/null 2>&1; then
+               vers=$(fetch_versions_go "$comp" 2>/dev/null) || vers=""
+             fi ;;
     *)       printf 'fallback:unknown-eco\n'; return 0 ;;
   esac
   # Whitespace-only output (empty list, junk) counts as unavailable.
@@ -633,6 +701,11 @@ manifest_match() {
       [[ "$1" == "npm" ]] && return 0 ;;
     */requirements*.txt|requirements*.txt|*/pyproject.toml|pyproject.toml|*/setup.py|setup.py|*/setup.cfg|setup.cfg)
       [[ "$1" == "pip" ]] && return 0 ;;
+    # LOCA-260: the Go module manifests — the git-bump cross-check reads them
+    # like every other ecosystem's (a recent commit that bumped a require is
+    # positive evidence; unknown never drops).
+    */go.mod|go.mod|*/go.work|go.work)
+      [[ "$1" == "go" ]] && return 0 ;;
   esac
   return 1
 }
@@ -897,7 +970,10 @@ scan_node_lts() { # $1=scan-root $2=base
     decl=$(jq -r '.engines.node // empty' "$root/package.json" 2>/dev/null | head -1 | tr -d ' \t\r\n')
   fi
   [[ -n "$decl" ]] || return 0
-  v=$(grep -oE '[0-9]+' <<<"$decl" | head -1)
+  # || true: a digit-free declaration ("lts/*") exits grep 1 — under
+  # pipefail+set -e that would exit the whole pass; the rc-0 return below is
+  # the honest outcome ("no major declared → no floor check").
+  v=$(grep -oE '[0-9]+' <<<"$decl" | head -1) || true
   [[ -n "$v" ]] || return 0
   if (( $(major_of "$v") < MAINT_NODE_LTS_MAJOR )); then
     add_finding "$base" npm node "$v" "$MAINT_NODE_LTS_MAJOR" lts "" \
@@ -909,9 +985,13 @@ scan_java_lts() { # $1=scan-root $2=base
   local root="$1" base="$2" f line ver
   for f in "$root/build.gradle" "$root/build.gradle.kts"; do
     [[ -f "$f" ]] || continue
-    line=$(grep -hE "sourceCompatibility|targetCompatibility|JavaVersion\.VERSION_|languageVersion" "$f" 2>/dev/null | head -1)
+    # || true: a build.gradle with no toolchain keyword (or one whose match
+    # carries no digit) exits grep 1 — under pipefail+set -e that exited the
+    # whole pass (2026-12-30, LOCA-260 m39: a keyword-free fixture killed the
+    # scan between "scanning gradproj" and the toolgap filing).
+    line=$(grep -hE "sourceCompatibility|targetCompatibility|JavaVersion\.VERSION_|languageVersion" "$f" 2>/dev/null | head -1) || true
     [[ -n "$line" ]] || continue
-    ver=$(grep -oE '[0-9]+(\.[0-9]+)?' <<<"$line" | head -1)
+    ver=$(grep -oE '[0-9]+(\.[0-9]+)?' <<<"$line" | head -1) || true
     [[ -n "$ver" ]] || continue
     if (( $(major_of "$ver") < MAINT_JAVA_LTS_MAJOR )); then
       add_finding "$base" gradle java "$ver" "$MAINT_JAVA_LTS_MAJOR" lts "" \
@@ -923,14 +1003,32 @@ scan_java_lts() { # $1=scan-root $2=base
 }
 
 scan_npm() { # $1=scan-root $2=base
-  local root="$1" base="$2" out name cur tgt sev rng fix
+  local root="$1" base="$2" out name cur tgt sev rng fix npmcmd note=""
   # The LTS floor check is pure file reads — it runs even when npm is off
   # PATH (only the currency/audit checks below need the tool).
   scan_node_lts "$root" "$base"
-  if ! command -v npm >/dev/null 2>&1; then
-    log "  $base (npm): npm not on PATH — scan unavailable"; return 0
+  # LOCA-260: dynamic toolchain resolution — the project's declared version
+  # (.nvmrc / engines.node) against the nvm tree wins, then PATH, then the
+  # highest nvm-installed copy, then the well-known locations.
+  npmcmd=""
+  if command -v tool_resolve >/dev/null 2>&1; then
+    npmcmd=$(tool_resolve npm "$root") || npmcmd=""
+    note="$TOOL_RESOLVE_NOTE"
+  elif command -v npm >/dev/null 2>&1; then
+    npmcmd=$(command -v npm)
   fi
-  out=$(cd "$root" && npm outdated --json 2>/dev/null || true)
+  if [[ -z "$npmcmd" ]]; then
+    # LOCA-260: present-but-unscannable is a MISCONFIGURATION, never a silent
+    # "0 findings" — the gap itself is the finding (Todo lane, re-filed until
+    # it resolves; the LOCA-145 "scan unavailable" log never stays a log).
+    log "  $base (npm): npm not resolvable — toolgap finding filed (scan unavailable is never clean)"
+    add_finding "$base" npm npm "" "" toolgap "" \
+      "npm not resolvable at pass time — the JS/TS ecosystem is present (package.json) but unscannable. Remediation: install Node (nvm install <the declared version>) or put npm on the service PATH; the watcher resolves nvm-installed and project-declared (.nvmrc / engines.node) versions dynamically (LOCA-260). Until it resolves, every pass re-files this gap — 'scan unavailable' is never 'clean'." ""
+    return 0
+  fi
+  NPM_BIN="$npmcmd"
+  log "  $base: npm resolved → $npmcmd${note:+ ($note)}"
+  out=$(cd "$root" && "$NPM_BIN" outdated --json 2>/dev/null || true)
   if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
     while IFS=$'\t' read -r name cur tgt; do
       [[ -n "$name" ]] && add_finding "$base" npm "$name" "$cur" "$tgt" currency "" "" ""
@@ -938,7 +1036,7 @@ scan_npm() { # $1=scan-root $2=base
   else
     log "  $base (npm): outdated report unreadable — currency check skipped"
   fi
-  out=$(cd "$root" && npm audit --json 2>/dev/null || true)
+  out=$(cd "$root" && "$NPM_BIN" audit --json 2>/dev/null || true)
   if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
     while IFS=$'\t' read -r name sev rng fix; do
       [[ -n "$name" ]] && add_finding "$base" npm "$name" "" "" security "$sev" "range $rng; fix: $fix" ""
@@ -999,7 +1097,11 @@ scan_gradle() { # $1=scan-root $2=base
   # absent (only the dependencyUpdates check below needs the wrapper).
   scan_java_lts "$root" "$base"
   if [[ ! -x "$root/gradlew" ]]; then
-    log "  $base (gradle): no executable gradlew in $root — scan unavailable"; return 0
+    # LOCA-260: present-but-unscannable → toolgap, never a silent zero.
+    log "  $base (gradle): no executable gradlew in $root — toolgap finding filed"
+    add_finding "$base" gradle gradlew "" "" toolgap "" \
+      "no executable gradlew in $root — the JVM/Gradle ecosystem is present but the dependency scan cannot run. Remediation: add a Gradle wrapper to the project (gradle wrapper) or point the MAINT_TARGETS line at the directory that carries one; the toolchain LTS check still ran. Until it resolves, every pass re-files this gap — 'scan unavailable' is never 'clean'." ""
+    return 0
   fi
   # The versions-plugin is injected through a WATCHER-OWNED init script — the
   # pattern LOCA-4 verified against Gradle 9.1 (spike, 2026-12-07). No
@@ -1103,7 +1205,13 @@ GROOVY
   # naming it with .json produced maint-updates.json.json in the spike).
   rep=$(find "$root" -path '*/build/dependencyUpdates/maint-updates.json' -print -quit 2>/dev/null || true)
   if [[ -z "$rep" ]]; then
-    log "  $base (gradle): no report produced — scan unavailable"; return 0
+    # LOCA-260: the scan ran but produced nothing — the ecosystem is present
+    # and still unscannable, so the gap is the finding (the build itself
+    # failing is the usual cause: wrapper, plugin resolution, toolchain).
+    log "  $base (gradle): no report produced — toolgap finding filed"
+    add_finding "$base" gradle gradle "" "" toolgap "" \
+      "the Gradle dependencyUpdates scan ran but produced no report — the JVM/Gradle ecosystem is present but unscannable this pass. Remediation: check that the Gradle build runs standalone (./gradlew dependencyUpdates) and that the versions plugin resolves; a wrapper or toolchain problem is the usual cause. Until it produces a report, every pass re-files this gap — 'scan unavailable' is never 'clean'." ""
+    return 0
   fi
   # LOCA-143: the actual resolved versions (the init script's doLast dump) let
   # every currency finding be cross-checked against reality. A versionless
@@ -1196,7 +1304,11 @@ scan_pip() { # $1=scan-root $2=base
   bin=""; command -v pip >/dev/null 2>&1 && bin=pip
   [[ -z "$bin" ]] && command -v pip3 >/dev/null 2>&1 && bin=pip3
   if [[ -z "$bin" ]]; then
-    log "  $base (pip): no pip on PATH — scan unavailable"; return 0
+    # LOCA-260: present-but-unscannable → toolgap, never a silent zero.
+    log "  $base (pip): no pip resolvable — toolgap finding filed"
+    add_finding "$base" pip pip "" "" toolgap "" \
+      "no pip/pip3 resolvable — the Python ecosystem is present but unscannable. Remediation: install pip, or run the scan from a virtualenv with pip on PATH. Until it resolves, every pass re-files this gap — 'scan unavailable' is never 'clean'." ""
+    return 0
   fi
   out=$(cd "$root" && "$bin" list --outdated --format=json 2>/dev/null || true)
   if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
@@ -1206,6 +1318,149 @@ scan_pip() { # $1=scan-root $2=base
   else
     log "  $base (pip): outdated report unreadable — scan unavailable"
   fi
+}
+
+# LOCA-260: the Go ecosystem scan. Two independent halves:
+#   * CURRENCY — the module proxy's version list against the go.mod's DIRECT
+#     requires (indirect requires are transitive noise: govulncheck covers
+#     their vulnerabilities, and filing currency for every transitive dep
+#     would drown the board). Pure file + proxy reads — it runs even when
+#     the go toolchain is absent (the toolgap finding below says so).
+#   * VULNERABILITIES — govulncheck over the module's packages, filed through
+#     the same add_finding security path as the npm audit findings (the
+#     maint:$base:go:$id:$sev fingerprint — dedupe, comment-on-open and the
+#     Todo lane are the security findings' established behavior).
+# Toolchain resolution is dynamic (LOCA-260): Go has no project declaration
+# face, so the order is PATH → the well-known install locations
+# (/usr/local/go/bin, ~/go/bin, ~/.local/go/bin — tool_resolve step 4).
+scan_go() { # $1=scan-root $2=base
+  local root="$1" base="$2" mod ver vers verdict gobin gvbin out id pkg line
+  local -a requires=()
+  gobin=""; if command -v tool_resolve >/dev/null 2>&1; then
+    gobin=$(tool_resolve go "$root") || gobin=""
+  elif command -v go >/dev/null 2>&1; then
+    gobin=$(command -v go)
+  fi
+  if [[ -z "$gobin" ]]; then
+    # LOCA-260: present-but-unscannable → toolgap. The currency half still
+    # runs below (it needs no toolchain) — the gap names what IS missing.
+    log "  $base (go): Go toolchain not resolvable — toolgap finding filed (currency still runs)"
+    add_finding "$base" go go "" "" toolgap "" \
+      "Go toolchain not resolvable at pass time — the Go ecosystem is present (go.mod) but govulncheck cannot run. Remediation: install Go, or put it on the service PATH (/usr/local/go/bin, ~/go/bin, ~/.local/go/bin are resolved automatically); the module-proxy currency check still ran. Until it resolves, every pass re-files this gap — 'scan unavailable' is never 'clean'." ""
+  fi
+  # Currency: the direct requires against the module proxy.
+  if [[ -f "$root/go.mod" ]] && command -v go_mod_requires >/dev/null 2>&1; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && requires+=("$line")
+    done < <(go_mod_requires "$root/go.mod")
+    if (( ${#requires[@]} > 0 )); then
+      for line in "${requires[@]}"; do
+        IFS=' ' read -r mod ver <<<"$line"
+        [[ -n "$mod" && -n "$ver" ]] || continue
+        vers=""
+        if command -v fetch_versions_go >/dev/null 2>&1; then
+          vers=$(fetch_versions_go "$mod" 2>/dev/null) || vers=""
+        fi
+        if [[ -z "${vers//[$' \t\n']/}" ]]; then
+          log "  $base (go): version list unavailable for $mod — currency skipped (conservative: unknown never files)"
+          continue
+        fi
+        verdict=$(pick_line_target "$ver" <<<"$vers")
+        case "$verdict" in
+          file\ *|signal\ *)
+            log "  compatible-line resolution: go/$mod $ver → ${verdict#* } (${verdict%% *})"
+            add_finding "$base" go "$mod" "$ver" "${verdict#* }" currency "" "" ""
+            ;;
+          uptodate)
+            log "  $base (go): $mod $ver — up to date (no newer stable anywhere)"
+            ;;
+          *)
+            log "  $base (go): $mod $ver — no decidable stable target (conservative skip)"
+            ;;
+        esac
+      done
+    fi
+  fi
+  # Vulnerabilities: govulncheck (needs the toolchain above).
+  gvbin=""; if command -v tool_resolve >/dev/null 2>&1; then
+    gvbin=$(tool_resolve govulncheck "$root") || gvbin=""
+  elif command -v govulncheck >/dev/null 2>&1; then
+    gvbin=$(command -v govulncheck)
+  fi
+  if [[ -z "$gvbin" ]]; then
+    if [[ -n "$gobin" ]]; then
+      log "  $base (go): govulncheck not resolvable — toolgap finding filed"
+      add_finding "$base" go govulncheck "" "" toolgap "" \
+        "govulncheck not resolvable — Go vulnerability checks unavailable. Remediation: go install golang.org/x/vuln/cmd/govulncheck@latest (or place the binary on PATH / in ~/go/bin); the currency check still ran. Until it resolves, every pass re-files this gap — 'scan unavailable' is never 'clean'." ""
+    else
+      # The toolchain gap is already filed above — ONE noise finding, not two.
+      log "  $base (go): vulnerability scan skipped — the Go toolchain is missing (toolgap filed above)"
+    fi
+    return 0
+  fi
+  log "  $base: govulncheck resolved → $gvbin"
+  out=$(cd "$root" && "$gvbin" -json ./... 2>/dev/null || true)
+  if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
+    while IFS=$'\t' read -r id link fixed; do
+      [[ -n "$id" ]] || continue
+      pkg=$(jq -r --arg id "$id" '[.findings[]? | select(.vulnerability_id == $id) | .package_name] | unique | join(", ")' <<<"$out" 2>/dev/null || true)
+      add_finding "$base" go "$id" "" "" security "high" \
+        "govulncheck: package(s) ${pkg:-?}${fixed:+ — fixed in $fixed}" "${link:-https://vuln.go.dev/ID/$id.html}"
+    done < <(jq -r '.vulnerabilities[]? | [.id, (.link // ""), (.fixed // "")] | @tsv' <<<"$out" 2>/dev/null || true)
+  else
+    log "  $base (go): govulncheck returned no readable data — vulnerability check skipped"
+  fi
+}
+
+# LOCA-260: the code-level security analysis (SAST) — runs for EVERY target
+# dir, ecosystem or not (a bash-only project is exactly the case the old
+# watcher reported as "nothing to check"). Report-and-schedule ONLY, in full:
+# the scanner reads project code and never writes it; the matched VALUES are
+# redacted by construction (sast_scan emits rule|severity|file:line and
+# nothing else), so no secret can ride a task description or the report.
+# ONE task per RULE (not per occurrence): the fingerprint is
+# maint:$base:code:$rule:$sev — a repo dripping secrets gets one task per
+# rule, naming the first hits and counting the rest.
+scan_sast() { # $1=scan-root $2=base
+  local root="$1" base="$2" hits id sev n files first rest fixinfo
+  local -a order=()
+  declare -A SEVBY=() COUNT=() FILELIST=()
+  if [[ "${MAINT_SAST:-on}" != "on" ]]; then
+    log "  $base: SAST disabled (MAINT_SAST=off) — code analysis skipped"
+    return 0
+  fi
+  if ! command -v sast_scan >/dev/null 2>&1; then
+    log "  $base: ecosystems library absent — code analysis skipped (the gap is logged, never invented coverage)"
+    return 0
+  fi
+  hits=$(sast_scan "$root" 2>/dev/null) || hits=""
+  if [[ -z "${hits//[$' \t\n']/}" ]]; then
+    log "  $base (code): no SAST hits — clean"
+    return 0
+  fi
+  while IFS='|' read -r id sev files; do
+    [[ -n "$id" ]] || continue
+    if [[ -z "${COUNT[$id]:-}" ]]; then order+=("$id"); fi
+    SEVBY[$id]="$sev"
+    COUNT[$id]=$(( ${COUNT[$id]:-0} + 1 ))
+    if [[ -z "${FILELIST[$id]:-}" ]]; then
+      FILELIST[$id]="$files"
+    else
+      FILELIST[$id]+=$'\n'"$files"
+    fi
+  done <<<"$hits"
+  for id in "${order[@]}"; do
+    n="${COUNT[$id]}"; sev="${SEVBY[$id]}"; files="${FILELIST[$id]}"
+    # The first 8 hits are named; the rest are counted — a cap on the report,
+    # not on the finding (the task covers the rule, every hit).
+    first=$(head -8 <<<"$files" | paste -sd, - | sed 's/,/, /g')
+    rest=$(( n > 8 ? n - 8 : 0 ))
+    fixinfo="$n hit(s): $first"
+    if (( rest > 0 )); then fixinfo+=" (+$rest more)"; fi
+    fixinfo+=" — matched values redacted. Rule: $(sast_rule_desc "$id")"
+    log "  $base (code): $id — $n hit(s) ($sev)"
+    add_finding "$base" code "$id" "" "" security "$sev" "$fixinfo" ""
+  done
 }
 
 # ------------------------------------------------------- report + state
@@ -1261,7 +1516,7 @@ coverage_report() {
 
 # --------------------------------------------------------------- status
 status_mode() {
-  local t dir eco sub base idle_run probe rc4
+  local t dir eco sub base idle_run probe rc4 detected
   printf 'maintenance status — read-only view (%s)\n' "$(date '+%F %T')"
   printf 'conf: %s%s\n' "$CONF" "$([[ -f "$CONF" ]] || echo '  (MISSING)')"
   printf 'state: %s\n' "$STATE"
@@ -1275,8 +1530,20 @@ status_mode() {
     base=$(basename "${dir:-?}")
     if [[ ! -d "$dir" ]]; then
       printf '  %s (%s) — target dir missing (skipped in scans)\n' "$base" "${eco:-?}"
-    elif [[ "$eco" == "none" ]]; then
-      printf '  %s (%s) — inert ecosystem: nothing to check\n' "$base" "$eco"
+    elif [[ "$eco" == "none" || "$eco" == "auto" || -z "$eco" ]]; then
+      # LOCA-260: "none" (alias "auto") is the DETECT face — status renders
+      # what detection finds, so the operator sees the ecosystems a pass
+      # would scan before the pass runs.
+      if command -v eco_detect >/dev/null 2>&1 && [[ -d "$dir" ]]; then
+        detected=$(eco_detect "$dir" 2>/dev/null | cut -d'|' -f1 | sort -u | paste -sd, - | sed 's/,/, /g') || detected=""
+        if [[ -n "$detected" ]]; then
+          printf '  %s (auto) — detected from contents: %s\n' "$base" "$detected"
+        else
+          printf '  %s (auto) — inert ecosystem: verified, no ecosystem markers\n' "$base"
+        fi
+      else
+        printf '  %s (%s) — inert ecosystem: nothing to check\n' "$base" "$eco"
+      fi
     else
       printf '  %s (%s, %s) — ok\n' "$base" "$eco" "${sub:-.}"
     fi
@@ -1357,9 +1624,13 @@ mail_critical() { # base comp fp — spark-mail for critical security ONLY
 # activated only in an idle window (the activation gate). An UNKNOWN kind
 # routes to Backlog — conservative: never pre-empt product work with a
 # finding the routing rules do not classify.
+# LOCA-260: "toolgap" joins the Todo-lane kinds — an ecosystem that is
+# present but unscannable is a misconfiguration of the MACHINE (a missing
+# toolchain), not a nice-to-have: it must not wait for an idle window, and
+# the remediation is tooling work on the watcher's host, not project code.
 is_critical_kind() {
   case "$1" in
-    security|currency|lts) return 0 ;;
+    security|currency|lts|toolgap) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1485,6 +1756,10 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
       case "$kind" in
         security) title="sec($eco): $comp — $sev vulnerability" ;;
         lts)      title="lts($eco): $comp $cur → $tgt" ;;
+        # LOCA-260: a tool-gap task names the gap on its face — the title
+        # IS the misconfiguration ("present but unscannable"), so the board
+        # reads the blind spot without opening the task.
+        toolgap)  title="toolgap($eco): $comp — ecosystem present but unscannable" ;;
         *)        title="deps($eco): $comp $cur → $tgt" ;;
       esac
       if (( breaking == 1 )); then imp="$MAINT_BREAKING_IMPORTANCE"; fi
@@ -1503,6 +1778,11 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
           printf '%s: %s severity vulnerability. %s\n' "$comp" "$sev" "$fixinfo"
         elif [[ "$kind" == "lts" ]]; then
           printf '%s: %s (tech-stack LTS currency, LOCA-37).\n' "$comp" "$fixinfo"
+        elif [[ "$kind" == "toolgap" ]]; then
+          # LOCA-260: the fixinfo CARRIES the remediation (the fixinfo is
+          # the scanner's own text — install / PATH / nvm guidance, and the
+          # "never a silent zero" discipline stated on the task itself).
+          printf '%s: %s\n' "$comp" "$fixinfo"
         else
           printf '%s: %s → %s (outdated release).' "$comp" "$cur" "$tgt"
           [[ -n "$url" ]] && printf ' Upstream: %s' "$url"
@@ -1519,13 +1799,23 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
         if (( breaking == 1 )); then
           printf 'BREAKING CHANGE: major version jump (%s → %s). Planning step required BEFORE implementation: record impact analysis + migration plan in this task before touching code. The autonomy boundary above applies in full: framework-level majors — the application framework and build stack (Spring Boot, the Gradle plugin, Hibernate ORM, the JDK/Node LTS line) — await operator approval of the stack-migration plan (one stack-migration plan per stack, one approval per migration); majors of ordinary libraries are NOT framework-level and follow the auto class when the four criteria hold.\n' "$cur" "$tgt"
         fi
-        printf 'Acceptance: the project%s full gate suite green (see its CLAUDE.md), landed through its normal per-task flow (branch → implement → gate → merge → deploy). Minor/patch updates need no planning step; the rule above applies to majors only.\n' "'"
-        # LOCA-37 git-flow guidance (operator directive 2026-12-10) — the
-        # deploy topology is project context, so it travels with the task.
-        if is_critical_kind "$kind"; then
-          printf 'Workflow (critical maintenance): run the FULL git flow with FULL local verification FIRST — the project%s gate suite green AND the service verified fully working and compatible (a build that only compiles is not verified). Then merge to the project%s production branch: on DigitalOcean App Platform projects (vodoravno, letterplop today; screeto and future projects the same) a merge to master deploys the new version automatically, so an unverified change must never reach production.\n' "'" "'"
+        if [[ "$kind" == "toolgap" ]]; then
+          # LOCA-260: a tool-gap task is machine tooling work, NOT a project
+          # change — the generic per-task lines (a full gate suite, a merge
+          # to the production branch) would misdescribe it; the gap-specific
+          # lines below do. The self-containment rule + the bug-coverage
+          # line below still travel with it (they apply to every task).
+          printf 'Acceptance (tool gap): the scan tool resolves at pass time (PATH, nvm, or a documented location) and the next pass scans the ecosystem — the report no longer names the gap.\n'
+          printf 'Workflow (tooling fix): this is a tooling/coverage fix on the machine that runs the watcher — resolve the tool (install it / put it on PATH / nvm install the declared version); no project code or build file changes, no project merge implied. The watcher itself never installs anything (report-and-schedule only).\n'
         else
-          printf 'Workflow (regular maintenance): full verification, then merge to the project%s integration branch (develop where the project has one); the operator triggers the deploy manually via a Paca task afterwards.\n' "'"
+          printf 'Acceptance: the project%s full gate suite green (see its CLAUDE.md), landed through its normal per-task flow (branch → implement → gate → merge → deploy). Minor/patch updates need no planning step; the rule above applies to majors only.\n' "'"
+          # LOCA-37 git-flow guidance (operator directive 2026-12-10) — the
+          # deploy topology is project context, so it travels with the task.
+          if is_critical_kind "$kind"; then
+            printf 'Workflow (critical maintenance): run the FULL git flow with FULL local verification FIRST — the project%s gate suite green AND the service verified fully working and compatible (a build that only compiles is not verified). Then merge to the project%s production branch: on DigitalOcean App Platform projects (vodoravno, letterplop today; screeto and future projects the same) a merge to master deploys the new version automatically, so an unverified change must never reach production.\n' "'" "'"
+          else
+            printf 'Workflow (regular maintenance): full verification, then merge to the project%s integration branch (develop where the project has one); the operator triggers the deploy manually via a Paca task afterwards.\n' "'"
+          fi
         fi
         # LOCA-119 (operator task, 2026-12-17): the self-containment rule
         # travels with EVERY filed task, so the worker never has to infer it.
@@ -1709,8 +1999,72 @@ board_phase() { # processes every finding; updates CREATED/COMMENTED/ACTIVATED
 }
 
 # --------------------------------------------------------------- scanning
+# LOCA-260: add_section — record "base|eco" ONCE, in scan order. The report
+# renders from the sections ACTUALLY scanned: a detected ecosystem (or the
+# SAST pass) may not match any declared target line, and the old per-target
+# loop would have rendered neither.
+add_section() { # $1="base|eco"
+  local key="$1"
+  if [[ -n "${SEEN_SECTION[$key]:-}" ]]; then return 0; fi
+  SEEN_SECTION[$key]=1
+  SECTIONS+=("$key")
+}
+
+# LOCA-260: scan_one — one ecosystem's scan for one target, with the section
+# record and the LOCA-190 context-digest refresh (moved verbatim from the
+# old per-target loop; the digest is keyed by the repo top when the scan dir
+# sits in one, matching the rotation watcher's project-root key).
+scan_one() { # $1=dir $2=eco $3=sub $4=base
+  local dir="$1" eco="$2" sub="${3:-.}" base="$4" root before after n ctx_root ctx_path top
+  BASE_DIR["$base"]="$dir"
+  log "  scanning $base ($eco, $sub)"
+  before=${#FINDINGS[@]}
+  # Normalize: a "." subdir IS the repo root (keeping "$dir/." would make
+  # the scan's cwd report as "<dir>/." to anything that records it).
+  if [[ -z "$sub" || "$sub" == "." ]]; then root="$dir"; else root="$dir/$sub"; fi
+  CTX_GIT_ROOT="$root"
+  # LOCA-190: refresh the project's context digest BEFORE the scan — the
+  # CLI is TTL-gated (a fresh digest is a no-op) and its failure is never
+  # fatal: the scan proceeds on whatever the digest says, and the workers
+  # of filed tasks read the same file. An absent binary skips silently (no
+  # digest face on this machine — no hourly noise; the harness sandboxes
+  # carry none).
+  if [[ "$MAINT_CONTEXT" != "off" && -x "$MAINT_AGENTY_BIN" ]]; then
+    ctx_root="$root"
+    if top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) && [[ -n "$top" ]]; then
+      ctx_root="$top"
+    fi
+    if ctx_path=$("$MAINT_AGENTY_BIN" context "$ctx_root" --path 2>/dev/null) &&
+       [[ -n "$ctx_path" && -f "$ctx_path" ]]; then
+      CTX_DIGESTS+=("$base|$ctx_path|$(date -r "$ctx_path" '+%F %T' 2>/dev/null || echo '?')")
+    else
+      log "  context digest refresh failed for $base (non-fatal)"
+    fi
+  fi
+  case "$eco" in
+    npm)    scan_npm "$root" "$base" ;;
+    gradle) scan_gradle "$root" "$base" ;;
+    pip)    scan_pip "$root" "$base" ;;
+    go)     scan_go "$root" "$base" ;;
+    rust)   # LOCA-260: detected, not covered — an honest gap in the report,
+            # never a board task for a framework capability gap.
+            if [[ -z "${SEEN_RUST[$base]:-}" ]]; then
+              SEEN_RUST[$base]=1
+              RUST_GAPS+=("$base")
+            fi
+            log "  $base (rust): Cargo.toml detected — no Rust scanner wired yet; coverage gap recorded in the report"
+            ;;
+    *)      log "  $base: unknown ecosystem '$eco' — skipped" ;;
+  esac
+  after=${#FINDINGS[@]}
+  n=$(( after - before ))
+  log "  $base ($eco): $n finding(s)"
+  add_section "$base|$eco"
+}
+
 scan_all_targets() {
-  local t dir eco sub base root before after n ctx_root ctx_path top
+  local t dir eco sub base detected deco dsub key eco_list
+  local -A SCANNED=() SAST_DONE=()
   for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
     IFS='|' read -r dir eco sub <<<"$t"
     [[ -n "${dir:-}" && -n "${eco:-}" ]] || { log "malformed target entry: '$t' — skipped"; continue; }
@@ -1718,46 +2072,60 @@ scan_all_targets() {
     base=$(basename "$dir")
     sub="${sub:-.}"
     if [[ ! -d "$dir" ]]; then
-      log "  $dir — target dir missing (skipped)"; continue
+      log "  $dir — target dir missing (skipped)"
+      add_section "$base|${eco:-none}"
+      continue
     fi
-    if [[ "$eco" == "none" ]]; then
-      log "  $base: inert ecosystem — nothing to check"; continue
-    fi
+    # LOCA-260: board_phase resolves a finding's base back to its dir — every
+    # present target declares it up front, including verified-inert dirs whose
+    # SAST findings never pass through scan_one's BASE_DIR write (an unset key
+    # under set -u aborts the board phase with zero tasks filed).
     BASE_DIR["$base"]="$dir"
-    log "  scanning $base ($eco, $sub)"
-    before=${#FINDINGS[@]}
-    # Normalize: a "." subdir IS the repo root (keeping "$dir/." would make
-    # the scan's cwd report as "<dir>/." to anything that records it).
-    if [[ -z "$sub" || "$sub" == "." ]]; then root="$dir"; else root="$dir/$sub"; fi
-    CTX_GIT_ROOT="$root"
-    # LOCA-190: refresh the project's context digest BEFORE the scan — the
-    # CLI is TTL-gated (a fresh digest is a no-op) and its failure is never
-    # fatal: the scan proceeds on whatever the digest says, and the workers
-    # of filed tasks read the same file. An absent binary skips silently (no
-    # digest face on this machine — no hourly noise; the harness sandboxes
-    # carry none). The digest is keyed by the repo top when the target sits
-    # in one, matching the rotation watcher's project-root key.
-    if [[ "$MAINT_CONTEXT" != "off" && -x "$MAINT_AGENTY_BIN" ]]; then
-      ctx_root="$root"
-      if top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) && [[ -n "$top" ]]; then
-        ctx_root="$top"
-      fi
-      if ctx_path=$("$MAINT_AGENTY_BIN" context "$ctx_root" --path 2>/dev/null) &&
-         [[ -n "$ctx_path" && -f "$ctx_path" ]]; then
-        CTX_DIGESTS+=("$base|$ctx_path|$(date -r "$ctx_path" '+%F %T' 2>/dev/null || echo '?')")
+    if [[ "$eco" == "none" || "$eco" == "auto" || -z "$eco" ]]; then
+      # LOCA-260: "none" (alias "auto") is the DETECT face — the pass reads
+      # the dir's CONTENTS and scans what it finds. A target is inert ONLY
+      # when detection verifies it holds no ecosystem markers; the old
+      # "none = never scanned" shape is gone (the agenty Go module itself
+      # stopped being inert the moment Go joined the scanner).
+      if ! command -v eco_detect >/dev/null 2>&1; then
+        log "  $base: ecosystems library absent — detection unavailable; the target is treated as unscanned (install gap, logged — never invented coverage)"
+        add_section "$base|none"
       else
-        log "  context digest refresh failed for $base (non-fatal)"
+        detected=$(eco_detect "$dir" 2>/dev/null) || detected=""
+        if [[ -z "${detected//[$' \t\n']/}" ]]; then
+          log "  $base: inert ecosystem — verified: no ecosystem markers in $dir"
+          add_section "$base|none"
+        else
+          eco_list=$(cut -d'|' -f1 <<<"$detected" | sort -u | paste -sd, - | sed 's/,/, /g')
+          log "  $base: detected ecosystems from contents: $eco_list — scanning"
+          while IFS='|' read -r deco dsub; do
+            [[ -n "$deco" ]] || continue
+            key="$dir|$deco|${dsub:-.}"
+            if [[ -n "${SCANNED[$key]:-}" ]]; then
+              log "  $deco (${dsub:-.}) already scanned this pass — skipped"
+              continue
+            fi
+            SCANNED[$key]=1
+            scan_one "$dir" "$deco" "${dsub:-.}" "$base"
+          done <<<"$detected"
+        fi
+      fi
+    else
+      key="$dir|$eco|$sub"
+      if [[ -n "${SCANNED[$key]:-}" ]]; then
+        log "  $eco (${sub}) already scanned this pass — skipped"
+      else
+        SCANNED[$key]=1
+        scan_one "$dir" "$eco" "$sub" "$base"
       fi
     fi
-    case "$eco" in
-      npm)    scan_npm "$root" "$base" ;;
-      gradle) scan_gradle "$root" "$base" ;;
-      pip)    scan_pip "$root" "$base" ;;
-      *)      log "  $base: unknown ecosystem '$eco' — skipped" ;;
-    esac
-    after=${#FINDINGS[@]}
-    n=$(( after - before ))
-    log "  $base ($eco): $n finding(s)"
+    # LOCA-260: the code-level analysis runs for EVERY target dir, ecosystem
+    # or not — once per dir (two target lines in one repo share the pass).
+    if [[ -z "${SAST_DONE[$dir]:-}" ]]; then
+      SAST_DONE[$dir]=1
+      scan_sast "$dir" "$base"
+      add_section "$base|code"
+    fi
   done
 }
 
@@ -1852,15 +2220,34 @@ report_body="$STATE/.report-body.$$"
   fi
   printf 'cycle: box idle, %d target(s) scanned\n\n' "${#MAINT_TARGETS[@]}"
 } > "$report_body"
-for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
-  IFS='|' read -r dir eco sub <<<"$t"
-  base=$(basename "${dir:-?}")
-  printf '## %s (%s)\n' "$base" "${eco:-?}" >> "$report_body"
-  hits=$(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$base" -v e="$eco" '$1==b && $2==e' | wc -l)
+# LOCA-260: the report renders from the sections ACTUALLY scanned (SECTIONS,
+# pushed during the scan in order) — a detected ecosystem or the SAST pass
+# may not match any declared target line, and the old per-target loop would
+# have rendered neither. An inert target still gets its section, with the
+# verification on its face ("inert" is now a verified state, not an assumed
+# one).
+for s in ${SECTIONS[@]+"${SECTIONS[@]}"}; do
+  IFS='|' read -r sbase seco <<<"$s"
+  printf '## %s (%s)\n' "$sbase" "$seco" >> "$report_body"
+  hits=$(printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$sbase" -v e="$seco" '$1==b && $2==e' | wc -l)
   printf -- '- findings: %s\n' "$hits"
-  printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$base" -v e="$eco" '$1==b && $2==e {printf "  - [%s] %s: %s → %s%s\n", $6, $3, $4, $5, ($7!="" ? " ("$7")" : "")}' >> "$report_body"
+  if [[ "$seco" == "none" ]]; then
+    printf -- '- inert: verified — detection ran, no ecosystem markers in this target (LOCA-260)\n'
+  fi
+  printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$sbase" -v e="$seco" '$1==b && $2==e {printf "  - [%s] %s: %s → %s%s\n", $6, $3, $4, $5, ($7!="" ? " ("$7")" : "")}' >> "$report_body"
   printf '\n' >> "$report_body"
 done >> "$report_body"
+
+# LOCA-260: coverage gaps — ecosystems detected but not covered by a wired
+# scanner. An honest gap in the report, never a board task (a framework
+# capability gap is the framework's work, not the project's).
+if (( ${#RUST_GAPS[@]} > 0 )); then
+  printf '## Coverage gaps (LOCA-260)\n' >> "$report_body"
+  for g in ${RUST_GAPS[@]+"${RUST_GAPS[@]}"}; do
+    printf -- '- %s: rust detected (Cargo.toml) — no Rust scanner wired yet; the code-level analysis (SAST) still ran over the dir. Dependency currency / vulnerability scanning for Rust awaits a wired scanner.\n' "$g" >> "$report_body"
+  done
+  printf '\n' >> "$report_body"
+fi
 
 # LOCA-259: the NVD layer's state for this pass — the report never goes
 # silent about it (active: corpus size + watermark; inactive: exactly why).

@@ -1661,7 +1661,7 @@ a status rewrite carries the raw line forward.
 ### The CLI
 
 ```
-agenty audit                 list findings newest-first, grouped by severity; marks them seen
+agenty audit                 on a terminal: the interactive view below; piped: the full plain list
 agenty audit apply <id>      verify the stored patch with git apply --check, then apply it; record applied
 agenty audit dismiss <id>    record a finding dismissed
 agenty audit --json          machine-readable output on any of the above
@@ -1675,6 +1675,29 @@ changes nothing, records nothing, and says why. On success the finding is
 recorded applied and the patch file is left in place. Listing marks every
 unseen finding seen; the unseen count is what the hint line and (later) the
 web UI's badge read.
+
+### The terminal face (LOCA-258)
+
+`agenty audit` on a terminal (stdout and stdin both) renders the store the
+way a person reads it — and splits it the way a triage list should. The
+**pending** half (status new | seen) is what the view shows: worst severity
+first, newest first within a group, every finding numbered, detail and fix
+text wrapped to the terminal (COLUMNS, else 100) so nothing overflows, the
+cliui palette doing the styling (error reads red, warning amber, info dim;
+colour self-gates, so a pipe stays plain). Keys: a **number** (or `f`, or
+Enter) opens that issue for review — Enter then applies its stored patch
+through the same deterministic `git apply --check` gate `audit apply` runs;
+**h** opens the **history** (applied | dismissed, one compact line each,
+newest first — history never pollutes the pending view); **q** or **Esc**
+navigates back, and quits from the list. Input is line-based like the setup
+wizard's; the loop ends quietly at EOF.
+
+Piped (or `--json`), there are no keys to press, so the piped face lists
+EVERY finding — pending and history, resolved ones badged `status: applied`
+— grouped worst-first; `--json` stays pure. The interactive state machine
+lives in `go/cmd/agenty/audit_view.go` beside the renderers, and the apply
+path is one core (`auditApplyCore`) both faces call — the CLI turns its
+verdict into an exit code, the view into a notice.
 
 ### The hint line
 
@@ -1693,9 +1716,16 @@ hermetically: throwaway HOMEs, fixture findings written straight into the
 store, a throwaway git repo with a real patch for the apply paths — success,
 failed `--check` (nothing changes, nothing recorded), patchless and unknown
 ids refused, the malformed-line reporting and preservation, the seen
-marking, `--json` shapes, and the hint line's three rules. The store's
-internals — validation, ingest rejection, rotation, the scan-record cap,
-the apply-root resolution — ride Go unit tests behind the same suite.
+marking, `--json` shapes, the hint line's three rules, and (LOCA-258) the
+piped face's contract: pending and history both present, resolved findings
+badged, nothing overflowing the wrap width, no interactive keys in a pipe.
+The store's internals — validation, ingest rejection, rotation, the
+scan-record cap, the apply-root resolution — ride Go unit tests behind the
+same suite, and so does the terminal face: the renderers' content, the
+pending/history split, the wrapping, and the interactive state machine
+driven through a scripted reader (number → review → Enter applies a real
+patch in a throwaway repo; decline, history, patchless, unknown key, EOF) —
+no pty needed.
 
 ## 25. The scan engine — evidence collectors, the one-shot agent pass and patch re-verification (added 2026-12-29, LOCA-249)
 

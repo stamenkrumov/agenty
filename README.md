@@ -216,11 +216,15 @@ agenty context [dir]   # the project's context digest — recent board history
 agenty notify tail     # the recent event stream — what the framework noticed
 
 agenty audit           # the self-audit: findings about the framework's own
-                       # setup, grouped by severity; `audit apply <id>` runs
-                       # the finding's stored patch (git only, no model),
-                       # `audit dismiss <id>` records a dismissal — the same
-                       # findings have a screen face: the Audit screen in the
-                       # web UI and the settings panel (docs/WEB-UI.md)
+                       # setup. On a terminal it is the interactive face: the
+                       # PENDING findings only, numbered — pick one (or f),
+                       # review it, Enter applies its stored patch (git only,
+                       # no model); h opens the applied/dismissed history;
+                       # q/Esc navigates back. Piped: the full plain list.
+                       # `audit apply <id>` / `audit dismiss <id>` remain the
+                       # non-interactive paths; the same findings have a
+                       # screen face: the Audit screen in the web UI and the
+                       # settings panel (docs/WEB-UI.md)
 agenty audit scan      # run one audit pass now: deterministic evidence
                        # collectors, then a one-shot agent run on the
                        # resolved endpoint — every patch it returns is

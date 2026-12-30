@@ -3,8 +3,12 @@ package main
 // The self-audit CLI (LOCA-248, docs/PLAN-self-monitoring.md §2.2, §3):
 // the operator's terminal face of the findings store.
 //
-//	agenty audit                 list findings newest-first, grouped by
-//	                            severity; marks them seen
+//	agenty audit                 on a terminal (LOCA-258): the pending
+//	                            findings, styled and interactive — pick one
+//	                            by number (or f), review it, Enter applies
+//	                            its patch; h shows the history; q/Esc goes
+//	                            back. Piped: the full plain list. Both mark
+//	                            findings seen.
 //	agenty audit apply <id>     verify the stored patch with git apply
 //	                            --check, then apply it; record applied
 //	agenty audit dismiss <id>   record a finding dismissed
@@ -29,19 +33,22 @@ package main
 // help and never a usageText line in the wrapper's usage.
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 )
 
 func auditUsage() {
 	fmt.Fprint(os.Stderr, `agenty audit — the framework's self-audit findings
 
 usage:
-  agenty audit                 list findings, newest first, grouped by
-                               severity; marks them seen
+  agenty audit                 on a terminal: the pending findings, styled
+                               and interactive — pick one by number (or f),
+                               review it, Enter applies its patch; h shows
+                               the applied/dismissed history; q or Esc goes
+                               back. Marks them seen. Piped: the full plain
+                               list, pending and history
   agenty audit apply <id>      verify the stored patch with git apply
                                --check, then apply it; record applied
   agenty audit dismiss <id>    record a finding dismissed
@@ -171,43 +178,17 @@ func auditCmdList(jsonOut bool) {
 		fmt.Println(string(b))
 		return
 	}
-	// newest first within a group; the groups themselves worst-first
-	bySev := map[string][]auditFinding{}
-	for _, f := range findings {
-		bySev[f.Severity] = append(bySev[f.Severity], f)
+	// LOCA-258: on a terminal the face is the interactive view — pending
+	// findings only, numbered, with the keys to act (audit_view.go). A pipe
+	// gets the full plain list instead: a pipe has no keys to press, so
+	// history cannot hide behind one. Colour gates itself (cliui.go R4).
+	if cliuiStdoutTTY() && wTTY(os.Stdin) {
+		auditInteractive(c, findings, bad, bufio.NewReader(os.Stdin), os.Stdout)
+		return
 	}
-	for _, sev := range auditSeverityOrder {
-		group := bySev[sev]
-		if len(group) == 0 {
-			continue
-		}
-		sort.SliceStable(group, func(i, j int) bool {
-			if group[i].TS != group[j].TS {
-				return group[i].TS > group[j].TS
-			}
-			return group[i].ID < group[j].ID
-		})
-		fmt.Printf("%s (%d)\n", strings.ToUpper(sev), len(group))
-		for _, f := range group {
-			fmt.Printf("  %s · %s · %s\n", f.ID, f.Area, f.TS)
-			fmt.Printf("    %s\n", f.Title)
-			if f.Detail != "" {
-				fmt.Printf("      %s\n", f.Detail)
-			}
-			if f.Action.Text != "" {
-				fmt.Printf("      fix: %s\n", f.Action.Text)
-			}
-			if f.Action.Patch != "" {
-				fmt.Printf("      patch: %s\n", f.Action.Patch)
-			}
-			if f.Status == "applied" || f.Status == "dismissed" {
-				fmt.Printf("      status: %s\n", f.Status)
-			}
-		}
-		fmt.Println()
-	}
+	fmt.Print(auditRenderStatic(findings, auditViewWidth()))
 	if moved > 0 {
-		fmt.Printf("%d finding%s marked seen\n", moved, pluralS(moved))
+		fmt.Printf("\n%d finding%s marked seen\n", moved, pluralS(moved))
 	}
 }
 
@@ -218,9 +199,43 @@ func pluralS(n int) string {
 	return "s"
 }
 
-// auditCmdApply runs the deterministic apply: git apply --check first — a
-// failed check changes nothing and records nothing — then the apply itself,
-// then the record. The patch file is left in place either way.
+// auditApplyCore is the deterministic apply with no exit: git apply --check
+// first — a failed check changes nothing and records nothing — then the
+// apply itself, then the record. It returns success plus the human line;
+// auditCmdApply turns that into an exit code, the interactive view (LOCA-258)
+// turns it into a notice. The patch file is left in place either way.
+func auditApplyCore(c cfg, f auditFinding) (bool, string) {
+	if f.Action.Patch == "" {
+		return false, fmt.Sprintf("finding %q carries no patch — nothing to apply", f.ID)
+	}
+	patchFile, err := auditPatchPath(c, f)
+	if err != nil {
+		return false, err.Error()
+	}
+	if _, err := os.Stat(patchFile); err != nil {
+		return false, fmt.Sprintf("stored patch file is missing: %s", f.Action.Patch)
+	}
+	root, err := auditApplyRoot()
+	if err != nil {
+		return false, err.Error()
+	}
+	// 1. the check — the same deterministic gate ingest verified against
+	if out, err := auditGitApply(root, patchFile, true); err != nil {
+		return false, fmt.Sprintf("patch does not apply cleanly (git apply --check): %s", out)
+	}
+	// 2. the apply — only once the check passed
+	if out, err := auditGitApply(root, patchFile, false); err != nil {
+		return false, fmt.Sprintf("git apply failed: %s", out)
+	}
+	// 3. the record — and only now
+	if _, err := auditSetStatus(c, f.ID, "applied"); err != nil {
+		return false, fmt.Sprintf("the patch applied but the store could not record it: %v", err)
+	}
+	return true, fmt.Sprintf("applied %s — %s", f.ID, f.Title)
+}
+
+// auditCmdApply runs the deterministic apply for one finding id and turns
+// the core's verdict into the CLI's exit contract.
 func auditCmdApply(args []string, jsonOut bool) {
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "agenty audit apply: requires exactly one finding id")
@@ -229,31 +244,9 @@ func auditCmdApply(args []string, jsonOut bool) {
 	id := args[0]
 	c := loadCfg()
 	f := auditFindOrDie(c, id, jsonOut)
-	if f.Action.Patch == "" {
-		auditFail(jsonOut, id, fmt.Sprintf("finding %q carries no patch — nothing to apply", id))
-	}
-	patchFile, err := auditPatchPath(c, f)
-	if err != nil {
-		auditFail(jsonOut, id, err.Error())
-	}
-	if _, err := os.Stat(patchFile); err != nil {
-		auditFail(jsonOut, id, fmt.Sprintf("stored patch file is missing: %s", f.Action.Patch))
-	}
-	root, err := auditApplyRoot()
-	if err != nil {
-		auditFail(jsonOut, id, err.Error())
-	}
-	// 1. the check — the same deterministic gate ingest verified against
-	if out, err := auditGitApply(root, patchFile, true); err != nil {
-		auditFail(jsonOut, id, fmt.Sprintf("patch does not apply cleanly (git apply --check): %s", out))
-	}
-	// 2. the apply — only once the check passed
-	if out, err := auditGitApply(root, patchFile, false); err != nil {
-		auditFail(jsonOut, id, fmt.Sprintf("git apply failed: %s", out))
-	}
-	// 3. the record — and only now
-	if _, err := auditSetStatus(c, id, "applied"); err != nil {
-		auditFail(jsonOut, id, fmt.Sprintf("the patch applied but the store could not record it: %v", err))
+	ok, msg := auditApplyCore(c, f)
+	if !ok {
+		auditFail(jsonOut, id, msg)
 	}
 	if jsonOut {
 		b, _ := json.Marshal(map[string]any{
@@ -263,7 +256,7 @@ func auditCmdApply(args []string, jsonOut bool) {
 		fmt.Println(string(b))
 		return
 	}
-	fmt.Printf("applied %s — %s\n", id, f.Title)
+	fmt.Printf("%s\n", msg)
 	fmt.Printf("patch kept at %s\n", f.Action.Patch)
 }
 

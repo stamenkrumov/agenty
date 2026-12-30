@@ -233,6 +233,58 @@ else
 fi
 
 # =========================================================================
+echo "== list: styled static face (LOCA-258) =="
+# =========================================================================
+# The piped face: every finding (pending AND history) grouped worst-first,
+# resolved ones badged, long text wrapped — and never the interactive
+# footer, because a pipe has no keys to press.
+H_STYLE="$SUITE/h-style"; mkdir -p "$H_STYLE"
+ST_DIR="$H_STYLE/.local/state/agenty/audit"
+mkdir -p "$ST_DIR/patches"
+python3 - > "$ST_DIR/findings.jsonl" <<'PY'
+import json
+rows = [
+    ("f-style-pending", "error",   "Endpoint default model is gone", "new",     "evidence " * 40),
+    ("f-style-applied", "warning", "A resolved finding",            "applied", "short detail"),
+]
+for i, (fid, sev, title, status, detail) in enumerate(rows):
+    print(json.dumps({"id": fid, "scan_id": "scan-fixture",
+                      "ts": "2026-12-30T0%d:00:00Z" % (9 - i),
+                      "area": "config", "severity": sev, "title": title,
+                      "detail": detail,
+                      "action": {"text": "fix the thing", "patch": ""},
+                      "status": status}))
+PY
+out="$(run_cli "$H_STYLE" audit 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]]; then
+  ok "styled static face runs (rc=0)"
+else
+  bad "styled static face (rc=$rc): $out"
+fi
+if grep -q "status: applied" <<<"$out"; then
+  ok "history is badged in the piped face"
+else
+  bad "applied finding not badged: $out"
+fi
+if grep -q "f-style-pending" <<<"$out" && grep -q "f-style-applied" <<<"$out"; then
+  ok "the piped face keeps pending AND history (a pipe has no keys)"
+else
+  bad "piped face lost a finding: $out"
+fi
+if grep -q "\[f\] fix" <<<"$out"; then
+  bad "interactive footer leaked into piped output"
+else
+  ok "no interactive keys in piped output"
+fi
+# nothing overflows the wrap width (100 columns — COLUMNS is wiped by env -i)
+overflow="$(awk 'length > 100' <<<"$out" | head -3)"
+if [[ -z "$overflow" ]]; then
+  ok "every line wraps within 100 columns"
+else
+  bad "lines overflow the wrap width: $overflow"
+fi
+
+# =========================================================================
 echo "== list --json =="
 # =========================================================================
 out="$(run_cli "$H_LIST" audit --json 2>/dev/null)"

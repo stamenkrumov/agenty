@@ -1916,6 +1916,31 @@ grep -q 'NOTIFY_BROWSER_ENABLED=1' "$TMPHOME/.config/agenty/notify.conf" 2>/dev/
   && ok "second run: user notify.conf not overwritten (seed only when missing)" \
   || bad "second run overwrote the user's notify.conf"
 
+# LOCA-256: the SearXNG-backed websearch MCP server ships with the framework —
+# install.sh seeds it into the share tree (seed-only-when-missing). Assert the
+# placement, the verbatim copy, and the never-overwrite rule: a customized
+# deployed copy survives a re-install (the config-seeding rule the task names).
+WS_SEEDED="$TMPHOME/.local/share/agenty/mcp/searxng/server.py"
+if [[ -f "$WS_SEEDED" ]]; then
+  ok "copy mode: websearch server seeded into the share tree"
+  if cmp -s "$ROOT/mcp-servers/searxng/server.py" "$WS_SEEDED"; then
+    ok "copy mode: seeded websearch server is verbatim from the repo seed"
+  else
+    bad "copy mode: seeded websearch server differs from the repo seed"
+  fi
+  printf '\n# smoke-never-overwrite marker\n' >> "$WS_SEEDED"
+  sandbox "$ROOT/install.sh" --no-enable >/dev/null 2>&1 \
+    && ok "LOCA-256: re-install after customization exits 0" \
+    || bad "LOCA-256: re-install after customization exited non-zero"
+  if grep -q 'smoke-never-overwrite marker' "$WS_SEEDED" 2>/dev/null; then
+    ok "copy mode: customized websearch server survives re-install (seed only when missing)"
+  else
+    bad "copy mode: re-install overwrote the customized websearch server"
+  fi
+else
+  bad "copy mode: websearch server not seeded into the share tree"
+fi
+
 # LOCA-234 (2026-12-23): the deploy refreshes a LIVE background `agenty ui`
 # session. The process holds the replaced binary's inode, so without the
 # refresh the panel keeps serving the previous version's code and routes
@@ -6283,8 +6308,10 @@ echo "== agenty MCP integration (LOCA-194, extended by LOCA-255) =="
 # LOCA-194 (outcome 4 of story LOCA-189, docs/PLAN-mcp-server.md §4/§5):
 # the two registration paths that make `agenty mcp` real for its audiences.
 # LOCA-255 extends the injection half: the mandatory core set — agenty
-# (framework-owned definition, injected), paca and doop (operator-owned,
-# guaranteed by the never-drop carry-over) — rides the spawn-time lean merge
+# (framework-owned definition, injected), websearch (LOCA-256: framework-
+# owned, injected while its deployed SearXNG script resolves), paca and doop
+# (operator-owned, guaranteed by the never-drop carry-over) — rides the
+# spawn-time lean merge
 # for EVERY agenty-managed session, interactive and watcher-spawned alike
 # (LC_WORKER no longer gates); AGENTY_MCP=off stays the kill switch for all
 # injection; the entry rides the LOCA-168 merge's write path and never
@@ -6324,11 +6351,14 @@ else
                    TestMcpCoreSetPinned \
                    TestMcpCoreServerAddsShape \
                    TestMcpCoreLeanMissing \
+                   TestMcpCoreWebsearchJoinsSet \
+                   TestMcpCoreWebsearchGatedOnScript \
                    TestSpawnMcpCoreInjectRidesLeanWrite \
                    TestSpawnMcpCoreInjectNeverOverwrites \
                    TestSpawnMcpCoreInjectWithDeclaredAdds \
                    TestSpawnMcpCoreParityByteIdentity \
                    TestLeanRewriteNeverDropsCore \
+                   TestLeanRewriteCarriesWebsearchOnlyWhenAvailable \
                    TestLeanRewriteSourceWinsOverStaleLean \
                    TestLeanRewriteNeverDropIsCoreOnly \
                    TestLeanRewriteUnparseableOldLean \
@@ -6347,6 +6377,43 @@ else
   done
   rm -f "$MIC194_LOG"
   (( mic194_fail == 0 )) && ok "agenty MCP integration pinned (LOCA-194, LOCA-255)"
+fi
+
+echo "== websearch server degradation (LOCA-256) =="
+# The SearXNG-backed websearch server ships with the framework
+# (mcp-servers/searxng/server.py, seeded by install.sh). Hermetic degradation
+# pin: with the backend unreachable (127.0.0.1:1 — connection refused
+# instantly, no network), both tools return a readable error NAMING the
+# backend/target — isError, never a spawn failure (the session continues) —
+# and tools/list still carries websearch + fetch_url. SKIPs cleanly without
+# python3 or jq (the suite's convention). Red until the script lands (TDD).
+if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+  skip "websearch server degradation" "python3/jq not reachable"
+elif [[ ! -f "$ROOT/mcp-servers/searxng/server.py" ]]; then
+  bad "websearch server degradation: mcp-servers/searxng/server.py missing — the server does not ship with the framework"
+else
+  ws_out="$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"websearch","arguments":{"query":"x"}}}' \
+    '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fetch_url","arguments":{"url":"http://127.0.0.1:1/x"}}}' \
+    | SEARXNG_URL="http://127.0.0.1:1" timeout 20 python3 "$ROOT/mcp-servers/searxng/server.py" 2>/dev/null)"
+  ws_tools="$(printf '%s\n' "$ws_out" | jq -r 'select(.id==2) | .result.tools[].name' 2>/dev/null | paste -sd, -)"
+  if [[ "$ws_tools" == "websearch,fetch_url" ]]; then
+    ok "websearch server: tools/list carries websearch + fetch_url"
+  else
+    bad "websearch server: tools/list missing websearch/fetch_url (got: ${ws_tools:-none})"
+  fi
+  if printf '%s\n' "$ws_out" | grep -q 'SearXNG backend unreachable'; then
+    ok "websearch server: unreachable backend → readable error naming SearXNG (isError, session continues)"
+  else
+    bad "websearch server: unreachable backend did not return a readable SearXNG-naming error"
+  fi
+  if printf '%s\n' "$ws_out" | grep -q 'cannot fetch http://127.0.0.1:1/x'; then
+    ok "websearch server: unreachable fetch → readable error naming the target"
+  else
+    bad "websearch server: unreachable fetch did not name the target"
+  fi
 fi
 
 echo "== agenty MCP docs drift (LOCA-195) =="

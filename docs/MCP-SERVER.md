@@ -33,9 +33,9 @@ the CLI already has (`agenty watch --status`, `agenty skills list`,
 - **Registration:** `command: agenty`, `args: ["mcp"]` — the same two facts
   for every agent. Every agenty-managed session gets the entry injected at
   spawn time, interactive and watcher-spawned alike (LOCA-255: the
-  mandatory core set — `agenty`, `paca`, `doop` — is guaranteed in every
-  session's effective config, and the lean rewrite never drops a core
-  entry); operators register it once by hand (§2). Worker-session prompts
+  mandatory core set — `agenty`, `websearch`, `paca`, `doop` — is guaranteed
+  in every session's effective config, and the lean rewrite never drops a
+  core entry); operators register it once by hand (§2). Worker-session prompts
   also carry an awareness note — the `agenty-mcp` skill attached to the
   worker and worker-resume workflows — so sessions know the server is
   registered for them and that its authoring tools can create custom and
@@ -231,6 +231,41 @@ still overrides the project directory.
   malformed requests; a readable tool-result error (`isError: true`) for
   unknown names and unusable arguments — the message names what was
   expected.
+
+## 6. The websearch server — SearXNG-backed research (LOCA-256)
+
+The framework ships a second stdio MCP server alongside `agenty mcp`: one
+exposing the host's **SearXNG** metasearch instance as two tools —
+`websearch` (ranked title/url/snippet results) and `fetch_url` (readable page
+text, HTML stripped). It gives every agenty-managed session web research out
+of the box, on the same engine OpenWebUI's web search uses (including
+Bulgarian-language coverage), without the public search engines blocking or
+rate-limiting automated access from this host.
+
+- **Where it lives:** `mcp-servers/searxng/server.py` in the repo;
+  `install.sh` seeds it into the deployed share tree
+  (`~/.local/share/agenty/mcp/searxng/server.py`), **seed-only-when-missing**
+  — a customized deployed copy is never overwritten (to take a repo update,
+  remove the deployed file and re-run `install.sh`). Stdlib-only Python 3, no
+  dependencies.
+- **How a session gets it:** the mandatory core set (LOCA-255's mechanism)
+  injects the `websearch` entry into every agenty-managed session's effective
+  config — `command: python3`, `args: [<deployed script>]`. The wrapper
+  resolves the script exe-relative (share tree first, then the repo tree in
+  dev layouts; `$AGENTY_SEARXNG_MCP` overrides the path). When the script is
+  missing the member stays out entirely — never a broken entry, never a
+  rewrite-on-every-spawn loop.
+- **Backend configuration:** the server reads `SEARXNG_URL` from its
+  environment (default `http://127.0.0.1:8081`, the host's SearXNG). The
+  injected entry carries no env of its own, so an override flows through from
+  the session's environment.
+- **Honest degradation:** when the backend is unreachable, `websearch`
+  returns a readable error naming SearXNG and the configured URL; `fetch_url`
+  names the target. Both come back as a tool-result error (`isError: true`) —
+  the session continues, never a spawn failure.
+- **Operator registration wins:** an operator-registered `websearch` entry in
+  the source config always takes precedence — the injected entry lands only
+  when absent (the core set's no-overwrite rule).
 
 ## Quick reference
 

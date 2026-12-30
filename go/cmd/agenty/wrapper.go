@@ -935,8 +935,9 @@ func wrapperMain(args []string) {
 			// kill switch for all injection; the write path never overwrites an
 			// operator-registered entry of the same name. The pinned set, the
 			// framework-owned definitions and the never-drop carry-over live in
-			// mcp_core.go — one place for later servers (websearch, LOCA-256)
-			// to join.
+			// mcp_core.go — one place; websearch (LOCA-256) joined it through
+			// the dynamic resolver (its deployed script path resolves at
+			// runtime, so the member is present only while the script exists).
 			adds := append(declared, mcpCoreServerAdds()...)
 			srcNewer := true
 			if fi, err := os.Stat(lean); err == nil {

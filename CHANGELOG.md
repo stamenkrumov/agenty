@@ -8,6 +8,26 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.13.0 — 2026-12-30
+
+- **feat: websearch (SearXNG-backed) joins the mandatory MCP core set
+  (LOCA-256).** Every agenty-managed session now carries a `websearch`
+  server out of the box — no operator setup. The framework ships the
+  stdio server (`mcp-servers/searxng/server.py`: `websearch` + `fetch_url`
+  over the host's SearXNG metasearch, stdlib-only Python 3); `install.sh`
+  seeds it into the deployed share tree, seed-only-when-missing so a
+  customized copy is never overwritten. The wrapper resolves the script
+  exe-relative (share tree first, `$AGENTY_SEARXNG_MCP` overrides) and,
+  while it exists, injects the core-set entry into every session's
+  effective config through LOCA-255's mechanism — a missing script keeps
+  the member out entirely, never a broken entry and never a rewrite loop.
+  When the backend is unreachable the tools return a readable error naming
+  SearXNG and the configured URL (or the fetch target) — the session
+  continues, never a spawn failure. `SEARXNG_URL` overrides the backend;
+  an operator-registered `websearch` entry always wins. The guide gains a
+  websearch section; hermetic tests cover registration, gating and honest
+  degradation.
+
 ## 1.12.0 — 2026-12-30
 
 - **feat: every agenty-managed session carries the mandatory MCP core set

@@ -8,6 +8,26 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.15.0 — 2026-12-30
+
+- **feat: stylize the audit output — pending-only interactive view with
+  action keys (LOCA-258).** `agenty audit` on a terminal is now the styled
+  triage face instead of a flat dump: the PENDING findings only (status new
+  | seen), worst severity first, newest first within a group, numbered,
+  detail and fix text wrapped to the terminal (COLUMNS, else 100) so nothing
+  overflows, and colored through the cliui palette (error red, warning
+  amber, info dim — colour self-gates, a pipe stays plain). Keys: a number
+  (or `f`, or Enter) opens that issue for review, Enter applies its stored
+  patch through the same deterministic `git apply --check` gate
+  `audit apply` runs; `h` opens the HISTORY (applied | dismissed, one
+  compact line each — history no longer pollutes the pending view); `q` or
+  Esc navigates back and quits. Piped, there are no keys to press, so the
+  piped face keeps the full list — pending and history, resolved ones badged
+  `status: applied`. The apply path is one core (`auditApplyCore`) both
+  faces call; renderers and the state machine are stream-free, so the whole
+  view is covered without a pty — including an interactive apply driving a
+  real patch into a throwaway git repo.
+
 ## 1.14.0 — 2026-12-30
 
 - **feat: detect non-working MCP servers at spawn and flag them

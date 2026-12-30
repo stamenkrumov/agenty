@@ -201,13 +201,20 @@ git -C "$PROJ_RO" init -q 2>/dev/null
 # The global keep-file: penpot present (the lean pop must remove it), a
 # non-ASCII note (ensure_ascii fidelity), scalars and nesting (json.dump
 # indent=2 fidelity). Seeded once; D9 points AGENTY_CONFIG_HOME elsewhere.
+# LOCA-255: the `agenty` entry is deliberate — the Go wrapper injects the
+# mandatory core set for EVERY launch with the MCP gate open (no longer
+# worker-only), and a source that already carries the entry makes that
+# injection a no-overwrite no-op, so the frozen oracle path stays
+# byte-identical on both runners (the write-side pin is
+# TestSpawnMcpCoreParityByteIdentity in the Go suite).
 cat > "$CFGDIR/mcp-keep.json" <<'EOF'
 {
   "mcpServers": {
     "playwright": {"command": "npx", "args": ["@playwright/mcp@latest"]},
     "penpot": {"command": "penpot-mcp", "disabled": false},
     "paca": {"command": "paca", "env": {"PACA_API_URL": "http://127.0.0.1:8002"}, "on": true, "n": 3},
-    "doop": {"command": "doop", "url": "http://127.0.0.1:8004/mcp"}
+    "doop": {"command": "doop", "url": "http://127.0.0.1:8004/mcp"},
+    "agenty": {"command": "agenty", "args": ["mcp"]}
   },
   "top": null,
   "note": "café — ünïcödé"
@@ -413,8 +420,10 @@ grep -q -- '--dangerously-skip-permissions\|--exclude-dynamic' "$SUITE/oart/rec"
 
 # D7: project config beats the global one; the lean file still lands in the
 # CONFIG HOME (the oracle's quirk: _wc is always $AGENTY_CONFIG_HOME/…).
+# LOCA-255: `agenty` rides the project config too — same reason as the global
+# fixture above (the core-set injection is a no-overwrite no-op, parity frozen).
 cat > "$PROJ_CFG/.agenty-mcp.json" <<'EOF'
-{"mcpServers": {"projonly": {"command": "x"}, "penpot": {"command": "p"}}}
+{"mcpServers": {"projonly": {"command": "x"}, "penpot": {"command": "p"}, "agenty": {"command": "agenty", "args": ["mcp"]}}}
 EOF
 CWD_DIR="$PROJ_CFG"
 ENV_EXTRA=()
@@ -550,7 +559,12 @@ fi
 
 # D20: lean freshness — a lean file NEWER than the source is not rewritten
 # (the oracle's `-nt` skip). Custom block: reset_keep keeps the sentinel.
-printf '{"sentinel": true}' > "$LEAN"
+# LOCA-255: the sentinel carries the framework-owned core entry (`agenty`) —
+# the Go side forces a rewrite only when the lean lacks one (mcpCoreLeanMissing),
+# so a sentinel without it would break this pin from the Go side while the
+# frozen oracle skips. Same fixture-carries-agenty discipline as the source
+# configs above: go-only behavior stays inert on the frozen path.
+printf '{"sentinel": true, "agenty": {"command": "agenty", "args": ["mcp"]}}' > "$LEAN"
 touch -d '2030-01-01 00:00:00' "$LEAN"
 ENV_EXTRA=()
 rm -f "$REC"

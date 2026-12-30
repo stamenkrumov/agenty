@@ -8,6 +8,26 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.1 — 2026-12-31
+
+- **fix: the NVD layer seeds the full history in resumable ≤120-day chunks
+  (LOCA-262).** The NVD REST API 2.0 rejects `lastMod` windows over 120 days
+  with a bare HTTP 404 (measured 2026-12-30), so the single-window refresh
+  could never succeed on a real machine: the corpus stayed empty, and the
+  10-page cap would have pinned it to the oldest ~20k CVEs even within a
+  valid window — a coverage-hollow corpus that silently reports "clean" for
+  modern dependencies. The refresh is now chunked: every window is ≤
+  `MAINT_NVD_CHUNK_DAYS` (110) days, the first run seeds the full history
+  (`MAINT_NVD_SEED_DAYS`, default ~30 years) NEWEST-FIRST so the corpus is
+  useful for modern dependencies immediately, and a page-budget-capped pass
+  persists the in-progress window's page index (`seed.json` / `cursor.json`)
+  and resumes there next pass — completed slices are never re-fetched, so
+  coverage grows across passes instead of repeating the same slice. The
+  incremental watermark advances per completed chunk. `status.json` gains
+  additive `seeding` / `seed_done` fields (the MCP corpus-status reader is
+  lenient by contract). Tests M44–M46 pin the 120-day window ceiling, the
+  cross-pass resume and the per-chunk watermark; M34–M37 stay green.
+
 ## 1.17.0 — 2026-12-30
 
 - **feat: the maintenance watcher becomes a context-aware AI-powered

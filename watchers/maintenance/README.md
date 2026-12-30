@@ -395,14 +395,27 @@ finding stands until a key appears, and a standing dismissal is respected.
 **The corpus** — `~/.local/state/agenty/nvd/`: `corpus.ndjson` (one trimmed
 CVE per line: id, published, lastMod, severity, score, summary,
 sourceIdentifier, and the CPE match records with their version-range
-bounds), `watermark` (the `lastModStartDate` the next refresh continues
-from) and `status.json` (refresh stats + last error — the MCP corpus-status
-tool reads the same file). Refreshes are **incremental** (watermark → now,
-paged at 2000, capped at 10 pages) and **fail-closed**: the watermark
-advances only on a successful, uncapped refresh, so a failed or capped
-refresh retries the same window next pass — unknown never means "no CVEs".
-Rate limits are respected (50 req/30 s with a key — 700 ms between pages;
-429/503 back off and retry twice).
+bounds), `seed.json` (the resumable first-run seed state), `cursor.json`
+(the incremental refresh's parked mid-chunk resume point), `watermark` (the
+`lastModStartDate` the next refresh continues from) and `status.json`
+(refresh stats + last error + the seeding flag — the MCP corpus-status tool
+reads the same file). **Every `lastMod` window is ≤ `MAINT_NVD_CHUNK_DAYS`
+wide** — the live API 2.0 answers a window over 120 days with a bare HTTP
+404 (measured 2026-12-30, LOCA-262), so a wide window can simply not be
+sent. The first run **seeds the full history** (`MAINT_NVD_SEED_DAYS`,
+default ~30 years ≈ all of NVD) in newest-first chunks: the API's bulk
+re-analysis stamps recent lastMods across the corpus, so the recent windows
+are the huge ones and the old ones answer in one (often empty) page each —
+newest-first makes the corpus useful for modern dependencies immediately
+instead of pinning it to an ancient slice forever. A page-budget-capped pass
+persists the in-progress window's page index (`seed.json` while seeding,
+`cursor.json` after) and **resumes there** next pass — a completed slice is
+never re-fetched; coverage grows across passes. Later passes refresh
+[watermark, now] in ascending chunks, the watermark advancing **per
+completed chunk**. Refreshes are **fail-closed**: state advances only on a
+successful, merged window, so a failed refresh retries the same window next
+pass — unknown never means "no CVEs". Rate limits are respected (50 req/30 s
+with a key — 700 ms between pages; 429/503 back off and retry twice).
 
 **Matching** — a corpus product matches an artifact exactly (case-
 insensitive) or as a **family** (the artifact starts with the product plus
@@ -418,19 +431,29 @@ as always), Todo lane, the NVD page of the first covering CVE as the link.
 **Config** (live conf, all optional): `MAINT_NVD_ENABLED="on"` (`off`
 disables the layer), `MAINT_NVD_KEY_FILE`, `MAINT_NVD_STATE` (corpus dir),
 `MAINT_NVD_BASE` (the API 2.0 URL), `MAINT_NVD_PAGE_SIZE=2000`,
-`MAINT_NVD_MAX_PAGES=10`, `MAINT_NVD_SEED_DAYS=365` (the first-run window),
+`MAINT_NVD_MAX_PAGES=150` (per-pass page budget, spent across all chunks —
+a capped pass resumes next pass), `MAINT_NVD_CHUNK_DAYS=110` (max window
+width; must stay under the API's hard 120-day limit),
+`MAINT_NVD_SEED_DAYS=10950` (the first-run seed span, ~30 years),
 `MAINT_NVD_RETRIES=2`, `MAINT_NVD_RETRY_WAIT_S=30`, `MAINT_NVD_PACE_MS=700`.
 
-Behavior is covered by `tests/watcher.sh` **M34–M37** (hermetic — the stub
-server serves the fixtures, no live network): M34 (no key → layer skipped
-with a logged note, pass green, currency still files, `--status` says
-`NO KEY`), M35 (with a key → refresh writes the corpus and watermark, the
-apiKey header rides the request, the range CVE files one security task in the
-Todo lane with its fingerprint, and a re-scan comments on both open tasks —
-no duplicates), M36 (refresh fails → fail-closed: no CVE findings, watermark
-untouched, `status.json` records the error, the pass stays green), M37 (the
-pure match core: version ranges, the family rule, case-insensitivity,
-exact-version CVEs, a malformed corpus line never fatal).
+Behavior is covered by `tests/watcher.sh` **M34–M37 + M44–M46** (hermetic —
+the stub server serves the fixtures, no live network): M34 (no key → layer
+skipped with a logged note, pass green, currency still files, `--status`
+says `NO KEY`), M35 (with a key → refresh writes the corpus and watermark,
+the apiKey header rides the request, the range CVE files one security task in
+the Todo lane with its fingerprint, and a re-scan comments on both open
+tasks — no duplicates), M36 (refresh fails → fail-closed: no CVE findings,
+watermark untouched, `status.json` records the error, the pass stays green),
+M37 (the pure match core: version ranges, the family rule,
+case-insensitivity, exact-version CVEs, a malformed corpus line never fatal),
+M44 (no window over 120 days is ever built — pinned by the stub's request
+log; a capped seed pass stays active and reports "seeding in progress"),
+M45 (the seed resumes across passes at the parked window's page index — a
+completed chunk is never re-requested — and the watermark appears only when
+the seed completes), M46 (the incremental refresh chunks too and the
+watermark advances per completed chunk; a mid-chunk budget park persists a
+resumable cursor).
 
 ## LOCA-260 revision (2026-12-30): the context-aware AI-powered maintainer
 

@@ -8,6 +8,44 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.16.0 — 2026-12-30
+
+- **feat: integrate the NVD vulnerability API as core framework functionality
+  (LOCA-259).** The maintenance watcher and the MCP server now share one CVE
+  layer: `watchers/maintenance/nvd.sh` is a sourced library (never executed
+  on its own) that maintains a local CVE corpus against the NVD API and
+  checks Gradle coordinates against it, and the dependency-maintenance pass
+  calls it every cycle. Without an API key the layer skips honestly — the
+  pass stays green and no CVE finding is ever invented. Key resolution is
+  one contract everywhere: `NVD_API_KEY` from the environment wins, else
+  `AGENTY_NVD_KEY_FILE` or `~/.config/agenty/nvd.env` (the last
+  `NVD_API_KEY=` line wins). Three tools join the MCP catalog —
+  `nvd_cve_lookup`, `nvd_corpus_status`, `nvd_dependency_check` — sixteen
+  total, with docs/MCP-SERVER.md updated and drift-checked alongside.
+  Hermetic coverage: watcher scenarios M34–M37 (corpus, check and skip
+  paths) and Go tests for the tools.
+- **feat: the installer optionally asks for the NVD API key (LOCA-259,
+  operator revision).** On an interactive terminal `install.sh` offers to
+  store the key — input hidden, the read time-bounded so an unattended
+  terminal never hangs the install, Enter skips, and a non-interactive
+  install skips silently. A provided key is seeded once into
+  `~/.config/agenty/nvd.env` (mode 600, never overwritten, never printed or
+  logged). The smoke suite pins all five scenarios end-to-end through a
+  real pty: silent non-interactive, key stored mode 600 and never echoed,
+  Enter-skip carrying the remediation note, seeded-once left untouched, and
+  dry-run storing nothing.
+- **feat: `agenty audit` reports a missing NVD API key (LOCA-259, operator
+  revision).** Every listing run refreshes one deterministic
+  misconfiguration check — no model, no scan pass: a machine with no key
+  carries a standing `nvd-key-missing` finding (area `config`, severity
+  `warning`) whose remediation names both halves — request one at
+  https://nvd.nist.gov/developers/request-an-api-key, store it
+  machine-wide in `~/.config/agenty/nvd.env` (mode 600). The record is
+  standing: a dismissal is respected, an "applied" record that is still
+  broken re-files, and a configured key files nothing (not even the store).
+  Go unit tests pin every state and tests/audit.sh pins the CLI face
+  (filed, standing, dismissed).
+
 ## 1.15.0 — 2026-12-30
 
 - **feat: stylize the audit output — pending-only interactive view with

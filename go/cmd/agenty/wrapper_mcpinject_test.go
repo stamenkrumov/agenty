@@ -66,11 +66,13 @@ func TestMcpCoreInjectGate(t *testing.T) {
 }
 
 // TestMcpCoreSetPinned pins the "one place" contract: the mandatory set is
-// exactly {agenty, paca, doop} in one ordered list, and every framework-owned
-// definition belongs to the set. A future server (websearch, LOCA-256) joins
-// by adding a member here — this test is the tripwire for the pin.
+// exactly {agenty, websearch, paca, doop} in one ordered list — framework-
+// owned members first (agenty, websearch), then operator-owned (paca, doop) —
+// and every framework-owned definition belongs to the set. websearch joined
+// through LOCA-256 (the SearXNG-backed research server); this test is the
+// tripwire for the pin.
 func TestMcpCoreSetPinned(t *testing.T) {
-	want := []string{"agenty", "paca", "doop"}
+	want := []string{"agenty", "websearch", "paca", "doop"}
 	if len(mcpCoreServerNames) != len(want) {
 		t.Fatalf("core set must be exactly %v, got %v", want, mcpCoreServerNames)
 	}
@@ -94,14 +96,18 @@ func TestMcpCoreSetPinned(t *testing.T) {
 }
 
 // TestMcpCoreServerAddsShape pins what injection adds: exactly the
-// framework-owned members (agenty today — minimal, command + args; the v1
-// tool list rides the server, not the config entry). The operator-owned
-// members (paca, doop — credentials the framework cannot fabricate) are NOT
-// injected; they are guaranteed by the never-drop carry-over and the shared
-// resolution, not by a definition the framework would have to invent.
+// framework-owned members whose definition resolves (agenty today — minimal,
+// command + args; the v1 tool list rides the server, not the config entry).
+// The operator-owned members (paca, doop — credentials the framework cannot
+// fabricate) are NOT injected; they are guaranteed by the never-drop
+// carry-over and the shared resolution, not by a definition the framework
+// would have to invent. websearch (LOCA-256) is framework-owned but resolves
+// dynamically: with no deployed script it stays out of the adds (a missing
+// script must never produce a broken entry).
 func TestMcpCoreServerAddsShape(t *testing.T) {
 	t.Setenv("LC_WORKER", "")
 	t.Setenv("AGENTY_MCP", "")
+	t.Setenv("AGENTY_SEARXNG_MCP", "") // no override — the script must not resolve in the test env
 	adds := mcpCoreServerAdds()
 	if len(adds) != 1 || adds[0].name != "agenty" {
 		t.Fatalf("gate open must add exactly the framework-owned 'agenty' entry: %+v", adds)
@@ -118,6 +124,58 @@ func TestMcpCoreServerAddsShape(t *testing.T) {
 	}
 }
 
+// TestMcpCoreWebsearchJoinsSet is LOCA-256's registration criterion: when the
+// SearXNG server script resolves (here through the explicit override — the
+// deployed-path resolution is pinned separately), the websearch entry rides
+// the SAME injection as agenty, appended after it, with the server's real
+// command (python3) and the resolved script path as its only argument.
+func TestMcpCoreWebsearchJoinsSet(t *testing.T) {
+	t.Setenv("LC_WORKER", "")
+	t.Setenv("AGENTY_MCP", "")
+	home := t.TempDir()
+	script := filepath.Join(home, "server.py")
+	os.WriteFile(script, []byte("# stand-in\n"), 0o644)
+	t.Setenv("AGENTY_SEARXNG_MCP", script)
+	adds := mcpCoreServerAdds()
+	if len(adds) != 2 || adds[0].name != "agenty" || adds[1].name != "websearch" {
+		t.Fatalf("a resolvable script must add agenty + websearch in order: %+v", adds)
+	}
+	got := serializePythonJSON(adds[1].val)
+	if !strings.Contains(got, `"command": "python3"`) || !strings.Contains(got, `"args"`) || !strings.Contains(got, script) {
+		t.Fatalf("the websearch entry must be command=python3 args=[<script>]: %s", got)
+	}
+}
+
+// TestMcpCoreWebsearchGatedOnScript is the degradation half of the same
+// criterion: with the script absent (no override, no deployed copy — the
+// test-binary env), websearch contributes NOTHING — no broken entry, and the
+// freshness flag never forces a rewrite for it (a missing script must not
+// turn into a rewrite-on-every-spawn loop).
+func TestMcpCoreWebsearchGatedOnScript(t *testing.T) {
+	t.Setenv("LC_WORKER", "")
+	t.Setenv("AGENTY_MCP", "")
+	t.Setenv("AGENTY_SEARXNG_MCP", "")
+	if def := mcpCoreServerDef("websearch"); def != nil {
+		t.Fatalf("a missing script must resolve no websearch definition: %+v", def)
+	}
+	// A lean that carries agenty but not websearch must NOT force a rewrite
+	// while the script is missing (websearch is not owned → never checked).
+	home := t.TempDir()
+	lean := filepath.Join(home, "mcp-keep.lean.json")
+	os.WriteFile(lean, []byte(`{"mcpServers": {"agenty": {"command": "agenty", "args": ["mcp"]}}}`), 0o644)
+	if mcpCoreLeanMissing(lean) {
+		t.Fatal("a missing websearch script must not force a lean rewrite")
+	}
+	// ...but once the script resolves, the same lean (lacking websearch) DOES
+	// force — the derived file must carry the framework's server.
+	script := filepath.Join(home, "server.py")
+	os.WriteFile(script, []byte("# stand-in\n"), 0o644)
+	t.Setenv("AGENTY_SEARXNG_MCP", script)
+	if !mcpCoreLeanMissing(lean) {
+		t.Fatal("a resolvable websearch script must force a refresh when the lean lacks the entry")
+	}
+}
+
 // TestSpawnMcpCoreInjectRidesLeanWrite is the acceptance criterion's first
 // half, end to end: an INTERACTIVE launch (no LC_WORKER) gets the framework's
 // entry in the lean config the merge write produces — alongside the source's
@@ -128,6 +186,7 @@ func TestSpawnMcpCoreInjectRidesLeanWrite(t *testing.T) {
 	os.WriteFile(srcPath, []byte(`{"mcpServers": {"playwright": {"command": "pw"}, "penpot": {"command": "penpot-mcp"}}, "top": null}`), 0o644)
 	t.Setenv("LC_WORKER", "") // interactive — the LOCA-255 extension
 	t.Setenv("AGENTY_MCP", "")
+	t.Setenv("AGENTY_SEARXNG_MCP", "") // websearch stays out (no script) — pin the env
 	lean := filepath.Join(home, "mcp-keep.lean.json")
 	if err := writeLeanMCPMerged(srcPath, lean, mcpCoreServerAdds()); err != nil {
 		t.Fatal(err)
@@ -180,6 +239,7 @@ func TestSpawnMcpCoreInjectWithDeclaredAdds(t *testing.T) {
 		"  - design\n")
 	t.Setenv("LC_WORKER", "")
 	t.Setenv("AGENTY_MCP", "")
+	t.Setenv("AGENTY_SEARXNG_MCP", "") // websearch stays out (no script) — pin the env
 	adds := mergeDeclaredServersForSpawn(srcPath, regFile, func(string) {})
 	adds = append(adds, mcpCoreServerAdds()...)
 	if len(adds) != 2 || adds[0].name != "doop" || adds[1].name != "agenty" {
@@ -221,6 +281,40 @@ func TestLeanRewriteNeverDropsCore(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("a rewrite must never drop a core entry (%s):\n%s", want, s)
 		}
+	}
+}
+
+// LOCA-256: the never-drop carry covers websearch exactly while its script
+// resolves — a previous lean that held it is carried over when the new
+// document would lose it; once the script is gone the entry is no longer
+// mandatory and the carry lets it drop (a dead entry is not a capability).
+func TestLeanRewriteCarriesWebsearchOnlyWhenAvailable(t *testing.T) {
+	home := t.TempDir()
+	srcPath := filepath.Join(home, "src.json")
+	lean := filepath.Join(home, "mcp-keep.lean.json")
+	script := filepath.Join(home, "server.py")
+	os.WriteFile(script, []byte("# stand-in\n"), 0o644)
+	t.Setenv("AGENTY_SEARXNG_MCP", script)
+	// Source lacks websearch; the previous lean held it → the rewrite carries it.
+	os.WriteFile(srcPath, []byte(`{"mcpServers": {"playwright": {"command": "pw"}}}`), 0o644)
+	os.WriteFile(lean, []byte(`{"mcpServers": {"playwright": {"command": "pw"}, "websearch": {"command": "python3", "args": ["`+script+`"]}}}`), 0o644)
+	if err := writeLeanMCPMerged(srcPath, lean, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(lean)
+	if !strings.Contains(string(got), "websearch") {
+		t.Fatalf("a resolvable websearch script must carry the entry over:\n%s", got)
+	}
+	// Now the script is gone: the same rewrite drops it (not mandatory anymore).
+	os.WriteFile(srcPath, []byte(`{"mcpServers": {"playwright": {"command": "pw"}}}`), 0o644)
+	os.WriteFile(lean, []byte(`{"mcpServers": {"playwright": {"command": "pw"}, "websearch": {"command": "python3", "args": ["`+script+`"]}}}`), 0o644)
+	t.Setenv("AGENTY_SEARXNG_MCP", "")
+	if err := writeLeanMCPMerged(srcPath, lean, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = os.ReadFile(lean)
+	if strings.Contains(string(got), "websearch") {
+		t.Fatalf("a gone websearch script must let the entry drop:\n%s", got)
 	}
 }
 
@@ -329,6 +423,7 @@ func TestMcpCoreLeanMissing(t *testing.T) {
 func TestSpawnMcpCoreParityByteIdentity(t *testing.T) {
 	t.Setenv("LC_WORKER", "")
 	t.Setenv("AGENTY_MCP", "")
+	t.Setenv("AGENTY_SEARXNG_MCP", "") // websearch stays out (no script) — parity frozen
 	home := t.TempDir()
 	srcPath := filepath.Join(home, "src.json")
 	os.WriteFile(srcPath, []byte(`{"mcpServers": {"agenty": {"command": "agenty", "args": ["mcp"]}, "playwright": {"command": "pw"}}, "top": null}`), 0o644)

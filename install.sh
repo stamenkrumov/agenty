@@ -680,6 +680,15 @@ deploy_adapters "$REPO/templates/workers"   "$SHARE_DIR/workers"
 # (share tree first, then the repo tree in dev layouts). Plain code deploy:
 # idempotent, backed up when it differs, dry-run aware.
 deploy_code "$REPO/templates/audit/scan-prompt.md" "$SHARE_DIR/audit/scan-prompt.md" 644
+# LOCA-256: the SearXNG-backed websearch MCP server ships with the framework.
+# Seed-only-when-missing (the config-seeding rule the task names): the deployed
+# copy is the framework's, but an operator who customized it keeps their copy —
+# re-running install.sh never overwrites it (to take a repo update, remove the
+# deployed file and re-run). The wrapper's core set resolves it exe-relative
+# (go/cmd/agenty/mcp_core.go: websearchServerScript) and injects the `websearch`
+# entry into every session's effective config when it resolves; a missing
+# script simply leaves the member out (never a broken entry).
+seed_config "$REPO/mcp-servers/searxng/server.py" "$SHARE_DIR/mcp/searxng/server.py" 644
 # LOCA-42: the tool catalog deploys with the code — curated BROWSING data
 # (`agenty tools catalog` reads it exe-relative; `agenty tools refresh` writes
 # a local overlay that never affects resolution) plus the collector it runs,

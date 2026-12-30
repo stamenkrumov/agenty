@@ -29,6 +29,14 @@
 # re-files fresh. A coordinate matching no rule names its own family — a
 # stack migration is never silently dropped.
 #
+# The NVD vulnerability layer (LOCA-259, 2026-12-30): gradle coordinates are
+# also matched against a locally refreshed NVD corpus (watchers/maintenance/
+# nvd.sh — keyed, incremental from a watermark, fail-closed). CVE findings
+# ride the same add_finding security path as the npm audit findings (Todo
+# lane, fingerprint dedupe). No key, no refresh or a failed refresh leaves
+# the layer INERT for the pass — never invented coverage — and the report and
+# --status name the layer's state either way.
+#
 # Lane routing (LOCA-37, operator directive 2026-12-10): CRITICAL maintenance —
 # security vulnerability fixes, dependency updates, tech-stack LTS upgrades —
 # is created directly in the maintenance sprint's Todo lane; nice-to-haves are
@@ -140,6 +148,22 @@ if [[ -f "$CONF" ]]; then
   # shellcheck disable=SC1090
   source "$CONF"
 fi
+
+# LOCA-259: the NVD vulnerability library — SOURCED, never executed, beside
+# this script (install.sh deploys both; a missing library leaves the layer
+# inert, every entry point guarded with `command -v`). Sourced AFTER the conf
+# block so the live conf's MAINT_NVD_* values win over the library's defaults.
+NVD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/nvd.sh"
+if [[ -f "$NVD_LIB" ]]; then
+  # shellcheck disable=SC1090
+  source "$NVD_LIB"
+fi
+# Layer state initialized EVEN when the library is absent — the report and
+# --status sections must render, not fail (set -u).
+NVD_ACTIVE="${NVD_ACTIVE:-0}"
+NVD_SKIP_NOTE="${NVD_SKIP_NOTE:-}"
+NVD_CORPUS_CVES="${NVD_CORPUS_CVES:-0}"
+NVD_WATERMARK="${NVD_WATERMARK:-}"
 
 # ------------------------------------------------------------------ modes
 MODE="once"
@@ -924,9 +948,53 @@ scan_npm() { # $1=scan-root $2=base
   fi
 }
 
+# LOCA-259: NVD corpus check for ONE gradle coordinate. The matching is pure
+# and offline (nvd.sh's nvd_match_coordinate — exact + family product match,
+# CPE version ranges judged with ver_ge); the FILING lives here: hits are
+# grouped by severity and ride the existing add_finding security path (the
+# maint:$base:$eco:$comp:$sev fingerprint — dedupe, comment-on-open-task and
+# Todo-lane routing are the security findings' established behavior). The
+# fixinfo names every covering CVE with its score and summary; the url points
+# at the first one's NVD page.
+nvd_check_coord() { # $1=base $2=eco $3=coordinate $4=version
+  local base="$1" eco="$2" comp="$3" version="$4"
+  local product="${comp##*:}" hits sev id nsev=0
+  local -A SEVFIX=() SEVCUR=()
+  # No artifact part (or an empty coordinate) → nothing to match.
+  [[ "$product" == "$comp" || -z "$product" ]] && return 0
+  hits=$(nvd_match_coordinate "$product" "$version") || return 0
+  [[ -n "$hits" ]] || return 0
+  while IFS='|' read -r id sev score hits_summary; do
+    [[ -n "$id" ]] || continue
+    sev="${sev:-unknown}"
+    SEVFIX[$sev]+="${SEVFIX[$sev]:+; }$id (${score:-?}): $hits_summary"
+    # The worst score per severity rides the finding's display.
+    if [[ -n "$score" ]]; then
+      if [[ -z "${SEVCUR[$sev]:-}" ]] || ver_ge "$score" "${SEVCUR[$sev]}"; then
+        SEVCUR[$sev]="$score"
+      fi
+    fi
+    nsev=$((nsev + 1))
+  done <<<"$hits"
+  (( nsev == 0 )) && return 0
+  for sev in "${!SEVFIX[@]}"; do
+    id=$(printf '%s' "${SEVFIX[$sev]}" | grep -oE 'CVE-[0-9]{4}-[0-9]+' | head -1 || true)
+    [[ -n "$id" ]] || id="?"
+    add_finding "$base" "$eco" "$comp" "$version" "" security "$sev" \
+      "${SEVFIX[$sev]}" "$NVD_WEB_BASE/$id"
+  done
+  return 0
+}
+
 scan_gradle() { # $1=scan-root $2=base
   local root="$1" base="$2" rep comp cur tgt url rc3=0 resrep coord vs v maxv nres=0
   local -A RESOLVED
+  # LOCA-259: coordinates to run against the NVD corpus once the scan pass is
+  # done — "coordinate|version" records. Dump-covered coordinates are queued
+  # at their TRUE resolution (the resolved-version dump loop below); the
+  # report loop adds the report-only set (coordinates the dump does not
+  # cover, at their reported current — unknown never drops).
+  local -a NVDCANDS=()
   # The toolchain LTS check is pure file reads — it runs even when gradlew is
   # absent (only the dependencyUpdates check below needs the wrapper).
   scan_java_lts "$root" "$base"
@@ -1057,7 +1125,7 @@ GROOVY
       for v in ${vs//,/ }; do
         if [[ -z "$maxv" ]] || ver_ge "$v" "$maxv"; then maxv="$v"; fi
       done
-      [[ -n "$maxv" ]] && { RESOLVED["$coord"]="$maxv"; nres=$((nres+1)); }
+      [[ -n "$maxv" ]] && { RESOLVED["$coord"]="$maxv"; nres=$((nres+1)); NVDCANDS+=("$coord|$maxv"); }
     done < <(jq -r 'to_entries[]? | [.key, ((.value | if type == "array" then join(",") else tostring end))] | @tsv' "$resrep" 2>/dev/null || true)
     # An empty-but-valid dump means the walk found no coordinates (Gradle API
     # drift, exotic project shape) — the cross-check silently has nothing to
@@ -1101,8 +1169,26 @@ GROOVY
       log "  premise repair: $comp — plugin reported '$cur', actual resolution ${RESOLVED[$comp]} (BOM-managed); filing against the true current (LOCA-187)"
       cur="${RESOLVED[$comp]}"
     fi
+    # LOCA-259: the report-only NVD candidate set — a coordinate the dump does
+    # NOT cover keeps its reported current (unknown never drops). Dump-covered
+    # coordinates were queued at their true resolution in the dump loop above.
+    if [[ -z "${RESOLVED[$comp]:-}" ]]; then
+      NVDCANDS+=("$comp|$cur")
+    fi
     add_finding "$base" gradle "$comp" "$cur" "$tgt" currency "" "" "$url"
   done < <(jq -r '.outdated.dependencies[]? | [((.group // "") + ":" + (.name // "?")), (.version // "?"), (.available.release // .available.milestone // .available.integration // "?"), (.projectUrl // "")] | @tsv' "$rep" 2>/dev/null || true)
+  # LOCA-259: the NVD corpus pass — every candidate coordinate matched against
+  # the corpus refreshed at the start of this pass. Inert when the layer is
+  # off (no key / failed refresh / disabled): candidates simply go unchecked —
+  # fail-closed, the pass stays green.
+  if (( NVD_ACTIVE )); then
+    local nc ncoord nver
+    for nc in ${NVDCANDS[@]+"${NVDCANDS[@]}"}; do
+      IFS='|' read -r ncoord nver <<<"$nc"
+      [[ -n "$ncoord" && "$nver" =~ ^[0-9] ]] || continue
+      nvd_check_coord "$base" gradle "$ncoord" "$nver"
+    done
+  fi
 }
 
 scan_pip() { # $1=scan-root $2=base
@@ -1221,6 +1307,11 @@ status_mode() {
     printf 'last pass: %s\n' "$(jq -r '"\(.last_run) [\(.mode)] \(.result)"' "$STATE/state.json" 2>/dev/null || echo 'unreadable')"
   else
     printf 'last pass: none yet\n'
+  fi
+  # LOCA-259: the NVD layer's state, read-only (never refreshes here — the
+  # corpus and its status file are rendered exactly as they are).
+  if command -v nvd_status_line >/dev/null 2>&1; then
+    nvd_status_line
   fi
 }
 
@@ -1738,6 +1829,13 @@ if ! flock -n 9; then
   flock 9 || { log "could not acquire the pass lock $LOCK — exiting"; exit 1; }
 fi
 
+# LOCA-259: prepare the NVD layer for this pass — refresh the corpus from the
+# watermark (keyed, paced, fail-closed). Guarded: a missing library leaves the
+# layer inert and the pass green.
+if command -v nvd_layer_prepare >/dev/null 2>&1; then
+  nvd_layer_prepare
+fi
+
 scan_all_targets
 # LOCA-146: group the stack signals into families BEFORE the report and the
 # board phase — both mirror/file the families (a dry-run shows exactly the
@@ -1763,6 +1861,17 @@ for t in ${MAINT_TARGETS[@]+"${MAINT_TARGETS[@]}"}; do
   printf '%s\n' "${FINDINGS[@]+"${FINDINGS[@]}"}" | awk -F'|' -v b="$base" -v e="$eco" '$1==b && $2==e {printf "  - [%s] %s: %s → %s%s\n", $6, $3, $4, $5, ($7!="" ? " ("$7")" : "")}' >> "$report_body"
   printf '\n' >> "$report_body"
 done >> "$report_body"
+
+# LOCA-259: the NVD layer's state for this pass — the report never goes
+# silent about it (active: corpus size + watermark; inactive: exactly why).
+printf '## NVD vulnerability layer (LOCA-259)\n' >> "$report_body"
+if (( NVD_ACTIVE )); then
+  printf -- '- corpus: %s CVE(s), watermark %s — refreshed this pass\n' \
+    "$NVD_CORPUS_CVES" "$NVD_WATERMARK" >> "$report_body"
+else
+  printf -- '- inactive: %s\n' "${NVD_SKIP_NOTE:-the NVD library is absent or the layer was not prepared this pass}" >> "$report_body"
+fi
+printf '\n' >> "$report_body"
 
 # LOCA-190: context lines — the digests refreshed this pass (path + build
 # time), the git-bump window, and what the cross-check dropped. The operator

@@ -170,7 +170,7 @@ installer copies the runnable pieces into the standard XDG locations
 only when missing and never overwritten. (`--link` mode symlinks the live paths
 back into the repo for development; it is not the normal mode.)
 
-After installing, three things are yours to fill in:
+After installing, four things are yours to fill in:
 
 1. **Secrets** — never shipped, never in git. Copy
    `config/mcp-keep.template.json` to `~/.config/agenty/mcp-keep.json` and
@@ -185,6 +185,12 @@ After installing, three things are yours to fill in:
    picks the **instance source** — a configured endpoint (the default) or the
    agent's own subscription (the cloud instance, opt-in); the guide's
    instance-source section explains the modes (`docs/LLM-ENDPOINTS.md`).
+4. **NVD API key** (optional) — the maintenance watcher's vulnerability layer
+   and the MCP NVD tools stay inert without a personal NVD API key. An
+   interactive install offers to store it (`~/.config/agenty/nvd.env`,
+   mode 600, seeded once); otherwise request the free instant key at
+   https://nvd.nist.gov/developers/request-an-api-key and store it there.
+   `agenty audit` reports the machine while it is missing.
 
 The watcher runs as a systemd user service:
 
@@ -224,7 +230,10 @@ agenty audit           # the self-audit: findings about the framework's own
                        # `audit apply <id>` / `audit dismiss <id>` remain the
                        # non-interactive paths; the same findings have a
                        # screen face: the Audit screen in the web UI and the
-                       # settings panel (docs/WEB-UI.md)
+                       # settings panel (docs/WEB-UI.md). Every run also
+                       # refreshes the deterministic misconfiguration checks
+                       # — a machine with no NVD API key carries that finding
+                       # until the key is stored or the finding dismissed
 agenty audit scan      # run one audit pass now: deterministic evidence
                        # collectors, then a one-shot agent run on the
                        # resolved endpoint — every patch it returns is

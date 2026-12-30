@@ -43,8 +43,10 @@ the CLI already has (`agenty watch --status`, `agenty skills list`,
 
 ### The v1 tool surface
 
-Thirteen tools: six observability/catalog reads and seven flow-authoring
-tools. Results are structured JSON — an agent
+Sixteen tools: six observability/catalog reads, seven flow-authoring tools,
+and three NVD vulnerability-layer tools (LOCA-259 — the local CVE corpus the
+maintenance watcher refreshes, read through the same server). Results are
+structured JSON — an agent
 consumes data, never formatted stdout.
 
 <!-- mcp-tool-table:start -->
@@ -63,6 +65,9 @@ consumes data, never formatted stdout.
 | `flows_compile` | `name` | The saved flow rendered as workflow markdown (frontmatter, blocks in walk order, a verdict-protocol section per condition and loop) — `{name, scope, path, markdown, chars, valid}`. **Writes nothing**; a flow with validator findings comes back as a tool error carrying them. |
 | `flows_export` | `name` | The portable `agenty.export/v1` bundle JSON with the graph inline — the same bytes `agenty flows export` writes, so a bundle copied out of a tool result imports unchanged. |
 | `workflows_new` | `name`, `markdown` | Lands compiled (or hand-written) workflow markdown in the **user** catalog — `{name, origin, path}`. The last step of the throw-away loop (§3). |
+| `nvd_cve_lookup` | `cveId` (required) | One CVE from the NVD vulnerability layer: the local corpus first, a live NVD API 2.0 call on a miss — `{source, cve}` with the trimmed record (id, severity, score, summary, CPE match records). The id must look like `CVE-<year>-<number>`; a malformed id is a tool error, never a request. |
+| `nvd_dependency_check` | `artifact`, `version` (both required) | An artifact+version checked against the local corpus — offline: every covering CVE (exact or product-family match, CPE version ranges judged as the record states) plus the corpus's freshness (`{matches, corpus}`). |
+| `nvd_corpus_status` | — | The layer's own state: `key_configured`, the corpus size and its watermark, the last refresh's stats and its last error. Read-only — this tool never refreshes. |
 <!-- mcp-tool-table:end -->
 
 ### What is deliberately NOT a tool in v1
@@ -128,6 +133,10 @@ Work in plain language — the agent picks the tool:
   `workflows_new` — it is a catalog workflow from the next spawn on.
 - **Portability** — *"export that flow as a bundle I can hand to another
   machine"* → `flows_export`.
+- **NVD vulnerability layer** — *"is log4j-core 2.14.1 affected by anything
+  in the NVD?"* → `nvd_dependency_check`. *"tell me about CVE-2021-44228"* →
+  `nvd_cve_lookup`. *"how fresh is the local CVE corpus, and is the key
+  configured?"* → `nvd_corpus_status`.
 
 ## 3. Worker guide — the throw-away flow loop
 
@@ -275,6 +284,6 @@ rate-limiting automated access from this host.
 | Transport | stdio, line-delimited JSON-RPC 2.0 — no port, no auth |
 | Protocol version | `2025-06-18` (negotiated in `initialize`) |
 | Methods | `initialize`, `notifications/initialized`, `tools/list`, `tools/call`, `ping` |
-| Tools | 13 — §1's table (drift-checked by `tests/smoke.sh`) |
+| Tools | 16 — §1's table (drift-checked by `tests/smoke.sh`) |
 | Kill switch | `AGENTY_MCP=off` (worker injection only) |
 | Guide | this file — `docs/MCP-SERVER.md`; design: `docs/PLAN-mcp-server.md` |

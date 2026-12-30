@@ -372,9 +372,10 @@ func TestMCPToolRegistrySurface(t *testing.T) {
 		t.Fatalf("mcpDefaultRegistry: %v", err)
 	}
 	list := reg.list()
-	// The full v1 surface: LOCA-192's six observability/catalog reads plus
-	// LOCA-193's seven flow-authoring tools — the pin grows with every
-	// outcome that lands a tool, and nothing else may ride along.
+	// The full v1 surface: LOCA-192's six observability/catalog reads,
+	// LOCA-193's seven flow-authoring tools and LOCA-259's three NVD
+	// vulnerability-layer tools — the pin grows with every outcome that
+	// lands a tool, and nothing else may ride along.
 	wantNames := []string{
 		"agenty_status",
 		"flows_compile",
@@ -383,6 +384,9 @@ func TestMCPToolRegistrySurface(t *testing.T) {
 		"flows_list",
 		"flows_save",
 		"flows_show",
+		"nvd_corpus_status",
+		"nvd_cve_lookup",
+		"nvd_dependency_check",
 		"skills_list",
 		"skills_show",
 		"workflows_compose",

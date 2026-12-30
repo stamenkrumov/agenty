@@ -48,7 +48,11 @@ usage:
                                review it, Enter applies its patch; h shows
                                the applied/dismissed history; q or Esc goes
                                back. Marks them seen. Piped: the full plain
-                               list, pending and history
+                               list, pending and history. Every run also
+                               refreshes the deterministic misconfiguration
+                               checks — a machine with no NVD API key
+                               carries that finding until one is stored
+                               or the finding dismissed
   agenty audit apply <id>      verify the stored patch with git apply
                                --check, then apply it; record applied
   agenty audit dismiss <id>    record a finding dismissed
@@ -150,6 +154,11 @@ func auditFail(jsonOut bool, id, msg string) {
 // group, and marks everything unseen as seen.
 func auditCmdList(jsonOut bool) {
 	c := loadCfg()
+	// LOCA-259 (operator revision): the deterministic misconfiguration check
+	// runs BEFORE the read, so this very listing reports a missing NVD API
+	// key — `agenty audit` must surface it on the run that first sees the
+	// gap, not on a later scan.
+	auditNVDKeyCheck(c)
 	findings, bad, err := auditLoadFindings(c)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agenty audit: reading the findings store: %v\n", err)

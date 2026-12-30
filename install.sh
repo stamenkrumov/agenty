@@ -119,6 +119,10 @@
 #     seeded only when missing.
 #   * Secret files (mcp-keep*.json with API keys) are never installed from the
 #     repo; on a fresh box, fill in config/mcp-keep.template.json by hand.
+#   * The NVD API key (LOCA-259) is the operator's personal credential: an
+#     interactive install may OFFER to store it (~/.config/agenty/nvd.env,
+#     mode 600, seeded once, never overwritten; Enter skips, non-interactive
+#     installs skip silently). A stored key is never printed or logged.
 #   * Replaced files are backed up next to themselves as *.bak-pre-repo-<ts>.<pid>
 #     (<ts> is second-precision; the <pid> suffix keeps two installs run in
 #     the same second from colliding on one backup name — LOCA-164).
@@ -653,6 +657,11 @@ fi
 # hand-maintained live file the rename had to edit by hand (LOCA-14).
 deploy_code "$REPO/bin/mcp-doctor"              "$BIN_DIR/mcp-doctor"
 deploy_code "$REPO/watchers/maintenance/maintenance.sh" "$SHARE_DIR/maintenance.sh"
+# LOCA-259: the NVD vulnerability library rides beside the watcher — it is
+# SOURCED (644, not an entry point: no executable bit); maintenance.sh looks
+# for it in its own directory, and a missing library leaves the layer inert
+# (every entry point guarded) rather than failing a pass.
+deploy_code "$REPO/watchers/maintenance/nvd.sh"       "$SHARE_DIR/nvd.sh" 644
 deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
 # LOCA-41: the adapters registry tree — the runners resolve it exe-relative
 # (Go) / script-relative (bash fallback), so it must sit at the deployed share
@@ -1213,6 +1222,41 @@ else
   mode_note="copy mode — re-run ./install.sh after editing the repo"
 fi
 [[ -n "$version_note" ]] && note "$version_note"
+# LOCA-259 (operator revision): the NVD API key is the operator's personal
+# credential and the vulnerability layer stays inert without it. On an
+# interactive TTY the installer ASKS for it — optional (Enter skips), input
+# hidden, and the read is time-bounded so an unattended terminal (or a pty
+# whose peer never sends data) skips instead of hanging the install.
+# Non-interactive installs (CI, scripts, the pre-commit hook) skip the step
+# SILENTLY — the durable remediation surface is the `agenty audit`
+# misconfiguration finding (area config, LOCA-259). A given key is seeded
+# ONCE into $CONF_DIR/nvd.env (mode 600); an existing file is never touched,
+# and the key is never printed or logged anywhere.
+if [[ ! -f "$CONF_DIR/nvd.env" && -z "${NVD_API_KEY:-}" ]]; then
+  if [[ $DRY -eq 1 ]]; then
+    if [[ -t 0 && -t 1 ]]; then
+      note "would ask for the NVD API key (optional) — --dry-run changes nothing"
+    fi
+  elif [[ -t 0 && -t 1 ]]; then
+    printf 'NVD API key (optional — paste to store, Enter to skip; input hidden): '
+    # -t 30 bounds the wait (a walked-away terminal skips, never hangs);
+    # the || catches timeout, EOF and Ctrl-D alike — all take the skip path.
+    IFS= read -rs -t 30 nvd_key_input || nvd_key_input=""
+    if [[ -n "$nvd_key_input" ]]; then
+      # umask 077 in the subshell: the file is born 600; the chmod is the
+      # explicit guarantee (never a window where a key file is group-readable).
+      if mkdir -p "$CONF_DIR" \
+         && ( umask 077; printf 'NVD_API_KEY=%s\n' "$nvd_key_input" > "$CONF_DIR/nvd.env" ) \
+         && chmod 600 "$CONF_DIR/nvd.env"; then
+        note "NVD API key stored in $CONF_DIR/nvd.env (mode 600) — the vulnerability layer activates on its next maintenance pass."
+      else
+        note "warning: could not store the NVD API key in $CONF_DIR/nvd.env — the layer stays inert until the key is in place"
+      fi
+    else
+      note "NVD vulnerability layer: no API key — request one (instant, free) at https://nvd.nist.gov/developers/request-an-api-key, then store it machine-wide: printf 'NVD_API_KEY=<key>\\n' > $CONF_DIR/nvd.env && chmod 600 $CONF_DIR/nvd.env"
+    fi
+  fi
+fi
 cat <<EOF
 Deployed from $REPO ($mode_note).
 

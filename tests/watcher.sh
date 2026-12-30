@@ -208,6 +208,25 @@ class H(http.server.BaseHTTPRequestHandler):
             else:
                 self._raw(200, t)
             return
+        # LOCA-259: the NVD REST fixture — the maintenance watcher's CVE
+        # layer. Served from a per-scenario control file; a `fail-nvd`
+        # control makes the read FAIL (500) so the fail-closed refresh path
+        # is exercised (curl -f turns the 500 into rc≠0, exactly a real
+        # API failure). The apiKey header's PRESENCE (never its value) is
+        # recorded per call so scenarios can pin that the key travels with
+        # the request and that a key-less machine never sends one.
+        if u.path.startswith("/nvd/"):
+            with open(os.path.join(LIVE, "nvd-auth.log"), "a") as f:
+                f.write(("key" if self.headers.get("apiKey") else "nokey") + "\n")
+            if self._ctl("fail-nvd") is not None:
+                self._raw(500, "{}")
+                return
+            t = self._ctl("nvd-cves.json")
+            if t is None:
+                self._raw(404, "{}")
+            else:
+                self._raw(200, t)
+            return
         parts = [p for p in u.path.split("/") if p]
         # /api/v1/projects/<pid>/{sprints,task-statuses,task-types,tasks}
         if len(parts) >= 5 and parts[0] == "api" and parts[1] == "v1" and parts[2] == "projects":
@@ -548,7 +567,43 @@ write_maint_conf() { # $@ = target specs "dir|ecosystem|subdir"
     # same trees (write_maven_meta / write_pypi_releases).
     echo "MAINT_MAVEN_BASE=\"file://$SUITE/live/maven\""
     echo "MAINT_PYPI_BASE=\"file://$SUITE/live/pypi\""
+    # LOCA-259 hermeticity: EVERY sandboxed pass points the NVD layer at the
+    # stub server's fixture endpoint (control files nvd-cves.json / fail-nvd
+    # under $SUITE/live — absent unless the scenario wrote one) with the state
+    # and key file inside the sandbox HOME. Pacing and retry waits go to zero:
+    # a hermetic pass must never sleep on rate-limit etiquette.
+    echo "MAINT_NVD_BASE=\"$BASE_URL/nvd/cves\""
+    echo "MAINT_NVD_STATE=\"$SB/home/.local/state/agenty/nvd\""
+    echo "MAINT_NVD_KEY_FILE=\"$SB/home/.config/agenty/nvd.env\""
+    echo "MAINT_NVD_PACE_MS=0"
+    echo "MAINT_NVD_RETRY_WAIT_S=0"
   } > "$conf"
+}
+
+# LOCA-259: the machine-level NVD key — the operator's credential file, the
+# exact shape install/README document (mode 600, NVD_API_KEY=<key>). A stub
+# value, never a real credential.
+write_nvd_key() {
+  mkdir -p "$SB/home/.config/agenty"
+  printf 'NVD_API_KEY=stub-nvd-key\n' > "$SB/home/.config/agenty/nvd.env"
+  chmod 600 "$SB/home/.config/agenty/nvd.env"
+}
+
+# LOCA-259: the NVD 2.0 response fixture the stub serves — two CVEs: a
+# version-RANGE one (log4j 2.0–2.14.1, CVSS 3.1 CRITICAL) and an exact-
+# version one (dblp 1.0, CVSS v2 HIGH — the v2 metric shape the trim must
+# read too).
+write_nvd_cves() {
+  printf '%s\n' '{"resultsPerPage":2000,"startIndex":0,"totalResults":2,"vulnerabilities":[
+    {"cve":{"id":"CVE-2021-44228","published":"2021-12-10T10:15:00.000","lastModified":"2023-11-09T03:15:00.000","sourceIdentifier":"security@apache.org",
+      "metrics":{"cvssMetricV31":[{"cvssData":{"version":"3.1","baseScore":10.0,"baseSeverity":"CRITICAL"},"source":"nvd@nist.gov","type":"Primary"}]},
+      "descriptions":[{"lang":"en","value":"The Apache Log4j2 JNDI features do not properly control configuration and usage, leading to remote code execution when attacker-controlled data is logged."}],
+      "configurations":[{"nodes":[{"operator":"OR","cpeMatch":[{"vulnerable":true,"criteria":"cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*:*","versionStartIncluding":"2.0","versionEndIncluding":"2.14.1"}]}]}]}},
+    {"cve":{"id":"CVE-2022-23305","published":"2022-01-01T00:00:00.000","lastModified":"2022-01-05T00:00:00.000","sourceIdentifier":"security@apache.org",
+      "metrics":{"cvssMetricV2":[{"cvssData":{"version":"2.0","baseScore":9.8},"baseSeverity":"HIGH","source":"nvd@nist.gov","type":"Primary"}]},
+      "descriptions":[{"lang":"en","value":"JDBCLoader in SQL JDBC DBLP allows SQL Injection."}],
+      "configurations":[{"nodes":[{"cpeMatch":[{"vulnerable":true,"criteria":"cpe:2.3:a:apache:dblp:1.0:*:*:*:*:*:*:*:*"}]}]}]}}]}' \
+    > "$SUITE/live/nvd-cves.json"
 }
 
 # The rotation watcher's box-wide idle signal (~/.local/state/agenty/watch/
@@ -5628,6 +5683,208 @@ m33_no_git_repo_keeps_finding() {
   assert_out "$report" "git-bump drops: none this pass" "M33: no drops this pass"
 }
 
+# M34 — LOCA-259: no key → the NVD layer skips gracefully. The key is the
+# operator's credential (machine-level, ~/.config/agenty/nvd.env); without it
+# the layer is inert — ONE log line, the pass stays green, no CVE findings are
+# filed even when the corpus fixture would have matched, the API is never
+# called, and --status says why. The AC's "degrades gracefully without a key"
+# clause, end to end.
+m34_nvd_no_key_skips_gracefully() {
+  echo "== M34 NVD layer without a key — one-line skip, pass stays green (LOCA-259) =="
+  new_sandbox m34
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_nvd_cves   # the fixture WOULD answer — but there is no key, so it is never fetched
+  write_maint_gradle "$proj" '{"outdated":{"count":1,"dependencies":[
+    {"group":"org.example","name":"real-update","version":"1.0.0","available":{"release":"1.2.0"}}]}}' \
+    '{"org.apache.logging.log4j:log4j-core":["2.14.1"],
+      "org.example:real-update":["1.0.0"]}'
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M34: the currency finding still files (pass stays green)" \
+    || bad "M34: expected 1 created task (currency only), got $n"
+  local titles; titles=$(jq -rs 'map(.title)|join(" | ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$titles" != *"sec(gradle)"* ]] && ok "M34: no security finding without a key" \
+    || bad "M34: a security finding was filed without a key: $titles"
+  assert_out "$SB/out1.txt" "NVD layer skipped" "M34: the skip is logged"
+  assert_no_out "$SB/out1.txt" "NVD corpus refreshed" "M34: no refresh happened"
+  [[ ! -e "$SB/home/.local/state/agenty/nvd/watermark" ]] \
+    && ok "M34: no watermark written (the layer never ran)" \
+    || bad "M34: watermark exists without a key"
+  [[ ! -e "$SUITE/live/nvd-auth.log" ]] \
+    && ok "M34: the API was never called" \
+    || bad "M34: an NVD call was made without a key"
+  # --status renders the layer's state, read-only.
+  run_maint "$SB/out2.txt" --status
+  assert_out "$SB/out2.txt" "nvd layer" "M34: --status names the NVD layer"
+  assert_out "$SB/out2.txt" "NO KEY" "M34: --status says the key is missing"
+}
+
+# M35 — LOCA-259: the full layer with a key — the incremental refresh writes
+# corpus + watermark + status, the gradle scan matches resolved coordinates
+# against it (version-RANGE and exact-version CVEs, the product family rule),
+# the finding files through the EXISTING security path (fingerprint with
+# severity, Todo lane, CVE id in the description), and a re-scan comments on
+# both open tasks instead of duplicating (the LOCA-141 dedupe untouched).
+m35_nvd_refresh_match_and_dedupe() {
+  echo "== M35 NVD layer with a key — refresh, corpus match, security finding, dedupe (LOCA-259) =="
+  new_sandbox m35
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_nvd_key
+  write_nvd_cves
+  write_maint_gradle "$proj" '{"outdated":{"count":1,"dependencies":[
+    {"group":"org.example","name":"real-update","version":"1.0.0","available":{"release":"1.2.0"}}]}}' \
+    '{"org.apache.logging.log4j:log4j-core":["2.14.1"],
+      "org.example:real-update":["1.0.0"]}'
+  run_maint "$SB/out1.txt" --once
+  assert_out "$SB/out1.txt" "NVD corpus refreshed" "M35: the refresh runs with a key"
+  # The corpus: trimmed NDJSON — the range CVE (CVSS v3.1) and the exact CVE
+  # (CVSS v2 — the older metric shape the trim must read too).
+  local corpus="$SB/home/.local/state/agenty/nvd/corpus.ndjson" c44 c23
+  [[ -s "$corpus" ]] && ok "M35: corpus written" || bad "M35: corpus missing"
+  c44=$(jq -c 'select(.id=="CVE-2021-44228")' "$corpus" 2>/dev/null | head -1)
+  c23=$(jq -c 'select(.id=="CVE-2022-23305")' "$corpus" 2>/dev/null | head -1)
+  [[ "$(jq -r '.severity' <<<"$c44")" == "critical" && "$(jq -r '.score' <<<"$c44")" == "10" ]] \
+    && ok "M35: CVSS v3.1 metric trimmed (critical, score 10)" \
+    || bad "M35: 44228 trim wrong: $c44"
+  [[ "$(jq -r '.severity' <<<"$c23")" == "high" && "$(jq -r '.score' <<<"$c23")" == "9.8" ]] \
+    && ok "M35: CVSS v2 metric read too (high, 9.8)" \
+    || bad "M35: 23305 trim wrong: $c23"
+  [[ "$(jq -r '.matches[0].startInc' <<<"$c44")" == "2.0" && "$(jq -r '.matches[0].endInc' <<<"$c44")" == "2.14.1" ]] \
+    && ok "M35: the CPE version range parsed into the match record" \
+    || bad "M35: 44228 match record wrong: $c44"
+  [[ "$(jq -r '.matches[0].cpeVersion' <<<"$c23")" == "1.0" ]] \
+    && ok "M35: the exact-version CPE parsed too" \
+    || bad "M35: 23305 cpeVersion wrong: $c23"
+  [[ -s "$SB/home/.local/state/agenty/nvd/watermark" ]] \
+    && ok "M35: watermark written" || bad "M35: watermark missing"
+  grep -qx "key" "$SUITE/live/nvd-auth.log" 2>/dev/null \
+    && ok "M35: the apiKey header traveled with the request" \
+    || bad "M35: apiKey header not seen"
+  # The findings: currency + ONE security task; the security title follows the
+  # existing format, the fingerprint carries the severity, the description
+  # carries the CVE id, and the lane is Todo (security is a critical kind).
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 2 ]] && ok "M35: currency + security findings filed" \
+    || bad "M35: expected 2 created tasks, got $n"
+  local sec stid
+  sec=$(jq -rs 'map(select((.title|tostring)|startswith("sec(gradle)")))|.[0]' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$(jq -r '.title' <<<"$sec")" == "sec(gradle): org.apache.logging.log4j:log4j-core — critical vulnerability" ]] \
+    && ok "M35: the security title follows the existing format" \
+    || bad "M35: security title wrong: $(jq -r '.title' <<<"$sec")"
+  jq -r '.description|tostring' <<<"$sec" | grep -q "CVE-2021-44228" \
+    && ok "M35: the description carries the CVE id" \
+    || bad "M35: CVE id missing from the description"
+  jq -r '.description|tostring' <<<"$sec" | grep -q "MAINT-FP: maint:proj1:gradle:org.apache.logging.log4j:log4j-core:critical" \
+    && ok "M35: the fingerprint carries the severity (the existing security rule)" \
+    || bad "M35: fingerprint wrong"
+  stid=$(jq -r '.status_id' <<<"$sec")
+  [[ "$stid" == "$(jq -r '.data.items[]? | select(.category=="todo") | .id' "$SUITE/live/board-task-statuses.json" | head -1)" ]] \
+    && ok "M35: security findings route to the Todo lane (critical kind)" \
+    || bad "M35: security finding not in the Todo lane"
+  # Re-scan: dedupe comments on BOTH open tasks, nothing new created.
+  run_maint "$SB/out2.txt" --once
+  local n2 c2; n2=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n2=${n2:-0}
+  c2=$(grep -c . "$SUITE/live/created-comments.jsonl" 2>/dev/null || true); c2=${c2:-0}
+  [[ "$n2" == 2 && "$c2" == 2 ]] \
+    && ok "M35: the re-scan comments on both open tasks (no duplicates)" \
+    || bad "M35: re-scan expected 2 created / 2 commented, got $n2 / $c2"
+}
+
+# M36 — LOCA-259: fail-closed. The refresh fails (the stub answers 500): the
+# NVD layer is SKIPPED for the pass (a failed refresh never files CVE
+# findings — unknown ≠ empty), the pass stays green, the currency findings
+# still file, the watermark stays untouched, and status.json records the
+# error (what the MCP corpus-status tool surfaces).
+m36_nvd_refresh_failure_fails_closed() {
+  echo "== M36 NVD refresh failure — layer skipped, pass green (LOCA-259) =="
+  new_sandbox m36
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_nvd_key
+  write_nvd_cves
+  touch "$SUITE/live/fail-nvd"
+  write_maint_gradle "$proj" '{"outdated":{"count":1,"dependencies":[
+    {"group":"org.example","name":"real-update","version":"1.0.0","available":{"release":"1.2.0"}}]}}' \
+    '{"org.apache.logging.log4j:log4j-core":["2.14.1"],
+      "org.example:real-update":["1.0.0"]}'
+  run_maint "$SB/out1.txt" --once
+  local n; n=$(grep -c . "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true); n=${n:-0}
+  [[ "$n" == 1 ]] && ok "M36: the pass stayed green — currency filed, no CVE findings" \
+    || bad "M36: expected 1 created task, got $n"
+  local titles; titles=$(jq -rs 'map(.title)|join(" | ")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null)
+  [[ "$titles" != *"sec(gradle)"* ]] && ok "M36: a failed refresh never files CVE findings" \
+    || bad "M36: a security finding was filed on a failed refresh"
+  assert_out "$SB/out1.txt" "NVD layer skipped" "M36: the fail-closed skip is logged"
+  [[ ! -e "$SB/home/.local/state/agenty/nvd/watermark" ]] \
+    && ok "M36: the watermark is untouched (the next refresh retries from it)" \
+    || bad "M36: watermark written on a failed refresh"
+  local err; err=$(jq -r '.last_error // empty' "$SB/home/.local/state/agenty/nvd/status.json" 2>/dev/null)
+  [[ -n "$err" ]] && ok "M36: status.json records the error" \
+    || bad "M36: status.json has no last_error"
+  grep -qx "key" "$SUITE/live/nvd-auth.log" 2>/dev/null \
+    && ok "M36: the attempt carried the key (the failure is the API's, not a missing key)" \
+    || bad "M36: no keyed call was made"
+}
+
+# M37 — LOCA-259: the match core directly — version-RANGE semantics (the
+# corpus's CPE match constraints judged with ver_ge, the watcher's own
+# comparator), the product family rule (log4j-core ↔ NVD product "log4j"),
+# case-insensitivity, exact-version CVEs, and a malformed corpus line that
+# never breaks the match. No HTTP, no board: the layer's decision core, pure.
+m37_nvd_match_core() {
+  echo "== M37 NVD match core — ranges, family rule, case, exact version (LOCA-259) =="
+  new_sandbox m37
+  local nvmdir="$SB/home/.local/state/agenty/nvd" nvdsh
+  nvdsh="$(dirname "$MAINT_SH")/nvd.sh"
+  mkdir -p "$nvmdir"
+  sed -n '/^ver_ge()/,/^}/p' "$MAINT_SH" > "$SUITE/live/ver_ge_nvd.sh"
+  {
+    printf '%s\n' '{"id":"CVE-GARBAGE"'   # a malformed line — skipped, never fatal
+    printf '%s\n' '{"id":"CVE-2021-44228","severity":"critical","score":"10.0","summary":"Log4Shell","matches":[{"vendor":"apache","product":"log4j","cpeVersion":"*","startInc":"2.0","startExc":"","endInc":"2.14.1","endExc":"","vuln":true}]}'
+    printf '%s\n' '{"id":"CVE-2022-23305","severity":"high","score":"9.8","summary":"DBLP SQLi","matches":[{"vendor":"apache","product":"dblp","cpeVersion":"1.0","startInc":"","startExc":"","endInc":"","endExc":"","vuln":true}]}'
+  } > "$nvmdir/corpus.ndjson"
+  local res
+  res=$("$BASH_RUN" -c '
+    source "$1"                 # ver_ge — the comparator the ranges rest on
+    MAINT_NVD_STATE="$2"
+    source "$3"                 # nvd.sh — brings its own log fallback
+    printf "r1=%s\n" "$(nvd_match_coordinate log4j 2.14.1 | head -1 | cut -d"|" -f1)"
+    printf "r2=%s\n" "$(nvd_match_coordinate log4j 2.15.0 | head -1 | cut -d"|" -f1)"
+    printf "r3=%s\n" "$(nvd_match_coordinate log4j-core 2.14.1 | head -1 | cut -d"|" -f1)"
+    printf "r4=%s\n" "$(nvd_match_coordinate LOG4J 2.14.1 | head -1 | cut -d"|" -f1)"
+    printf "r5=%s\n" "$(nvd_match_coordinate dblp 1.0 | head -1 | cut -d"|" -f1)"
+    printf "r6=%s\n" "$(nvd_match_coordinate dblp 1.1 | head -1 | cut -d"|" -f1)"
+    printf "r7=%s\n" "$(nvd_match_coordinate unknown-product 2.14.1 | head -1 | cut -d"|" -f1)"
+    printf "r8=%s\n" "$(nvd_match_coordinate log4jx 2.14.1 | head -1 | cut -d"|" -f1)"
+  ' _ "$SUITE/live/ver_ge_nvd.sh" "$nvmdir" "$nvdsh")
+  [[ "$res" == *$'\n r1=CVE-2021-44228'* || "$res" == *"r1=CVE-2021-44228"* ]] \
+    && ok "M37: range match (2.14.1 inside 2.0–2.14.1)" \
+    || bad "M37: range match failed — got: $res"
+  for pair in 'r2=' 'r6=' 'r7=' 'r8='; do
+    grep -qx "$pair" <<<"$res" || bad "M37: $pair should be empty (out of range / no match) — got: $res"
+  done
+  [[ "$res" == *"r3=CVE-2021-44228"* && "$res" == *"r4=CVE-2021-44228"* ]] \
+    && ok "M37: the family rule (log4j-core ↔ log4j) and case-insensitivity match" \
+    || bad "M37: family/case match failed — got: $res"
+  [[ "$res" == *"r5=CVE-2022-23305"* ]] \
+    && ok "M37: the exact-version CVE matches its version only" \
+    || bad "M37: exact-version match failed — got: $res"
+}
+
 # S61 — LOCA-222: a session's liveness is judged under the agent IT was
 # spawned with, not under whoever the selection points at today. The incident
 # (2026-12-22 19:11): `agenty agents select opencode` — a sanctioned op —
@@ -6076,7 +6333,11 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m30_bom_premise_repair
   m31_git_bump_drop_and_digest_refresh
   m32_context_kill_switch
-  m33_no_git_repo_keeps_finding)
+  m33_no_git_repo_keeps_finding
+  m34_nvd_no_key_skips_gracefully
+  m35_nvd_refresh_match_and_dedupe
+  m36_nvd_refresh_failure_fails_closed
+  m37_nvd_match_core)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

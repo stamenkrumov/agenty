@@ -98,5 +98,10 @@ func mcpDefaultRegistry() (*mcpToolRegistry, error) {
 	if err := registerFlowAuthoringTools(r); err != nil {
 		return nil, err
 	}
+	// LOCA-259: the NVD vulnerability layer (mcp_tools_nvd.go) — the same
+	// corpus the maintenance watcher maintains.
+	if err := registerNVDTools(r); err != nil {
+		return nil, err
+	}
 	return r, nil
 }

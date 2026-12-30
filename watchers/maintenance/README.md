@@ -358,6 +358,77 @@ report), M32 (`MAINT_CONTEXT=off` files both findings and the report carries
 no context section), M33 (a non-git target files exactly as reported; the
 absent digest binary skips silently).
 
+## LOCA-259 revision (2026-12-30): the NVD vulnerability layer
+
+Gradle coordinates are now also checked against the **NVD** (National
+Vulnerability Database) — a locally refreshed corpus of CVE records, so
+vulnerability findings no longer depend on a live network call at scan time
+and the same data backs the MCP tools (`nvd_cve_lookup`,
+`nvd_dependency_check`, `nvd_corpus_status` — docs/MCP-SERVER.md). The layer
+lives in `watchers/maintenance/nvd.sh` (deployed beside the watcher as
+`~/.local/share/agenty/nvd.sh`; sourced, never executed — a missing library
+leaves the layer inert, never fails a pass).
+
+**The key** — the layer refreshes only WITH a machine-level NVD API key
+(the free instant one at
+https://nvd.nist.gov/developers/request-an-api-key). Env `NVD_API_KEY` wins;
+otherwise the file `~/.config/agenty/nvd.env` (mode 600, `NVD_API_KEY=<key>`):
+
+    mkdir -p ~/.config/agenty
+    printf 'NVD_API_KEY=<key>\n' > ~/.config/agenty/nvd.env
+    chmod 600 ~/.config/agenty/nvd.env
+
+`install.sh` **offers to store the key** when it runs on an interactive
+terminal — paste to store (input hidden), Enter to skip; the file is seeded
+once and an existing `nvd.env` is never overwritten. A non-interactive
+install (CI, scripts) skips the offer silently, and the key is never printed
+or logged. Without a key the layer is **skipped with a logged note and the
+pass stays green** (no CVE findings — never invented coverage);
+`maintenance.sh --status` says `NO KEY` and names the file, and `agenty
+audit` files a **misconfiguration finding** for it (area `config`, id
+`nvd-key-missing`) carrying the request URL and the storage procedure — the
+finding stands until a key appears, and a standing dismissal is respected.
+
+**The corpus** — `~/.local/state/agenty/nvd/`: `corpus.ndjson` (one trimmed
+CVE per line: id, published, lastMod, severity, score, summary,
+sourceIdentifier, and the CPE match records with their version-range
+bounds), `watermark` (the `lastModStartDate` the next refresh continues
+from) and `status.json` (refresh stats + last error — the MCP corpus-status
+tool reads the same file). Refreshes are **incremental** (watermark → now,
+paged at 2000, capped at 10 pages) and **fail-closed**: the watermark
+advances only on a successful, uncapped refresh, so a failed or capped
+refresh retries the same window next pass — unknown never means "no CVEs".
+Rate limits are respected (50 req/30 s with a key — 700 ms between pages;
+429/503 back off and retry twice).
+
+**Matching** — a corpus product matches an artifact exactly (case-
+insensitive) or as a **family** (the artifact starts with the product plus
+`-`: `log4j-core` ↔ NVD product `log4j` — the CPE dictionary names families,
+Maven names modules). Version ranges are judged with the watcher's own
+`ver_ge`; an entry with no range stated matches only its exact CPE version (a
+wildcard never matches — the core reports only what it can prove). Findings
+ride the **existing security path**: one task per (coordinate, severity),
+title `sec(<eco>): <coordinate> — <severity> vulnerability`, fingerprint
+`maint:<base>:<eco>:<coordinate>:<severity>` (dedupe + comment-on-open-task
+as always), Todo lane, the NVD page of the first covering CVE as the link.
+
+**Config** (live conf, all optional): `MAINT_NVD_ENABLED="on"` (`off`
+disables the layer), `MAINT_NVD_KEY_FILE`, `MAINT_NVD_STATE` (corpus dir),
+`MAINT_NVD_BASE` (the API 2.0 URL), `MAINT_NVD_PAGE_SIZE=2000`,
+`MAINT_NVD_MAX_PAGES=10`, `MAINT_NVD_SEED_DAYS=365` (the first-run window),
+`MAINT_NVD_RETRIES=2`, `MAINT_NVD_RETRY_WAIT_S=30`, `MAINT_NVD_PACE_MS=700`.
+
+Behavior is covered by `tests/watcher.sh` **M34–M37** (hermetic — the stub
+server serves the fixtures, no live network): M34 (no key → layer skipped
+with a logged note, pass green, currency still files, `--status` says
+`NO KEY`), M35 (with a key → refresh writes the corpus and watermark, the
+apiKey header rides the request, the range CVE files one security task in the
+Todo lane with its fingerprint, and a re-scan comments on both open tasks —
+no duplicates), M36 (refresh fails → fail-closed: no CVE findings, watermark
+untouched, `status.json` records the error, the pass stays green), M37 (the
+pure match core: version ranges, the family rule, case-insensitivity,
+exact-version CVEs, a malformed corpus line never fatal).
+
 ## What it watches
 
 Every repo listed in `~/.config/agenty/paca-projects.json` (the operator's

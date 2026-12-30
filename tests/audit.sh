@@ -105,14 +105,22 @@ AG="$SUITE/agenty"
 # repository even if a fixture forgot to set one — env -i wipes the ambient
 # value, and cwd discovery (the suite runs from the repo tree) must not
 # become the apply target by accident.
+# LOCA-259: every mechanics run carries an NVD API key — the deterministic
+# keyless-machine check (auditNVDKeyCheck, wired into the list command)
+# stays silent on a configured machine, and the keyless face is pinned by
+# its own section below ("NVD key misconfiguration check") and by the Go
+# unit tests (TestAuditNVDKeyCheck*). The key is a fake test string; a
+# real key never rides this suite.
 run_cli() { # $1=HOME — runs the CLI under env -i with a throwaway HOME
   local h="$1"; shift
-  env -i HOME="$h" PATH=/usr/bin:/bin AGENTY_AUDIT_REPO="$SUITE/no-such-repo" "$AG" "$@"
+  env -i HOME="$h" PATH=/usr/bin:/bin NVD_API_KEY=smoke-audit-key \
+    AGENTY_AUDIT_REPO="$SUITE/no-such-repo" "$AG" "$@"
 }
 
 run_cli_repo() { # $1=HOME $2=repo root — the apply paths run against THIS tree
   local h="$1" r="$2"; shift 2
-  env -i HOME="$h" PATH=/usr/bin:/bin AGENTY_AUDIT_REPO="$r" "$AG" "$@"
+  env -i HOME="$h" PATH=/usr/bin:/bin NVD_API_KEY=smoke-audit-key \
+    AGENTY_AUDIT_REPO="$r" "$AG" "$@"
 }
 
 mkfinding() { # $1=id $2=area $3=severity $4=title $5=status [$6=ts] [$7=patchfile]
@@ -157,6 +165,51 @@ if [[ ! -e "$H_EMPTY/.local/state/agenty/audit" ]]; then
   ok "listing an empty store creates nothing"
 else
   bad "listing an empty store created the audit dir"
+fi
+
+# =========================================================================
+echo "== list: NVD key misconfiguration check (LOCA-259) =="
+# =========================================================================
+# The operator revision's core requirement, pinned at the CLI face: a
+# machine with NO NVD API key (env wiped by env -i, no key file in the
+# throwaway HOME) carries a standing misconfiguration finding — `agenty
+# audit` files it on the very run that first sees the gap, and the finding
+# carries the remediation (request URL + storage location). The helpers
+# above run WITH a key — the configured-key negative case (no finding, no
+# store: the empty-store section pins exactly that). These are the only
+# keyless runs in the suite; the unit face is pinned by TestAuditNVDKeyCheck*
+# in the Go package.
+run_cli_nokey() { # $1=HOME — env -i with NO NVD key source at all
+  local h="$1"; shift
+  env -i HOME="$h" PATH=/usr/bin:/bin AGENTY_AUDIT_REPO="$SUITE/no-such-repo" "$AG" "$@"
+}
+H_NVD="$SUITE/h-nvd"; mkdir -p "$H_NVD"
+NVD_STORE="$H_NVD/.local/state/agenty/audit/findings.jsonl"
+out="$(run_cli_nokey "$H_NVD" audit 2>&1)"; rc=$?
+if [[ $rc -eq 0 ]] && grep -qi "nvd" <<<"$out" \
+   && grep -q '"id":"nvd-key-missing"' "$NVD_STORE" 2>/dev/null; then
+  ok "keyless machine: audit files the nvd-key-missing finding"
+else
+  bad "keyless audit (rc=$rc): $(printf '%s' "$out" | tail -3 | tr '\n' ';')"
+fi
+# Standing — the second run must not double-file the same id.
+run_cli_nokey "$H_NVD" audit >/dev/null 2>&1
+n="$(grep -c '"id":"nvd-key-missing"' "$NVD_STORE" 2>/dev/null || true)"
+if [[ "$n" == "1" ]]; then
+  ok "the standing finding does not re-file on the next run"
+else
+  bad "second keyless run left $n records of nvd-key-missing (want 1)"
+fi
+# The operator's dismissal stands — choosing to run without the layer is
+# respected (no re-file while the record is dismissed).
+run_cli_nokey "$H_NVD" audit dismiss nvd-key-missing >/dev/null 2>&1
+run_cli_nokey "$H_NVD" audit >/dev/null 2>&1
+n_dis="$(grep -c '"id":"nvd-key-missing".*"status":"dismissed"' "$NVD_STORE" 2>/dev/null || true)"
+n_new="$(grep -c '"id":"nvd-key-missing".*"status":"new"' "$NVD_STORE" 2>/dev/null || true)"
+if [[ "$n_dis" == "1" && "$n_new" == "0" ]]; then
+  ok "a dismissal is respected (no re-file)"
+else
+  bad "dismissal did not stand: dismissed=$n_dis new=$n_new"
 fi
 
 # =========================================================================

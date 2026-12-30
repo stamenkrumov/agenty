@@ -49,7 +49,8 @@ ping (protocol version 2025-06-18). Stdio only: no network listener, no
 port, no auth. Tools served in v1 — observability & catalog reads:
 agenty_status, skills_list, skills_show, workflows_list, workflows_show,
 workflows_compose; flow authoring: flows_list, flows_show, flows_save,
-flows_delete, flows_compile, flows_export, workflows_new.
+flows_delete, flows_compile, flows_export, workflows_new; NVD vulnerability
+layer: nvd_cve_lookup, nvd_corpus_status, nvd_dependency_check.
 docs/MCP-SERVER.md is the guide.
 
 Flags:

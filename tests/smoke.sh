@@ -88,6 +88,7 @@ git_fx() {
 }
 
 SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
+         watchers/maintenance/nvd.sh
          install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh tests/audit.sh .githooks/pre-commit)
 
 echo "== syntax =="
@@ -7196,6 +7197,123 @@ if [[ -n "$SMOKE_GO" ]]; then
   fi
 else
   skip "install: --wizard non-TTY" "no Go toolchain — bash fallback has no setup subcommand"
+fi
+
+echo "== install-time NVD key prompt (LOCA-259) =="
+# LOCA-259 (operator revision): the installer optionally ASKS for the NVD API
+# key on an interactive TTY — skippable (Enter), input hidden (read -s), and
+# the read is time-bounded so an unattended terminal skips instead of hanging
+# the install. The answer is seeded once into $CONF_DIR/nvd.env (mode 600);
+# an existing file is never touched. Non-interactive installs (CI, scripts,
+# the pre-commit hook) skip the step SILENTLY — the durable remediation
+# surface is the `agenty audit` misconfiguration finding instead (the Go
+# side, pinned by TestAuditNVDKeyCheck*). Every "key" below is a fake test
+# string; a real key never rides this suite.
+smoke_sandbox NVD7HOME
+NVD7_PROMPT='NVD API key (optional'
+NVD7_STORED='NVD API key stored'
+NVD7_SKIPNOTE='no API key — request one'
+NVD7_WOULD='would ask for the NVD API key'
+# The sandboxed env for one install run: a fresh HOME per scenario (the key
+# state must not leak between them), the same scrub as every other
+# installer sandbox (LOCA-12's DBUS rule included).
+nvd7_env() { export HOME="$NVD7HOME/$1" XDG_RUNTIME_DIR="$NVD7HOME/$1/xdg"
+  mkdir -p "$XDG_RUNTIME_DIR"
+  unset DBUS_SESSION_BUS_ADDRESS AGENTY_CONFIG_HOME
+  export AGENTY_VLLM_URL="http://127.0.0.1:9"
+  if [[ -n "$SMOKE_GO" ]]; then export AGENTY_GO="$SMOKE_GO"; fi
+  export GOCACHE="$SMOKE_GOCACHE"; }
+# 1 — non-TTY: the silent-skip contract. The deploy exits 0, seeds no key
+# file, and the output carries nothing about the NVD key at all.
+out7="$( nvd7_env nontty; "$ROOT/install.sh" --no-enable 2>&1 )"; rc7=$?
+if (( rc7 == 0 )) && [[ ! -e "$NVD7HOME/nontty/.config/agenty/nvd.env" ]] \
+   && [[ "$out7" != *"$NVD7_PROMPT"* && "$out7" != *"$NVD7_SKIPNOTE"* ]]; then
+  ok "install: non-TTY — NVD key step skipped silently, no key file (CI contract)"
+else
+  bad "install: non-TTY NVD step wrong (rc=$rc7) — prompt/note leaked or a key file appeared"
+fi
+# 2–5 — the TTY paths, driven through an expect-style pty helper: it waits
+# for the prompt text BEFORE sending the answer, so the line discipline's
+# echo is already off (read -s) when the answer lands — feeding early would
+# echo the fake key into the captured output (a harness artifact the
+# never-printed assertion must not trip on). Without python3 these skip —
+# the suite stays runnable, like every other PTY check.
+if command -v python3 >/dev/null 2>&1; then
+  nvd7_pty() { # $1=scenario tag (HOME subdir), $2=answer sent at the prompt, rest=install.sh args
+    ( nvd7_env "$1"
+      python3 -c '
+import os, pty, select, sys, time
+answer = sys.argv[1]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+out = b""
+sent = False
+deadline = time.time() + 300
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 1)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    sys.stdout.buffer.write(chunk)
+    if not sent and b"NVD API key (optional" in out:
+        time.sleep(0.5)
+        os.write(fd, answer.encode() + b"\n")
+        sent = True
+_, status = os.waitpid(pid, 0)
+sys.exit(status >> 8)
+' "$2" "$ROOT/install.sh" "${@:3}" )
+  }
+  # 2 — a key is pasted: stored once, mode 600, exact content, the stored
+  #    note printed — and the key itself NEVER appears in the output.
+  out7="$(nvd7_pty key 'smoke-nvd-key-7f3a' --no-enable 2>&1)"; rc7=$?
+  if (( rc7 == 0 )) \
+     && [[ "$(cat "$NVD7HOME/key/.config/agenty/nvd.env" 2>/dev/null)" == "NVD_API_KEY=smoke-nvd-key-7f3a" ]] \
+     && [[ "$(stat -c '%a' "$NVD7HOME/key/.config/agenty/nvd.env" 2>/dev/null)" == "600" ]] \
+     && [[ "$out7" == *"$NVD7_STORED"* && "$out7" != *"smoke-nvd-key-7f3a"* ]]; then
+    ok "install: TTY — pasted key stored once (mode 600), never echoed"
+  else
+    bad "install: TTY key storage wrong (rc=$rc7): $(printf '%s' "$out7" | tail -3 | tr '\n' ';')"
+  fi
+  # 3 — Enter only (the skip path): the prompt appeared, the remediation
+  #    note follows, and nothing is stored.
+  out7="$(nvd7_pty skip '' --no-enable 2>&1)"; rc7=$?
+  if (( rc7 == 0 )) && [[ ! -e "$NVD7HOME/skip/.config/agenty/nvd.env" ]] \
+     && [[ "$out7" == *"$NVD7_PROMPT"* && "$out7" == *"$NVD7_SKIPNOTE"* ]]; then
+    ok "install: TTY — Enter skips, remediation note printed, nothing stored"
+  else
+    bad "install: TTY skip path wrong (rc=$rc7): $(printf '%s' "$out7" | tail -3 | tr '\n' ';')"
+  fi
+  # 4 — seeded once, never overwritten: with a key file already in place
+  #    the install neither asks nor touches it (a different answer must not
+  #    replace the stored key).
+  mkdir -p "$NVD7HOME/seeded/.config/agenty"
+  printf 'NVD_API_KEY=first-key\n' > "$NVD7HOME/seeded/.config/agenty/nvd.env"
+  chmod 600 "$NVD7HOME/seeded/.config/agenty/nvd.env"
+  out7="$(nvd7_pty seeded 'second-key' --no-enable 2>&1)"; rc7=$?
+  if (( rc7 == 0 )) && [[ "$(cat "$NVD7HOME/seeded/.config/agenty/nvd.env")" == "NVD_API_KEY=first-key" ]] \
+     && [[ "$out7" != *"$NVD7_PROMPT"* ]]; then
+    ok "install: TTY with a key already stored — no prompt, the file is untouched"
+  else
+    bad "install: seeded-once contract wrong (rc=$rc7) — the stored key was re-asked or replaced"
+  fi
+  # 5 — --dry-run on a TTY: the plan says what would happen; nothing is
+  #    stored (dry-run changes nothing — an answered prompt would violate it).
+  out7="$(nvd7_pty dry 'smoke-nvd-key-7f3a' --dry-run --no-enable 2>&1)"; rc7=$?
+  if (( rc7 == 0 )) && [[ ! -e "$NVD7HOME/dry/.config/agenty/nvd.env" ]] \
+     && [[ "$out7" == *"$NVD7_WOULD"* ]]; then
+    ok "install: --dry-run TTY — plan note printed, no key stored"
+  else
+    bad "install: --dry-run NVD step wrong (rc=$rc7): $(printf '%s' "$out7" | tail -3 | tr '\n' ';')"
+  fi
+else
+  skip "install: TTY NVD key prompt" "no python3 for the PTY"
 fi
 
 echo "== message drain re-delivery rules (LOCA-135) =="

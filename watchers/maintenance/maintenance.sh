@@ -193,6 +193,8 @@ NVD_ACTIVE="${NVD_ACTIVE:-0}"
 NVD_SKIP_NOTE="${NVD_SKIP_NOTE:-}"
 NVD_CORPUS_CVES="${NVD_CORPUS_CVES:-0}"
 NVD_WATERMARK="${NVD_WATERMARK:-}"
+NVD_SEEDING="${NVD_SEEDING:-0}"
+NVD_SEED_DONE="${NVD_SEED_DONE:-0}"
 
 # LOCA-260: the ecosystems library — SOURCED, never executed, beside this
 # script (install.sh deploys both; a missing library leaves detection,
@@ -2250,11 +2252,17 @@ if (( ${#RUST_GAPS[@]} > 0 )); then
 fi
 
 # LOCA-259: the NVD layer's state for this pass — the report never goes
-# silent about it (active: corpus size + watermark; inactive: exactly why).
+# silent about it (active: corpus size + watermark, or the seeding progress
+# while the first-run full-history seed runs; inactive: exactly why).
 printf '## NVD vulnerability layer (LOCA-259)\n' >> "$report_body"
 if (( NVD_ACTIVE )); then
-  printf -- '- corpus: %s CVE(s), watermark %s — refreshed this pass\n' \
-    "$NVD_CORPUS_CVES" "$NVD_WATERMARK" >> "$report_body"
+  if (( NVD_SEEDING )); then
+    printf -- '- corpus: %s CVE(s) — seeding in progress (%s window(s) done, newest-first full history); the watermark appears when the seed completes\n' \
+      "$NVD_CORPUS_CVES" "$NVD_SEED_DONE" >> "$report_body"
+  else
+    printf -- '- corpus: %s CVE(s), watermark %s — refreshed this pass\n' \
+      "$NVD_CORPUS_CVES" "$NVD_WATERMARK" >> "$report_body"
+  fi
 else
   printf -- '- inactive: %s\n' "${NVD_SKIP_NOTE:-the NVD library is absent or the layer was not prepared this pass}" >> "$report_body"
 fi

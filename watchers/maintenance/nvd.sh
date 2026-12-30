@@ -18,12 +18,23 @@
 #     $MAINT_NVD_STATE (default ~/.local/state/agenty/nvd): corpus.ndjson
 #     (one trimmed CVE per line — id, published, lastMod, severity, score,
 #     summary, sourceIdentifier and the CPE match records with their
-#     version-range constraints), watermark (the lastModStartDate the next
-#     refresh continues from), status.json (refresh stats + last error — the
-#     `agenty mcp` nvd_corpus_status tool reads the SAME file). The watermark
-#     advances ONLY on a successful, uncapped refresh (fail-closed: a failed
-#     or capped refresh retries the same window next pass — unknown never
-#     means "no CVEs").
+#     version-range constraints), the seed state (seed.json — the resumable
+#     first-run seeding), the watermark (the lastModStartDate the next
+#     incremental refresh continues from), status.json (refresh stats + last
+#     error — the `agenty mcp` nvd_corpus_status tool reads the SAME file).
+#     EVERY lastMod window is ≤ MAINT_NVD_CHUNK_DAYS wide: the live API 2.0
+#     answers a window over 120 days with a bare HTTP 404 (measured
+#     2026-12-30 against the real API, LOCA-262). The first run seeds the
+#     full history (MAINT_NVD_SEED_DAYS) in NEWEST-first chunks — the recent
+#     windows are the huge ones (the API's bulk re-analysis stamps recent
+#     lastMods across the corpus), so the corpus turns useful for modern
+#     dependencies immediately; a page-budget-capped pass persists the
+#     in-progress window's page index and RESUMES there next pass (a
+#     completed slice is never re-fetched). Later passes refresh
+#     [watermark, now] in ascending chunks, the watermark advancing per
+#     completed window. State advances ONLY on a successful, merged window
+#     (fail-closed: a failed window retries next pass — unknown never means
+#     "no CVEs").
 #
 #   * the MATCH CORE — nvd_match_coordinate: pure, offline, no findings and
 #     no board; it answers "which CVEs cover this artifact at this version"
@@ -60,8 +71,17 @@ NVD_WEB_BASE="${MAINT_NVD_WEB_BASE:-https://nvd.nist.gov/vuln/detail}"
 MAINT_NVD_BASE="${MAINT_NVD_BASE:-https://services.nvd.nist.gov/rest/json/cves/2.0}"
 MAINT_NVD_KEY_FILE="${MAINT_NVD_KEY_FILE:-$HOME/.config/agenty/nvd.env}"
 MAINT_NVD_PAGE_SIZE="${MAINT_NVD_PAGE_SIZE:-2000}"     # the API's per-page max
-MAINT_NVD_MAX_PAGES="${MAINT_NVD_MAX_PAGES:-10}"       # capped-refresh ceiling
-MAINT_NVD_SEED_DAYS="${MAINT_NVD_SEED_DAYS:-365}"      # first-run window
+# Per-pass page budget, spent across ALL chunks of the pass — a capped pass
+# persists its in-progress window's index and resumes there (LOCA-262: the
+# old per-window cap pinned the corpus to the oldest ~20k CVEs forever).
+MAINT_NVD_MAX_PAGES="${MAINT_NVD_MAX_PAGES:-150}"
+# Max lastMod window width. The API 2.0 rejects a window over 120 days with
+# a bare 404 (empty body — measured 2026-12-30, LOCA-262); 110 keeps margin.
+MAINT_NVD_CHUNK_DAYS="${MAINT_NVD_CHUNK_DAYS:-110}"
+# First-run seed span — ~30 years covers all of NVD. The seed iterates in
+# chunks newest-first and is resumable across passes (seed.json), so the span
+# costs passes, not one long stall.
+MAINT_NVD_SEED_DAYS="${MAINT_NVD_SEED_DAYS:-10950}"
 MAINT_NVD_RETRIES="${MAINT_NVD_RETRIES:-2}"            # 429/503 backoff count
 MAINT_NVD_RETRY_WAIT_S="${MAINT_NVD_RETRY_WAIT_S:-30}" # 429/503 backoff wait
 MAINT_NVD_PACE_MS="${MAINT_NVD_PACE_MS:-700}"          # between-page pacing
@@ -73,6 +93,8 @@ NVD_ACTIVE=0
 NVD_SKIP_NOTE=""
 NVD_CORPUS_CVES=0
 NVD_WATERMARK=""
+NVD_SEEDING=0        # 1 while the first-run full-history seed is incomplete
+NVD_SEED_DONE=0      # chunks (windows) completed of the seed so far
 
 # ----------------------------------------------------------------------- key
 # The machine-level key on stdout ("" when none). Env wins over the file; the
@@ -164,10 +186,22 @@ NVD_TRIM_JQ='
 '
 
 # ------------------------------------------------------------------ refresh
+# Window arithmetic. EVERY chunk boundary goes through EPOCH seconds, never
+# a relative-string re-parse: GNU date reads the leading "+N" of
+# `date -d "$ts +110 days"` as a timezone offset and the boundary lands
+# silently wrong (caught writing the M46 fixture, LOCA-262).
+nvd_epoch() { date -u -d "$1" +%s 2>/dev/null; }
+nvd_iso()   { date -u -d "@$1" '+%Y-%m-%dT%H:%M:%S' 2>/dev/null; }
+# A state-file timestamp that is not a well-formed ISO instant counts as
+# absent — the state drops and the mode restarts cleanly (the corpus is a
+# cache; the API is the source).
+nvd_ts_ok() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; }
+
 # status.json — the refresh's observability face (the MCP nvd_corpus_status
-# tool reads the same file). Best-effort by contract: a status write that
-# fails never fails the refresh.
-nvd_status_write() { # wm pages fetched total capped last_error
+# tool reads the same file; its reader is a lenient JSON unmarshal, so the
+# seeding/seed_done fields below are additive by contract). Best-effort by
+# contract: a status write that fails never fails the refresh.
+nvd_status_write() { # wm pages fetched total capped last_error [seeding seed_done]
   local corpus="$NVD_STATE_DIR/corpus.ndjson" cves=0 bytes=0 ke=0
   if [[ -f "$corpus" ]]; then
     cves=$(grep -c . "$corpus" 2>/dev/null || true); cves=${cves:-0}
@@ -182,80 +216,240 @@ nvd_status_write() { # wm pages fetched total capped last_error
     --argjson pages "${2:-0}" --argjson fetched "${3:-0}" \
     --argjson total "${4:-0}" --argjson capped "${5:-0}" \
     --arg err "${6:-}" \
+    --argjson seeding "${7:-0}" --argjson seed_done "${8:-0}" \
     --argjson cves "$cves" --argjson bytes "$bytes" \
     '{last_refresh: $lr, watermark: $wm, key_configured: ($ke == 1),
       pages: $pages, fetched: $fetched, total_results: $total,
       capped: ($capped == 1), last_error: $err,
+      seeding: ($seeding == 1), seed_done: $seed_done,
       corpus_cves: $cves, corpus_bytes: $bytes}' \
     > "$NVD_STATE_DIR/status.json" 2>/dev/null || true
   return 0
 }
 
-# The incremental refresh: watermark → now, pages of MAINT_NVD_PAGE_SIZE,
-# capped at MAINT_NVD_MAX_PAGES. rc 0 on success (corpus merged, watermark
-# advanced when uncapped, status written); non-zero fail-closed (status
-# carries the error, watermark untouched). The merge dedupes by CVE id
-# keeping the LAST occurrence — a re-published CVE refreshes in place.
+# The refresh — ONE chunked pass, both modes:
+#
+#   * SEED (no watermark file yet): the full history (MAINT_NVD_SEED_DAYS,
+#     default ~30 years ≈ all of NVD) in ≤MAINT_NVD_CHUNK_DAYS-wide windows,
+#     NEWEST FIRST — the API's bulk re-analysis stamps recent lastMods across
+#     the whole corpus, so the recent windows are the huge ones (measured
+#     2026-12-30: ~122k results per 110 days, 323k across a year) and the
+#     old windows answer in one (often empty) page each; newest-first makes
+#     the corpus useful for modern dependencies immediately instead of
+#     pinning it to an ancient slice forever (LOCA-262). Progress persists
+#     in seed.json (the seed's fixed endpoints + the in-progress window's
+#     end, page index and completed-chunk count), so a budget-capped pass
+#     RESUMES the parked window at its index — a completed slice is never
+#     re-fetched. The watermark appears only when the oldest window
+#     completes, and it names the instant the seed began.
+#
+#   * INCREMENTAL (watermark exists): [watermark, now] in ASCENDING chunks —
+#     a window over the chunk width (a long pass gap, a backlog of unscanned
+#     days) can never be sent as one request. The watermark advances PER
+#     COMPLETED CHUNK (fail-closed: unknown never means "no CVEs"), and a
+#     window parked mid-chunk by the page budget persists its resume point
+#     in cursor.json.
+#
+# The per-pass page budget (MAINT_NVD_MAX_PAGES, spent across ALL chunks of
+# the pass) makes both modes progress toward full coverage across passes.
+# Chunk completion is the PAGE-INDEX rule (idx × PAGE_SIZE ≥ totalResults) —
+# resume-safe: a chunk straddling passes completes on its own index, never
+# on a per-pass fetched counter that a resume restarts from zero.
+#
+# rc 0 on success (corpus merged, state persisted, status written) — a
+# budget-capped pass is progress, not failure. Non-zero fail-closed (status
+# carries the error; NO state advances — the failed window retries next
+# pass). The merge dedupes by CVE id keeping the LAST occurrence — a
+# re-published CVE refreshes in place.
 nvd_refresh() { # $1=api key
   local key="$1"
-  local wm end tmp pages fetched total capped rc attempt url corpus merged wm_new plen
+  local now wm mode seed_end seed_start chunk_s chunk_e idx sd_done pages fetched
+  local total_sum rc attempt plen ptotal url tmp merged corpus cap wm_final
+  local seedf="$NVD_STATE_DIR/seed.json" curf="$NVD_STATE_DIR/cursor.json"
+  local C=$(( MAINT_NVD_CHUNK_DAYS * 86400 )) PS="$MAINT_NVD_PAGE_SIZE"
+  local seed_complete=0 seed_mode=0 chunk_done=0 cur_totaled=0 seed_out=0
+  local nx ssx nox cs_s cs_e cs_i seed_valid=0 cur_valid=0 cap_note=""
+
   mkdir -p "$NVD_STATE_DIR" 2>/dev/null || {
-    nvd_status_write "" 0 0 0 0 0 "state dir not writable: $NVD_STATE_DIR"
+    nvd_status_write "" 0 0 0 0 0 0 0 "state dir not writable: $NVD_STATE_DIR"
     return 1
   }
-  end=$(date -u '+%Y-%m-%dT%H:%M:%S')
+  now=$(date -u '+%Y-%m-%dT%H:%M:%S')
   wm=$(cat "$NVD_STATE_DIR/watermark" 2>/dev/null) || wm=""
-  if [[ -z "$wm" ]]; then
-    # First run: seed the window (a year of last-modified CVEs is a sane
-    # starting corpus; MAINT_NVD_SEED_DAYS narrows or widens it).
-    wm=$(date -u -d "-${MAINT_NVD_SEED_DAYS} days" '+%Y-%m-%dT%H:%M:%S' 2>/dev/null) || wm="$end"
+  if [[ -n "$wm" ]] && ! nvd_ts_ok "$wm"; then
+    log "  NVD: unreadable watermark — treating it as absent (the corpus re-seeds; it is a cache)"
+    wm=""
   fi
+  pages=0; fetched=0; total_sum=0; cap=0; sd_done=0; idx=0; wm_final=""
+  NVD_SEEDING=0; NVD_SEED_DONE=0
+
+  if [[ -n "$wm" ]]; then
+    # ---------------------------------------------------- incremental mode
+    mode="incr"
+    if [[ -f "$seedf" ]]; then
+      # A seed state beside a watermark is stale bookkeeping (a crash between
+      # the watermark write and the seed-state delete): the watermark is
+      # authoritative — the corpus already holds the seeded records.
+      log "  NVD: stale seed state beside a watermark — dropping it"
+      rm -f "$seedf"
+    fi
+    if [[ -f "$curf" ]]; then
+      cs_s=$(jq -r '.start // empty' "$curf" 2>/dev/null) || cs_s=""
+      cs_e=$(jq -r '.end // empty' "$curf" 2>/dev/null) || cs_e=""
+      cs_i=$(jq -r '.idx // 0' "$curf" 2>/dev/null) || cs_i=0
+      if nvd_ts_ok "$cs_s" && nvd_ts_ok "$cs_e" && [[ "$cs_i" =~ ^[0-9]+$ ]]; then
+        chunk_s="$cs_s"; chunk_e="$cs_e"; idx="$cs_i"; cur_valid=1
+      else
+        log "  NVD: unreadable cursor state — dropping it (the window restarts from the watermark)"
+        rm -f "$curf"
+      fi
+    fi
+    if (( cur_valid == 0 )); then
+      chunk_s="$wm"
+      nx=$(( $(nvd_epoch "$wm") + C ))
+      nox=$(nvd_epoch "$now")
+      (( nx > nox )) && nx=$nox
+      chunk_e=$(nvd_iso "$nx")
+      idx=0
+    fi
+    wm_final="$wm"   # advances per completed chunk; persisted after the merge
+  else
+    # ---------------------------------------------------------- seed mode
+    mode="seed"
+    seed_mode=1
+    if [[ -f "$curf" ]]; then
+      # A cursor beside no watermark is stale bookkeeping — drop it.
+      log "  NVD: stale cursor without a watermark — dropping it"
+      rm -f "$curf"
+    fi
+    if [[ -f "$seedf" ]]; then
+      seed_end=$(jq -r '.end // empty' "$seedf" 2>/dev/null) || seed_end=""
+      seed_start=$(jq -r '.start // empty' "$seedf" 2>/dev/null) || seed_start=""
+      chunk_e=$(jq -r '.chunk_end // empty' "$seedf" 2>/dev/null) || chunk_e=""
+      idx=$(jq -r '.idx // 0' "$seedf" 2>/dev/null) || idx=0
+      sd_done=$(jq -r '.done // 0' "$seedf" 2>/dev/null) || sd_done=0
+      if nvd_ts_ok "$seed_end" && nvd_ts_ok "$seed_start" && nvd_ts_ok "$chunk_e" \
+         && [[ "$idx" =~ ^[0-9]+$ && "$sd_done" =~ ^[0-9]+$ ]]; then
+        # The seed's knobs are FROZEN for the seed's duration (its endpoints
+        # persist) — a config change mid-seed never reshapes the running one.
+        nx=$(( $(nvd_epoch "$chunk_e") - C ))
+        ssx=$(nvd_epoch "$seed_start")
+        (( ssx > nx )) && nx=$ssx
+        chunk_s=$(nvd_iso "$nx")
+        seed_valid=1
+      else
+        log "  NVD: unreadable seed state — dropping it (the seed restarts)"
+        rm -f "$seedf"
+      fi
+    fi
+    if (( seed_valid == 0 )); then
+      seed_end="$now"
+      seed_start=$(nvd_iso $(( $(nvd_epoch "$now") - MAINT_NVD_SEED_DAYS * 86400 )))
+      chunk_e="$seed_end"
+      nx=$(( $(nvd_epoch "$seed_end") - C ))
+      ssx=$(nvd_epoch "$seed_start")
+      (( ssx > nx )) && nx=$ssx
+      chunk_s=$(nvd_iso "$nx")
+      idx=0; sd_done=0
+    fi
+    wm_final=""   # the watermark appears only when the seed completes
+  fi
+
   tmp=$(mktemp "$NVD_STATE_DIR/.corpus-page.XXXXXX") || {
-    nvd_status_write "$wm" 0 0 0 0 0 "temp file failed under $NVD_STATE_DIR"
+    nvd_status_write "$wm" 0 0 0 0 0 "$seed_mode" "$sd_done" "temp file failed under $NVD_STATE_DIR"
     return 1
   }
-  pages=0; fetched=0; total=0; capped=0
+
+  # ------------------------------------------------------------ the chunk loop
   while :; do
-    # Pacing: 50 req/30 s with a key — 700 ms between pages keeps a capped
-    # refresh (10 pages) inside one window. Zero under the test harness.
-    if (( pages > 0 && MAINT_NVD_PACE_MS > 0 )); then
-      sleep "$(awk -v m="$MAINT_NVD_PACE_MS" 'BEGIN{printf "%.3f", m/1000}')"
-    fi
-    url="${MAINT_NVD_BASE}?lastModStartDate=${wm}&lastModEndDate=${end}&resultsPerPage=${MAINT_NVD_PAGE_SIZE}&startIndex=$(( pages * MAINT_NVD_PAGE_SIZE ))"
-    attempt=0
+    chunk_done=0
+    cur_totaled=0
     while :; do
-      nvd_fetch "$key" "$url"
-      rc=$NVD_FETCH_RC
-      if (( rc == 200 )); then break; fi
-      # 429/503 are the rate-limit shapes: back off and retry (bounded).
-      # Everything else (404, 500, transport) fails closed at once.
-      if (( (rc == 429 || rc == 503) && attempt < MAINT_NVD_RETRIES )); then
-        attempt=$(( attempt + 1 ))
-        if (( MAINT_NVD_RETRY_WAIT_S > 0 )); then sleep "$MAINT_NVD_RETRY_WAIT_S"; fi
-        continue
+      # Pacing: 50 req/30 s with a key — 700 ms between pages keeps a
+      # budget-capped pass (150 pages) far inside the limit. Zero under the
+      # test harness.
+      if (( pages > 0 && MAINT_NVD_PACE_MS > 0 )); then
+        sleep "$(awk -v m="$MAINT_NVD_PACE_MS" 'BEGIN{printf "%.3f", m/1000}')"
       fi
-      break
+      url="${MAINT_NVD_BASE}?lastModStartDate=${chunk_s}&lastModEndDate=${chunk_e}&resultsPerPage=${PS}&startIndex=$(( idx * PS ))"
+      attempt=0
+      while :; do
+        nvd_fetch "$key" "$url"
+        rc=$NVD_FETCH_RC
+        if (( rc == 200 )); then break; fi
+        # 429/503 are the rate-limit shapes: back off and retry (bounded).
+        # Everything else (404, 500, transport) fails closed at once.
+        if (( (rc == 429 || rc == 503) && attempt < MAINT_NVD_RETRIES )); then
+          attempt=$(( attempt + 1 ))
+          if (( MAINT_NVD_RETRY_WAIT_S > 0 )); then sleep "$MAINT_NVD_RETRY_WAIT_S"; fi
+          continue
+        fi
+        break
+      done
+      if (( rc != 200 )); then
+        rm -f "$tmp" "$NVD_FETCH_BODY"
+        nvd_status_write "$wm" "$pages" "$fetched" "$total_sum" "$cap" \
+          "NVD API HTTP $rc after $(( attempt + 1 )) attempt(s)" "$seed_mode" "$sd_done"
+        return 1
+      fi
+      if ! jq -e '.vulnerabilities' "$NVD_FETCH_BODY" >/dev/null 2>&1; then
+        rm -f "$tmp" "$NVD_FETCH_BODY"
+        nvd_status_write "$wm" "$pages" "$fetched" "$total_sum" "$cap" "malformed NVD response page" "$seed_mode" "$sd_done"
+        return 1
+      fi
+      jq -c "$NVD_TRIM_JQ" "$NVD_FETCH_BODY" >> "$tmp" 2>/dev/null || true
+      plen=$(jq -r '.vulnerabilities | length' "$NVD_FETCH_BODY" 2>/dev/null) || plen=0
+      ptotal=$(jq -r '.totalResults // 0' "$NVD_FETCH_BODY" 2>/dev/null) || ptotal=0
+      fetched=$(( fetched + plen ))
+      pages=$(( pages + 1 ))
+      idx=$(( idx + 1 ))
+      # Each chunk's totalResults counts once toward the pass's observed total.
+      if (( cur_totaled == 0 )); then total_sum=$(( total_sum + ptotal )); cur_totaled=1; fi
+      rm -f "$NVD_FETCH_BODY"
+      # The resume-safe completion rule (see the function comment).
+      if (( idx * PS >= ptotal )); then chunk_done=1; break; fi
+      if (( pages >= MAINT_NVD_MAX_PAGES )); then cap=1; chunk_done=2; break; fi
     done
-    if (( rc != 200 )); then
-      rm -f "$tmp" "$NVD_FETCH_BODY"
-      nvd_status_write "$wm" "$pages" "$fetched" "$total" "$capped" \
-        "NVD API HTTP $rc after $(( attempt + 1 )) attempt(s)"
-      return 1
+    if (( chunk_done == 2 )); then
+      break   # the budget parked the CURRENT window — it persists below
     fi
-    if ! jq -e '.vulnerabilities' "$NVD_FETCH_BODY" >/dev/null 2>&1; then
-      rm -f "$tmp" "$NVD_FETCH_BODY"
-      nvd_status_write "$wm" "$pages" "$fetched" "$total" "$capped" "malformed NVD response page"
-      return 1
+    # ---- the window [chunk_s, chunk_e] is complete ----
+    if (( seed_mode )); then
+      sd_done=$(( sd_done + 1 ))
+      if [[ "$chunk_s" == "$seed_start" ]]; then
+        # The oldest window is done — the seed is complete; the watermark
+        # appears at the instant the seed began.
+        wm_final="$seed_end"
+        seed_complete=1
+        break
+      fi
+      # Next (older) chunk: the completed window's start is its end.
+      chunk_e="$chunk_s"
+      nx=$(( $(nvd_epoch "$chunk_e") - C ))
+      ssx=$(nvd_epoch "$seed_start")
+      (( ssx > nx )) && nx=$ssx
+      chunk_s=$(nvd_iso "$nx")
+      idx=0
+    else
+      wm_final="$chunk_e"
+      nx=$(( $(nvd_epoch "$chunk_e") + C ))
+      nox=$(nvd_epoch "$now")
+      if (( nx >= nox )); then
+        # The window ran to "now" — the incremental refresh is complete.
+        wm_final="$now"
+        break
+      fi
+      chunk_s="$chunk_e"
+      chunk_e=$(nvd_iso "$nx")
+      idx=0
     fi
-    jq -c "$NVD_TRIM_JQ" "$NVD_FETCH_BODY" >> "$tmp" 2>/dev/null || true
-    total=$(jq -r '.totalResults // 0' "$NVD_FETCH_BODY" 2>/dev/null) || total=0
-    plen=$(jq -r '.vulnerabilities | length' "$NVD_FETCH_BODY" 2>/dev/null) || plen=0
-    fetched=$(( fetched + plen ))
-    pages=$(( pages + 1 ))
-    rm -f "$NVD_FETCH_BODY"
-    if (( fetched >= total )); then break; fi
-    if (( pages >= MAINT_NVD_MAX_PAGES )); then capped=1; break; fi
+    if (( pages >= MAINT_NVD_MAX_PAGES )); then
+      cap=1
+      break   # the budget was spent AT a window boundary — nothing parked
+    fi
   done
+
+  # ---------------------------------------------------------------- the merge
   corpus="$NVD_STATE_DIR/corpus.ndjson"
   merged=$(mktemp "$NVD_STATE_DIR/.corpus-merge.XXXXXX") || merged="$tmp.merged"
   if [[ -s "$corpus" ]]; then
@@ -273,16 +467,48 @@ nvd_refresh() { # $1=api key
     mv "$tmp" "$corpus"
   fi
   rm -f "$tmp" "$merged"
-  if (( capped == 0 )); then
-    wm_new="$end"
-    printf '%s' "$wm_new" > "$NVD_STATE_DIR/watermark"
+
+  # ------------------------------------------------------- state persistence
+  # State advances ONLY after the merge — a crash mid-pass re-fetches the
+  # pass's pages (wasteful, never wrong: the same contract the single-window
+  # refresh always had).
+  NVD_SEED_DONE="$sd_done"
+  if (( seed_mode )); then
+    if (( seed_complete )); then
+      # Crash-safe ordering: the watermark lands BEFORE the seed state goes —
+      # a crash in between leaves both present, and the next pass resolves
+      # it (watermark wins, the stale seed state drops with a note).
+      printf '%s' "$wm_final" > "$NVD_STATE_DIR/watermark"
+      rm -f "$seedf"
+      log "  NVD seed complete — the full history is seeded; the watermark is set"
+    else
+      jq -n --arg end "$seed_end" --arg start "$seed_start" \
+            --arg ce "$chunk_e" --argjson ix "$idx" --argjson dn "$sd_done" \
+        '{end: $end, start: $start, chunk_end: $ce, idx: $ix, done: $dn}' \
+        > "$seedf" 2>/dev/null || true
+      NVD_SEEDING=1
+    fi
   else
-    wm_new="$wm"
-    log "  NVD refresh CAPPED at $MAINT_NVD_MAX_PAGES pages — watermark NOT advanced (the next refresh retries the same window; raise MAINT_NVD_MAX_PAGES or narrow MAINT_NVD_SEED_DAYS)"
+    printf '%s' "$wm_final" > "$NVD_STATE_DIR/watermark"
+    if (( chunk_done == 2 )); then
+      # The budget parked this window mid-chunk — persist its resume point.
+      jq -n --arg s "$chunk_s" --arg e "$chunk_e" --argjson ix "$idx" \
+        '{start: $s, end: $e, idx: $ix}' > "$curf" 2>/dev/null || true
+    else
+      rm -f "$curf"
+    fi
   fi
   NVD_CORPUS_CVES=$(grep -c . "$corpus" 2>/dev/null || true); NVD_CORPUS_CVES=${NVD_CORPUS_CVES:-0}
-  NVD_WATERMARK="$wm_new"
-  nvd_status_write "$wm_new" "$pages" "$fetched" "$total" "$capped" ""
+  NVD_WATERMARK="$wm_final"
+  # NOT ${cap:+...} — "0" is non-null and would read as capped.
+  (( cap )) && cap_note=" (capped)"
+  if (( NVD_SEEDING )); then
+    log "  NVD seeding — $sd_done window(s) done, $pages page(s) this pass$cap_note; the watermark appears when the seed completes"
+  else
+    log "  NVD refresh — watermark $wm_final, $pages page(s), $fetched record(s)$cap_note"
+  fi
+  if (( seed_mode )) && (( ! seed_complete )); then seed_out=1; fi
+  nvd_status_write "$wm_final" "$pages" "$fetched" "$total_sum" "$cap" "" "$seed_out" "$sd_done"
   return 0
 }
 
@@ -360,7 +586,11 @@ nvd_layer_prepare() {
   fi
   if nvd_refresh "$key"; then
     NVD_ACTIVE=1
-    log "NVD corpus refreshed — $NVD_CORPUS_CVES CVE(s) in corpus, watermark $NVD_WATERMARK"
+    if (( NVD_SEEDING )); then
+      log "NVD corpus refreshed — $NVD_CORPUS_CVES CVE(s) in corpus, seeding ($NVD_SEED_DONE window(s) done, newest-first full history)"
+    else
+      log "NVD corpus refreshed — $NVD_CORPUS_CVES CVE(s) in corpus, watermark $NVD_WATERMARK"
+    fi
   else
     NVD_SKIP_NOTE="refresh failed (fail-closed — no CVE findings this pass; see $NVD_STATE_DIR/status.json)"
     log "NVD layer skipped — $NVD_SKIP_NOTE"
@@ -378,7 +608,11 @@ nvd_status_line() {
   fi
   if [[ -f "$NVD_STATE_DIR/status.json" ]]; then
     printf 'nvd layer: %s\n' "$(jq -r '
-      "corpus \(.corpus_cves // 0) CVE(s), watermark \(.watermark // "none"), last refresh \(.last_refresh // "never")"
+      (if .seeding == true
+        then "corpus \(.corpus_cves // 0) CVE(s), seeding (\(.seed_done // 0) window(s) done, newest-first full history) — the watermark appears when the seed completes"
+        else "corpus \(.corpus_cves // 0) CVE(s), watermark \(.watermark // "none")"
+        end)
+      + ", last refresh \(.last_refresh // "never")"
       + (if (.last_error // "") != "" then " — LAST ERROR: \(.last_error)" else "" end)' \
       "$NVD_STATE_DIR/status.json" 2>/dev/null || echo 'status.json unreadable')"
   else

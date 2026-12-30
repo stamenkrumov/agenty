@@ -218,6 +218,19 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path.startswith("/nvd/"):
             with open(os.path.join(LIVE, "nvd-auth.log"), "a") as f:
                 f.write(("key" if self.headers.get("apiKey") else "nokey") + "\n")
+            # LOCA-262: record every NVD request's lastMod window + paging.
+            # The scenarios pin the chunking contract with this log: the live
+            # API 2.0 answers a window over 120 days with a bare 404, so no
+            # request may ever carry a wider one — and a budget-capped pass
+            # must resume at the persisted page index instead of repeating a
+            # completed slice. nvd-auth.log keeps its exact shape (the M34–M36
+            # greps pin "key" as a whole line), hence the separate file.
+            with open(os.path.join(LIVE, "nvd-requests.log"), "a") as f:
+                f.write("start=%s end=%s idx=%s per=%s\n" % (
+                    (q.get("lastModStartDate") or [""])[0],
+                    (q.get("lastModEndDate") or [""])[0],
+                    (q.get("startIndex") or [""])[0],
+                    (q.get("resultsPerPage") or [""])[0]))
             if self._ctl("fail-nvd") is not None:
                 self._raw(500, "{}")
                 return
@@ -577,6 +590,11 @@ write_maint_conf() { # $@ = target specs "dir|ecosystem|subdir"
     echo "MAINT_NVD_KEY_FILE=\"$SB/home/.config/agenty/nvd.env\""
     echo "MAINT_NVD_PACE_MS=0"
     echo "MAINT_NVD_RETRY_WAIT_S=0"
+    # LOCA-262: a generous page budget by default — the M35 seed (≈100 chunks
+    # of one page each against the fixture) must complete in ONE pass no matter
+    # what the library default is. The chunking scenarios (M44–M46) sed this
+    # line down to a small budget to force the capped/resume path.
+    echo "MAINT_NVD_MAX_PAGES=1000"
     # LOCA-260 hermeticity: EVERY sandboxed pass points the Go module proxy at
     # a fixture tree under $SUITE/live (absent unless the scenario wrote one —
     # write_goproxy_list), so a fetch fails rc≠0 and the Go currency scan
@@ -618,6 +636,18 @@ write_nvd_cves() {
       "descriptions":[{"lang":"en","value":"JDBCLoader in SQL JDBC DBLP allows SQL Injection."}],
       "configurations":[{"nodes":[{"cpeMatch":[{"vulnerable":true,"criteria":"cpe:2.3:a:apache:dblp:1.0:*:*:*:*:*:*:*:*"}]}]}]}}]}' \
     > "$SUITE/live/nvd-cves.json"
+}
+
+# LOCA-262: the multi-page NVD fixture — the SAME two records but
+# totalResults=2500. A chunk then spans two pages under the page-index
+# completion rule (idx 1 → 2000 < 2500 → a second page → idx 2 → 4000 ≥ 2500
+# → complete), which is what lets M45/M46 park a chunk mid-window at the page
+# budget and pin the resume. (The stub serves the fixture for any startIndex,
+# so the second page repeats the records — the corpus dedupe absorbs that,
+# exactly like a re-published CVE refreshes in place.)
+write_nvd_cves_multi() {
+  write_nvd_cves
+  sed -i 's/"totalResults":2,/"totalResults":2500,/' "$SUITE/live/nvd-cves.json"
 }
 
 # The rotation watcher's box-wide idle signal (~/.local/state/agenty/watch/
@@ -6164,6 +6194,221 @@ EOF
   assert_out "$report" "## proj1 (code)" "M43: the code-analysis section rendered"
 }
 
+# LOCA-262 — the seed/refresh chunking contract, measured against the live
+# API's real limits (2026-12-30, LOCA-261): a lastMod window over 120 days is
+# answered with a bare HTTP 404, and a per-window page cap pinned the corpus
+# to the oldest ~20k CVEs forever. M44–M46 pin the fix hermetically via the
+# stub's per-request log (nvd-requests.log: start/end/idx/per per call):
+#   M44 no lastMod window over 120 days is ever constructed (the seed
+#       tiles in <=CHUNK_DAYS chunks; a budget-capped pass is ACTIVE progress,
+#       never a fail-closed skip, and carries no last_error)
+#   M45 the seed RESUMES across passes: the in-progress chunk's page index
+#       persists, the next pass continues at it (startIndex=1, not 0), and a
+#       COMPLETED chunk's window is never requested again; a generous budget
+#       then finishes the seed (watermark appears, seed state clears)
+#   M46 the incremental refresh chunks too, and the watermark advances PER
+#       SUCCESSFUL CHUNK (the task's words): a 300-day-old watermark seeds
+#       chunk 1, parks chunk 2 at idx=1 with a cursor, and the next pass
+#       resumes it instead of repeating
+# The multi-page fixture (totalResults=2500, 3 records) makes every chunk
+# span two pages under the page-index completion rule (idx*PAGE_SIZE >=
+# total), which is what parks a chunk mid-window at a small budget.
+
+m44_nvd_no_window_over_120_days() {
+  echo "== M44 NVD chunking — no lastMod window over 120 days, ever (LOCA-262) =="
+  new_sandbox m44
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_nvd_key
+  write_nvd_cves
+  write_maint_gradle "$proj" '{"outdated":{"count":1,"dependencies":[
+    {"group":"org.example","name":"real-update","version":"1.0.0","available":{"release":"1.2.0"}}]}}' \
+    '{"org.apache.logging.log4j:log4j-core":["2.14.1"],
+      "org.example:real-update":["1.0.0"]}'
+  local conf="$SB/home/.config/agenty/maintenance.conf"
+  sed -i 's/^MAINT_NVD_MAX_PAGES=.*/MAINT_NVD_MAX_PAGES=3/' "$conf"
+  printf 'MAINT_NVD_CHUNK_DAYS=110\n' >> "$conf"
+  run_maint "$SB/out1.txt" --once
+  # A budget-capped seed pass is progress, not failure: the layer stays
+  # ACTIVE (findings may file) and status.json carries no error.
+  assert_out "$SB/out1.txt" "NVD corpus refreshed" "M44: the capped seed pass stays active"
+  assert_no_out "$SB/out1.txt" "NVD layer skipped" "M44: a capped pass is not a fail-closed skip"
+  local sd="$SB/home/.local/state/agenty/nvd"
+  local err; err=$(jq -r '.last_error // empty' "$sd/status.json" 2>/dev/null)
+  [[ -z "$err" ]] && ok "M44: no last_error (budget exhaustion is progress, not failure)" \
+    || bad "M44: last_error recorded on a capped pass: $err"
+  [[ "$(jq -r '.capped' "$sd/status.json" 2>/dev/null)" == "true" ]] \
+    && ok "M44: status.json flags the page-budget cap" \
+    || bad "M44: status.json capped not set on a budget-capped pass"
+  [[ "$(jq -r '.seeding' "$sd/status.json" 2>/dev/null)" == "true" ]] \
+    && ok "M44: status.json reports the layer seeding" \
+    || bad "M44: status.json seeding not set during seeding"
+  assert_out "$SB/home/.local/state/agenty/maintenance/last-report.md" "seeding in progress" \
+    "M44: the report names the seeding state"
+  # EVERY requested window is <= 120 days wide (the live API's hard limit).
+  local line s e ss es badwin="" wide=""
+  while IFS= read -r line; do
+    s="${line#*start=}"; s="${s%% *}"
+    e="${line#*end=}"; e="${e%% *}"
+    [[ -n "$s" && -n "$e" ]] || continue
+    ss=$(date -u -d "$s" +%s 2>/dev/null) || { wide="$wide(unparsable: $line)"; continue; }
+    es=$(date -u -d "$e" +%s 2>/dev/null) || { wide="$wide(unparsable: $line)"; continue; }
+    if (( es - ss > 120 * 86400 )); then wide="$wide [$s .. $e]"; fi
+  done < "$SUITE/live/nvd-requests.log"
+  [[ -z "$wide" ]] && ok "M44: every requested lastMod window is <= 120 days" \
+    || bad "M44: a window over 120 days was requested:$wide"
+  # The 3-page budget seeded exactly 3 chunks — three DISTINCT windows
+  # (the seed tiles forward; it never repeats one wide window).
+  local nreq ndist
+  nreq=$(grep -c . "$SUITE/live/nvd-requests.log" 2>/dev/null || true); nreq=${nreq:-0}
+  [[ "$nreq" == 3 ]] && ok "M44: the 3-page budget seeded 3 chunks (3 requests)" \
+    || bad "M44: expected 3 requests, got $nreq"
+  ndist=$(sed 's/ idx=[0-9]*//; s/ per=[0-9]*//' "$SUITE/live/nvd-requests.log" | sort -u | grep -c . || true)
+  [[ "$ndist" == 3 ]] && ok "M44: the three chunk windows are distinct" \
+    || bad "M44: the chunk windows are not distinct ($ndist unique)"
+  # The seed is INCOMPLETE: the resume point lives in the seed state, and
+  # the watermark (the incremental contract) stays unwritten until the seed
+  # completes.
+  [[ -e "$sd/seed.json" ]] && ok "M44: the seed state carries the resume point" \
+    || bad "M44: no seed state after a budget-capped seed pass"
+  [[ ! -e "$sd/watermark" ]] && ok "M44: no watermark while the seed is incomplete" \
+    || bad "M44: watermark written during seeding"
+}
+
+m45_nvd_seed_resumes_across_passes() {
+  echo "== M45 NVD seed resumes across passes — no repeated slice (LOCA-262) =="
+  new_sandbox m45
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_nvd_key
+  write_nvd_cves_multi
+  write_maint_gradle "$proj" '{"outdated":{"count":1,"dependencies":[
+    {"group":"org.example","name":"real-update","version":"1.0.0","available":{"release":"1.2.0"}}]}}' \
+    '{"org.apache.logging.log4j:log4j-core":["2.14.1"],
+      "org.example:real-update":["1.0.0"]}'
+  local conf="$SB/home/.config/agenty/maintenance.conf"
+  sed -i 's/^MAINT_NVD_MAX_PAGES=.*/MAINT_NVD_MAX_PAGES=3/' "$conf"
+  printf 'MAINT_NVD_CHUNK_DAYS=110\n' >> "$conf"
+  local sd="$SB/home/.local/state/agenty/nvd"
+  run_maint "$SB/out1.txt" --once
+  # Pass 1 (budget 3, two-page chunks): chunk 1 completes, chunk 2 parks at
+  # page index 1 — the persisted resume point.
+  [[ "$(jq -r '.idx' "$sd/seed.json" 2>/dev/null)" == 1 ]] \
+    && ok "M45: pass 1 persisted the in-progress chunk's page index (idx=1)" \
+    || bad "M45: seed.json idx wrong: $(cat "$sd/seed.json" 2>/dev/null)"
+  [[ "$(jq -r '.done' "$sd/seed.json" 2>/dev/null)" == 1 ]] \
+    && ok "M45: pass 1 recorded 1 completed chunk" \
+    || bad "M45: seed.json done wrong: $(jq -r '.done' "$sd/seed.json" 2>/dev/null)"
+  [[ ! -e "$sd/watermark" ]] \
+    && ok "M45: pass 1 wrote no watermark (the seed is incomplete)" \
+    || bad "M45: watermark written during seeding"
+  local w1 n1
+  w1=$(sed -n '1p' "$SUITE/live/nvd-requests.log" | sed 's/ idx=[0-9]*//; s/ per=[0-9]*//')
+  n1=$(grep -c . "$SUITE/live/nvd-requests.log" 2>/dev/null || true); n1=${n1:-0}
+  # Pass 2: RESUME — the first request continues at the persisted page index
+  # (the stub logs the wire startIndex: 2000 = page index 1 × 2000/page, NOT
+  # 0), and the COMPLETED chunk 1 window is never asked for again. The pass
+  # stays active (a capped pass is progress).
+  run_maint "$SB/out2.txt" --once
+  local firstidx
+  firstidx=$(sed -n "$((n1 + 1))p" "$SUITE/live/nvd-requests.log" | sed 's/.*idx=\([0-9]*\).*/\1/')
+  [[ "$firstidx" == 2000 ]] && ok "M45: pass 2 resumed at the persisted page index (startIndex=2000, not a restart)" \
+    || bad "M45: pass 2 restarted at startIndex=$firstidx (expected 2000 = page index 1 × 2000)"
+  tail -n +"$((n1 + 1))" "$SUITE/live/nvd-requests.log" \
+    | sed 's/ idx=[0-9]*//; s/ per=[0-9]*//' | grep -qF "$w1" \
+    && bad "M45: pass 2 re-fetched a COMPLETED chunk's window" \
+    || ok "M45: pass 2 never re-fetched a completed slice"
+  assert_out "$SB/out2.txt" "NVD corpus refreshed" "M45: pass 2 stayed active"
+  assert_no_out "$SB/out2.txt" "NVD layer skipped" "M45: pass 2 was not skipped"
+  # A generous budget finishes the seed: the watermark appears (the
+  # incremental contract) and the seed state clears.
+  sed -i 's/^MAINT_NVD_MAX_PAGES=.*/MAINT_NVD_MAX_PAGES=1000/' "$conf"
+  run_maint "$SB/out3.txt" --once
+  [[ -s "$sd/watermark" ]] && ok "M45: the completed seed writes the watermark" \
+    || bad "M45: no watermark after the seed completed"
+  [[ ! -e "$sd/seed.json" ]] && ok "M45: the seed state clears on completion" \
+    || bad "M45: seed.json survived seed completion"
+  assert_out "$SB/home/.local/state/agenty/maintenance/last-report.md" "watermark" \
+    "M45: the completed report names the watermark"
+}
+
+m46_nvd_incremental_chunks_and_per_chunk_watermark() {
+  echo "== M46 NVD incremental refresh — chunks, per-chunk watermark, cursor (LOCA-262) =="
+  new_sandbox m46
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|gradle|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  write_nvd_key
+  write_nvd_cves_multi
+  write_maint_gradle "$proj" '{"outdated":{"count":1,"dependencies":[
+    {"group":"org.example","name":"real-update","version":"1.0.0","available":{"release":"1.2.0"}}]}}' \
+    '{"org.apache.logging.log4j:log4j-core":["2.14.1"],
+      "org.example:real-update":["1.0.0"]}'
+  local conf="$SB/home/.config/agenty/maintenance.conf"
+  sed -i 's/^MAINT_NVD_MAX_PAGES=.*/MAINT_NVD_MAX_PAGES=3/' "$conf"
+  printf 'MAINT_NVD_CHUNK_DAYS=110\n' >> "$conf"
+  local sd="$SB/home/.local/state/agenty/nvd"
+  mkdir -p "$sd"
+  # A 300-day-old watermark: the incremental window spans three 110-day
+  # chunks — too wide for one request, so the refresh must chunk it.
+  # (Epoch arithmetic, never `date -d "$wm0 +110 days"`: GNU date reads the
+  # leading "+110" as a timezone offset and the result is silently wrong.)
+  local wm0 wm1
+  wm0=$(date -u -d '300 days ago' '+%Y-%m-%dT%H:%M:%S')
+  wm1=$(date -u -d "@$(( $(date -u -d "$wm0" +%s) + 110 * 86400 ))" '+%Y-%m-%dT%H:%M:%S')
+  printf '%s' "$wm0" > "$sd/watermark"
+  run_maint "$SB/out1.txt" --once
+  # Pass 1 (budget 3): chunk 1 completes — the watermark ADVANCES per
+  # successful chunk (wm0 + 110d, exactly); chunk 2 parks at page index 1
+  # with a cursor. No window over 120 days, no skip, no error.
+  [[ "$(cat "$sd/watermark" 2>/dev/null)" == "$wm1" ]] \
+    && ok "M46: the watermark advanced per completed chunk (wm0 + 110d)" \
+    || bad "M46: watermark wrong: got '$(cat "$sd/watermark" 2>/dev/null)' want '$wm1'"
+  [[ "$(jq -r '.idx' "$sd/cursor.json" 2>/dev/null)" == 1 ]] \
+    && ok "M46: the parked chunk carries a cursor at idx=1" \
+    || bad "M46: cursor.json wrong: $(cat "$sd/cursor.json" 2>/dev/null)"
+  assert_out "$SB/out1.txt" "NVD corpus refreshed" "M46: pass 1 stayed active"
+  assert_no_out "$SB/out1.txt" "NVD layer skipped" "M46: pass 1 was not skipped"
+  # Pass 2: resume the parked chunk at page index 1 (the wire startIndex is
+  # 2000 = 1 × 2000/page, not 0), finish it, and finish the window — the
+  # cursor clears and the watermark lands at the window end.
+  local n1; n1=$(grep -c . "$SUITE/live/nvd-requests.log" 2>/dev/null || true); n1=${n1:-0}
+  run_maint "$SB/out2.txt" --once
+  local firstidx
+  firstidx=$(sed -n "$((n1 + 1))p" "$SUITE/live/nvd-requests.log" | sed 's/.*idx=\([0-9]*\).*/\1/')
+  [[ "$firstidx" == 2000 ]] && ok "M46: pass 2 resumed the parked chunk at page index 1 (startIndex=2000)" \
+    || bad "M46: pass 2 restarted at startIndex=$firstidx (expected 2000 = page index 1 × 2000)"
+  [[ ! -e "$sd/cursor.json" ]] && ok "M46: the cursor clears when the window completes" \
+    || bad "M46: cursor.json survived window completion"
+  local wm2; wm2=$(cat "$sd/watermark" 2>/dev/null)
+  local wm220; wm220=$(date -u -d "@$(( $(date -u -d "$wm0" +%s) + 220 * 86400 ))" '+%Y-%m-%dT%H:%M:%S')
+  [[ "$wm2" > "$wm220" ]] && ok "M46: the finished window left the watermark at its end" \
+    || bad "M46: watermark after completion wrong: '$wm2' (want > '$wm220')"
+  # And the whole run never asked for a window over 120 days.
+  local line s e ss es wide=""
+  while IFS= read -r line; do
+    s="${line#*start=}"; s="${s%% *}"
+    e="${line#*end=}"; e="${e%% *}"
+    [[ -n "$s" && -n "$e" ]] || continue
+    ss=$(date -u -d "$s" +%s 2>/dev/null) || continue
+    es=$(date -u -d "$e" +%s 2>/dev/null) || continue
+    (( es - ss > 120 * 86400 )) && wide="$wide [$s .. $e]"
+  done < "$SUITE/live/nvd-requests.log"
+  [[ -z "$wide" ]] && ok "M46: no window over 120 days in either pass" \
+    || bad "M46: a window over 120 days was requested:$wide"
+}
+
 # S61 — LOCA-222: a session's liveness is judged under the agent IT was
 # spawned with, not under whoever the selection points at today. The incident
 # (2026-12-22 19:11): `agenty agents select opencode` — a sanctioned op —
@@ -6622,7 +6867,10 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m40_sast_static_security_analysis
   m41_dynamic_toolchain_resolution
   m42_rust_detection_coverage_gap
-  m43_detects_all_ecosystems_from_contents)
+  m43_detects_all_ecosystems_from_contents
+  m44_nvd_no_window_over_120_days
+  m45_nvd_seed_resumes_across_passes
+  m46_nvd_incremental_chunks_and_per_chunk_watermark)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

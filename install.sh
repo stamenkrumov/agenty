@@ -662,6 +662,11 @@ deploy_code "$REPO/watchers/maintenance/maintenance.sh" "$SHARE_DIR/maintenance.
 # for it in its own directory, and a missing library leaves the layer inert
 # (every entry point guarded) rather than failing a pass.
 deploy_code "$REPO/watchers/maintenance/nvd.sh"       "$SHARE_DIR/nvd.sh" 644
+# LOCA-260: the ecosystems library (detection, dynamic toolchain resolution,
+# Go proxy fetch, SAST rules) rides beside the watcher — same sourced-644
+# shape as nvd.sh; a missing library leaves the LOCA-260 faces inert (every
+# entry point guarded) rather than failing a pass.
+deploy_code "$REPO/watchers/maintenance/ecosystems.sh" "$SHARE_DIR/ecosystems.sh" 644
 deploy_code "$REPO/docs/DESIGN.md"                   "$SHARE_DIR/DESIGN.md" 644
 # LOCA-41: the adapters registry tree — the runners resolve it exe-relative
 # (Go) / script-relative (bash fallback), so it must sit at the deployed share

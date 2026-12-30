@@ -8,6 +8,39 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.0 — 2026-12-30
+
+- **feat: the maintenance watcher becomes a context-aware AI-powered
+  maintainer (LOCA-260).** A pass no longer trusts a fixed manifest list:
+  for every target it reads the directory's contents and scans each
+  ecosystem it finds — Go modules, Gradle, npm, pip, and Rust (named as an
+  honest coverage gap until a scanner is wired). "none" targets became the
+  detect face (alias "auto"); a target is inert only when detection
+  verifies it holds no ecosystem markers, so the agenty Go module itself is
+  no longer invisible to maintenance. A new sourced library
+  (`watchers/maintenance/ecosystems.sh`, deployed beside the watcher)
+  carries detection, toolchain resolution, the Go proxy client and the
+  SAST rule table; a library-absent install logs an install gap instead of
+  inventing coverage.
+- **feat: blind spots flag themselves — toolgap findings (LOCA-260).** When
+  a declared ecosystem's scan tool cannot resolve (npm off PATH, no Gradle
+  wrapper, no Go toolchain), the pass files a "toolgap" task with
+  remediation guidance instead of a silent zero. Toolchains resolve
+  dynamically: the project's declared version first (`.nvmrc` /
+  `package.json engines.node` through nvm), then PATH, then the highest
+  nvm-installed copy, then well-known candidate directories — the log
+  always names the resolved toolchain.
+- **feat: Go scanning and code-level security analysis (LOCA-260).** Go
+  currency reads the module proxy's version list (direct requires only —
+  transitive noise never files) and resolves through the existing LOCA-145
+  compatible-line rules, now v-prefix-aware; govulncheck output joins the
+  security lane under the existing fingerprint/dedupe rules. A SAST pass
+  over every target dir flags committed secrets, injection-prone patterns
+  and insecure config — report-and-schedule only: matched values are
+  redacted by construction and project code is never edited
+  (`MAINT_SAST=off` disables). Hermetic coverage: watcher scenarios
+  M38–M43; README and the conf template updated in the same branch.
+
 ## 1.16.0 — 2026-12-30
 
 - **feat: integrate the NVD vulnerability API as core framework functionality

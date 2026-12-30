@@ -63,8 +63,12 @@ const (
 // auditAreas / auditSeverities / auditStatuses are the v1 vocabulary. A
 // new value is a deliberate act: ingest refuses anything else, so a typo in
 // a call site cannot invent a new dialect.
+//
+// "mcp" joined with LOCA-257 (the spawn-time MCP health pass files the
+// unhealthy servers it detects here — one open finding per server, so the
+// flag has a durable record with an action beside the in-session banner).
 var (
-	auditAreas      = []string{"prompts", "watchers", "flows", "endpoints", "config", "engine", "repo"}
+	auditAreas      = []string{"prompts", "watchers", "flows", "endpoints", "config", "engine", "repo", "mcp"}
 	auditSeverities = []string{"info", "warning", "error"}
 	auditStatuses   = []string{"new", "seen", "applied", "dismissed"}
 )

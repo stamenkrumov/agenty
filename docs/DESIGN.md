@@ -345,6 +345,23 @@ message):
 Long prompt text is safe: the wrapper quotes args with `printf '%q'` into the
 pane command.
 
+**MCP health pass at spawn (LOCA-257).** When a session is spawned from a
+seeded agent config (the `configDriven` path — never on an unseeded machine,
+so the parity fixtures are untouched), the wrapper runs a bounded health check
+over the session's effective MCP config before the session starts. A declared
+server that cannot work is *flagged, never fatal*: a stdio entry whose command
+is missing or whose process does not complete the `initialize` handshake, an
+`http` entry whose endpoint does not answer, and an entry with neither command
+nor url are each reported with the server name, the reason, and where to fix
+it — the session still starts. The same pass reports the registrations
+`--strict-mcp-config` hides from the session (the agent's registration file and
+the project's `.mcp.json`) so the two registration worlds stop being invisible
+to each other. Every unhealthy server is also filed into the audit findings
+store (area `mcp`, one open finding per server), and `agenty watch --status`
+carries a one-line summary of the open ones. Kill switch `AGENTY_MCP_HEALTH=off`;
+per-server budget `AGENTY_MCP_HEALTH_TIMEOUT` (seconds, default 5). The pass
+never aborts a spawn and swallows its own store errors.
+
 ## 7. The two static prompts (generic — no project name, no task number, no date)
 
 > **LOCA-152 note (2026-12-19):** the live resolution source is the skills
@@ -1625,7 +1642,7 @@ story's later outcomes and read from the same store.
 `~/.local/state/agenty/audit/` — the same file shape as the event stream
 beside it (§18): `findings.jsonl`, one JSON object per finding, every key
 always present: `id`, `scan_id`, `ts` (RFC3339 UTC), `area`
-(prompts | watchers | flows | endpoints | config | engine | repo),
+(prompts | watchers | flows | endpoints | config | engine | repo | mcp),
 `severity` (info | warning | error), `title`, `detail`, `action`
 (`{text, patch}` — the patch is a path inside the store, `patches/<id>.patch`,
 empty when the finding carries no deterministic fix), `status`

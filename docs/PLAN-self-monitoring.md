@@ -51,7 +51,7 @@ verifies the patch at scan time; no model runs at apply time.
 2. **The findings store.** `~/.local/state/agenty/audit/` — the same file
    shape as `events.log` and `watch.log`: `findings.jsonl`, one JSON object
    per finding: `id`, `scan_id`, `ts`, `area` (prompts | watchers | flows |
-   endpoints | config | engine | repo), `severity` (info | warning | error),
+   endpoints | config | engine | repo | mcp), `severity` (info | warning | error),
    `title`, `detail`, `action` (text description, patch file when there is
    one), `status` (new | seen | applied | dismissed). Patches live beside the
    log as `patches/<id>.patch`; scan records as `scans/<scan_id>.json`. Old

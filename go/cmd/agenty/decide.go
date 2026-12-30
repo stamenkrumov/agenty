@@ -1957,4 +1957,11 @@ func (w *watcher) printStatus() {
 	if hint := auditHintLine(w.cfg); hint != "" {
 		fmt.Println(hint)
 	}
+	// LOCA-257: the unhealthy-MCP-server carrier — one dim line under the
+	// table when the audit store holds open (new/seen) mcp-area findings,
+	// the servers named. Same read-only, absent-store-renders-nothing
+	// discipline as the nudge above, so the parity contract holds.
+	if line := mcpHealthStatusLine(w.cfg); line != "" {
+		fmt.Println(line)
+	}
 }

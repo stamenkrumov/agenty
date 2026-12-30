@@ -970,6 +970,24 @@ func wrapperMain(args []string) {
 		disallowCSV = disallowedToolsCSV
 	}
 
+	// ---- LOCA-257: the MCP health pass — a bounded health check over the
+	// session's effective MCP config at spawn (mcp_health.go). Every declared
+	// server is checked (stdio: command exists + a bounded initialize
+	// handshake; http: the endpoint answers) and the registrations
+	// --strict-mcp-config hides are reported alongside. The result is the
+	// in-session flag (printed on the start surface below) and the durable
+	// record (the audit findings store, area mcp). Gated on configDriven —
+	// the seeded world, the LOCA-68/75/101 precedent applied to this surface:
+	// the unseeded parity-harness world (whose fixtures carry an `agenty`
+	// entry that is not on the sandbox PATH) keeps byte-identical output.
+	// NOTIFY, NEVER FAIL: the pass never aborts the spawn — a broken MCP
+	// degrades the session's tool surface, it does not take the session down.
+	var mcpHealth mcpHealthReport
+	if configDriven && mcpConfig != "" {
+		mcpHealth = mcpHealthPass(mcpConfig, agentMcpServersFile(agent), projectRoot)
+		mcpHealthFileFindings(mcpHealthAuditCfg(), mcpHealth, mcpConfig)
+	}
+
 	// ---- agent argv (bin/agenty:445–487). Ordering NOTE carried over:
 	// --mcp-config and --tools are VARIADIC in Claude Code, so each must be
 	// followed by another --flag, never sit directly before the user's args.
@@ -1198,6 +1216,13 @@ func wrapperMain(args []string) {
 		fmt.Println()
 	}
 	fmt.Println(wrapperStartedText(session, projectRoot, model, mode, mcpTag, maxSubagents))
+	// LOCA-257: the MCP health flag rides the start surface — the last thing
+	// on screen before the pane attaches, so a server that cannot start (or a
+	// registration the session cannot see) is visible to the user, not only in
+	// a log. Empty when the pass found nothing (the common case).
+	if txt := mcpHealthBannerText(mcpHealth); txt != "" {
+		fmt.Println(txt)
+	}
 	attachSession(session)
 }
 

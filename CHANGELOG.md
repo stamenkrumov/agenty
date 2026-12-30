@@ -8,6 +8,26 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.14.0 — 2026-12-30
+
+- **feat: detect non-working MCP servers at spawn and flag them
+  (LOCA-257).** A session spawned from a seeded agent config now gets a
+  bounded health check over its effective MCP config before it starts. A
+  declared server that cannot work — a stdio entry whose command is missing
+  or whose process never completes the `initialize` handshake, an `http`
+  entry whose endpoint does not answer, an entry with neither command nor
+  url — is flagged with the server name, the reason and where to fix it, and
+  the session still starts: notify, never a spawn failure. The same pass
+  reports the registrations `--strict-mcp-config` hides from the session (the
+  agent's registration file and the project's `.mcp.json`), so the two
+  registration worlds stop being invisible to each other. Every unhealthy
+  server is filed into the audit findings store (area `mcp`, one open finding
+  per server) and `agenty watch --status` carries a one-line summary of the
+  open ones. `AGENTY_MCP_HEALTH=off` is the kill switch and
+  `AGENTY_MCP_HEALTH_TIMEOUT` bounds each server's budget (default 5s). The
+  pass rides only the config-driven launch path, so the frozen parity
+  fixtures are untouched; hermetic tests cover detection without network.
+
 ## 1.13.0 — 2026-12-30
 
 - **feat: websearch (SearXNG-backed) joins the mandatory MCP core set

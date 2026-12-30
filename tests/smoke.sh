@@ -6153,6 +6153,68 @@ else
   (( scm_fail == 0 )) && ok "spawn MCP allowlist merge pinned (LOCA-168)"
 fi
 
+echo "== MCP health pass (LOCA-257) =="
+# LOCA-257: a declared MCP server that cannot start fails silently today —
+# the session loses its tools and the only trace is a connection note no user
+# ever sees (the real example: the unlimited_svg entry pointing at a gone
+# server path since 2026-12-13). The spawn-time health pass checks every
+# server the effective MCP config declares — stdio: command exists + a bounded
+# initialize handshake; http: the endpoint answers — flags each failure to the
+# user (server, reason, where to fix it) on the start surface and in the
+# audit findings store (area mcp), and reports the registrations
+# --strict-mcp-config hides from the session. NOTIFY, NEVER FAIL: no check
+# aborts the spawn. Pinned here on fixture configs and fixture servers only
+# (throwaway HOME, throwaway scripts, 127.0.0.1 endpoints — no network, no
+# live daemon): the missing-command and failed-handshake detections, the
+# unreachable- and answering-endpoint cases, the malformed entry, the hidden
+# registration scan across the three scopes, the store's one-open-finding
+# dedupe, the --status carrier and the start-surface banner. Plus the
+# oracle-side invariant (the LOCA-168 precedent): the health pass is Go-only —
+# the bash oracle files carry no health code. Red until the pass lands (TDD).
+# Same gate block as the LOCA-168 section — one package, -run-filtered, warm
+# GOCACHE: fast on the commit path.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "MCP health pass" "no Go toolchain reachable"
+else
+  MCPH_LOG="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestMcpHealth' -count=1 -v ) >"$MCPH_LOG" 2>&1; then
+    mcp_h_go_rc=0
+  else
+    mcp_h_go_rc=1
+  fi
+  mcp_h_fail=0
+  if (( mcp_h_go_rc != 0 )); then
+    bad "MCP health pass: go test failed — $(tail -5 "$MCPH_LOG" | tr '\n' ';')"
+    mcp_h_fail=1
+  fi
+  for mcp_h_tn in TestMcpHealthStdioMissingCommand \
+                   TestMcpHealthStdioHandshake \
+                   TestMcpHealthHTTP \
+                   TestMcpHealthMalformedEntry \
+                   TestMcpHealthHiddenRegistrations \
+                   TestMcpHealthFindingStore \
+                   TestMcpHealthStatusLine \
+                   TestMcpHealthBannerText \
+                   TestMcpHealthKnobs; do
+    if grep -q -- "--- PASS: $mcp_h_tn" "$MCPH_LOG"; then
+      ok "MCP health pass: $mcp_h_tn"
+    else
+      bad "MCP health pass: $mcp_h_tn missing or not passing (red until the pass lands)"
+      mcp_h_fail=1
+    fi
+  done
+  rm -f "$MCPH_LOG"
+  # The oracle-side invariant: the health pass is Go-only (the LOCA-168
+  # precedent) — its code must not leak into the bash oracle.
+  if grep -q "mcpHealth\|MCP health\|initialize handshake" \
+       bin/agenty watchers/task-rotation/watch.sh; then
+    bad "MCP health pass: health code leaked into the bash oracle"
+    mcp_h_fail=1
+  fi
+  (( mcp_h_fail == 0 )) && ok "MCP health pass pinned (LOCA-257)"
+fi
+
 echo "== agenty MCP server core (LOCA-191) =="
 # LOCA-191 (O1 of story LOCA-189, docs/PLAN-mcp-server.md §2/§4): the
 # protocol foundation of the agenty MCP server — `agenty mcp` serves

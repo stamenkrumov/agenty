@@ -6082,7 +6082,17 @@ m40_sast_static_security_analysis() {
   # filed task text).
   local aws_example_key="AKIA""IOSFODNN7EXAMPLE"
   printf 'package main\n\nconst awsKey = "%s"\n' "$aws_example_key" > "$proj/src/config.go"
-  printf 'import os, subprocess\n\nos.system(cmd)\nsubprocess.run(cmd, shell=True)\n' > "$proj/src/run.py"
+  # The injection-shaped Python is ASSEMBLED from quoted fragments on
+  # purpose too (LOCA-266, 2026-12-31): written as one literal, the fixture
+  # line itself matched the scanner's injection patterns — the os-dot-system
+  # call and the shell-equals-True keyword — so the maintenance watcher
+  # flagged this very file on every pass: the same self-referential false
+  # positive LOCA-265 fixed for the AWS key. The assembled value is
+  # byte-identical in the sandbox project, so every M40 assertion below
+  # still tests the real behavior (the scanner fires on the planted file).
+  local py_shell_a="os"".system(cmd)"
+  local py_shell_b="subprocess.run(cmd,"" shell""=True)"
+  printf 'import os, subprocess\n\n%s\n%s\n' "$py_shell_a" "$py_shell_b" > "$proj/src/run.py"
   printf '#!/usr/bin/env bash\nchmod 777 "$DIR"\necho ok\n' > "$proj/scripts/setup.sh"
   printf 'package main\n\nfunc main() {}\n' > "$proj/src/clean.go"
   local before after

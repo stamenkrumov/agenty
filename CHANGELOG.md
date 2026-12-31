@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.4 — 2026-12-31
+
+- **fix: the M40 SAST fixture no longer trips the shell-injection scanner
+  it tests (LOCA-266).** The fixture's planted injection-shaped Python was
+  written as a single literal inside `tests/watcher.sh`, so the fixture's
+  own line matched the maintenance scanner's shell-injection pattern — the
+  watcher flagged the test file on every pass, the same self-referential
+  false positive LOCA-265 retired for the AWS key. The fixture now
+  assembles the planted Python at runtime from adjacent quoted fragments,
+  so the sandbox project still receives a byte-identical `run.py` and every
+  M40 assertion (the scanner fires on the planted file) tests the same
+  behavior. The tracked tree is clean for the rule again; the sibling
+  false positives (eval-injection, chmod-777) are tracked separately as
+  LOCA-267 and LOCA-268.
+
 ## 1.17.3 — 2026-12-31
 
 - **fix: the M40 SAST fixture no longer trips the scanner it tests

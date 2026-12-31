@@ -1655,11 +1655,18 @@ repl_ready() { # $1=session
 # pane_idle $session → rc 0 ⇔ the REPL is sitting at an EMPTY input box with NO
 # live activity. The bottom pane lines are the fixed REPL layout:
 #
-#   <history>                task list / tool lines / code / text
-#   <turn line>              LIVE while the turn is active: "✻ <desc>…" — with
-#                            "(5m 52s · ↓ N tok)" while the model generates,
-#                            WITHOUT the timing while a tool is running (the
-#                            line persists through tool runs; verified 2026-11-27)
+#   <history>                task list / tool lines / code / text — and a
+#                            PERSISTENT turn-completion summary line (since
+#                            the 2026-12-30 observation): "✻ Cooked for 1m
+#                            31s · done 12:11 AM" (✻ = e2 9c bb). It stays in
+#                            history after the turn ends — a FINISHED-turn
+#                            record, not live activity.
+#   <turn line>              LIVE while the turn is active: the spinner line
+#                            with "(5m 52s · ↓ N tok)" while the model
+#                            generates, WITHOUT the timing while a tool is
+#                            running (verified 2026-11-27; the glyph itself
+#                            varies with the CLI version — a frozen ◻ was
+#                            observed 2026-12-30)
 #   <tokens line>            "134396 tokens" / "3% until auto-compact"
 #   ──────────────────────────
 #   ❯ <input box>            always exactly 4 lines from the bottom
@@ -1673,22 +1680,33 @@ repl_ready() { # $1=session
 #   "Running…"              the live tool status "⎿ Running…" (covers a tool
 #                           whose output has pushed the "✻" line out of the
 #                           window)
-# A session whose turn died (failed tool call, API error, abort) leaves NONE of
-# these behind — a finished turn renders its final message in place of the
-# "✻" line and history shows completed tool results, never "Running…".
+#
+# INCIDENT 2026-12-30 (LOCA-263): the completion summary carries the SAME ✻
+# glyph as the live turn line, so the whole-window marker grep read an
+# idle-at-REPL session as "working" — forever: value-screener sat unrecovered
+# for 2h23m while Monitor C skipped it in silence (the skip-reason logging
+# that ships with LOCA-263 is the other half of that fix). Lines carrying
+# the fixed-string "· done " token are FINISHED-turn summaries and are
+# dropped from the marker scan; live lines never carry the token (live
+# timing renders "(5m 52s · ↓ N tok)", never "· done "). The input-line
+# check still sees the raw window.
+#
 # The empty input box is "❯" (e2 9d af) + a single NBSP (c2 a0); a box with
 # typed text in it means a human is intervening, which must never read as idle
 # (a multi-line draft likewise displaces the ❯ line and fails the check).
 # All byte-based on purpose: the daemon runs under systemd with no locale, so
 # regex character classes are not trustworthy for multibyte glyphs.
 pane_idle() { # $1=session
-  local c input rest
+  local c input rest scan
   c=$(tmux capture-pane -p -t "$1" 2>/dev/null | tail -n 16) || return 1
   [[ -n "$c" ]] || return 1
   input=$(printf '%s\n' "$c" | sed -n '14p')         # 3 lines from the bottom
   rest=$(printf '%s' "$input" | sed 's/^❯//')
   [[ -z "$rest" || "$rest" == $'\xc2\xa0' || "$rest" == " " || "$rest" == $'\xc2\xa0 ' ]] || return 1
-  grep -qE '✻|Compacting|Retrying|Running…' <<<"$c" && return 1
+  # LOCA-263: finished-turn completion summaries are not live activity —
+  # drop them (fixed-string "· done ") before the marker scan.
+  scan=$(printf '%s\n' "$c" | grep -vF '· done ')
+  grep -qE '✻|Compacting|Retrying|Running…' <<<"$scan" && return 1
   return 0
 }
 
@@ -2428,30 +2446,66 @@ pass_project() {
     # with a fresh unconsumed handoff and the standard Monitor A rotation
     # completes the recovery. Once the session is gone, Monitor B spawns the
     # replacement with the CONTINUE prompt when a free KV slot exists.
-    local int_idle=0 recovered_now=0
-    if (( ${WATCH_INTERRUPT_MIN:-0} > 0 && attached == 0 && external == 0 )); then
-      if pane_idle "$sess" && conv_quiet "${proj//\//-}" "$WATCH_INTERRUPT_MIN" && ! pane_work_in_flight "$sess"; then
+    local int_idle=0 recovered_now=0 int_reason="" conv_base_c="" int_prev=""
+    if (( ${WATCH_INTERRUPT_MIN:-0} > 0 && external == 0 )); then
+      # LOCA-263 (2026-12-30 incident): every in-scope skip records its
+      # reason — state key int_skip, logged to watch.log only when the
+      # reason CHANGES (the 20 s poll must not flood, and the state file
+      # survives restarts, so a restarted watcher does not re-log the same
+      # skip). The incident's session was skipped for 2h23m with no trace
+      # at all. Out of scope, never logged: the monitor disarmed
+      # (WATCH_INTERRUPT_MIN=0 — deliberate config) and external sessions
+      # (not the watcher's to recover).
+      if (( attached == 1 )); then
+        int_reason="attached"
+      elif ! pane_idle "$sess"; then
+        int_reason="pane-not-idle"
+      elif ! conv_quiet "${proj//\//-}" "$WATCH_INTERRUPT_MIN"; then
+        int_reason="conversation-active"
+      elif pane_work_in_flight "$sess"; then
+        int_reason="work-in-flight"
+      else
+        # did_work: the conversation dir changed since THIS session's spawn
+        # baseline
+        conv_base_c=$(st_get "$sf" conv_baseline "")
+        if [[ -z "$conv_base_c" ]]; then
+          int_reason="no-baseline"
+        elif ! conv_dir_fresh "${proj//\//-}" "$conv_base_c"; then
+          int_reason="no-work-since-baseline"
+        elif (( handoff_trigger == 1 || done_trigger == 1 || mcp_trigger == 1 )); then
+          int_reason="rotation-pending"
+        fi
+      fi
+      if [[ -n "$int_reason" ]]; then
+        int_prev=$(st_get "$sf" int_skip "")
+        if [[ "$int_prev" != "$int_reason" ]]; then
+          log "$base" "INTERRUPTED-check skip $sess: $int_reason"
+        fi
+        st_set "$sf" int_skip "$int_reason"
+      else
         int_idle=1
       fi
     fi
     if (( int_idle == 1 )); then
-      local did_work=0 conv_base_c
-      conv_base_c=$(st_get "$sf" conv_baseline "")
-      [[ -n "$conv_base_c" ]] && conv_dir_fresh "${proj//\//-}" "$conv_base_c" && did_work=1
-      if (( did_work == 1 )) && (( handoff_trigger == 0 && done_trigger == 0 && mcp_trigger == 0 )); then
-        local act_epoch
-        act_epoch=$(find "$HOME/.claude/projects/${proj//\//-}" -maxdepth 1 -name '*.jsonl' -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 | cut -d. -f1)
-        if (( DRY )); then
-          D_STATE["$proj"]="RECOVERING"
-          NEXT_ACTION["$proj"]="would RECOVER interrupted session $sess: write recovery HANDOFF.md + kill + respawn CONTINUE when a slot is free (idle at REPL, no work >${WATCH_INTERRUPT_MIN}m, no marker)"
-        else
-          write_recovery_handoff "$proj" "$sess" "${act_epoch:-0}"
-          recovered_now=1
-          log "$base" "INTERRUPTED session detected + auto-recovered: $sess idle at REPL, no work for >${WATCH_INTERRUPT_MIN}m, no marker — recovery HANDOFF.md written, killing the dead session; the next pass spawns CONTINUE when a free slot exists"
-          tmux kill-session -t "$sess" 2>/dev/null || true
-          D_STATE["$proj"]="RECOVERING"
-          NEXT_ACTION["$proj"]="interrupted session killed — recovery handoff written; CONTINUE spawn pending (free KV slot / one-per-pass)"
-        fi
+      # int_reason=="" already proved: pane idle, conversation quiet, no work
+      # in flight, did-work since the spawn baseline, no pending marker
+      # trigger — the recovery path.
+      local act_epoch
+      act_epoch=$(find "$HOME/.claude/projects/${proj//\//-}" -maxdepth 1 -name '*.jsonl' -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 | cut -d. -f1)
+      # LOCA-263: recovery invalidates the skip reason — clear it (only when
+      # set; a clean run never creates the key).
+      int_prev=$(st_get "$sf" int_skip "")
+      [[ -n "$int_prev" ]] && st_set "$sf" int_skip ""
+      if (( DRY )); then
+        D_STATE["$proj"]="RECOVERING"
+        NEXT_ACTION["$proj"]="would RECOVER interrupted session $sess: write recovery HANDOFF.md + kill + respawn CONTINUE when a slot is free (idle at REPL, no work >${WATCH_INTERRUPT_MIN}m, no marker)"
+      else
+        write_recovery_handoff "$proj" "$sess" "${act_epoch:-0}"
+        recovered_now=1
+        log "$base" "INTERRUPTED session detected + auto-recovered: $sess idle at REPL, no work for >${WATCH_INTERRUPT_MIN}m, no marker — recovery HANDOFF.md written, killing the dead session; the next pass spawns CONTINUE when a free slot exists"
+        tmux kill-session -t "$sess" 2>/dev/null || true
+        D_STATE["$proj"]="RECOVERING"
+        NEXT_ACTION["$proj"]="interrupted session killed — recovery handoff written; CONTINUE spawn pending (free KV slot / one-per-pass)"
       fi
     fi
 

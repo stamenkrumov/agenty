@@ -53,6 +53,7 @@ invocation).
   "idle-markers": [],
   "idle-prompt": "",
   "idle-blank-rests": [],
+  "idle-done-line": "",
   "conv-log-dir": "",
   "mcp-cache-dir": "",
   "mcp-servers-file": "",
@@ -112,6 +113,11 @@ invocation).
 - `idle-prompt` / `idle-blank-rests` — optional: the prompt glyph the idle
   probe trims and the trailing-rest strings that count as an EMPTY input
   box. No blank-rests declared → the agent is never idle (honest).
+- `idle-done-line` — optional: the substring marking FINISHED-turn summary
+  lines that persist in pane history (claude-code: `"· done "`). The idle
+  probe drops those lines from the live-marker scan — without it a persistent
+  completion line sharing a glyph with the live spinner reads an idle session
+  as working forever (LOCA-263). Not declared → no filtering.
 - `conv-log-dir` — OPTIONAL capability: where the agent keeps its
   conversation log. `{{HOME}}` and `{{PROJECT_ESC}}` are the only accepted
   placeholders (an unknown one is a validation error). An agent without one

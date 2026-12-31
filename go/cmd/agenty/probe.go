@@ -375,9 +375,28 @@ func (w *watcher) paneIdle(proj, sess string) bool {
 	if !blank {
 		return false
 	}
-	// live-activity markers in the captured window
+	// live-activity markers in the captured window — LOCA-263: lines carrying
+	// the adapter's idle-done-line are FINISHED-turn summaries, not live
+	// activity. Current Claude Code leaves a turn-completion line PERSISTING
+	// in history above the idle input box ("✻ Cooked for 1m 31s · done
+	// 12:11 AM"); the 2026-12-30 incident's session carried one inside the
+	// bottom-16 window, the whole-window ✻ scan read it as a live turn, and
+	// Monitor C silently skipped the idle session for 2h23m. Filter those
+	// lines out of the marker scan only — the input-line check above still
+	// sees the raw window (a done line is never the ❯ line in practice, and
+	// the blank-rests contract must not weaken).
+	scan := c
+	if a.IdleDoneLine != "" {
+		kept := make([]string, 0, len(clines))
+		for _, ln := range clines {
+			if !strings.Contains(ln, a.IdleDoneLine) {
+				kept = append(kept, ln)
+			}
+		}
+		scan = strings.Join(kept, "\n")
+	}
 	for _, marker := range a.IdleMarkers {
-		if strings.Contains(c, marker) {
+		if strings.Contains(scan, marker) {
 			return false
 		}
 	}

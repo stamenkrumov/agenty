@@ -6070,7 +6070,18 @@ m40_sast_static_security_analysis() {
   # Planted findings: the AWS docs' EXAMPLE key (published, never a real
   # credential), injection-shaped Python, a world-writable chmod; plus a
   # clean file proving the scanner is selective.
-  printf 'package main\n\nconst awsKey = "AKIAIOSFODNN7EXAMPLE"\n' > "$proj/src/config.go"
+  #
+  # The example key is ASSEMBLED from two quoted pieces on purpose
+  # (LOCA-265, 2026-12-31): written as one literal, the fixture line itself
+  # matched the scanner's AKIA pattern, so the maintenance watcher flagged
+  # this very file on every pass — a self-referential false positive, and
+  # Done tasks are closed history to the dedupe, so closing the filed task
+  # could not stop the re-filing. The assembled value is byte-identical in
+  # the sandbox project, so every M40 assertion below still tests the real
+  # behavior (the scanner fires on it, and the value is redacted from the
+  # filed task text).
+  local aws_example_key="AKIA""IOSFODNN7EXAMPLE"
+  printf 'package main\n\nconst awsKey = "%s"\n' "$aws_example_key" > "$proj/src/config.go"
   printf 'import os, subprocess\n\nos.system(cmd)\nsubprocess.run(cmd, shell=True)\n' > "$proj/src/run.py"
   printf '#!/usr/bin/env bash\nchmod 777 "$DIR"\necho ok\n' > "$proj/scripts/setup.sh"
   printf 'package main\n\nfunc main() {}\n' > "$proj/src/clean.go"
@@ -6083,7 +6094,7 @@ m40_sast_static_security_analysis() {
     && ok "M40: three SAST rules fire (aws-key, shell-injection, chmod-777); the clean file files nothing" \
     || bad "M40: SAST findings wrong — n=$n titles: $titles"
   jq -rs 'map(.description|tostring)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null \
-    | grep -q 'AKIAIOSFODNN7EXAMPLE' \
+    | grep -q "$aws_example_key" \
     && bad "M40: the secret VALUE leaked into the task description — it must be redacted" \
     || ok "M40: the secret value is redacted from the task text"
   grep -qi 'critical' "$SUITE/live/notify.log" 2>/dev/null \

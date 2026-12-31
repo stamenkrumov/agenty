@@ -8,6 +8,19 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.19.1 — 2026-12-31
+
+- **test + docs: sink-level assertions for the stylized mail, and the docs
+  describe what ships (LOCA-275).** `tests/notify.sh` now proves the wire is
+  the stylized mail: a shape checker verifies one sink DATA record per send —
+  `multipart/alternative` on the fixed boundary, both MIME parts in order,
+  the plain body's content and the severity-coloured HTML markup — on an
+  event send and on the settings screen's test send, with a pre-stylization
+  fixture proving the check is not vacuous (the wiring itself landed with
+  1.19.0 / LOCA-274). The notification sections of `docs/DESIGN.md`,
+  `docs/WEB-UI.md` and `README.md` describe the shipped multipart mail, and
+  `docs/PLAN-stylized-email.md`'s status line reflects the landed outcomes.
+
 ## 1.19.0 — 2026-12-31
 
 - **feat: stylized email — the notification mail becomes a designed

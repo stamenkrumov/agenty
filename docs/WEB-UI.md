@@ -419,9 +419,14 @@ The channel is live. Every event that lands on the stream gets a delivery
 attempt when the email card is enabled and the kind passes the shared
 filter — the same stream and the same filter list the browser channel
 reads, so the two channels differ only in transport. A mail's subject is
-`[agenty] <kind> — <title>`; the body leads with the event's prose, then
-its fields (project, task, severity, source, time) and a pointer to the
-stream.
+`[agenty] <kind> — <title>`; the message is a `multipart/alternative`:
+the event's prose, its fields (project, task, severity, source, time) and
+a pointer to the stream ride as the `text/plain` fallback — byte-identical
+to the pre-stylization mail — and the designed `text/html` part renders a
+600 px card under the dark brand band: severity pill, meta grid, stream
+pointer, email-safe by construction (inline styles, hex colours, no
+external resources). Old clients and screen readers get the plain part;
+nothing else about the channel changes.
 
 The card's knobs write through the same conf face: host, port, security
 (`starttls`, `tls` or `none`), from address, comma-separated recipients and
@@ -435,10 +440,11 @@ watcher decision. Every send — the test mail included — is audited to
 email <kind> → N recipients`, or `FAILED: <reason>`); a broken mail path
 can never turn a successful stream append into a failed decision.
 
-**Send test mail** fires one sample to the configured recipients and
-answers honestly: 200 with the recipient count, 400 naming the knob that is
-still a template placeholder, 502 carrying the SMTP reason — never a
-silent drop. The button deliberately ignores the enabled knob and the
+**Send test mail** fires one sample mail — rendered through the same
+template as real events, so verifying the channel verifies the real path —
+to the configured recipients, and answers honestly: 200 with the recipient
+count, 400 naming the knob that is still a template placeholder, 502
+carrying the SMTP reason — never a silent drop. The button deliberately ignores the enabled knob and the
 filter list: verifying the channel before switching it on is the point.
 The password never leaves `notify.conf` — no response, log or message body
 ever carries it.

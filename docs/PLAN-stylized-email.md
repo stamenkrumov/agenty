@@ -1,8 +1,10 @@
 # Plan — stylized email: HTML+CSS notification mail (LOCA-272)
 
-**Status:** planned 2026-12-31 — outcomes not started; the design and this plan
-are the story's deliverable, the implementation lands through the outcome tasks
-below. **Design:** doop canvas "agenty — settings panel" (`MgQy45lKWS`), page
+**Status:** planned 2026-12-31 — outcome 1 (template + renderer + multipart
+message) landed together with the channel wiring in LOCA-274; outcome 2 (sink-level
+assertions + docs) lands in LOCA-275; outcome 3 is the final verification
+(LOCA-276). The design and this plan are the story's deliverable, the
+implementation landed through the outcome tasks below. **Design:** doop canvas "agenty — settings panel" (`MgQy45lKWS`), page
 "Stylized email (LOCA-272)" — frame **60** (`9ZLvL3EKGs`, the full mail),
 **61** (`z6JokJdDte`, severity variants), **62** (`0EDqmvhDQx`, anatomy &
 email-safe rules).

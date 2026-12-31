@@ -1266,9 +1266,19 @@ required unless `security=none` is explicit — no silent cleartext
 downgrade — and bounded deadlines (10 s dial, 30 s conversation) keep a
 dead SMTP host from stalling the decision loop. The password exists only
 in the 0600 config: never echoed by any response, never logged, never in
-a message body. Every send — automatic or the settings screen's test mail
-— leaves one audit line in `watch.log`'s steering format (`[<ts>]
-[<project|*>] notify: email <kind> → N recipients`, or `FAILED: <reason>`).
+a message body. The message is a `multipart/alternative` (LOCA-274,
+`docs/PLAN-stylized-email.md`): the `text/plain` part is byte-identical
+to the pre-stylization body — the fallback old clients and screen readers
+get — and the `text/html` part is the designed template render: a 600 px
+table under the dark brand band with the severity pill (info stone, warn
+amber, critical oxide red), the event's meta grid and the stream pointer,
+email-safe by construction (inline styles, hex colours, no external
+resources). Both send sites render through the same template, so the test
+mail verifies the real path; a render failure is visible — audited on the
+event path, a 500 on the test button — never a plain-only fallback. Every
+send — automatic or the settings screen's test mail — leaves one audit
+line in `watch.log`'s steering format (`[<ts>] [<project|*>] notify:
+email <kind> → N recipients`, or `FAILED: <reason>`).
 
 ### Faces
 
@@ -1310,7 +1320,11 @@ loopback through the panel's test endpoint: the no-downgrade refusal,
 plaintext / STARTTLS / implicit-TLS deliveries with one RCPT per address,
 the refused-connection 502, the audit lines, automatic delivery with its
 filter and enabled gating, and a credential-hygiene scan over every API
-body, sink record and log. `go test -run Notify` pins the emitter internals
+body, sink record and log. Since LOCA-275 the sink record itself is
+asserted to BE the stylized mail — `multipart/alternative` with both
+parts, the plain body's content and the severity-coloured HTML markup, on
+an event send and on the test send — with a pre-stylization fixture
+proving the shape check is not vacuous. `go test -run Notify` pins the emitter internals
 (template ↔ tracked file byte-identity, line shape and field order, gate,
 rotation, tail, marker parsing) and — under the same `TestNotify*` naming
 convention — the email channel's parser, message building (including the

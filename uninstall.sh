@@ -110,6 +110,9 @@ remove_if_repo_link "$SHARE/adapters"
 remove_if_repo_link "$SHARE/workflows"
 remove_if_repo_link "$SHARE/skills"
 remove_if_repo_link "$SHARE/workers"
+# LOCA-277: the bootstrap baseline profiles deploy like the catalog seeds —
+# same conservative rule (a link into this repo is removed; a copy stays).
+remove_if_repo_link "$SHARE/baselines"
 # LOCA-42: the tool catalog (browsing data) and its collector deploy from the
 # repo like the rest — same conservative rule.
 remove_if_repo_link "$SHARE/tool-catalog.json"

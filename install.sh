@@ -690,6 +690,12 @@ deploy_adapters "$REPO/templates/skills"    "$SHARE_DIR/skills"
 # LOCA-214: the worker-type registry seeds (templates/workers/, the third
 # catalog family) ride the same generic tree refresher.
 deploy_adapters "$REPO/templates/workers"   "$SHARE_DIR/workers"
+# LOCA-277: the bootstrap baseline profiles (templates/baselines/<stack>.md,
+# docs/PLAN-bootstrap-autosetup.md §4.1) deploy beside the adapters through the
+# same generic tree refresher — `agenty bootstrap` resolves them exe-relative
+# (share tree first, then the repo tree in dev layouts), and LOCA-278's filing
+# reads them, so the policy text stays editable without a rebuild.
+deploy_adapters "$REPO/templates/baselines" "$SHARE_DIR/baselines"
 # LOCA-249: the audit scan brief — `agenty audit scan` resolves it exe-relative
 # (share tree first, then the repo tree in dev layouts). Plain code deploy:
 # idempotent, backed up when it differs, dry-run aware.

@@ -6177,6 +6177,73 @@ else
   (( ctxd_fail == 0 )) && ok "context digest pinned end to end (LOCA-190)"
 fi
 
+echo "== bootstrap analysis (LOCA-277) =="
+# LOCA-277 (O1 of story LOCA-273, docs/PLAN-bootstrap-autosetup.md §4.1): the
+# bootstrap analysis core — `agenty bootstrap <dir>` detects a project's stack
+# from its manifests (gradle / npm / go / pip / shell / unknown, with a fixed
+# precedence), runs the stack's baseline prerequisite checklist, and answers
+# each prerequisite present / absent / present-but-not-enforced, with an honest
+# verdict (baseline-met / gaps / gate-less / unknown). Pinned here: the stack
+# detection and its precedence, the per-stack gap sets, the gate-less honest
+# verdict for the linux-phone shape (a profile that invents a gate the project
+# cannot run is worse than an honest verdict — §2.1), the shellcheck probe that
+# refuses to count `# shellcheck disable=` comments or prose as a setup, the
+# present-but-not-enforced vs absent distinction (filed tasks must be able to
+# say "wire it into the gate" vs "install it"), the idempotent state file, the
+# CLI report + --json face, and the six baseline profiles (templates/
+# baselines/<stack>.md — the policy text LOCA-278's filing reads, deployed
+# beside the adapters). Not behind the watcher-suite skip flag (one package,
+# -run-filtered — fast on the commit path). Red until the analysis lands.
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "bootstrap analysis" "no Go toolchain reachable"
+else
+  bs_fail=0
+  bs_log="$(mktemp)"
+  if ( cd "$ROOT/go" && GOCACHE="$SMOKE_GOCACHE" GOPROXY=off CGO_ENABLED=0 \
+         "$SMOKE_GO" test ./cmd/agenty/ -run 'TestBootstrap' -count=1 -v ) >"$bs_log" 2>&1; then
+    bs_rc=0
+  else
+    bs_rc=1
+  fi
+  if (( bs_rc != 0 )); then
+    bad "bootstrap analysis: go test failed — $(tail -5 "$bs_log" | tr '\n' ';')"
+    bs_fail=1
+  fi
+  for bs_tn in TestBootstrapDetectStack \
+                TestBootstrapDetectStackPrecedence \
+                TestBootstrapAnalyzeGradle \
+                TestBootstrapAnalyzeNpm \
+                TestBootstrapAnalyzeGo \
+                TestBootstrapAnalyzePip \
+                TestBootstrapAnalyzeShellGateLess \
+                TestBootstrapShellcheckHonesty \
+                TestBootstrapAnalyzeUnknown \
+                TestBootstrapGradleCompleteBaselineMet \
+                TestBootstrapNotEnforcedVsAbsent \
+                TestBootstrapStateIdempotent \
+                TestBootstrapCLIReport \
+                TestBootstrapResolveDir; do
+    if grep -q -- "--- PASS: $bs_tn" "$bs_log"; then
+      ok "bootstrap analysis: $bs_tn"
+    else
+      bad "bootstrap analysis: $bs_tn missing or not passing (red until the analysis lands)"
+      bs_fail=1
+    fi
+  done
+  rm -f "$bs_log"
+  # The baseline profiles exist and carry the per-stack policy text — the
+  # filing pass (LOCA-278) reads them, so a missing profile is a defect.
+  for bs_pf in gradle npm go pip shell unknown; do
+    if [[ -s "$ROOT/templates/baselines/$bs_pf.md" ]]; then
+      ok "bootstrap analysis: baseline profile $bs_pf.md present"
+    else
+      bad "bootstrap analysis: templates/baselines/$bs_pf.md missing or empty"
+      bs_fail=1
+    fi
+  done
+  (( bs_fail == 0 )) && ok "bootstrap analysis pinned end to end (LOCA-277)"
+fi
+
 echo "== spawn MCP allowlist merge (LOCA-168) =="
 # LOCA-168 (O3 of story LOCA-164, docs/PLAN-skills-tools-alignment.md §3.3):
 # spawn alignment — the declared servers merge into the effective MCP config

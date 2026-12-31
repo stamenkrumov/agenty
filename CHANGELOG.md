@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.6 — 2026-12-31
+
+- **fix: the repo no longer trips its own SAST scanner — the chmod-777
+  member of the family is retired and a self-SAST guard now stops the
+  family at commit time (LOCA-268).** The maintenance watcher's SAST pass
+  flagged this repo on every run: the M40 fixture in `tests/watcher.sh`
+  planted a literal world-writable `chmod` (the very shape the scanner
+  tests), and the maintenance README spelled the mode out in its rule
+  description. The fixture now assembles the literal from quoted
+  fragments — byte-identical in the sandbox project, so M40 still tests
+  real scanner behavior — and the README describes the rule without
+  spelling its match. The suite also gains a self-SAST guard: the shipped
+  `sast_scan` (the same code path the deployed watcher runs) runs over
+  the repo's tracked files at gate time and requires zero hits. With this
+  the self-referential false-positive family is closed end to end —
+  LOCA-265 (AWS key), LOCA-266 (shell injection), LOCA-267 (eval), and
+  now LOCA-268 (chmod-777) — and any future member fails the gate before
+  it can be filed on the board.
+
 ## 1.17.5 — 2026-12-31
 
 - **fix: the smoke suite no longer evals the watcher oracle to extract its

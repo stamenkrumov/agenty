@@ -8,6 +8,26 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.20.0 — 2027-01-01
+
+- **feat: bootstrap analysis core — stack detection, baseline profiles, gap
+  checks (LOCA-277).** `agenty bootstrap <dir>` is the deterministic analysis
+  half of the bootstrap autosetup (story LOCA-273, outcome 1; plan §4.1): it
+  detects a project's stack from its manifests (gradle / npm / go / pip /
+  shell-script / unknown, fixed precedence), runs the stack's baseline
+  prerequisite checklist — gate wired, unit tests, coverage floor, lint,
+  architecture tests, pre-commit hook, e2e lane, dependency scanning,
+  artifact guards, version single-sourcing — and answers each prerequisite
+  present / absent / present-but-not-enforced, so the filed task can say
+  "wire it into the gate" instead of "install it". The verdict is honest: a
+  project that cannot state a gate (the shell-script shape) gets the
+  gate-less verdict, never an invented one. The six policy profiles
+  (`templates/baselines/<stack>.md`) deploy beside the adapters, so the
+  wording the filing pass (LOCA-278) carries into setup tasks is editable
+  without a rebuild. Analysis state lands in
+  `~/.local/state/agenty/bootstrap/<slug>.json`, idempotent across re-runs.
+  Pinned end to end in `tests/smoke.sh`.
+
 ## 1.19.1 — 2026-12-31
 
 - **test + docs: sink-level assertions for the stylized mail, and the docs

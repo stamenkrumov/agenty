@@ -219,6 +219,12 @@ agenty watch --pause / --resume   # hold or release the watcher
 agenty context [dir]   # the project's context digest — recent board history
                        # + git log, what worker sessions read before adopting
 
+agenty bootstrap [dir] # analyze a project's quality baseline: detect its
+                       # stack from the manifests, check the stack's baseline
+                       # prerequisites, report the gaps and the honest verdict
+                       # (gate-less projects get an honest verdict, never an
+                       # invented gate); --json for the machine face
+
 agenty notify tail     # the recent event stream — what the framework noticed
 
 agenty audit           # the self-audit: findings about the framework's own

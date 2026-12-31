@@ -209,6 +209,18 @@ func main() {
 		auditMain(args[1:])
 		return
 	}
+	// LOCA-277: same Go-only precedent — the bootstrap analysis CLI (docs/
+	// PLAN-bootstrap-autosetup.md §4.1, story LOCA-273 outcome 1) is the
+	// terminal face of the project quality baseline: `agenty bootstrap <dir>`
+	// detects a project's stack, runs its baseline prerequisite checklist and
+	// reports the gaps and the honest verdict; the bash oracle and the parity
+	// harnesses keep ignoring `agenty bootstrap`, and the usage text above
+	// stays oracle-verbatim (bootstrap has its own help, never a usageText
+	// line).
+	if len(args) > 0 && args[0] == "bootstrap" {
+		bootstrapMain(args[1:])
+		return
+	}
 	wrapperMain(args)
 }
 

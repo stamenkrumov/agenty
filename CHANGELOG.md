@@ -8,6 +8,14 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.9 — 2026-12-31
+
+- docs: plan for stylized email notification mail (LOCA-272) — the story's
+  plan and its doop design (canvas MgQy45lKWS, page "Stylized email"): the
+  email channel's mail becomes a designed multipart HTML+CSS message with the
+  plain part preserved; implementation lands through the story's outcome
+  tasks.
+
 ## 1.17.8 — 2026-12-31
 
 - **fix: the watcher suite's M39 toolgap scenario is hermetic again — CI

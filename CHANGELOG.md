@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.7 — 2026-12-31
+
+- **fix: Go vulnerability findings are no longer silently dropped — the
+  maintenance watcher now parses govulncheck v1.11.0's JSON stream (LOCA-269).**
+  govulncheck v1.11.0 (golang.org/x/vuln, JSON protocol v1.0.0) replaced the
+  `.vulnerabilities[]` / `.findings[]` keys the parser read with a stream of
+  `config` / `SBOM` / `progress` / `osv` / `finding` events, so the extraction
+  loop iterated zero times and every Go-ecosystem pass reported a false clean
+  (measured: the agenty go module's 87 known-vulnerability events produced 0
+  findings). The parser now walks the stream, files each `finding` event
+  (osv id + fixed_version + package aggregated from the trace), dedupes by osv,
+  and logs a toolgap when a stream holds no recognized events — scan
+  unavailable is never clean. The watcher suite gains a captured-v1.11.0
+  fixture (M38) and a no-recognized-events gap scenario (m47).
+
 ## 1.17.6 — 2026-12-31
 
 - **fix: the repo no longer trips its own SAST scanner — the chmod-777

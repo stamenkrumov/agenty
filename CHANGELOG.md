@@ -8,6 +8,24 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.18.0 — 2026-12-31
+
+- **story: project quality baseline — mandatory bootstrap autosetup
+  (LOCA-273).** Every project agenty starts managing gets the framework's
+  quality baseline as a guarantee, not a project's homework: the plan
+  distills the tooling the mature sibling projects (vodorarno,
+  value-screener, zasmeni) built by hand — one authoritative gate, a
+  per-commit safety net, ratcheted coverage, architecture tests, lint in
+  the gate, artifact guards, e2e lanes, dependency scanning — into a
+  bootstrap autosetup capability: a deterministic per-project analysis
+  (`agenty bootstrap`), mandatory setup tasks filed in the maintenance
+  sprint's Todo lane, a mandatory `quality-baseline` skill attached to
+  every worker workflow, and findings surfaced on the audit faces (CLI +
+  web UI) and a dashboard baseline card. Plan `docs/PLAN-bootstrap-
+  autosetup.md`; design doop canvas `MgQy45lKWS`, page "Bootstrap
+  autosetup (LOCA-273)"; implementation lands through outcome tasks
+  LOCA-277..281 in the active sprint's Todo lane, verification task last.
+
 ## 1.17.9 — 2026-12-31
 
 - docs: plan for stylized email notification mail (LOCA-272) — the story's

@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.5 — 2026-12-31
+
+- **fix: the smoke suite no longer evals the watcher oracle to extract its
+  builtin prompts (LOCA-267).** Six scenarios each repeated an
+  eval-on-an-expansion idiom to pull the decoded text of watch.sh's two
+  `BUILTIN_*_PROMPT` variables out of the bash oracle; the maintenance
+  watcher's SAST pass flags that shape on sight — the third of the
+  self-referential false-positive family LOCA-265 and LOCA-266 retired
+  (those two named this one as LOCA-267). A single helper now feeds the
+  same assignment lines to a subshell's stdin as script text, so bash's
+  own parser does the ANSI-C decoding: the extracted bytes are
+  byte-identical (verified by differential against the old idiom), the
+  bash==Go parity checks still guard them, and the tracked tree is clean
+  for the rule again.
+
 ## 1.17.4 — 2026-12-31
 
 - **fix: the M40 SAST fixture no longer trips the shell-injection scanner

@@ -8,6 +8,20 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.3 — 2026-12-31
+
+- **fix: the M40 SAST fixture no longer trips the scanner it tests
+  (LOCA-265).** The AWS example access key planted in the watcher's SAST
+  test fixture was written as a single literal, so the fixture's own line
+  matched the maintenance scanner's AWS access-key pattern — the watcher
+  flagged `tests/watcher.sh` on every pass, a self-referential false
+  positive that dedupe could not retire because closed tasks are treated
+  as history. The fixture now assembles the example key at runtime from two
+  quoted pieces, so the sandbox project still receives a byte-identical key
+  and every M40 assertion (the scanner fires on it; the value is redacted
+  from the filed task text) tests the same behavior. No literal key remains
+  in any tracked file.
+
 ## 1.17.2 — 2026-12-31
 
 - **fix: Monitor C recovers sessions idle behind persistent completion

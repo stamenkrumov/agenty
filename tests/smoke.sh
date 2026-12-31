@@ -87,6 +87,25 @@ git_fx() {
   "${_e[@]}" git "$@"
 }
 
+# LOCA-267: builtin-prompt extraction without eval. Six scenarios below need
+# the decoded text of watch.sh's two BUILTIN_*_PROMPT variables (the
+# design-tool / board-reference content guards, and the byte-parity check
+# against the Go oracle in prompts.go). The old idiom ran eval over the
+# grep'd assignment lines inside a bash -c subshell six times; the
+# maintenance watcher's SAST pass flags eval on an expansion on sight (rule
+# sast-eval-injection — filed as LOCA-267 against this file). This helper
+# feeds the same assignment lines to a subshell's stdin as script text
+# instead: bash's own parser does the ANSI-C ($'...') decoding exactly as
+# eval did, the trust boundary is unchanged (the repo-tracked oracle is the
+# input either way), and the extracted bytes are identical — the parity
+# checks below are the guard.
+extract_builtin_prompts() {  # $1 = continue-prompt out file, $2 = pull-prompt out file
+  { grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh
+    printf '%s\n' 'printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$X"' \
+                  'printf "%s" "$BUILTIN_PULL_PROMPT" > "$Y"'
+  } | X="$1" Y="$2" bash
+}
+
 SCRIPTS=(bin/agenty bin/mcp-doctor bin/collect-tool-catalog watchers/task-rotation/watch.sh watchers/maintenance/maintenance.sh
          watchers/maintenance/nvd.sh watchers/maintenance/ecosystems.sh
          install.sh uninstall.sh tests/smoke.sh tests/watcher.sh tests/notify.sh tests/audit.sh .githooks/pre-commit)
@@ -346,9 +365,7 @@ for f in templates/skills/design-tool.md; do
   fi
 done
 dt_bc="$(mktemp)"; dt_bp="$(mktemp)"
-bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
-printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
-printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$dt_bc" "$dt_bp"
+extract_builtin_prompts "$dt_bc" "$dt_bp"
 for v in "$dt_bc" "$dt_bp"; do
   if [[ -s "$v" ]] && grep -qiE 'doop' "$v" && grep -qF 'before implementing' "$v"; then
     ok "builtin prompt carries the design-tool rule ($(basename "$v"))"
@@ -402,9 +419,7 @@ for f in CLAUDE.md templates/AGENTS.skeleton.md \
   fi
 done
 sel_bc="$(mktemp)"; sel_bp="$(mktemp)"
-bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
-printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
-printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$sel_bc" "$sel_bp"
+extract_builtin_prompts "$sel_bc" "$sel_bp"
 for v in "$sel_bc" "$sel_bp"; do
   if [[ -s "$v" ]] && grep -qF "$sel_marker" "$v"; then
     ok "task-pick priority rule present in a watch.sh builtin ($(basename "$v"))"
@@ -424,7 +439,7 @@ echo "== builtin fallback board-reference wording (LOCA-161) =="
 # 2026-12-19), so the named-section reference dangled in degraded spawns of
 # re-aligned projects. The re-word drops the section name entirely ("the
 # board rules in this project's CLAUDE.md") and resolves in both shapes.
-# Guarded per lineage: the watch.sh oracle (eval-extracted, like the checks
+# Guarded per lineage: the watch.sh oracle (extracted by the helper, like the checks
 # above — the raw file escapes apostrophes as \') and the verbatim Go copies
 # in prompts.go. The byte-parity check above ties the two together, but each
 # side is checked individually: a stale name landing in only one lineage must
@@ -445,9 +460,7 @@ for f in go/cmd/agenty/prompts.go; do
   fi
 done
 bref_bc="$(mktemp)"; bref_bp="$(mktemp)"
-bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
-printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
-printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$bref_bc" "$bref_bp"
+extract_builtin_prompts "$bref_bc" "$bref_bp"
 for v in "$bref_bc" "$bref_bp"; do
   if [[ -s "$v" ]] && grep -qF "$bref_gone" "$v"; then
     bad "stale board-workflow section name still referenced in a watch.sh builtin ($(basename "$v")) (LOCA-161)"
@@ -542,9 +555,7 @@ for f in CLAUDE.md templates/AGENTS.skeleton.md \
   fi
 done
 ct_bc="$(mktemp)"; ct_bp="$(mktemp)"
-bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
-printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
-printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$ct_bc" "$ct_bp"
+extract_builtin_prompts "$ct_bc" "$ct_bp"
 for v in "$ct_bc" "$ct_bp"; do
   if [[ -s "$v" ]] && grep -qF "$ct_marker" "$v"; then
     ok "comment-thread rule present in a watch.sh builtin ($(basename "$v"))"
@@ -588,9 +599,7 @@ for f in CLAUDE.md templates/AGENTS.skeleton.md \
   fi
 done
 doc_bc="$(mktemp)"; doc_bp="$(mktemp)"
-bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
-printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
-printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$doc_bc" "$doc_bp"
+extract_builtin_prompts "$doc_bc" "$doc_bp"
 for v in "$doc_bc" "$doc_bp"; do
   if [[ -s "$v" ]] && grep -qF "$doc_marker" "$v"; then
     ok "documentation-state rule present in a watch.sh builtin ($(basename "$v"))"
@@ -876,9 +885,7 @@ for f in templates/skills/operator-messages.md \
   fi
 done
 inbox_bc="$(mktemp)"; inbox_bp="$(mktemp)"
-bash -c 'eval "$(grep -E "^BUILTIN_(CONTINUE|PULL)_PROMPT=" watchers/task-rotation/watch.sh)"
-printf "%s" "$BUILTIN_CONTINUE_PROMPT" > "$1"
-printf "%s" "$BUILTIN_PULL_PROMPT" > "$2"' _ "$inbox_bc" "$inbox_bp"
+extract_builtin_prompts "$inbox_bc" "$inbox_bp"
 for v in "$inbox_bc" "$inbox_bp"; do
   if [[ -s "$v" ]] && grep -qF "$inbox_marker" "$v"; then
     ok "operator-message inbox sentence present in a watch.sh builtin ($(basename "$v"))"

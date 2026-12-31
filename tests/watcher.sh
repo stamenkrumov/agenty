@@ -5941,10 +5941,14 @@ m37_nvd_match_core() {
 #       proxy fixture (compatible-line resolution rides the shared path),
 #       govulncheck vulns filed through the security lane; indirect requires
 #       never file currency (transitive noise)
-#   M39 present-but-unscannable → toolgap MISCONFIGURATION findings (npm off
-#       PATH, Go toolchain absent, gradlew missing) with remediation guidance —
-#       "scan unavailable" never reads as a silent zero; the proxy-based Go
-#       currency still files with the toolchain absent (it needs no toolchain)
+#   M39 present-but-unscannable → toolgap MISCONFIGURATION findings with
+#       remediation guidance — "scan unavailable" never reads as a silent
+#       zero; the proxy-based Go currency still files with the toolchain
+#       absent (it needs no toolchain). The expected toolgap set is COMPUTED
+#       by the watcher's own resolver under the scenario environment (LOCA-
+#       271: the old "npm is off PATH" assumption failed CI-only on runners
+#       that ship npm), and both branches — tool unresolvable vs. resolvable
+#       — run on every machine via a planted-npm sandbox.
 #   M40 SAST — committed-secret / injection / insecure-config rules fire, the
 #       secret VALUE is redacted from the task text, a critical SAST finding
 #       mails, and the pass provably never edits project code (the
@@ -6048,8 +6052,24 @@ EOF
 }
 
 m39_toolgap_misconfiguration_findings() {
-  echo "== M39 present-but-unscannable → toolgap findings, never a silent zero (LOCA-260) =="
-  new_sandbox m39
+  echo "== M39 present-but-unscannable → toolgap findings, never a silent zero (LOCA-260, LOCA-271) =="
+  # LOCA-271: this scenario used to assume that PATH=/usr/bin:/bin excludes
+  # npm — false on GitHub's ubuntu runners (npm is installed there), so the
+  # npm toolgap never filed and the check failed CI-only while passing on
+  # machines without a system npm. The expectation is no longer a host guess:
+  # it is COMPUTED by the watcher's OWN resolver (tool_resolve, probed under
+  # the exact scenario environment), and the function runs TWO branches —
+  # the natural machine, and a sandbox with a planted npm (a stub in
+  # $HOME/.local/bin, tool_resolve step 4) — so BOTH behavioral branches
+  # (unresolvable → toolgap filed; resolvable → scan runs, NO toolgap) are
+  # exercised on every machine, CI included.
+  m39_branch m39a no
+  m39_branch m39b yes
+}
+
+m39_branch() { # $1=sandbox tag  $2=plant-npm (yes|no)
+  local tag="$1" plant="${2:-no}"
+  new_sandbox "$tag"
   local jsproj goproj gradproj
   jsproj=$(new_project jsproj); goproj=$(new_project goproj); gradproj=$(new_project gradproj)
   write_maint_conf "$jsproj|npm|." "$goproj|none|." "$gradproj|gradle|."
@@ -6067,23 +6087,78 @@ require github.com/example/dep v1.0.0
 EOF
   write_goproxy_list github.com/example/dep v1.0.0 v1.2.0
   printf 'plugins {\n  id "java"\n}\n' > "$gradproj/build.gradle"
-  # PATH WITHOUT the suite stubbin: no npm, no go, no govulncheck, no pip —
-  # only the base system (/usr/bin:/bin: jq, curl, git, flock, coreutils).
-  # Every ecosystem below is present but unscannable; the pre-LOCA-260 shape
-  # logged "scan unavailable" and filed NOTHING (the 333-pass npm blind spot).
+  if [[ "$plant" == yes ]]; then
+    # The runner-equivalent condition, deterministic on any host: a resolvable
+    # npm in the sandbox HOME's well-known location (tool_resolve step 4).
+    mkdir -p "$SB/home/.local/bin"
+    cat > "$SB/home/.local/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+# Stub npm (LOCA-271): valid empty answers — the scan runs, finds nothing.
+case "${1:-}" in
+  outdated) printf '{}\n' ;;
+  audit)    printf '{"vulnerabilities":{}}\n' ;;
+esac
+exit 0
+EOF
+    chmod +x "$SB/home/.local/bin/npm"
+  fi
+  # PATH WITHOUT the suite stubbin: the pass sees only the base system
+  # (/usr/bin:/bin) plus the sandbox HOME. What resolves on it is the
+  # machine's own doing — which is exactly why the expectation is probed
+  # below, never assumed (the LOCA-271 CI-only failure).
   run_maint "$SB/out1.txt" --once PATH="/usr/bin:/bin"
-  local titles; titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
-  local n; n=$(printf '%s\n' "$titles" | grep -c '^toolgap' || true); n=${n:-0}
-  [[ "$n" == 3 ]] \
-    && ok "M39: three toolgap findings (npm, go, gradlew) — the gap IS the finding" \
-    || bad "M39: expected 3 toolgap tasks, got $n — titles: $titles"
+  local eco_lib; eco_lib="$(dirname "$MAINT_SH")/ecosystems.sh"
+  [[ -f "$eco_lib" ]] || { bad "M39($tag): ecosystems library missing — cannot probe resolution"; return 1; }
+  # The watcher's OWN resolver, under the exact scenario environment:
+  # yes = the pass resolves this tool (no toolgap), no = a toolgap is filed.
+  m39_resolves() { # $1=tool
+    env -i PATH="/usr/bin:/bin" HOME="$SB/home" "$BASH_RUN" -c \
+      "source '$eco_lib'; tool_resolve '$1' >/dev/null 2>&1" && echo yes || echo no
+  }
+  local npm_ok go_ok gvc_ok titles n
+  npm_ok=$(m39_resolves npm)
+  go_ok=$(m39_resolves go)
+  gvc_ok=$(m39_resolves govulncheck)
+  titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  # gradlew is project-local (the scenario has build.gradle but no wrapper) —
+  # its toolgap files on EVERY host: the deterministic core of the check.
+  [[ "$titles" == *"toolgap(gradle)"* ]] \
+    && ok "M39($tag): gradlew toolgap filed — the gap IS the finding" \
+    || bad "M39($tag): gradlew toolgap missing — titles: $titles"
+  # go family: EXACTLY ONE toolgap (go, or govulncheck when go resolves) when
+  # either is unresolvable. When BOTH resolve the real govulncheck runs against
+  # the fixture module — its outcome is tool-dependent, so the count is not
+  # asserted there (currency + remediation still bind below).
+  if [[ "$go_ok" == no || "$gvc_ok" == no ]]; then
+    n=$(printf '%s\n' "$titles" | grep -c '^toolgap(go)' || true); n=${n:-0}
+    [[ "$n" == 1 ]] \
+      && ok "M39($tag): one go-family toolgap (go=$go_ok govulncheck=$gvc_ok)" \
+      || bad "M39($tag): expected 1 go-family toolgap (go=$go_ok govulncheck=$gvc_ok), got $n — titles: $titles"
+  else
+    ok "M39($tag): go+govulncheck both resolve here — real-scan outcome tool-dependent, count not asserted"
+  fi
+  # npm: filed iff unresolvable; NEVER when it resolves (the scan runs
+  # instead — on the planted branch the stub answers valid-empty, so nothing
+  # extra files; on a runner the real npm answers empty for a dep-less project).
+  n=$(printf '%s\n' "$titles" | grep -c '^toolgap(npm)' || true); n=${n:-0}
+  if [[ "$npm_ok" == no ]]; then
+    [[ "$n" == 1 ]] \
+      && ok "M39($tag): npm unresolvable → its toolgap filed" \
+      || bad "M39($tag): expected the npm toolgap (npm unresolved), got $n — titles: $titles"
+  else
+    [[ "$n" == 0 ]] \
+      && ok "M39($tag): npm resolves → no npm toolgap (the scan ran)" \
+      || bad "M39($tag): npm resolved but a toolgap filed anyway — titles: $titles"
+  fi
+  # The proxy-based currency half files regardless of any toolchain.
   [[ "$titles" == *"deps(go): github.com/example/dep v1.0.0 → v1.2.0"* ]] \
-    && ok "M39: the proxy-based Go currency still files with the toolchain absent" \
-    || bad "M39: go currency finding missing — titles: $titles"
+    && ok "M39($tag): the proxy-based Go currency still files with the toolchain absent" \
+    || bad "M39($tag): go currency finding missing — titles: $titles"
+  # Remediation guidance travels with the toolgap task(s).
   jq -rs 'map(.description|tostring)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null \
     | grep -q 'Remediation' \
-    && ok "M39: remediation guidance travels with the task" \
-    || bad "M39: no remediation guidance in the filed descriptions"
+    && ok "M39($tag): remediation guidance travels with the task" \
+    || bad "M39($tag): no remediation guidance in the filed descriptions"
 }
 
 m40_sast_static_security_analysis() {

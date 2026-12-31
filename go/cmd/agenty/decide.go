@@ -1128,29 +1128,65 @@ func (w *watcher) passProject(proj string) {
 		}
 
 		// --- Monitor C — interrupted-session auto-recovery -----------------
+		// LOCA-263 (2026-12-30 incident): every in-scope skip now records
+		// its reason — state key int_skip, logged to watch.log only when
+		// the reason CHANGES (the 20 s poll must not flood, and the state
+		// file survives restarts, so a restarted watcher does not re-log
+		// the same skip). The incident's session was skipped for 2h23m
+		// with no trace at all. Out of scope, never logged: the monitor
+		// disarmed (WATCH_INTERRUPT_MIN=0 — deliberate config) and external
+		// sessions (not the watcher's to recover).
 		recoveredNow := 0
-		if w.cfg.InterruptMin > 0 && attached == 0 && external == "0" {
-			if w.paneIdle(proj, sess) && w.convQuiet(proj, w.cfg.InterruptMin) && !w.paneWorkInFlight(sess) {
+		if w.cfg.InterruptMin > 0 && external == "0" {
+			reason := ""
+			switch {
+			case attached == 1:
+				reason = "attached"
+			case !w.paneIdle(proj, sess):
+				reason = "pane-not-idle"
+			case !w.convQuiet(proj, w.cfg.InterruptMin):
+				reason = "conversation-active"
+			case w.paneWorkInFlight(sess):
+				reason = "work-in-flight"
+			default:
 				// did-work: the conversation dir changed since THIS session's
 				// spawn baseline
 				convBase := w.stGet(sf, "conv_baseline", "")
-				if convBase != "" && w.convDirFresh(proj, convBase) {
-					if handoffTrigger == 0 && doneTrigger == 0 && mcpTrigger == 0 {
-						if w.dry == 1 {
-							w.dState[proj] = "RECOVERING"
-							nextAction = fmt.Sprintf("would RECOVER interrupted session %s: write recovery HANDOFF.md + kill + respawn CONTINUE when a slot is free (idle at REPL, no work >%dm, no marker)", sess, w.cfg.InterruptMin)
-						} else {
-							// The marker is written BEFORE the kill on purpose: if
-							// the kill fails, the next pass sees a RUNNING session
-							// with a fresh unconsumed handoff and Monitor A
-							// completes the recovery.
-							w.writeRecoveryHandoff(proj, sess, w.convNewestEpoch(proj))
-							recoveredNow = 1
-							w.log(base, fmt.Sprintf("INTERRUPTED session detected + auto-recovered: %s idle at REPL, no work for >%dm, no marker — recovery HANDOFF.md written, killing the dead session; the next pass spawns CONTINUE when a free slot exists", sess, w.cfg.InterruptMin))
-							w.tmuxKillSession(sess)
-							w.dState[proj] = "RECOVERING"
-							nextAction = "interrupted session killed — recovery handoff written; CONTINUE spawn pending (free KV slot / one-per-pass)"
-						}
+				switch {
+				case convBase == "":
+					reason = "no-baseline"
+				case !w.convDirFresh(proj, convBase):
+					reason = "no-work-since-baseline"
+				case handoffTrigger != 0 || doneTrigger != 0 || mcpTrigger != 0:
+					reason = "rotation-pending"
+				}
+			}
+			if reason != "" {
+				if prev := w.stGet(sf, "int_skip", ""); prev != reason {
+					w.log(base, fmt.Sprintf("INTERRUPTED-check skip %s: %s", sess, reason))
+				}
+				w.stSet(sf, "int_skip", reason)
+			} else {
+				// All gates passed — the skip reason is stale; clear it
+				// (only when set — a clean run never creates the key).
+				if w.stGet(sf, "int_skip", "") != "" {
+					w.stSet(sf, "int_skip", "")
+				}
+				if handoffTrigger == 0 && doneTrigger == 0 && mcpTrigger == 0 {
+					if w.dry == 1 {
+						w.dState[proj] = "RECOVERING"
+						nextAction = fmt.Sprintf("would RECOVER interrupted session %s: write recovery HANDOFF.md + kill + respawn CONTINUE when a slot is free (idle at REPL, no work >%dm, no marker)", sess, w.cfg.InterruptMin)
+					} else {
+						// The marker is written BEFORE the kill on purpose: if
+						// the kill fails, the next pass sees a RUNNING session
+						// with a fresh unconsumed handoff and Monitor A
+						// completes the recovery.
+						w.writeRecoveryHandoff(proj, sess, w.convNewestEpoch(proj))
+						recoveredNow = 1
+						w.log(base, fmt.Sprintf("INTERRUPTED session detected + auto-recovered: %s idle at REPL, no work for >%dm, no marker — recovery HANDOFF.md written, killing the dead session; the next pass spawns CONTINUE when a free slot exists", sess, w.cfg.InterruptMin))
+						w.tmuxKillSession(sess)
+						w.dState[proj] = "RECOVERING"
+						nextAction = "interrupted session killed — recovery handoff written; CONTINUE spawn pending (free KV slot / one-per-pass)"
 					}
 				}
 			}

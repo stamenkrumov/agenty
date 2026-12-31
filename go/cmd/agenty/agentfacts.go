@@ -82,10 +82,14 @@ func defaultAgentAdapter() agentAdapter {
 		// mid-turn too — so the drain's busy gate carries the explicit
 		// mid-turn signal: "esc to interrupt" is on screen ONLY while a turn
 		// runs (verified live 2026-12-18, LOCA-134's mid-turn capture).
-		BusyPattern:     `(?i)esc to interrupt`,
-		IdleMarkers:     []string{"✻", "Compacting", "Retrying", "Running…"},
-		IdlePrompt:      "❯",
-		IdleBlankRests:  []string{"", "\u00a0", " ", "\u00a0 "},
+		BusyPattern:    `(?i)esc to interrupt`,
+		IdleMarkers:    []string{"✻", "Compacting", "Retrying", "Running…"},
+		IdlePrompt:     "❯",
+		IdleBlankRests: []string{"", "\u00a0", " ", "\u00a0 "},
+		// LOCA-263: the persistent turn-completion summary ("✻ Cooked for
+		// 1m 31s · done 12:11 AM") — paneIdle drops the lines carrying this
+		// token from the live-marker scan (the 2026-12-30 incident).
+		IdleDoneLine:    "· done ",
 		ConvLogDir:      "{{HOME}}/.claude/projects/{{PROJECT_ESC}}",
 		McpCacheDir:     "{{HOME}}/.cache/claude-cli-nodejs/{{PROJECT_ESC}}",
 		McpServersFile:  "{{HOME}}/.claude.json",

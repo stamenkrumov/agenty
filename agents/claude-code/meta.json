@@ -55,6 +55,7 @@
   "idle-markers": ["✻", "Compacting", "Retrying", "Running…"],
   "idle-prompt": "❯",
   "idle-blank-rests": ["", "\u00a0", " ", "\u00a0 "],
+  "idle-done-line": "· done ",
   "conv-log-dir": "{{HOME}}/.claude/projects/{{PROJECT_ESC}}",
   "mcp-cache-dir": "{{HOME}}/.cache/claude-cli-nodejs/{{PROJECT_ESC}}",
   "mcp-servers-file": "{{HOME}}/.claude.json",

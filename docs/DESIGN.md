@@ -823,7 +823,13 @@ No human step.
      `⎿ Running…` tool status. (Wide window on purpose: while a tool runs the
      `✻` line can sit 10+ lines above the bottom edge; a compacting session
      must never look idle. The input box stays empty even while the model
-     generates — the live line, not the box, is the signal.)
+     generates — the live line, not the box, is the signal.) Finished-turn
+     completion summaries are NOT live activity: lines carrying the adapter's
+     `idle-done-line` token (claude-code: `"· done "`, as in the persistent
+     `✻ Cooked for 1m 31s · done 12:11 AM`) are dropped from the marker scan
+     before it runs — a completion line sharing the spinner's glyph would
+     otherwise read an idle session as working forever (2026-12-30 incident,
+     LOCA-263; the input-box check still sees the raw window).
    * `conv_quiet`: the newest `.jsonl` in
      `~/.claude/projects/<proj-esc>/` is older than `WATCH_INTERRUPT_MIN`
      (live: **10 min**) — claude appends per message/tool result, so real
@@ -840,6 +846,16 @@ No human step.
    * **no marker triggers**: a fresh `HANDOFF.md` / done / mcp-stale marker
      means the session *declared* its next step — the correct recovery is the
      normal rotation, not a reconstruction.
+
+   No skip is ever silent: whenever a gate above holds the session back, the
+   pass logs `INTERRUPTED-check skip <session>: <reason>` to `watch.log` —
+   `attached`, `pane-not-idle`, `conversation-active`, `work-in-flight`,
+   `no-baseline`, `no-work-since-baseline` or `rotation-pending`. The line is
+   written only when the reason CHANGES (per-session state key `int_skip`),
+   because the pass polls every 20 s — a stable skip is logged once, never
+   flooded; state survives watcher restarts, so a restart does not re-log it.
+   A recovered session clears the key (LOCA-263 — the 2026-12-30 skip went
+   unseen for 2 h 23 m precisely because it was silent).
 2. **The recovery action** (when all hold): the watcher
    * writes a **recovery `HANDOFF.md`** at the repo root, reconstructed from
      what it can see — the conversation log tail (last 2 substantial

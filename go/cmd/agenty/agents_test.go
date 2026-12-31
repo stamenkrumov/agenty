@@ -498,6 +498,31 @@ func TestAgentsParseMetaLOCA65Keys(t *testing.T) {
 	}
 }
 
+// TestAgentsParseMetaIdleDoneLine pins LOCA-263's idle-done-line key: the
+// optional substring identifying a FINISHED-turn summary line (claude-code:
+// "· done ", as in the persistent "✻ Cooked for 1m 31s · done 12:11 AM"
+// history line). pane_idle filters lines carrying it out of the live-marker
+// scan — without the key, the 2026-12-30 incident's session read as
+// never-idle for 2h23m. Optional string; absent → "" (no filtering, the
+// pre-LOCA-263 behavior).
+func TestAgentsParseMetaIdleDoneLine(t *testing.T) {
+	const path = "/fixtures/agents/x/meta.json"
+	a, err := agentsParseMeta([]byte(`{"id":"x","display-name":"X","binary":"xb","idle-done-line":"· done "}`), path)
+	if err != nil {
+		t.Fatalf("full valid meta: %v", err)
+	}
+	if a.IdleDoneLine != "· done " {
+		t.Errorf("idle-done-line: got %q", a.IdleDoneLine)
+	}
+	b, err := agentsParseMeta([]byte(`{"id":"x","display-name":"X","binary":"xb"}`), path)
+	if err != nil {
+		t.Fatalf("absent-key meta: %v", err)
+	}
+	if b.IdleDoneLine != "" {
+		t.Errorf("absent idle-done-line must default to empty (no filtering), got %q", b.IdleDoneLine)
+	}
+}
+
 // TestAgentsParseEnvRolesConfigContent — LOCA-235 (operator decision on the
 // LOCA-227 thread, option A): the config-content pair delivers an agent's
 // model through its config document when no env var can carry it. The pair

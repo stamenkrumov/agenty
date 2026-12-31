@@ -141,6 +141,7 @@ type agentAdapter struct {
 	IdleMarkers     []string          // meta "idle-markers"
 	IdlePrompt      string            // meta "idle-prompt" — the REPL input glyph paneIdle strips
 	IdleBlankRests  []string          // meta "idle-blank-rests" — post-glyph suffixes that mean an EMPTY input box
+	IdleDoneLine    string            // meta "idle-done-line" — OPTIONAL substring marking FINISHED-turn summary lines (claude-code: "· done ") that PERSIST in pane history; paneIdle filters them out of the live-marker scan (LOCA-263). "" = no filtering.
 	ConvLogDir      string            // meta "conv-log-dir" — OPTIONAL capability; "" = the agent has none (downstream ops skip honestly, never fake success). {{HOME}}/{{PROJECT_ESC}} placeholders
 	McpCacheDir     string            // meta "mcp-cache-dir" — OPTIONAL MCP log cache root ({{HOME}}/{{PROJECT_ESC}}); "" = no MCP-settle gate
 	McpServersFile  string            // meta "mcp-servers-file" — the agent's MCP-server registration file the tools resolver reads for availability (LOCA-80). {{HOME}}/{{PROJECT_ESC}} placeholders (the file is machine-wide — {{PROJECT_ESC}} expands to empty); "" = the agent declares none (every tool reads as missing, never guessed)
@@ -159,7 +160,7 @@ var agentMetaKeys = map[string]bool{
 	"launch-args": true, "launch-env": true,
 	"launch-flags": true, "env-roles": true, "config-files": true, "unset-env": true,
 	"ready-pattern": true, "proc-pattern": true, "busy-pattern": true,
-	"idle-markers": true, "idle-prompt": true, "idle-blank-rests": true,
+	"idle-markers": true, "idle-prompt": true, "idle-blank-rests": true, "idle-done-line": true,
 	"conv-log-dir":  true,
 	"mcp-cache-dir": true, "mcp-servers-file": true, "mcp-settle-marker": true, "trust-prompt": true,
 	"prompt-mode": true, "strip-pasted": true,
@@ -223,6 +224,7 @@ func agentsParseMeta(raw []byte, path string) (agentAdapter, error) {
 		{"conv-log-dir", &a.ConvLogDir},
 		{"prompt-mode", &a.PromptMode},
 		{"idle-prompt", &a.IdlePrompt},
+		{"idle-done-line", &a.IdleDoneLine},
 		{"mcp-cache-dir", &a.McpCacheDir},
 		{"mcp-servers-file", &a.McpServersFile},
 		{"mcp-settle-marker", &a.McpSettleMarker},

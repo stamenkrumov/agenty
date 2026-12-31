@@ -82,6 +82,7 @@ half-loaded adapter is never acceptable.
 | `proc-pattern` | Go regexp matching the agent's process tree (compiled at parse time, same error rule). No pattern → the watcher can never see the agent as RUNNING. **Known limitation (open):** without a proc-pattern, zombie reclaim currently cannot distinguish "dead" from "cannot judge" and may reclaim live sessions — declare one whenever your agent has a stable process name. |
 | `busy-pattern` | Go regexp matching the REPL's BUSY state — text that is on screen ONLY while a turn is running (compiled at parse time, same error rule). The drain's mid-turn gate and the submission window's in-window busy channel need it: the ready footer is persistent chrome — claude shows it mid-turn too — so a footer match alone cannot tell "idle boundary" from "a turn is running". No pattern → the busy signal falls back to `idle-markers`. |
 | `idle-prompt` | the prompt glyph the idle probe trims from the pane's last line. |
+| `idle-done-line` | the substring marking FINISHED-turn summary lines that PERSIST in the pane history after the turn ends (claude-code: `"· done "`, as in the persistent `"✻ Cooked for 1m 31s · done 12:11 AM"`). The idle probe drops the lines carrying the token from the live `idle-markers` scan — without it, a persistent completion line sharing a glyph with the live spinner reads an idle session as "working" forever (LOCA-263, the 2026-12-30 incident). Not declared → no filtering: every marker scans the whole window (honest for agents whose completion summaries share no glyph with a live marker). |
 | `conv-log-dir` | where the agent keeps its conversation log — an OPTIONAL capability. Accepts the `{{HOME}}` and `{{PROJECT_ESC}}` placeholders. No directory → session verify degrades honestly: the spawn logs one line ("submission verify skipped — agent … declares no conversation-log dir"), and the verify window instead watches the pane's busy signal — a running turn counts as proof the Enter landed, so a fast turn no longer reads as a lost Enter and the prompt is never re-typed into a working session. Only when no evidence appears at all does the not-submitted error name the missing capability and what was observed, instead of promising a reclaim that cannot see it. |
 | `mcp-cache-dir` | the agent's per-server MCP log cache root (same placeholders) — OPTIONAL capability. |
 | `mcp-servers-file` | where the agent registers its MCP servers — the tools resolver reads it for availability (the shipped claude-code adapter declares `{{HOME}}/.claude.json`). Same placeholders, but the file is machine-wide, so `{{PROJECT_ESC}}` expands to empty. Not declared → every tool reads as missing (honest, never guessed) and `tools check --probe` reports the gap instead of confirming a server. |
@@ -217,6 +218,8 @@ faking success:
   absent registration file is absence of evidence, never a
   fleet-wide spawn refusal;
 - no `idle-blank-rests` → never idle;
+- no `idle-done-line` → no completion-line filtering: the live-marker scan
+  reads the whole window;
 - no `launch-flags` role → that feature is skipped for your agent;
 - no `env-roles` key → that export is skipped — with one exception: the
   `config-content` pair is one mechanism, so declaring half of it

@@ -1026,7 +1026,7 @@ touch -d "@$((nowF - 3600))" "$SB/home/.claude/projects/$escF/conv-f.jsonl"
 write_metrics 1 0   # gate closed: busy 1 >= cap 1 → recovery never spawns in-pass
 jq -n --arg z "$projF" '{($z):"pid-test"}' > "$SB/boardmap-f.json"
 
-# The pane display comes in two anchorings (fixture F0 vs F):
+# The pane display comes in four shapes (fixtures F0, F, F1/F3, F2):
 #   top    — display at the pane TOP: the bottom-16 capture window is all
 #            blank lines. The oracle windowizes the RAW capture and lets
 #            $(...) strip the window's newlines → c="" → NOT idle, even
@@ -1036,21 +1036,41 @@ jq -n --arg z "$projF" '{($z):"pid-test"}' > "$SB/boardmap-f.json"
 #            inside the window, ❯ exactly 3 lines from the bottom, footer
 #            last, no busy markers → pane_idle passes and the pane task
 #            capture (grep 'tasks? done|✔|⏳|✳|◼|◻') picks up the glyph lines.
-# Both layouts are exactly 24 lines with NO trailing newline — the cursor
+#   done   (LOCA-263, F1/F3) — the bottom shape WITH the persistent
+#            turn-completion summary real Claude Code leaves in history
+#            above the idle input box ("✻ Cooked for 1m 31s · done
+#            12:11 AM", row 20 — inside the window). The 2026-12-30
+#            incident shape: the whole-window ✻ marker scan read it as
+#            live activity and Monitor C skipped the idle session for
+#            2h23m without logging a word. pane_idle must filter the
+#            adapter's idle-done-line ("· done ") out of the marker scan.
+#   live   (LOCA-263, F2) — the bottom shape with a LIVE turn line
+#            ("✻ Baking for 5m 12s", NO "· done " token): a genuinely
+#            working session that must never read as idle — the filter
+#            must not drop it.
+# All layouts are exactly 24 lines with NO trailing newline — the cursor
 # must never move past the last line, or tmux scrolls the pane and shifts
 # the layout by one. bin-claude (the python3 copy) keeps session_state's
-# pstree grep on RUNNING in both modes.
+# pstree grep on RUNNING in every mode.
 cat > "$SUITE/fake-repl-f.sh" <<EOF
 #!/usr/bin/env bash
 mode="\${1:-bottom}"
 trap '' INT
 if [[ "\$mode" == top ]]; then
   printf 'fake claude (test REPL — fixture F)\n\n✔ seed commit\n⏳ fixture F in flight\n\n❯ \n⏵⏵ bypass permissions on · shift+tab to cycle'
+elif [[ "\$mode" == done || "\$mode" == live ]]; then
+  # 8 blank (1-8), title (9), blank (10), ✔ (11), ⏳ (12), 7 blank (13-19),
+  # turn line (20), blank (21), ❯ (22 = window line 14, 3 rows from the
+  # bottom), blank (23), footer (24).
+  row20='✻ Cooked for 1m 31s · done 12:11 AM'
+  [[ "\$mode" == live ]] && row20='✻ Baking for 5m 12s'
+  printf '\n%.0s' {1..8}
+  printf 'fake claude (test REPL — fixture F)\n\n✔ seed commit\n⏳ fixture F in flight\n'
+  printf '\n%.0s' {1..7}
+  printf '%s\n\n❯ \n\n⏵⏵ bypass permissions on · shift+tab to cycle' "\$row20"
 else
-  # 24 rows, count-safe padding: 8 blank (1-8), title (9), blank (10),
-  # ✔ (11), ⏳ (12), 9 blank (13-21), ❯ (22 = window line 14, 3 rows from
-  # the bottom), blank (23), footer (24). NO trailing newline — the cursor
-  # must not move past row 24 or tmux scrolls the pane and shifts it by one.
+  # 8 blank (1-8), title (9), blank (10), ✔ (11), ⏳ (12), 9 blank (13-21),
+  # ❯ (22), blank (23), footer (24).
   printf '\n%.0s' {1..8}
   printf 'fake claude (test REPL — fixture F)\n\n✔ seed commit\n⏳ fixture F in flight\n'
   printf '\n%.0s' {1..9}
@@ -1077,7 +1097,7 @@ seed_f_state() {
     '{project:$p, spawned_marker_started:$st, conv_baseline:"999 ghost.jsonl"}' \
     > "$(state_file "$projF")"
 }
-reset_f() { # $1 = pane display mode: top|bottom (see fake-repl-f.sh)
+reset_f() { # $1 = pane display mode: top|bottom|done|live (see fake-repl-f.sh)
   rm -f "$STATE_DIR"/*.json "$STATE_DIR"/.tmp.* "$LOG_PATH"
   cp -a "$SUITE/d-base/." "$STATE_DIR/"
   rm -f "$projF/HANDOFF.md"
@@ -1123,6 +1143,10 @@ tmux_iso has-session -t "$sessF" 2>/dev/null \
   || ok "fixture F0: no recovery HANDOFF.md (oracle)"
 snapshot_state "$SUITE/state-f0-oracle.txt"
 dump_log "$SUITE/log-f0-oracle.txt"
+# LOCA-263 AC2: the skip is no longer silent — the reason lands in watch.log.
+grep -qF "INTERRUPTED-check skip $sessF: pane-not-idle" "$SUITE/log-f0-oracle.txt" \
+  && ok "fixture F0: oracle logged the Monitor C skip reason (pane-not-idle)" \
+  || bad "fixture F0: oracle skipped recovery with NO logged reason (LOCA-263 AC2)"
 
 reset_f top
 rc=0; run_f "$GO_BIN" watch --once > "$SUITE/out-f0-go.txt" 2>&1 || rc=$?
@@ -1135,6 +1159,9 @@ tmux_iso has-session -t "$sessF" 2>/dev/null \
   || ok "fixture F0: no recovery HANDOFF.md (go)"
 snapshot_state "$SUITE/state-f0-go.txt"
 dump_log "$SUITE/log-f0-go.txt"
+grep -qF "INTERRUPTED-check skip $sessF: pane-not-idle" "$SUITE/log-f0-go.txt" \
+  && ok "fixture F0: go logged the Monitor C skip reason (pane-not-idle)" \
+  || bad "fixture F0: go skipped recovery with NO logged reason (LOCA-263 AC2)"
 if diff -u <(norm < "$SUITE/out-f0-oracle.txt" | LC_ALL=C sort) \
            <(norm < "$SUITE/out-f0-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-f0-out.txt"; then
   ok "fixture F0: go --once output matches the oracle (row set)"
@@ -1242,6 +1269,221 @@ keep_after_f="$(wc -c < "$KEEP_LOG")"
 [[ "$keep_before_f" == "$keep_after_f" ]] \
   && ok "fixture F: closed spawn gate held (nothing spawned)" \
   || bad "fixture F: something spawned despite the closed gate (KEEP_LOG grew)"
+
+# ---------------- fixture F1: LOCA-263 — the persistent completion line
+# (the 2026-12-30 incident shape). The pane carries the "✻ … · done …"
+# turn-completion summary that real Claude Code leaves PERSISTING in history
+# above the idle input box — inside the bottom-16 window. Both runners'
+# pane_idle grepped the WHOLE window for the ✻ marker, so the session read
+# as never-idle and Monitor C silently skipped it for 2h23m (value-screener,
+# 2026-12-30 — the incident this fixture pins). The completion line is a
+# FINISHED-turn summary: pane_idle must drop the lines carrying the
+# adapter's idle-done-line ("· done ") from the marker scan — and recover
+# the session exactly like fixture F.
+reset_f done
+rc=0; run_f bash "$WATCH_SH" --once > "$SUITE/out-f1-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F1: oracle --once exited 0" || bad "fixture F1: oracle exited $rc"
+if [[ -f "$projF/HANDOFF.md" ]] && grep -qF '# HANDOFF — recovery after interrupted session' "$projF/HANDOFF.md"; then
+  ok "fixture F1: oracle recovered the completion-line session (recovery branch reached)"
+else
+  bad "fixture F1: oracle left the incident session unrecovered (the persistent ✻ line read as live activity)"
+fi
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && bad "fixture F1: oracle left the session alive" \
+  || ok "fixture F1: oracle killed the interrupted session"
+snapshot_state "$SUITE/state-f1-oracle.txt"
+dump_log "$SUITE/log-f1-oracle.txt"
+norm_recovery < "$projF/HANDOFF.md" > "$SUITE/handoff-f1-oracle.md" 2>/dev/null
+grep -qF "INTERRUPTED session detected + auto-recovered: $sessF idle at REPL, no work for >30m, no marker" "$SUITE/log-f1-oracle.txt" \
+  && ok "fixture F1: oracle log carries the INTERRUPTED line" \
+  || bad "fixture F1: oracle log missing the INTERRUPTED line"
+
+reset_f done
+rc=0; run_f "$GO_BIN" watch --once > "$SUITE/out-f1-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F1: go --once exited 0" || bad "fixture F1: go exited $rc"
+[[ -f "$projF/HANDOFF.md" ]] \
+  && ok "fixture F1: go wrote the recovery HANDOFF.md" \
+  || bad "fixture F1: no recovery HANDOFF.md after go run"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && bad "fixture F1: go left the session alive" \
+  || ok "fixture F1: go killed the interrupted session"
+snapshot_state "$SUITE/state-f1-go.txt"
+dump_log "$SUITE/log-f1-go.txt"
+norm_recovery < "$projF/HANDOFF.md" > "$SUITE/handoff-f1-go.md" 2>/dev/null
+if diff -u <(norm < "$SUITE/out-f1-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-f1-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-f1-out.txt"; then
+  ok "fixture F1: go --once output matches the oracle (row set)"
+else
+  bad "fixture F1 stdout differs: $(sed -n '1,20p' "$SUITE/diff-f1-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-f1-oracle.txt" "$SUITE/state-f1-go.txt" > "$SUITE/diff-f1-state.txt"; then
+  ok "fixture F1: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture F1 state drift: $(sed -n '1,20p' "$SUITE/diff-f1-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-f1-oracle.txt" "$SUITE/log-f1-go.txt" > "$SUITE/diff-f1-log.txt"; then
+  ok "fixture F1: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture F1 watch.log differs: $(sed -n '1,20p' "$SUITE/diff-f1-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/handoff-f1-oracle.md" "$SUITE/handoff-f1-go.md" > "$SUITE/diff-f1-handoff.txt"; then
+  ok "fixture F1: recovery HANDOFF.md content matches the oracle byte-for-byte (timestamp normalized)"
+else
+  bad "fixture F1 recovery HANDOFF differs: $(sed -n '1,20p' "$SUITE/diff-f1-handoff.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+
+# ------------- fixture F2: LOCA-263 — a LIVE turn line is never an idle
+# session (the no-false-positive side of the fix). The window carries
+# "✻ Baking for 5m 12s" — a mid-turn spinner line with NO "· done " token:
+# the completion-line filter must NOT drop it, both runners keep judging the
+# session not-idle, and — the LOCA-263 AC2 half — the skip is LOGGED with
+# its reason (pane-not-idle) instead of passing silently.
+reset_f live
+rc=0; run_f bash "$WATCH_SH" --once > "$SUITE/out-f2-oracle.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F2: oracle --once exited 0" || bad "fixture F2: oracle exited $rc"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && ok "fixture F2: oracle left the live session alone" \
+  || bad "fixture F2: oracle reclaimed a session with a live ✻ turn line (false positive)"
+[[ -e "$projF/HANDOFF.md" ]] \
+  && bad "fixture F2: oracle wrote a recovery HANDOFF.md for a working session" \
+  || ok "fixture F2: no recovery HANDOFF.md (oracle)"
+snapshot_state "$SUITE/state-f2-oracle.txt"
+dump_log "$SUITE/log-f2-oracle.txt"
+grep -qF "INTERRUPTED-check skip $sessF: pane-not-idle" "$SUITE/log-f2-oracle.txt" \
+  && ok "fixture F2: oracle logged the skip reason (pane-not-idle)" \
+  || bad "fixture F2: oracle skipped recovery with NO logged reason (LOCA-263 AC2)"
+
+reset_f live
+rc=0; run_f "$GO_BIN" watch --once > "$SUITE/out-f2-go.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F2: go --once exited 0" || bad "fixture F2: go exited $rc"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && ok "fixture F2: go left the live session alone" \
+  || bad "fixture F2: go reclaimed a session with a live ✻ turn line (false positive)"
+[[ -e "$projF/HANDOFF.md" ]] \
+  && bad "fixture F2: go wrote a recovery HANDOFF.md for a working session" \
+  || ok "fixture F2: no recovery HANDOFF.md (go)"
+snapshot_state "$SUITE/state-f2-go.txt"
+dump_log "$SUITE/log-f2-go.txt"
+grep -qF "INTERRUPTED-check skip $sessF: pane-not-idle" "$SUITE/log-f2-go.txt" \
+  && ok "fixture F2: go logged the skip reason (pane-not-idle)" \
+  || bad "fixture F2: go skipped recovery with NO logged reason (LOCA-263 AC2)"
+if diff -u <(norm < "$SUITE/out-f2-oracle.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-f2-go.txt"      | LC_ALL=C sort) > "$SUITE/diff-f2-out.txt"; then
+  ok "fixture F2: go --once output matches the oracle (row set)"
+else
+  bad "fixture F2 stdout differs: $(sed -n '1,20p' "$SUITE/diff-f2-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-f2-oracle.txt" "$SUITE/state-f2-go.txt" > "$SUITE/diff-f2-state.txt"; then
+  ok "fixture F2: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture F2 state drift: $(sed -n '1,20p' "$SUITE/diff-f2-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-f2-oracle.txt" "$SUITE/log-f2-go.txt" > "$SUITE/diff-f2-log.txt"; then
+  ok "fixture F2: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture F2 watch.log differs: $(sed -n '1,20p' "$SUITE/diff-f2-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+
+# ---------- fixture F3: LOCA-263 AC2+AC4 — the skip reason is logged once
+# per change, and a RESTARTED watcher still recovers the session. Pass 1
+# runs while the conversation is HOT (jsonl mtime = now): the pane is idle
+# (done mode) but conv_quiet fails → skip reason "conversation-active",
+# logged once, session untouched, no board writes. Then the jsonl is aged
+# past WATCH_INTERRUPT_MIN (fixed epoch — the recovery HANDOFF's act_ts
+# stays byte-comparable across the two runners) and pass 2 runs as a FRESH
+# process — the restart: the state survives (int_skip carries over, so the
+# reason is not re-logged), every gate passes, and the session is recovered.
+# This is the 2026-12-30 shape's other half: the incident's watcher restart
+# changed nothing because the pane never read as idle; with the pane fixed,
+# a restart lands the recovery on its first pass.
+nowF3=$(date +%s)
+reset_f done
+touch "$SB/home/.claude/projects/$escF/conv-f.jsonl"   # HOT: pass 1 must skip on conv_quiet
+rc=0; run_f bash "$WATCH_SH" --once > "$SUITE/out-f3-oracle-p1.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F3: oracle pass 1 exited 0" || bad "fixture F3: oracle pass 1 exited $rc"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && ok "fixture F3: oracle pass 1 left the hot session alone" \
+  || bad "fixture F3: oracle pass 1 recovered a session whose conversation was still active (false positive)"
+[[ -e "$projF/HANDOFF.md" ]] \
+  && bad "fixture F3: oracle pass 1 wrote a recovery HANDOFF.md for an active conversation" \
+  || ok "fixture F3: no recovery HANDOFF.md (oracle pass 1)"
+[[ -s "$REQ_LOG" ]] \
+  && bad "fixture F3: oracle pass 1 wrote to the board during a skip: $(head -c 200 "$REQ_LOG" | tr '\n' ';')" \
+  || ok "fixture F3: skip made no board writes (oracle pass 1)"
+dump_log "$SUITE/log-f3-oracle-p1.txt"
+grep -qF "INTERRUPTED-check skip $sessF: conversation-active" "$SUITE/log-f3-oracle-p1.txt" \
+  && ok "fixture F3: oracle pass 1 logged the skip reason (conversation-active)" \
+  || bad "fixture F3: oracle pass 1 skipped with NO logged reason (LOCA-263 AC2)"
+# age the conversation past WATCH_INTERRUPT_MIN=30, then RESTART (pass 2 =
+# a fresh watcher process over the same state dir).
+touch -d "@$((nowF3 - 2400))" "$SB/home/.claude/projects/$escF/conv-f.jsonl"
+rc=0; run_f bash "$WATCH_SH" --once > "$SUITE/out-f3-oracle-p2.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F3: oracle pass 2 (restart) exited 0" || bad "fixture F3: oracle pass 2 exited $rc"
+[[ -f "$projF/HANDOFF.md" ]] \
+  && ok "fixture F3: oracle pass 2 recovered across the restart" \
+  || bad "fixture F3: oracle pass 2 did NOT recover the aged session (the restart lost the recovery)"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && bad "fixture F3: oracle pass 2 left the session alive" \
+  || ok "fixture F3: oracle pass 2 killed the interrupted session"
+snapshot_state "$SUITE/state-f3-oracle.txt"
+dump_log "$SUITE/log-f3-oracle-p2.txt"
+norm_recovery < "$projF/HANDOFF.md" > "$SUITE/handoff-f3-oracle.md" 2>/dev/null
+n3=$(grep -cF "INTERRUPTED-check skip $sessF: conversation-active" "$SUITE/log-f3-oracle-p2.txt")
+[[ "$n3" == 1 ]] \
+  && ok "fixture F3: the skip reason was logged exactly once across the restart (edge-triggered)" \
+  || bad "fixture F3: skip reason logged ${n3}x across two passes (not edge-triggered)"
+
+reset_f done
+touch "$SB/home/.claude/projects/$escF/conv-f.jsonl"
+rc=0; run_f "$GO_BIN" watch --once > "$SUITE/out-f3-go-p1.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F3: go pass 1 exited 0" || bad "fixture F3: go pass 1 exited $rc"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && ok "fixture F3: go pass 1 left the hot session alone" \
+  || bad "fixture F3: go pass 1 recovered a session whose conversation was still active (false positive)"
+[[ -e "$projF/HANDOFF.md" ]] \
+  && bad "fixture F3: go pass 1 wrote a recovery HANDOFF.md for an active conversation" \
+  || ok "fixture F3: no recovery HANDOFF.md (go pass 1)"
+dump_log "$SUITE/log-f3-go-p1.txt"
+grep -qF "INTERRUPTED-check skip $sessF: conversation-active" "$SUITE/log-f3-go-p1.txt" \
+  && ok "fixture F3: go pass 1 logged the skip reason (conversation-active)" \
+  || bad "fixture F3: go pass 1 skipped with NO logged reason (LOCA-263 AC2)"
+touch -d "@$((nowF3 - 2400))" "$SB/home/.claude/projects/$escF/conv-f.jsonl"
+rc=0; run_f "$GO_BIN" watch --once > "$SUITE/out-f3-go-p2.txt" 2>&1 || rc=$?
+(( rc == 0 )) && ok "fixture F3: go pass 2 (restart) exited 0" || bad "fixture F3: go pass 2 exited $rc"
+[[ -f "$projF/HANDOFF.md" ]] \
+  && ok "fixture F3: go pass 2 recovered across the restart" \
+  || bad "fixture F3: go pass 2 did NOT recover the aged session (the restart lost the recovery)"
+tmux_iso has-session -t "$sessF" 2>/dev/null \
+  && bad "fixture F3: go pass 2 left the session alive" \
+  || ok "fixture F3: go pass 2 killed the interrupted session"
+snapshot_state "$SUITE/state-f3-go.txt"
+dump_log "$SUITE/log-f3-go-p2.txt"
+norm_recovery < "$projF/HANDOFF.md" > "$SUITE/handoff-f3-go.md" 2>/dev/null
+n3=$(grep -cF "INTERRUPTED-check skip $sessF: conversation-active" "$SUITE/log-f3-go-p2.txt")
+[[ "$n3" == 1 ]] \
+  && ok "fixture F3: go skip reason logged exactly once across the restart (edge-triggered)" \
+  || bad "fixture F3: go skip reason logged ${n3}x across two passes (not edge-triggered)"
+if diff -u <(norm < "$SUITE/out-f3-oracle-p2.txt" | LC_ALL=C sort) \
+           <(norm < "$SUITE/out-f3-go-p2.txt"      | LC_ALL=C sort) > "$SUITE/diff-f3-out.txt"; then
+  ok "fixture F3: go pass-2 output matches the oracle (row set)"
+else
+  bad "fixture F3 stdout differs: $(sed -n '1,20p' "$SUITE/diff-f3-out.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/state-f3-oracle.txt" "$SUITE/state-f3-go.txt" > "$SUITE/diff-f3-state.txt"; then
+  ok "fixture F3: state writes match the oracle byte-for-byte (epochs normalized)"
+else
+  bad "fixture F3 state drift: $(sed -n '1,20p' "$SUITE/diff-f3-state.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/log-f3-oracle-p2.txt" "$SUITE/log-f3-go-p2.txt" > "$SUITE/diff-f3-log.txt"; then
+  ok "fixture F3: watch.log matches the oracle (timestamps normalized)"
+else
+  bad "fixture F3 watch.log differs: $(sed -n '1,20p' "$SUITE/diff-f3-log.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
+if diff -u "$SUITE/handoff-f3-oracle.md" "$SUITE/handoff-f3-go.md" > "$SUITE/diff-f3-handoff.txt"; then
+  ok "fixture F3: recovery HANDOFF.md content matches the oracle byte-for-byte (timestamp normalized)"
+else
+  bad "fixture F3 recovery HANDOFF differs: $(sed -n '1,20p' "$SUITE/diff-f3-handoff.txt" | sed 's/^/ | /' | tr '\n' ';')"
+fi
 
 # ------------------------- fixture G: LIVE interactive spawn, gate OPEN
 # The spawn path for real, first time in this suite: a STATE=NONE project on

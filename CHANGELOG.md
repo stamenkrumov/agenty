@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.2 — 2026-12-31
+
+- **fix: Monitor C recovers sessions idle behind persistent completion
+  lines, and every skip is logged (LOCA-263).** On 2026-12-30 a worker
+  session died mid-turn and sat interrupted for 2 h 23 m: Claude Code's
+  turn-completion summary ("✻ Cooked for 1m 31s · done 12:11 AM")
+  persists in the pane history, and the idle probe read that line as
+  live activity, so the session never looked idle and the
+  interrupted-session monitor skipped it — without a trace — on every
+  pass. The idle probe now drops adapter-declared completion lines from
+  the live-marker scan before matching (new optional `idle-done-line`
+  meta key; claude-code: `"· done "`), and every in-scope Monitor C
+  skip logs its reason to watch.log (`INTERRUPTED-check skip <sess>:
+  <reason>`) — once per reason change (state key `int_skip`, survives
+  restarts) and cleared on recovery. Both runners carry the fix; new
+  parity fixtures cover the completion-line recovery, the
+  live-line no-false-positive case, and the 2026-12-30 scenario (an
+  idle session recovered across a watcher restart).
+
 ## 1.17.1 — 2026-12-31
 
 - **fix: the NVD layer seeds the full history in resumable ≤120-day chunks

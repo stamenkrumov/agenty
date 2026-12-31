@@ -696,6 +696,79 @@ while True:
     threading.Thread(target=serve, args=(conn, tls0), daemon=True).start()
 PY
 
+# --------------------------------------------- the mail shape check (python)
+# Proves ONE DATA record of a sink is the stylized multipart/alternative mail
+# (LOCA-274 template; LOCA-275's sink-level assertion): the header block's
+# Content-Type, both parts in order (text/plain before text/html) riding the
+# ONE fixed boundary, the closing boundary, and every expectation the caller
+# passes — plain:<regex> against the text/plain part, html:<substring> against
+# the text/html part. The subject matches as a PREFIX: the record's lines are
+# the sink's per-line-stripped copies of the wire bytes, and the mail's em
+# dash stays out of the match. Exits 0 with "OK" when everything holds, 1
+# with "FAIL <reason>" otherwise — so the bash checks below can tell "the
+# mail is stylized" from "the checker would have passed anything".
+cat > "$SUITE/mailshape.py" <<'PY'
+import re, sys
+
+datafile, subj = sys.argv[1], sys.argv[2]
+# The boundary VALUE — the wire's delimiter lines are "--"+B (parts) and
+# "--"+B+"--" (close), while the header quotes B bare.
+B = "agenty-email-alternative"
+try:
+    text = open(datafile, encoding="utf-8", errors="replace").read()
+except OSError as exc:
+    print("FAIL cannot read %s: %s" % (datafile, exc))
+    sys.exit(1)
+
+
+def fail(msg):
+    print("FAIL " + msg)
+    sys.exit(1)
+
+
+rec = next((r for r in text.split("\n--8<--\n") if ("Subject: " + subj) in r), None)
+if rec is None:
+    fail("no DATA record carries subject [%s]" % subj)
+if ('Content-Type: multipart/alternative; boundary="%s"' % B) not in rec:
+    fail("the record's Content-Type is not multipart/alternative with the fixed boundary")
+if ("--" + B + "--") not in rec:
+    fail("the record carries no closing boundary")
+segs = rec.split("--" + B)
+if len(segs) < 3:
+    fail("the record holds fewer than two parts")
+if "Content-Type: text/plain; charset=UTF-8" not in segs[1]:
+    fail("the first part is not text/plain; charset=UTF-8")
+if "Content-Type: text/html; charset=UTF-8" not in segs[2]:
+    fail("the second part is not text/html; charset=UTF-8")
+for exp in sys.argv[3:]:
+    kind, _, val = exp.partition(":")
+    if kind == "plain":
+        if not re.search(val, segs[1]):
+            fail("the text/plain part does not carry /%s/" % val)
+    elif kind == "html":
+        if val not in segs[2]:
+            fail("the text/html part does not carry [%s]" % val)
+    else:
+        fail("unknown expectation [%s] (want plain:<regex> or html:<substring>)" % exp)
+print("OK")
+PY
+
+# --- (control) the shape check is not vacuous: a pre-stylization
+#     single-part record FAILS it, naming the missing multipart header.
+cat > "$SUITE/fixture-plain.data" <<'FX'
+From: agenty@test.local
+Subject: [agenty] fixture — pre-stylization
+Content-Type: text/plain; charset=UTF-8
+
+just prose, no multipart
+--8<--
+FX
+if out="$(python3 "$SUITE/mailshape.py" "$SUITE/fixture-plain.data" "[agenty] fixture" "html:width" 2>&1)"; then
+  bad "the shape check passed a pre-stylization single-part record — it proves nothing"
+else
+  ok "(control) the shape check refuses a single-part record (not vacuous): $out"
+fi
+
 SINK_REC=""; SINK_OUT=""
 start_sink() { # $1=port $2=mode → sets SINK_REC/SINK_OUT, waits for readiness
   SINK_REC="$SUITE/sink-$1-$2.log"; SINK_OUT="$SUITE/sink-$1-$2.out"
@@ -833,6 +906,21 @@ if grep -q 'Subject: \[agenty\] test mail' "$REC_PLAIN.data" 2>/dev/null; then
 else
   bad "test mail body missing from the sink record"
 fi
+# --- the stylized shape of the test mail (LOCA-275): both MIME parts on the
+#     fixed boundary. The plain part carries the pre-stylization test body's
+#     content (the sink strips each line, so the content is asserted here —
+#     byte identity with notifyEmailTestBody is pinned by the Go unit tests);
+#     the HTML part is the template render with the info severity colour —
+#     the button exists to verify exactly this path.
+if out="$(python3 "$SUITE/mailshape.py" "$REC_PLAIN.data" "[agenty] test mail" \
+    "plain:This is a test mail from the agenty email notification channel." \
+    'plain:host:\s+127\.0\.0\.1:\d+ \(none\)' \
+    'plain:to:\s+a@test\.local, b@test\.local' \
+    "html:background:#a09a8b" "html:>INFO<" "html:>test<" 2>&1)"; then
+  ok "the test mail is the stylized multipart/alternative — plain fallback + info-coloured HTML"
+else
+  bad "test mail shape: $out"
+fi
 if grep -q 'notify: email test → 2 recipients' "$ELOG" 2>/dev/null; then
   ok "every send appends the audit line to watch.log (the steering convention)"
 else
@@ -894,6 +982,28 @@ if grep -Eq '^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\] \[demo\]
   ok "the audit line follows the watch.log convention ([ts] [proj] msg)"
 else
   bad "audit line shape wrong: $(grep 'task.blocked' "$ELOG" 2>/dev/null | tail -n 1)"
+fi
+# --- the stylized shape of the EVENT mail (LOCA-275): the auto-delivered
+#     event rides the same multipart/alternative — the plain part carries the
+#     event body's content (the fallback old clients get), the HTML part the
+#     template render with the kind's fixed severity colour (task.blocked is
+#     critical → the oxide-red pill and rule).
+if out="$(python3 "$SUITE/mailshape.py" "$REC_PLAIN.data" "[agenty] task.blocked" \
+    "plain:suite probe" \
+    "plain:emitted by tests/notify.sh" \
+    'plain:kind:\s+task\.blocked' \
+    'plain:severity:\s+critical' \
+    'plain:project:\s+demo' \
+    'plain:task:\s+LOCA-127' \
+    'plain:source:\s+cli' \
+    'html:width="600"' \
+    "html:background:#e0705f" \
+    "html:>CRITICAL<" \
+    "html:task.blocked" \
+    "html:suite probe" 2>&1)"; then
+  ok "the event mail is the stylized multipart/alternative — plain body content intact + critical-coloured HTML"
+else
+  bad "event mail shape: $out"
 fi
 # a filtered-out kind: no mail, no audit line
 a1="$(ecount 'notify: email' "$ELOG")"

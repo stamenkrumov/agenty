@@ -309,7 +309,8 @@ Notable events — a task parked in **Blocked**, an exhausted queue, a stalled
 session, the engine going down, a failed deploy — are appended to one stream
 (`~/.local/state/agenty/events.log`, one JSON line each) and can reach you two
 ways while you are away from the keyboard: an in-tab browser notification
-(opt-in with one press, while a UI tab is open) or SMTP mail. Both channels
+(opt-in with one press, while a UI tab is open) or styled SMTP mail — a
+designed HTML render with the plain-text body as its fallback. Both channels
 deliver the events your filter list names, configured together on the
 Notifications settings screen; every event is audited there, so nothing depends
 on a channel being on. The screen is documented in `docs/WEB-UI.md`.

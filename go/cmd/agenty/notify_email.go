@@ -24,6 +24,11 @@ package main
 //     anywhere in this file. A 10s dial and a 30s whole-conversation
 //     deadline bound every send, so a dead SMTP host can never stall the
 //     watcher's decision loop.
+//   - notifyEmailMessage + renderEmailHTML — the message shape (LOCA-274,
+//     docs/PLAN-stylized-email.md): multipart/alternative with ONE fixed
+//     boundary — the plain part byte-identical to the pre-stylization body,
+//     the HTML part the designed template render (email_template.go). The
+//     header CRLF refusal guards both parts' headers.
 //   - notifyEmailDeliver — the hook inside notifyEmit: every event appended
 //     to the stream (daemon decisions, engine transitions, the deploy
 //     step's CLI emit) gets its delivery attempt here when the channel is
@@ -62,6 +67,13 @@ const (
 	// black-holed SMTP host.
 	notifyEmailDialTimeout = 10 * time.Second
 	notifyEmailSendTimeout = 30 * time.Second
+
+	// notifyEmailBoundary is the multipart/alternative boundary — ONE FIXED
+	// string (plan §2.2): a message is reproducible from its parts and the
+	// sink tests can assert on it. It must not appear inside the parts; the
+	// event fields are escaped prose and the boundary is a mail-internal
+	// token, so the two never meet.
+	notifyEmailBoundary = "agenty-email-alternative"
 )
 
 // emailConf is the email channel's view of notify.conf.
@@ -202,12 +214,15 @@ func notifyEmailAudit(c cfg, proj, msg string) {
 	}
 }
 
-// notifyEmailMessage builds the RFC-5322-ish payload: a header block
-// (CRLF), a blank line, then the text body. Every header value is checked
-// for CR/LF first — a title or address carrying a line break would be
-// header injection, and it is refused rather than sanitized into a
-// different message.
-func notifyEmailMessage(from string, to []string, subject, body string) ([]byte, error) {
+// notifyEmailMessage builds the RFC-5322-ish payload (LOCA-274): a header
+// block (CRLF), then a multipart/alternative body — the text/plain part
+// carrying the plain body BYTE-IDENTICALLY (the fallback old clients and
+// screen readers get, and what the pre-stylization mail was), the text/html
+// part the template render (email_template.go), one fixed boundary. Every
+// header value is checked for CR/LF first — a title or address carrying a
+// line break would be header injection, and it is refused rather than
+// sanitized into a different message.
+func notifyEmailMessage(from string, to []string, subject, plain, htmlBody string) ([]byte, error) {
 	for _, s := range append([]string{from, subject}, to...) {
 		if strings.ContainsAny(s, "\r\n") {
 			return nil, fmt.Errorf("a mail header value carries a line break — refused (header injection)")
@@ -224,12 +239,25 @@ func notifyEmailMessage(from string, to []string, subject, body string) ([]byte,
 	b.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
 	b.WriteString("Message-ID: <" + strconv.FormatInt(time.Now().UnixNano(), 10) + "@" + hostID + ">\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
+	b.WriteString("Content-Type: multipart/alternative; boundary=\"" + notifyEmailBoundary + "\"\r\n")
+	b.WriteString("\r\n")
+	// part 1 — the plain fallback, byte-identical to the body it was handed
+	b.WriteString("--" + notifyEmailBoundary + "\r\n")
 	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 	b.WriteString("\r\n")
-	b.WriteString(body)
-	if !strings.HasSuffix(body, "\n") {
+	b.WriteString(plain)
+	if !strings.HasSuffix(plain, "\n") {
 		b.WriteString("\r\n")
 	}
+	// part 2 — the styled mail
+	b.WriteString("--" + notifyEmailBoundary + "\r\n")
+	b.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
+	b.WriteString("\r\n")
+	b.WriteString(htmlBody)
+	if !strings.HasSuffix(htmlBody, "\n") {
+		b.WriteString("\r\n")
+	}
+	b.WriteString("--" + notifyEmailBoundary + "--\r\n")
 	return []byte(b.String()), nil
 }
 
@@ -294,12 +322,40 @@ this one included — is audited in ~/.local/state/agenty/watch.log.
 `, conf.host, conf.port, conf.security, conf.from, strings.Join(conf.to, ", "))
 }
 
+// notifyEmailTestEvent is the test mail's synthetic event: the "Send test
+// mail" button renders through the SAME template as real events (plan §2.3 —
+// verifying the channel verifies the real path). The kind "test" never goes
+// through notifyEmit (a test is the operator's own intent, not a stream
+// event); it exists only as the renderer's input. The plain part stays
+// notifyEmailTestBody — byte-identical to the pre-stylization test mail.
+func notifyEmailTestEvent(conf emailConf) notifyEvent {
+	return notifyEvent{
+		Kind:     "test",
+		Severity: "info",
+		Title:    "Test mail — the email notification channel works",
+		Detail: fmt.Sprintf(`If you are reading this, SMTP delivery works on this machine.
+
+host:     %s:%d (%s)
+from:     %s
+to:       %s
+
+Real notifications arrive as "[agenty] <kind> — <title>" with the event's
+project, task, severity, detail and a pointer to the stream. Every send —
+this one included — is audited in ~/.local/state/agenty/watch.log.`,
+			conf.host, conf.port, conf.security, conf.from, strings.Join(conf.to, ", ")),
+		Source: "ui",
+		TS:     time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
 // notifyEmailSend runs one SMTP conversation: dial (bounded), TLS per the
 // security knob, auth only when a password is configured, then MAIL/RCPT/
-// DATA. The password is used for authentication and for nothing else — it
-// appears in no error string (the wrapped net/smtp errors carry the server's
-// replies, never credentials) and never in the message.
-func notifyEmailSend(conf emailConf, subject, body string) error {
+// DATA. The message is the stylized multipart/alternative one (LOCA-274):
+// the plain part and the HTML part ride together. The password is used for
+// authentication and for nothing else — it appears in no error string (the
+// wrapped net/smtp errors carry the server's replies, never credentials) and
+// never in the message.
+func notifyEmailSend(conf emailConf, subject, plain, htmlBody string) error {
 	addr := net.JoinHostPort(conf.host, strconv.Itoa(conf.port))
 	conn, err := net.DialTimeout("tcp", addr, notifyEmailDialTimeout)
 	if err != nil {
@@ -354,7 +410,7 @@ func notifyEmailSend(conf emailConf, subject, body string) error {
 			return fmt.Errorf("RCPT TO <%s> rejected by %s: %w", to, addr, err)
 		}
 	}
-	msg, err := notifyEmailMessage(conf.from, conf.to, subject, body)
+	msg, err := notifyEmailMessage(conf.from, conf.to, subject, plain, htmlBody)
 	if err != nil {
 		return err
 	}
@@ -392,7 +448,15 @@ func notifyEmailDeliver(c cfg, ev notifyEvent) {
 		notifyEmailAudit(c, ev.Project, "notify: email "+ev.Kind+" FAILED: "+miss)
 		return
 	}
-	if err := notifyEmailSend(conf, notifyEmailSubject(ev), notifyEmailBody(ev)); err != nil {
+	// The HTML part is the template render of THIS event (LOCA-274); a render
+	// failure is audited like any other send failure — the stream append that
+	// triggered the delivery already succeeded, and that contract holds.
+	htmlBody, err := renderEmailHTML(ev)
+	if err != nil {
+		notifyEmailAudit(c, ev.Project, "notify: email "+ev.Kind+" FAILED: "+err.Error())
+		return
+	}
+	if err := notifyEmailSend(conf, notifyEmailSubject(ev), notifyEmailBody(ev), htmlBody); err != nil {
 		notifyEmailAudit(c, ev.Project, "notify: email "+ev.Kind+" FAILED: "+err.Error())
 		return
 	}
@@ -428,7 +492,16 @@ func (p *panel) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := loadCfg()
-	if err := notifyEmailSend(conf, "[agenty] test mail — the email channel works", notifyEmailTestBody(conf)); err != nil {
+	// The test mail renders through the same template as real events
+	// (LOCA-274): a render failure is our defect, visible as a 500 — never a
+	// silent drop, and never a plain-only fallback that would skip the path
+	// the button exists to verify.
+	htmlBody, err := renderEmailHTML(notifyEmailTestEvent(conf))
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := notifyEmailSend(conf, "[agenty] test mail — the email channel works", notifyEmailTestBody(conf), htmlBody); err != nil {
 		notifyEmailAudit(c, "", "notify: email test FAILED: "+err.Error())
 		jsonError(w, http.StatusBadGateway, err.Error())
 		return

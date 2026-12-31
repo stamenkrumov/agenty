@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.19.0 — 2026-12-31
+
+- **feat: stylized email — the notification mail becomes a designed
+  multipart message (LOCA-274).** The email channel's message is now
+  `multipart/alternative` with one fixed boundary: the text/plain part stays
+  byte-identical to the pre-stylization body (the fallback old clients and
+  screen readers get), and a new text/html part carries the designed
+  email-safe template — one 600 px table, the dark brand band with the
+  amber-"y" wordmark and a severity pill, the 3 px severity rule beneath it,
+  the white card with the event's kind/title/detail and meta grid, and the
+  footer stream pointers (plan `docs/PLAN-stylized-email.md`; design doop
+  canvas `MgQy45lKWS`, page "Stylized email", frames 60–62). The renderer is
+  pure: every field HTML-escaped, the severity colour picked per kind (info
+  stone `#a09a8b`, warn amber `#e8a33d`, critical oxide red `#e0705f`); the
+  "Send test mail" button renders through the same template. Subject lines,
+  watch.log audit lines, `notify.conf` knobs, the filter list and the header
+  CRLF refusal are unchanged. Sink-level assertions, docs and the end-to-end
+  verification land through LOCA-275/276.
+
 ## 1.18.0 — 2026-12-31
 
 - **story: project quality baseline — mandatory bootstrap autosetup

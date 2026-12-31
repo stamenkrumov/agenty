@@ -8,6 +8,22 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.17.8 — 2026-12-31
+
+- **fix: the watcher suite's M39 toolgap scenario is hermetic again — CI
+  stops failing on runners that ship npm (LOCA-271).** M39 ran the
+  maintenance pass with `PATH=/usr/bin:/bin` and expected three toolgap
+  findings (npm, go, gradlew), assuming none of those tools exist on the
+  base system. GitHub's ubuntu runners ship npm, so the npm ecosystem
+  resolved and scanned instead of filing its toolgap — the check failed
+  CI-only (expected 3, got 2) while passing on machines without a system
+  npm. The scenario now computes the expected toolgap set by probing the
+  watcher's own resolver (`tool_resolve` from `ecosystems.sh`, under the
+  exact scenario environment) instead of guessing the host, and runs a
+  second sub-scenario with a planted resolvable npm so both behavioral
+  branches — unresolvable files a gap, resolvable does not — are exercised
+  on every machine.
+
 ## 1.17.7 — 2026-12-31
 
 - **fix: Go vulnerability findings are no longer silently dropped — the

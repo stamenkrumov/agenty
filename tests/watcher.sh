@@ -5990,20 +5990,52 @@ printf 'govulncheck cwd=%s args=%s\n' "\$PWD" "\$*" >> "$SUITE/live/govuln-calls
 cat "$SUITE/live/govuln-report.json"
 EOF
   chmod +x "$SUITE/scen-m38-bin/go" "$SUITE/scen-m38-bin/govulncheck"
+  # LOCA-269: the fixture is a govulncheck v1.11.0 STREAM (JSON protocol
+  # v1.0.0) — config/SBOM/progress/osv events plus three `finding` events:
+  # two for GO-2023-1571 (dedupe by osv + package aggregation across the
+  # trace) and one for GO-2024-9999 with an EMPTY fixed_version (no fix may
+  # be claimed). The pre-LOCA-269 fixture used the removed
+  # .vulnerabilities[]/.findings[] shape — which is exactly why the suite
+  # never caught the silent-zero parser defect against the real tool.
   cat > "$SUITE/live/govuln-report.json" <<'EOF'
-{"vulnerabilities":[{"id":"GO-2023-1571","link":"https://vuln.go.dev/ID/GO-2023-1571.html","fixed":"v1.2.3"}],
- "findings":[{"vulnerability_id":"GO-2023-1571","package_name":"github.com/example/dep","symbol_name":"Do","file_name":"dep.go","line":10}]}
+{"config":{"protocol_version":"v1.0.0","scanner_name":"govulncheck","scanner_version":"v1.11.0","db":"https://vuln.go.dev","db_last_modified":"2026-12-16T21:59:06Z","scan_level":"symbol","scan_mode":"source"}}
+{"SBOM":{"go_version":"go1.24.0","modules":[{"path":"example.com/proj1","version":""}],"roots":["example.com/proj1"]}}
+{"progress":{"message":"Fetching vulnerabilities from the database..."}}
+{"progress":{"message":"Checking the code against the vulnerabilities..."}}
+{"osv":{"schema_version":"1.6.3","id":"GO-2023-1571","modified":"2023-06-01T00:00:00Z","published":"2023-01-01T00:00:00Z","aliases":[],"summary":"test vuln in dep","details":"d","affected":[],"references":[],"database_specific":{}}}
+{"osv":{"schema_version":"1.6.3","id":"GO-2024-9999","modified":"2024-01-01T00:00:00Z","published":"2024-01-01T00:00:00Z","aliases":[],"summary":"stdlib vuln","details":"d","affected":[],"references":[],"database_specific":{}}}
+{"finding":{"osv":"GO-2023-1571","fixed_version":"v1.2.3","trace":[{"module":"github.com/example/dep","version":"v1.0.0","package":"github.com/example/dep","function":"Do","position":{"filename":"dep.go","offset":100,"line":10,"column":5}}]}}
+{"finding":{"osv":"GO-2023-1571","fixed_version":"v1.2.3","trace":[{"module":"github.com/example/dep","version":"v1.0.0","package":"github.com/example/dep/sub","function":"Get"}]}}
+{"finding":{"osv":"GO-2024-9999","fixed_version":"","trace":[{"module":"stdlib","version":"go1.24.0","package":"net/http"}]}}
 EOF
   run_maint "$SB/out1.txt" --once PATH="$SUITE/scen-m38-bin:$SUITE/stubbin:$PATH"
   assert_out "$SB/out1.txt" "detected ecosystems" "M38: detection from contents is logged"
   assert_out "$SB/out1.txt" "go" "M38: the go ecosystem was detected from go.mod"
-  local titles; titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  local titles desc nsec d9999
+  titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  desc=$(jq -rs 'map(.description|tostring)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
   [[ "$titles" == *"deps(go): github.com/example/dep v1.0.0 → v1.2.0"* ]] \
     && ok "M38: currency filed at the within-line stable target" \
     || bad "M38: go currency finding missing/wrong — titles: $titles"
-  [[ "$titles" == *"sec(go): GO-2023-1571"* ]] \
-    && ok "M38: the govulncheck vulnerability filed through the security lane" \
-    || bad "M38: govulncheck finding missing — titles: $titles"
+  # LOCA-269: the v1.11.0 stream's findings are filed — ONE task per unique
+  # osv (the two GO-2023-1571 events dedupe), packages aggregated across the
+  # trace, the link built from the osv id.
+  nsec=$(printf '%s\n' "$titles" | grep -c '^sec(go):' || true); nsec=${nsec:-0}
+  [[ "$nsec" == 2 ]] \
+    && ok "M38: the stream filed exactly 2 security findings (dedupe by osv)" \
+    || bad "M38: expected 2 sec(go) findings, got $nsec — titles: $titles"
+  [[ "$titles" == *"sec(go): GO-2023-1571"* && "$titles" == *"sec(go): GO-2024-9999"* ]] \
+    && ok "M38: both osv ids filed through the security lane" \
+    || bad "M38: govulncheck findings missing — titles: $titles"
+  [[ "$desc" == *"github.com/example/dep, github.com/example/dep/sub"* && "$desc" == *"fixed in v1.2.3"* ]] \
+    && ok "M38: packages aggregated across trace events + fixed version carried" \
+    || bad "M38: package aggregation / fixed version wrong — desc: $desc"
+  # GO-2024-9999 carries an empty fixed_version — its own description must
+  # name the stdlib hit and claim NO fix.
+  d9999=$(jq -rs 'map(select(.title|contains("GO-2024-9999"))) | map(.description|tostring) | join("")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  [[ "$d9999" == *"stdlib net/http"* && "$d9999" != *"fixed in"* ]] \
+    && ok "M38: stdlib hit named; empty fixed_version claims no fix" \
+    || bad "M38: GO-2024-9999 description wrong — $d9999"
   [[ "$titles" != *"indirect"* ]] \
     && ok "M38: the indirect require filed no currency task (transitive noise)" \
     || bad "M38: an indirect require filed a task"
@@ -6437,6 +6469,50 @@ m46_nvd_incremental_chunks_and_per_chunk_watermark() {
   done < "$SUITE/live/nvd-requests.log"
   [[ -z "$wide" ]] && ok "M46: no window over 120 days in either pass" \
     || bad "M46: a window over 120 days was requested:$wide"
+}
+
+m47_govulncheck_unreadable_stream_gap() {
+  echo "== M47 govulncheck stream with no recognized events → toolgap, never a silent zero (LOCA-269) =="
+  new_sandbox m47
+  local proj; proj=$(new_project proj1)
+  write_maint_conf "$proj|none|."
+  write_global_idle 5
+  write_metrics 0 0
+  board_fixtures work
+  write_boardmap "$proj"
+  # A module with no requires — the currency half stays quiet; this scenario
+  # is entirely about the vulnerability half.
+  cat > "$proj/go.mod" <<'EOF'
+module example.com/proj1
+
+go 1.24
+EOF
+  # go stub (the toolchain resolves) + a govulncheck stub emitting the
+  # PRE-v1.11.0 .vulnerabilities[]/.findings[] shape — a stream the parser
+  # does not recognize. The LOCA-269 discipline: an unreadable stream is a
+  # GAP (a filed toolgap task), never a silent zero and never an invented
+  # "clean".
+  mkdir -p "$SUITE/scen-m47-bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SUITE/scen-m47-bin/go"
+  cat > "$SUITE/scen-m47-bin/govulncheck" <<'EOF'
+#!/usr/bin/env bash
+printf '{"vulnerabilities":[{"id":"GO-2023-1571","link":"https://vuln.go.dev/ID/GO-2023-1571.html","fixed":"v1.2.3"}],"findings":[{"vulnerability_id":"GO-2023-1571","package_name":"github.com/example/dep"}]}\n'
+EOF
+  chmod +x "$SUITE/scen-m47-bin/go" "$SUITE/scen-m47-bin/govulncheck"
+  run_maint "$SB/out1.txt" --once PATH="$SUITE/scen-m47-bin:$SUITE/stubbin:$PATH"
+  local titles; titles=$(jq -rs 'map(.title)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null || true)
+  [[ "$titles" == *"toolgap(go): govulncheck"* ]] \
+    && ok "M47: the unreadable stream filed a toolgap — the gap IS the finding" \
+    || bad "M47: no toolgap for the unreadable stream — titles: $titles"
+  [[ "$titles" != *"sec(go):"* ]] \
+    && ok "M47: no security finding was invented from an unreadable stream" \
+    || bad "M47: a security finding appeared from an unreadable stream — titles: $titles"
+  assert_out "$SB/out1.txt" "no recognized events" "M47: the gap is logged with its cause"
+  # The remediation discipline travels with the task (the LOCA-260 pattern).
+  jq -rs 'map(.description|tostring)|join("\n")' "$SUITE/live/created-tasks.jsonl" 2>/dev/null \
+    | grep -q 'Remediation' \
+    && ok "M47: remediation guidance travels with the gap task" \
+    || bad "M47: no remediation guidance in the filed description"
 }
 
 # S61 — LOCA-222: a session's liveness is judged under the agent IT was
@@ -6900,7 +6976,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m43_detects_all_ecosystems_from_contents
   m44_nvd_no_window_over_120_days
   m45_nvd_seed_resumes_across_passes
-  m46_nvd_incremental_chunks_and_per_chunk_watermark)
+  m46_nvd_incremental_chunks_and_per_chunk_watermark
+  m47_govulncheck_unreadable_stream_gap)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

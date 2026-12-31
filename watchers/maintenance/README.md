@@ -599,6 +599,13 @@ Per project, per enabled ecosystem:
   other ecosystem); `govulncheck -json ./...` for vulnerabilities, one task
   per advisory id. The currency half is pure file + proxy reads — it runs
   even when the go toolchain is absent (the toolgap finding says so).
+  **LOCA-269:** the vulnerability parser reads govulncheck v1.11.0's JSON
+  protocol v1.0.0 STREAM — `config`/`SBOM`/`progress`/`osv` events plus one
+  `finding` event per hit (`osv` + `fixed_version` + a `trace` of module/
+  package frames) — deduped by advisory id with the trace packages
+  aggregated into one finding; a stream with no recognized protocol events
+  (or no output at all) files the toolgap gap instead of passing silently,
+  and a recognized stream with zero `finding` events is honestly clean.
 - **Code-level security analysis (SAST, LOCA-260)** — every target dir,
   ecosystem or not: the rule table in `ecosystems.sh` (committed secrets,
   injection-prone patterns, insecure config), one task per rule with the

@@ -1336,7 +1336,7 @@ scan_pip() { # $1=scan-root $2=base
 # face, so the order is PATH → the well-known install locations
 # (/usr/local/go/bin, ~/go/bin, ~/.local/go/bin — tool_resolve step 4).
 scan_go() { # $1=scan-root $2=base
-  local root="$1" base="$2" mod ver vers verdict gobin gvbin out id pkg line
+  local root="$1" base="$2" mod ver vers verdict gobin gvbin out id line rows nrec fixed pkgs
   local -a requires=()
   gobin=""; if command -v tool_resolve >/dev/null 2>&1; then
     gobin=$(tool_resolve go "$root") || gobin=""
@@ -1401,16 +1401,60 @@ scan_go() { # $1=scan-root $2=base
     return 0
   fi
   log "  $base: govulncheck resolved → $gvbin"
+  # LOCA-269: govulncheck v1.11.0 (JSON protocol v1.0.0) emits a STREAM of
+  # top-level objects — config, SBOM, progress, osv (DB records) and one
+  # `finding` event per vulnerability hit:
+  #   {"finding":{"osv":"GO-2026-7052","fixed_version":"v1.27.5",
+  #    "trace":[{"module":"stdlib","package":"net/http","version":"v1.27.4"}]}}
+  # The pre-LOCA-269 parser read .vulnerabilities[]/.findings[] — keys the
+  # stream no longer carries — so every pass reported a silent zero (the
+  # 2026-12-31 measurement: 87 finding events in, 0 rows out, nothing logged;
+  # the output is valid JSON, so the old "no readable data" branch never fired
+  # either). Parse the stream instead: dedupe finding events by osv, aggregate
+  # each event's trace packages into ONE finding per vulnerability; a stream
+  # with no recognized protocol events (or none at all) is a gap — 'scan
+  # unavailable' is never 'clean'.
   out=$(cd "$root" && "$gvbin" -json ./... 2>/dev/null || true)
-  if [[ -n "$out" ]] && jq -e . >/dev/null 2>&1 <<<"$out"; then
-    while IFS=$'\t' read -r id link fixed; do
+  rows=$(jq -sr '
+      def pkglabel:
+        (.module // "") as $m | (.package // "") as $p |
+        if ($p | length) > 0 and ($m | length) > 0 then
+          if $m == $p or ($p | startswith($m + "/")) then $p
+          else "\($m) \($p)" end
+        elif ($p | length) > 0 then $p
+        else (if ($m | length) > 0 then $m else "?" end) end;
+      [ .[] | select(type == "object") | select(has("finding")) | .finding ]
+      | group_by(.osv // "?")
+      | map({
+          id: (.[0].osv // "?"),
+          fixed: ([ .[] | .fixed_version // "" ] | map(select(. != "")) | first // ""),
+          pkgs: ([ .[] | .trace[]? | pkglabel ] | unique | join(", "))
+        })
+      | .[] | "\(.id)\u001f\(.fixed)\u001f\(.pkgs)"' <<<"$out" 2>/dev/null || true)
+  if [[ -n "${rows//[$' \t\n']/}" ]]; then
+    # Unit separator (0x1f), NOT tab: tab is IFS whitespace, so an empty
+    # field between two tabs collapses and shifts the columns (the
+    # empty-fixed_version case). 0x1f is not whitespace — empty fields
+    # survive the split.
+    while IFS=$'\x1f' read -r id fixed pkgs; do
       [[ -n "$id" ]] || continue
-      pkg=$(jq -r --arg id "$id" '[.findings[]? | select(.vulnerability_id == $id) | .package_name] | unique | join(", ")' <<<"$out" 2>/dev/null || true)
       add_finding "$base" go "$id" "" "" security "high" \
-        "govulncheck: package(s) ${pkg:-?}${fixed:+ — fixed in $fixed}" "${link:-https://vuln.go.dev/ID/$id.html}"
-    done < <(jq -r '.vulnerabilities[]? | [.id, (.link // ""), (.fixed // "")] | @tsv' <<<"$out" 2>/dev/null || true)
+        "govulncheck: package(s) ${pkgs:-?}${fixed:+ — fixed in $fixed}" \
+        "https://vuln.go.dev/ID/$id.html"
+    done <<<"$rows"
   else
-    log "  $base (go): govulncheck returned no readable data — vulnerability check skipped"
+    # No findings extracted: either the stream is honestly clean (recognizable
+    # protocol events, zero finding events) or it is unreadable (no output, or
+    # nothing recognizable in it — an unknown or truncated format). Only the
+    # second is a gap; the first is a real "0 vulnerabilities".
+    nrec=$(jq -s '[ .[] | select(type == "object") | select(has("config") or has("SBOM") or has("progress") or has("osv") or has("finding")) ] | length' <<<"$out" 2>/dev/null || echo 0)
+    if (( nrec == 0 )); then
+      log "  $base (go): govulncheck stream unreadable (no output / no recognized events) — toolgap finding filed"
+      add_finding "$base" go govulncheck "" "" toolgap "" \
+        "govulncheck ran but produced no readable vulnerability stream (no output, or no recognized protocol events: config/SBOM/progress/osv/finding) — the Go vulnerability scan is unavailable this pass. Remediation: check the govulncheck version and that the scan completes (golang.org/x/vuln, JSON protocol v1.0.0); a stream this shape means the output format changed or the run was truncated. Until it produces a readable stream, every pass re-files this gap — 'scan unavailable' is never 'clean'." ""
+    else
+      log "  $base (go): govulncheck stream parsed — no vulnerabilities (honestly clean)"
+    fi
   fi
 }
 

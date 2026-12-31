@@ -6093,7 +6093,16 @@ m40_sast_static_security_analysis() {
   local py_shell_a="os"".system(cmd)"
   local py_shell_b="subprocess.run(cmd,"" shell""=True)"
   printf 'import os, subprocess\n\n%s\n%s\n' "$py_shell_a" "$py_shell_b" > "$proj/src/run.py"
-  printf '#!/usr/bin/env bash\nchmod 777 "$DIR"\necho ok\n' > "$proj/scripts/setup.sh"
+  # The world-writable chmod is ASSEMBLED from quoted fragments on purpose
+  # too (LOCA-268, 2026-12-31): written as one literal, the fixture line
+  # itself matched the scanner's chmod-777 pattern, so the maintenance
+  # watcher flagged this very file on every pass — the same self-referential
+  # false positive LOCA-265/266 fixed for the AWS key and the shell
+  # injection. The assembled value is byte-identical in the sandbox project,
+  # so every M40 assertion below still tests the real behavior (the scanner
+  # fires on the planted file).
+  local sh_chmod_a="chmod"" 777"
+  printf '#!/usr/bin/env bash\n%s "$DIR"\necho ok\n' "$sh_chmod_a" > "$proj/scripts/setup.sh"
   printf 'package main\n\nfunc main() {}\n' > "$proj/src/clean.go"
   local before after
   before=$(cat "$proj"/src/* "$proj"/scripts/* | sha256sum)

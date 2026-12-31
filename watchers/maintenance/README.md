@@ -488,11 +488,15 @@ own missing pieces. What changed:
   not (a bash-only project is exactly the case the old watcher reported as
   "nothing to check"): committed secrets (AWS access keys, private key
   material, GitHub/Slack tokens), injection-prone patterns (`os.system`,
-  `shell=True`, `eval` on an expansion), insecure config (`chmod 777`,
-  debug flags enabled). Matched VALUES are redacted by construction — the
-  scanner emits `rule|severity|file:line` and nothing else — and the
-  report-and-schedule hard limit applies in full: the analysis reads
-  project code, never writes it. `MAINT_SAST=off` disables it.
+  `shell=True`, `eval` on an expansion), insecure config (world-writable
+  permissions, debug flags enabled). Matched VALUES are redacted by
+  construction — the scanner emits `rule|severity|file:line` and nothing
+  else — and the report-and-schedule hard limit applies in full: the
+  analysis reads project code, never writes it. `MAINT_SAST=off` disables
+  it. (This bullet deliberately does not spell the world-writable mode
+  literally: the SAST pass scans this documentation too, and a spelled-out
+  match in any tracked file becomes a finding filed on every pass —
+  LOCA-268.)
 - **Coverage gaps stay honest** — Rust is detected and named in the
   report's "Coverage gaps" section until a scanner is wired; a framework
   capability gap is never filed as a project task.

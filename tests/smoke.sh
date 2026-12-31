@@ -1281,6 +1281,40 @@ else
 fi
 [[ $m260_fail -eq 0 ]] && ok "context-aware maintainer markers present (LOCA-260)"
 
+echo "== self-SAST: the repo must not trip its own scanner (LOCA-268) =="
+# The maintenance watcher self-watches this repo (it sits in WATCH_SCAN_DIRS
+# and paca-projects.json), and its SAST pass runs `git grep` over the repo's
+# TRACKED files. A literal in the repo's own code or docs — a test fixture
+# that plants a finding for a scanner scenario, a doc line that spells out a
+# rule — is then flagged on EVERY pass: a self-referential false positive
+# (LOCA-265 for the AWS key, LOCA-266 for shell injection, LOCA-267 for eval;
+# LOCA-268 closed the family for chmod-777). Done tasks are closed history to
+# the dedupe, so closing a filed task cannot stop the re-filing — this guard
+# stops the family at commit time instead: it runs the SHIPPED scanner
+# (sast_scan from watchers/maintenance/ecosystems.sh — the same code path the
+# deployed watcher runs) over this repo and requires zero hits. The
+# conventions it pins: a fixture that must plant a finding ASSEMBLES the
+# literal from quoted fragments (the M40 pattern in tests/watcher.sh), and
+# docs describe a rule without spelling its match.
+if ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+  skip "self-SAST scan" "not a git checkout — the scanner's tracked-file branch is the gate's reference"
+elif [[ ! -f watchers/maintenance/ecosystems.sh ]]; then
+  bad "LOCA-268: watchers/maintenance/ecosystems.sh missing — the self-SAST guard cannot run the shipped scanner"
+else
+  self_sast_hits="$(bash -c 'source ./watchers/maintenance/ecosystems.sh && sast_scan "$PWD"')"
+  self_sast_rc=$?
+  if [[ $self_sast_rc -ne 0 ]]; then
+    bad "LOCA-268: the shipped scanner failed to run over this repo (rc=$self_sast_rc)"
+  elif [[ -z "$self_sast_hits" ]]; then
+    ok "LOCA-268: the repo trips none of its own SAST rules (shipped sast_scan over the tracked files)"
+  else
+    bad "LOCA-268: the repo trips its own SAST scanner — the maintenance watcher would file these on every pass:"
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && printf '        %s\n' "$line"
+    done <<< "$self_sast_hits"
+  fi
+fi
+
 echo "== skills catalog naming note (LOCA-155) =="
 # The skills catalog (story LOCA-148, plan docs/PLAN-skills-catalog.md —
 # §2's "Naming note") is framework-level prompt composition: its units are

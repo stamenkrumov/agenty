@@ -291,9 +291,15 @@ func TestNotifyEmailAuditLine(t *testing.T) {
 // message building
 // ---------------------------------------------------------------------------
 
-func TestNotifyEmailMessage(t *testing.T) {
+func TestNotifyEmailMessageMultipart(t *testing.T) {
+	// LOCA-274: the message is multipart/alternative — the plain part carries
+	// the body BYTE-IDENTICALLY (today's notifyEmailBody shape: it ends in a
+	// newline, so the delimiter follows it directly), the HTML part the
+	// template render, one fixed boundary.
+	body := "the plain body\nsecond line\n"
+	htmlPart := "<html><body><p>styled</p></body></html>"
 	msg, err := notifyEmailMessage("agenty@example.com", []string{"one@example.com", "two@example.com"},
-		"[agenty] task.blocked — parked", "the body\nsecond line")
+		"[agenty] task.blocked — parked", body, htmlPart)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,14 +309,23 @@ func TestNotifyEmailMessage(t *testing.T) {
 		"To: one@example.com, two@example.com\r\n",
 		"Subject: [agenty] task.blocked — parked\r\n",
 		"MIME-Version: 1.0\r\n",
-		"Content-Type: text/plain; charset=UTF-8\r\n",
-		"\r\nthe body\nsecond line",
+		"Content-Type: multipart/alternative; boundary=\"" + notifyEmailBoundary + "\"\r\n",
+		// part 1: the plain part, byte-identical to the body it was handed
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" + body + "--" + notifyEmailBoundary,
+		// part 2: the HTML part (no trailing newline in the input → the
+		// framing CRLF is appended, then the closing delimiter)
+		"Content-Type: text/html; charset=UTF-8\r\n\r\n" + htmlPart + "\r\n--" + notifyEmailBoundary + "--\r\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("message missing %q:\n%s", want, s)
 		}
 	}
-	// header injection: a CR or LF anywhere in a header value is refused
+	// exactly two part delimiters plus the closing one ride the boundary lines
+	if n := strings.Count(s, "\n--"+notifyEmailBoundary); n != 3 {
+		t.Errorf("want 3 boundary lines (2 parts + close), got %d:\n%s", n, s)
+	}
+	// header injection: a CR or LF anywhere in a header value is refused —
+	// the multipart change does not touch the refusal
 	for _, bad := range []struct {
 		from    string
 		to      []string
@@ -320,8 +335,158 @@ func TestNotifyEmailMessage(t *testing.T) {
 		{"a@example.com", []string{"x@example.com\r\nBcc:evil@example.com"}, "s"},
 		{"a@example.com", []string{"x@example.com"}, "s\nInjected: yes"},
 	} {
-		if _, err := notifyEmailMessage(bad.from, bad.to, bad.subject, "body"); err == nil {
+		if _, err := notifyEmailMessage(bad.from, bad.to, bad.subject, "body", "<p>body</p>"); err == nil {
 			t.Errorf("header injection should be refused: from=%q to=%v subject=%q", bad.from, bad.to, bad.subject)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// the stylized template + renderer (LOCA-274; design: doop canvas MgQy45lKWS,
+// page "Stylized email (LOCA-272)" — frame 60 the full mail, frame 62 the
+// anatomy & email-safe rules with the literal hex palette)
+// ---------------------------------------------------------------------------
+
+func TestNotifyEmailTemplateStructure(t *testing.T) {
+	out, err := renderEmailHTML(notifyEvent{
+		Kind: "engine.down", Severity: "critical", Project: "agenty", Task: "LOCA-1",
+		Title: "engine unreachable", Detail: "probes timed out", Source: "watch",
+		TS: "2026-12-31T16:12:44Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`width:600px`,        // the one 600 px table
+		`background:#f2f0ea`, // paper ground
+		`background:#100f0d`, // header band
+		`agent<span style="color:#e8a33d;">y</span>`, // wordmark with the amber "y"
+		`color:#e9e5da`, // wordmark ink on the dark band
+		`background:#ffffff;border:1px solid #e3dfd3`, // the white card
+		`engine.down`,                                   // kind label
+		`engine unreachable`,                            // title
+		`probes timed out`,                              // detail prose
+		`PROJECT`, `TASK`, `SEVERITY`, `SOURCE`, `WHEN`, // meta grid
+		`2026-12-31T16:12:44Z`,                       // when
+		`-- agenty · the email notification channel`, // footer sign-off
+		`events.log`, `watch.log`, // footer pointers
+		`'Segoe UI',Roboto,Helvetica,Arial,sans-serif`,
+		`Consolas,Menlo,'Liberation Mono',monospace`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("template missing %q", want)
+		}
+	}
+	// email-safe by construction (frame 62): inline styles only, no external
+	// resources — the shipped template carries no <style> block, no images and
+	// no URLs of any kind
+	for _, bad := range []string{"<style", "<img", "http://", "https://", "url("} {
+		if strings.Contains(out, bad) {
+			t.Errorf("template carries %q — email-safe rules forbid it", bad)
+		}
+	}
+}
+
+func TestNotifyEmailSeverityMapping(t *testing.T) {
+	// the pill and the 3 px rule are the only severity-shaped parts; the
+	// palette is frame 62's literal hex, pill text always the band colour
+	cases := []struct{ sev, color, label string }{
+		{"info", "#a09a8b", "INFO"},
+		{"warn", "#e8a33d", "WARN"},
+		{"critical", "#e0705f", "CRITICAL"},
+	}
+	for _, tc := range cases {
+		out, err := renderEmailHTML(notifyEvent{
+			Kind: "k", Severity: tc.sev, Title: "t", Source: "watch", TS: "ts",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "background:"+tc.color) {
+			t.Errorf("severity %q: pill/rule colour %s missing", tc.sev, tc.color)
+		}
+		if !strings.Contains(out, ">"+tc.label+"<") {
+			t.Errorf("severity %q: pill label %q missing", tc.sev, tc.label)
+		}
+		if !strings.Contains(out, "color:#100f0d") {
+			t.Errorf("severity %q: pill text should be the dark band colour", tc.sev)
+		}
+	}
+	// an unknown severity never fails the render — it falls back to the info
+	// stone (the emitter's closed vocabulary makes it unreachable in practice)
+	out, err := renderEmailHTML(notifyEvent{Kind: "k", Severity: "weird", Title: "t", Source: "watch", TS: "ts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "background:#a09a8b") {
+		t.Error("unknown severity should fall back to the info stone")
+	}
+}
+
+func TestNotifyEmailTemplateEscapes(t *testing.T) {
+	// frame 62: escape EVERY event field — a title or detail carrying markup
+	// must render as text, never as HTML
+	out, err := renderEmailHTML(notifyEvent{
+		Kind: "task.blocked", Severity: "critical",
+		Project: `<script>alert("xss")</script>`,
+		Task:    `LOCA-2 & <b>bold</b>`,
+		Title:   `<img src=x onerror=alert(1)>`,
+		Detail:  "line one\nline two <script>bad</script>",
+		Source:  `watch"on`,
+		TS:      "ts",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"<script>", "<img", "<b>bold</b>", `alert("xss")`, `watch"on`} {
+		if strings.Contains(out, bad) {
+			t.Errorf("field markup leaked unescaped into the HTML: %q", bad)
+		}
+	}
+	// the escaped shapes are present, and detail line breaks become <br>
+	if !strings.Contains(out, "&lt;script&gt;") || !strings.Contains(out, "line one<br>line two") {
+		t.Errorf("escaped detail wrong:\n%s", out)
+	}
+	if !strings.Contains(out, "LOCA-2 &amp;") {
+		t.Error("ampersand in a field should be escaped")
+	}
+}
+
+func TestNotifyEmailTemplateDashFields(t *testing.T) {
+	// the mail's own "nothing here" marker (the watcher's orDash belongs to
+	// the decision table): empty project/task read as an em dash in the grid
+	out, err := renderEmailHTML(notifyEvent{
+		Kind: "engine.up", Severity: "info", Title: "engine answering again",
+		Detail: "the engine health read succeeds again", Source: "watch", TS: "ts",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "—") {
+		t.Error("empty project/task should read as an em dash in the meta grid")
+	}
+}
+
+func TestNotifyEmailTestMailRendersTemplate(t *testing.T) {
+	// plan §2.3: the test mail renders through the SAME template, so
+	// verifying the channel verifies the real path
+	conf := emailConf{
+		host: "smtp.example.com", port: 587, security: "starttls",
+		from: "agenty@example.com", to: []string{"op@example.com"},
+	}
+	out, err := renderEmailHTML(notifyEmailTestEvent(conf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`agent<span style="color:#e8a33d;">y</span>`, // the wordmark — same template
+		"smtp.example.com:587 (starttls)",
+		"agenty@example.com",
+		"op@example.com",
+		"background:#a09a8b", // an info-severity mail
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("test mail HTML missing %q", want)
 		}
 	}
 }
@@ -337,7 +502,7 @@ func TestNotifyEmailSendPlaintext(t *testing.T) {
 		from: "agenty@example.com", to: []string{"one@example.com", "two@example.com"},
 		password: "s3cret",
 	}
-	if err := notifyEmailSend(conf, "[agenty] test", "the body"); err != nil {
+	if err := notifyEmailSend(conf, "[agenty] test", "the body", "<p>the body</p>"); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	mail, rcpts, data, auth, startTLS := srv.snapshot()
@@ -349,6 +514,10 @@ func TestNotifyEmailSendPlaintext(t *testing.T) {
 	}
 	if !strings.Contains(data, "the body") || !strings.Contains(data, "Subject: [agenty] test") {
 		t.Errorf("DATA payload wrong: %q", data)
+	}
+	// the send path builds the stylized multipart message end to end
+	if !strings.Contains(data, "multipart/alternative") || !strings.Contains(data, "<p>the body</p>") {
+		t.Errorf("DATA payload should carry the multipart message:\n%s", data)
 	}
 	if !auth {
 		t.Error("AUTH should have been spoken when a password is configured")
@@ -370,7 +539,7 @@ func TestNotifyEmailSendNoSilentDowngrade(t *testing.T) {
 		host: "127.0.0.1", port: srv.port(), security: "starttls",
 		from: "agenty@example.com", to: []string{"one@example.com"},
 	}
-	err := notifyEmailSend(conf, "[agenty] test", "the body")
+	err := notifyEmailSend(conf, "[agenty] test", "the body", "<p>the body</p>")
 	if err == nil {
 		t.Fatal("send should have failed — the server does not support STARTTLS")
 	}
@@ -396,7 +565,7 @@ func TestNotifyEmailSendRefused(t *testing.T) {
 		host: "127.0.0.1", port: port, security: "none",
 		from: "agenty@example.com", to: []string{"one@example.com"},
 	}
-	err = notifyEmailSend(conf, "[agenty] test", "the body")
+	err = notifyEmailSend(conf, "[agenty] test", "the body", "<p>the body</p>")
 	if err == nil || !strings.Contains(err.Error(), "connect") {
 		t.Fatalf("refused connection should error naming connect, got: %v", err)
 	}

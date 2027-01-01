@@ -566,6 +566,10 @@ func (p *panel) routes() http.Handler {
 	mux.HandleFunc("POST /api/audit/dismiss", p.requireAuth(p.jsonGuard(p.handleAuditDismiss)))
 	mux.HandleFunc("GET /api/config/audit", p.requireAuth(p.handleAuditConfigGet))
 	mux.HandleFunc("PUT /api/config/audit", p.requireAuth(p.jsonGuard(p.handleAuditConfigPut)))
+	// LOCA-280 (doop frame 64): the dashboard's baseline card reads the
+	// bootstrap state store through this read-only endpoint (panel_bootstrap
+	// .go) — the one new face of the bootstrap autosetup story.
+	mux.HandleFunc("GET /api/bootstrap/status", p.requireAuth(p.handleBootstrapStatusGet))
 	// LOCA-182 (doop frame drLBP4nMzr): the Builder section's flows API —
 	// the standalone builder face's routes over the same core (builder_core
 	// .go), behind this face's sign-in. The editor document and its two

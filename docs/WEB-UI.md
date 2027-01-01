@@ -211,7 +211,7 @@ Nav groups: **Monitor** · **Operate** · **Configure**.
 
 | Screen | Shows | Can steer |
 |---|---|---|
-| **Dashboard** | engine / sessions / watcher / queue stat cards; the projects table (the `--status` decision table rendered); log tail; machine facts | — |
+| **Dashboard** | engine / sessions / watcher / queue stat cards; the projects table (the `--status` decision table rendered); the project baselines card (per-project bootstrap verdict, open gaps, filed setup tasks); log tail; machine facts | — |
 | **Sessions** | the per-project list; the selected session's chat-style transcript (the raw pane tail one toggle away), markers and decision trace | pause / resume / rotate / stop |
 | **Audit** | the self-audit's findings, worst-first, with the unseen count the sidebar badge carries; the detail view with the evidence and the stored patch; the schedule card (cadence, idle gate, retry window) | apply a finding's patch, dismiss one, start a pass now, edit the audit schedule |
 | **Activity** | log tail with follow, last-pass counters, read-only board queue, recent decisions | — |
@@ -327,10 +327,12 @@ click and a command stay the same operation.
 The screen has three views, all reached from the list:
 
 - **The list** carries the findings worst-first — errors, then warnings, then
-  info, newest first inside a group — one row per finding with its area, its
-  title and its status. Opening the screen marks everything unseen as seen,
-  which is what clears the sidebar badge; the findings stay listed, so
-  dismissing one is a decision, not a disappearance.
+  info, newest first inside a group — one row per finding with an area chip,
+  its title and its status. Bootstrap findings (area `bootstrap`, the chip
+  accented) say whether their setup task is filed and carry a **View task**
+  button. Opening the screen marks everything unseen as seen, which is what
+  clears the sidebar badge; the findings stay listed, so dismissing one is a
+  decision, not a disappearance.
 - **The detail** shows what the pass found and the fix in words, then the
   stored patch as a diff. **Apply fix** runs `git apply --check` and then
   `git apply` against the tree the audit resolves as its apply root — the
@@ -338,7 +340,10 @@ The screen has three views, all reached from the list:
   the loop: the bytes the pass verified, applied as they are. A patch that no
   longer fits is refused and the finding stays open for the next pass; the
   card spells out both end states (**applied** and **stale**) before you click.
-  **Dismiss** records the decision not to act.
+  **Dismiss** records the decision not to act. A bootstrap finding carries no
+  patch — its detail shows **The filed setup task** card instead: the board
+  task the gap is tracked by, or the note that `agenty bootstrap scan` has not
+  filed one yet.
 - **The schedule** card round-trips `~/.config/agenty/audit.conf` through the
   line-preserving writer the other config cards use: the timer cadence
   (`AUDIT_ON_CALENDAR`), how long the box must stay idle before a pass runs

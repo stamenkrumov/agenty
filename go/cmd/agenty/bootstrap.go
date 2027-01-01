@@ -920,6 +920,19 @@ func bootstrapMain(args []string) {
 		os.Exit(1)
 	}
 
+	// The audit store carries the gaps (LOCA-280, plan §4.4): one finding per
+	// open gap, in the area the audit faces already render. The one-shot
+	// files nothing, so the findings carry no task yet — the scan pass files
+	// the setup tasks and links them on the next sync. A sync failure is a
+	// warning, never a failed run: the analysis and the state write are the
+	// result the operator asked for.
+	recorded := 0
+	if res, err := bootstrapSyncFindings(c, abs, st, nil); err != nil {
+		fmt.Fprintln(os.Stderr, "agenty bootstrap: findings sync failed: "+err.Error())
+	} else {
+		recorded = res.Created + res.Updated + res.Closed
+	}
+
 	if jsonOut {
 		b, _ := json.MarshalIndent(st, "", "  ")
 		fmt.Println(string(b))
@@ -943,4 +956,11 @@ func bootstrapMain(args []string) {
 		fmt.Printf("profile: %s\n", st.Profile)
 	}
 	fmt.Printf("state:   %s\n", statePath)
+	if recorded > 0 {
+		word := "findings"
+		if recorded == 1 {
+			word = "finding"
+		}
+		fmt.Printf("recorded: %d %s in the audit store (area: bootstrap)\n", recorded, word)
+	}
 }

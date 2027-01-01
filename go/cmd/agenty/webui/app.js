@@ -1729,6 +1729,7 @@ async function renderDashboard(v) {
   const d = await mustUi('/api/ui/sessions');
   const q = await api('/api/ui/queue');
   const lg = await api('/api/ui/log?lines=8');
+  const bs = await api('/api/bootstrap/status'); // LOCA-280: the baseline card's source
   const ps = d.projects || [];
   const eng = d.engine || {};
   const wtc = d.watcher || {};
@@ -1772,6 +1773,47 @@ async function renderDashboard(v) {
       <tbody>${rows || '<tr><td colspan="7" class="empty">No registered projects.</td></tr>'}</tbody>
     </table></div>`,
     { actions: badge('neutral', `${ps.length} watched`) }));
+  // LOCA-280 (doop frame 64): the baseline card — the dashboard's one new
+  // face for the autosetup story. Read-only over the bootstrap state store
+  // via the panel endpoint; an unreadable store degrades to one honest line
+  // and leaves the rest of the dashboard intact.
+  const bsOk = bs.ok && bs.body && bs.body.ok;
+  if (!bsOk) {
+    v.appendChild(card('Project baselines',
+      'one row per watched project — verdict, open gaps and the filed setup tasks',
+      `<p class="err-text">bootstrap state unreadable — ${esc((bs.body && bs.body.error) || `endpoint failed (${bs.status})`)}</p>`));
+  } else {
+    const bsRows = bs.body.rows || [];
+    const bsSum = bs.body.summary || {};
+    const bsVerdictBadge = (verdict) => {
+      if (verdict === 'baseline-met') return badge('ok', 'baseline met');
+      if (verdict === 'gaps') return badge('info', 'setup open');
+      if (verdict === 'gate-less') return badge('info', 'gate-less');
+      return badge('neutral', 'unknown');
+    };
+    const lastPass = bsRows.reduce((m, r) => ((r.analyzed_at || '') > m ? r.analyzed_at : m), '');
+    v.appendChild(h(`<p class="audit-meta">last bootstrap pass <b>${esc(fmtStamp(lastPass))}</b> · state <b>${esc(bs.body.state_dir || '—')}</b></p>`));
+    v.appendChild(h(`<div class="stat-grid">
+      ${statCard('ink', 'PROJECTS', bsSum.projects || 0, 'watched by the framework')}
+      ${statCard('ok', 'BASELINE MET', bsSum.baseline_met || 0, 'gate, coverage, lint, e2e wired')}
+      ${statCard('accent', 'SETUP OPEN', bsSum.setup_open || 0, 'prerequisites still being filed')}
+      ${statCard('danger', 'NEEDS A DECISION', bsSum.needs_decision || 0, 'no gate the project can run')}
+    </div>`));
+    const bsRowHtml = bsRows.map((r) => {
+      const full = String(r.project || '');
+      const name = full.split('/').filter(Boolean).pop() || full || '—';
+      const stats = [`${r.gaps || 0} gap${r.gaps === 1 ? '' : 's'}`];
+      if (r.filed) stats.push(`${r.filed} setup task${r.filed === 1 ? '' : 's'} filed`);
+      return `<div class="bs-row">${bsVerdictBadge(r.verdict)}
+        <div class="bs-t"><b>${esc(name)}</b><span>${esc((r.stack || 'unknown stack') + (full ? ' · ' + full : ''))}</span></div>
+        <span class="bs-r">${esc(stats.join(' · '))}</span>
+      </div>`;
+    }).join('');
+    v.appendChild(card('Project baselines',
+      'one row per watched project — verdict, open gaps and the filed setup tasks',
+      bsRowHtml || '<p class="empty">No bootstrap state yet — run `agenty bootstrap &lt;dir&gt;` for one project, or `agenty bootstrap scan` for every mapped project.</p>',
+      { actions: badge('neutral', `${bsSum.projects || 0} recorded`) }));
+  }
   const lines = (lg.ok && lg.body.lines) || [];
   const stateDir = ps.length && ps[0].state_file && ps[0].state_file.path
     ? String(ps[0].state_file.path).split('/').slice(0, -2).join('/') : '—';
@@ -3897,9 +3939,18 @@ async function renderAuditList(v) {
     const tone = AUDIT_TONE[f.severity] || 'neutral';
     const done = f.status === 'applied' || f.status === 'dismissed';
     const hasPatch = !!(f.action && f.action.patch);
-    const meta = `${esc(f.area)} · found ${esc(fmtClock(f.ts))} · ${esc(f.status)}` +
-      (hasPatch ? ' · patch stored' : ' · needs a human');
+    // LOCA-280 (doop frame 63): the area rides a chip beside the severity
+    // badge; a bootstrap finding's meta names the filed setup task instead of
+    // the patch story — its fix vehicle is a board task, not a stored patch.
+    const isBoot = f.area === 'bootstrap';
+    const meta = `found ${esc(fmtClock(f.ts))} · ${esc(f.status)}` +
+      (isBoot
+        ? (f.task ? ` · setup task ${esc(f.task)} filed` : ' · no setup task filed yet')
+        : (hasPatch ? ' · patch stored' : ' · needs a human'));
     const acts = [];
+    if (isBoot && f.task && !done) {
+      acts.push(`<button class="btn btn-secondary btn-sm" data-au-task="${esc(f.id)}" type="button">View task</button>`);
+    }
     if (hasPatch && !done) {
       acts.push(`<button class="btn btn-secondary btn-sm" data-au-apply="${esc(f.id)}" type="button">Apply fix</button>`);
     }
@@ -3910,6 +3961,7 @@ async function renderAuditList(v) {
     }
     return `<div class="find-row${done ? ' done' : ''}" data-au-open="${esc(f.id)}">
       <span class="badge badge-${tone} badge-dot">${esc(f.severity)}</span>
+      <span class="area-chip${isBoot ? ' boot' : ''}">${esc(f.area)}</span>
       <div class="find-info"><span class="find-title">${esc(f.title)}</span>
         <span class="find-meta">${meta}</span></div>
       <div class="find-actions">${acts.join('')}</div>
@@ -3942,6 +3994,12 @@ async function renderAuditList(v) {
     statusLine(cardEl, (r.body && r.body.error) || `dismiss failed (${r.status})`, false);
     btn.disabled = false;
   }));
+  // LOCA-280: a bootstrap row's "View task" opens the finding's detail — the
+  // filed setup task lives there (the task id is the link; no board proxy).
+  v.querySelectorAll('[data-au-task]').forEach((btn) => btn.addEventListener('click', () => {
+    auditMode = { view: 'detail', id: btn.dataset.auTask };
+    renderAudit(v);
+  }));
   $('#au-scan').addEventListener('click', () => auditScan(cardEl, $('#au-scan')));
 }
 
@@ -3964,6 +4022,32 @@ async function renderAuditDetail(v) {
     `<p>${esc(f.detail)}</p>` +
     (f.action && f.action.text ? `<p class="audit-meta">fix: <b>${esc(f.action.text)}</b></p>` : ''));
   grid.appendChild(left);
+
+  // LOCA-280: a bootstrap finding's fix vehicle is a filed board task, not a
+  // stored patch — the detail says so and offers the dismissal instead of an
+  // apply (frame 63's bootstrap row: View task / Dismiss, no Apply fix).
+  if (f.area === 'bootstrap') {
+    const bootRight = h('<div></div>');
+    const taskBody = f.task
+      ? `<p class="mono">${esc(f.task)}</p>` +
+        '<p class="faint" style="margin-top:var(--space-2)">The setup task on the maintenance board is the fix vehicle: land it, and the next bootstrap pass records this finding applied. Dismissing means this project deliberately skips the prerequisite — the dismissal stands until the gap closes and re-emerges.</p>' +
+        (f.status === 'applied' || f.status === 'dismissed' ? '' :
+          '<div class="card-actions" style="margin-top:var(--space-3)">' +
+          '<button class="btn btn-ghost btn-sm" id="au-dismiss" type="button">Dismiss</button></div>')
+      : '<p class="empty">No setup task filed yet — `agenty bootstrap scan` files one for every open gap.</p>';
+    bootRight.appendChild(card('The filed setup task', 'the board task this finding is tracked by', taskBody));
+    grid.appendChild(bootRight);
+    v.appendChild(grid);
+    const bootDis = $('#au-dismiss');
+    if (bootDis) bootDis.addEventListener('click', async () => {
+      bootDis.disabled = true;
+      const r = await api('/api/audit/dismiss', { method: 'POST', body: { id: f.id } });
+      if (r.ok) { auditBadge(); go('audit'); return; }
+      statusLine(grid, (r.body && r.body.error) || `dismiss failed (${r.status})`, false);
+      bootDis.disabled = false;
+    });
+    return;
+  }
 
   const right = h('<div></div>');
   const patchCard = card('Stored patch', 'a git-format diff, stored beside the finding; the button applies exactly this',

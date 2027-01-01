@@ -1249,6 +1249,36 @@ else
   bad "LOCA-217: Worker types card renderer missing or drifted (app.js/app.css)"
 fi
 
+echo "== bootstrap audit area + dashboard baseline card (LOCA-280) =="
+# LOCA-280 (story LOCA-273 outcome 4, plan docs/PLAN-bootstrap-autosetup.md
+# §4.4): the bootstrap area joins the audit vocabulary (doop frame 63's rows
+# carry an area chip and the filed setup task) and the dashboard grows its
+# baseline card (frame 64). The writer, the endpoint and the lifecycle are
+# pinned by the Go suite; these pins keep the renderers and the wiring from
+# drifting away from the design they implement.
+bs_fail=0
+if grep -qF "api('/api/bootstrap/status')" go/cmd/agenty/webui/app.js \
+   && grep -qF 'Project baselines' go/cmd/agenty/webui/app.js \
+   && grep -qF 'data-au-task' go/cmd/agenty/webui/app.js \
+   && grep -qF 'The filed setup task' go/cmd/agenty/webui/app.js \
+   && grep -qF 'area-chip' go/cmd/agenty/webui/app.js \
+   && grep -qF '.area-chip.boot' go/cmd/agenty/webui/app.css \
+   && grep -qF '.bs-row' go/cmd/agenty/webui/app.css; then
+  ok "LOCA-280: baseline card + audit area-chip renderers present (app.js/app.css)"
+else
+  bad "LOCA-280: baseline card / area-chip renderer missing or drifted (app.js/app.css)"
+  bs_fail=1
+fi
+if grep -qF 'GET /api/bootstrap/status' go/cmd/agenty/panel.go \
+   && grep -qF '"bootstrap"' go/cmd/agenty/audit.go \
+   && grep -qF 'bootstrapSyncFindings' go/cmd/agenty/bootstrap_audit.go; then
+  ok "LOCA-280: bootstrap area + endpoint + findings writer wired (audit.go/panel.go/bootstrap_audit.go)"
+else
+  bad "LOCA-280: bootstrap area / endpoint / writer missing or drifted"
+  bs_fail=1
+fi
+[[ $bs_fail -eq 0 ]] && ok "bootstrap audit faces fully wired (LOCA-280)"
+
 echo "== maintenance autonomy boundary (LOCA-144) =="
 # The operator-approved boundary between what a maintenance worker lands
 # autonomously and what needs the operator (LOCA-138 story, plan

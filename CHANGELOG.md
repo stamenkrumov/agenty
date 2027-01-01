@@ -8,6 +8,20 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.23.3 — 2027-01-02
+
+- **fix: record each bootstrap idle-gate deferral (LOCA-283).** The bootstrap
+  scan's timer gate deferred a busy box in silence — no journal line, no state
+  record — until the bounded retry window expired and the single honest skip
+  printed, so an `agenty-bootstrap.service` sitting in "activating (start)" for
+  hours left zero evidence in journal or state files and diagnosis meant
+  reading the Go source. The gate now mirrors the audit scheduler's: an
+  `onDefer` hook wired into `bootstrapTimerCore` emits one journal line per
+  deferral (reason plus the next retry time) and writes a
+  `bootstrap/scheduler.json` record of the last deferred or skipped pass. The
+  window-exhausted skip keeps its honest line and exit code; the gating, retry
+  window and pass lock are unchanged. The status table excludes
+  `scheduler.json`, so the timer's own record never becomes a project row.
 ## 1.23.2 — 2027-01-01
 
 - **fix: NVD matching is vendor-gated — family collisions no longer file (SCRE-888).** The

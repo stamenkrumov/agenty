@@ -842,10 +842,14 @@ func bootstrapTryPassLock(c cfg) (func(), error) {
 // bootstrapTimerCore is the timer's wait-for-idle seam: the audit's bounded
 // retry window with the bootstrap conf's knobs, testable with injected
 // deps. check returns the pass-lock hold with an empty reason when the box
-// is ready; nil + a reason when it is not.
+// is ready; nil + a reason when it is not. onDefer, when non-nil, records
+// each busy-box deferral (reason + the next retry time) — the journal line
+// and state write the caller supplies, the audit scheduler's onDefer exactly,
+// so a deferred pass is never silent (LOCA-283).
 func bootstrapTimerCore(sc bootstrapScanConf, start time.Time,
-	check func() (func(), string), sleep func(time.Duration), now func() time.Time) (func(), string) {
-	return auditWaitForIdle(auditWaitDeps{check: check, sleep: sleep, now: now},
+	check func() (func(), string), sleep func(time.Duration), now func() time.Time,
+	onDefer func(reason string, next time.Time)) (func(), string) {
+	return auditWaitForIdle(auditWaitDeps{check: check, sleep: sleep, now: now, onDefer: onDefer},
 		sc.RetryMin, sc.RetryWindowMin, start)
 }
 
@@ -867,13 +871,96 @@ func bootstrapScanScheduled(c cfg, jsonOut bool) {
 			}
 			return hold, ""
 		},
-		time.Sleep, time.Now)
+		time.Sleep, time.Now,
+		// One record per deferral — the journal line and the state write,
+		// the audit scheduler's onDefer exactly (LOCA-283). A busy box used
+		// to defer in silence until the window expired, so a long-"activating"
+		// bootstrap service left no evidence in journal or state files.
+		func(reason string, next time.Time) {
+			bootstrapSaveSchedState(c, bootstrapSchedPass{
+				Kind: "timer", Outcome: "deferred",
+				At:     time.Now().UTC().Format(time.RFC3339),
+				Reason: reason,
+			})
+			fmt.Fprintf(os.Stderr, "agenty bootstrap scan --timer: box not ready (%s) — retrying at %s\n",
+				reason, next.Format(time.RFC3339))
+		})
 	if got == nil {
+		bootstrapSaveSchedState(c, bootstrapSchedPass{
+			Kind: "timer", Outcome: "skipped",
+			At:     time.Now().UTC().Format(time.RFC3339),
+			Reason: reason + " — retry window exhausted",
+		})
 		fmt.Printf("agenty bootstrap scan --timer: skipped — %s\n", reason)
 		return
 	}
 	defer got()
 	runBootstrapScan(c, jsonOut)
+}
+
+// ---------------------------------------------------------------------------
+// the scheduler state — bootstrap/scheduler.json (LOCA-283)
+// ---------------------------------------------------------------------------
+
+// bootstrapSchedPass is one recorded timer outcome: what ran (timer), how it
+// ended (deferred|skipped), when, and why. The deferral HISTORY lives in the
+// journal (one line per deferral); this file holds only the LAST pass — the
+// audit scheduler's scheduler.json shape, mirrored here so an investigator
+// (and `agenty bootstrap --status`) can see the last deferral or skip.
+type bootstrapSchedPass struct {
+	Kind    string `json:"kind"`
+	Outcome string `json:"outcome"`
+	At      string `json:"at"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// bootstrapSchedState is the whole state file — the last pass is the record.
+type bootstrapSchedState struct {
+	UpdatedAt string             `json:"updated_at"`
+	Last      bootstrapSchedPass `json:"last"`
+}
+
+// bootstrapSchedStatePath is the scheduler state file — beside the per-project
+// state files, named so the status scan skips it (it is the timer's record,
+// never a project row).
+func bootstrapSchedStatePath(c cfg) string {
+	return filepath.Join(c.LCState, "bootstrap", "scheduler.json")
+}
+
+// bootstrapLoadSchedState reads the state; a missing or corrupt file is "no
+// pass recorded yet", never a death.
+func bootstrapLoadSchedState(c cfg) bootstrapSchedState {
+	raw, err := os.ReadFile(bootstrapSchedStatePath(c))
+	if err != nil {
+		return bootstrapSchedState{}
+	}
+	var s bootstrapSchedState
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return bootstrapSchedState{}
+	}
+	return s
+}
+
+// bootstrapSaveSchedState writes the state atomically (tmp+rename — the
+// audit's discipline): a defer loop recording every retry must never leave a
+// half-written file for --status to read. A failed write never breaks the
+// surrounding pass (the record's own hygiene rule).
+func bootstrapSaveSchedState(c cfg, last bootstrapSchedPass) {
+	s := bootstrapSchedState{UpdatedAt: time.Now().UTC().Format(time.RFC3339), Last: last}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(c.LCState, "bootstrap")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	path := bootstrapSchedStatePath(c)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+		return
+	}
+	os.Rename(tmp, path)
 }
 
 // ---------------------------------------------------------------------------
@@ -941,6 +1028,11 @@ func bootstrapStatusRows(c cfg) []bootstrapStatusRow {
 	var rows []bootstrapStatusRow
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		// scheduler.json is the timer's own state record (LOCA-283), not a
+		// project — the table shows projects, never the scheduler.
+		if e.Name() == "scheduler.json" {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))

@@ -741,7 +741,7 @@ func TestBootstrapScanTimerWiring(t *testing.T) {
 	hold, reason := bootstrapTimerCore(sc, start,
 		func() (func(), string) { return nil, "box busy" },
 		func(time.Duration) { t.Errorf("a zero window must not sleep") },
-		func() time.Time { return start })
+		func() time.Time { return start }, nil)
 	if hold != nil || reason == "" {
 		t.Errorf("busy + zero window = (hold=%t, %q), want a skip with a reason", hold != nil, reason)
 	}
@@ -750,7 +750,7 @@ func TestBootstrapScanTimerWiring(t *testing.T) {
 	released := false
 	hold2, reason2 := bootstrapTimerCore(sc, start,
 		func() (func(), string) { released = true; return func() {}, "" },
-		func(time.Duration) {}, func() time.Time { return start })
+		func(time.Duration) {}, func() time.Time { return start }, nil)
 	if hold2 == nil || reason2 != "" {
 		t.Errorf("ready box = (hold=%t, %q), want the hold", hold2 != nil, reason2)
 	}
@@ -758,6 +758,92 @@ func TestBootstrapScanTimerWiring(t *testing.T) {
 		t.Errorf("the ready check must have run")
 	}
 	hold2()
+}
+
+// TestBootstrapScanTimerDefersRecord is the LOCA-283 guard: a busy box inside
+// a short window must record each deferral (reason + the next retry time)
+// instead of deferring in silence. A hermetic clock keeps it fast and hermetic.
+func TestBootstrapScanTimerDefersRecord(t *testing.T) {
+	c := &fakeClock{t: time.Now().UTC()}
+	start := c.t
+	sc := bootstrapScanConf{RetryMin: 5, RetryWindowMin: 60}
+	type deferral struct {
+		reason string
+		next   time.Time
+	}
+	var seen []deferral
+	hold, reason := bootstrapTimerCore(sc, start,
+		func() (func(), string) { return nil, "box busy" },
+		c.sleep, c.now,
+		func(reason string, next time.Time) {
+			seen = append(seen, deferral{reason, next})
+		})
+	if hold != nil {
+		t.Error("a permanently busy box must not become ready")
+	}
+	if reason == "" {
+		t.Error("the skip must carry the gate's reason")
+	}
+	if len(seen) == 0 {
+		t.Fatal("expected at least one recorded deferral, got none — the timer defers silently")
+	}
+	d := seen[0]
+	if d.reason == "" {
+		t.Errorf("deferral must name the reason, got %q", d.reason)
+	}
+	if !d.next.After(start) {
+		t.Errorf("deferral must name the next retry time after start, got %v", d.next)
+	}
+}
+
+// TestBootstrapSchedStateRoundTrip guards the timer's state record: the last
+// deferred/skipped pass is written and read back, and a skip overwrites it
+// (the file holds only the last pass, the history lives in the journal).
+func TestBootstrapSchedStateRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	c := bsScanCfg(t, home, "", nil)
+	if st := bootstrapLoadSchedState(c); st.Last.Outcome != "" {
+		t.Errorf("empty store = %+v, want no last pass recorded", st)
+	}
+	bootstrapSaveSchedState(c, bootstrapSchedPass{
+		Kind: "timer", Outcome: "deferred",
+		At: "2027-01-01T05:00:00Z", Reason: "box busy",
+	})
+	st := bootstrapLoadSchedState(c)
+	if st.Last.Outcome != "deferred" || st.Last.Reason != "box busy" || st.Last.Kind != "timer" {
+		t.Errorf("loaded = %+v, want the deferred pass", st.Last)
+	}
+	bootstrapSaveSchedState(c, bootstrapSchedPass{
+		Kind: "timer", Outcome: "skipped",
+		At: "2027-01-01T05:30:00Z", Reason: "box busy — retry window exhausted",
+	})
+	if st = bootstrapLoadSchedState(c); st.Last.Outcome != "skipped" {
+		t.Errorf("after a skip = %+v, want skipped (the file holds only the last pass)", st.Last)
+	}
+}
+
+// TestBootstrapStatusRowsSkipsScheduler guards the status table against the
+// timer's own state file: scheduler.json must never become a project row.
+func TestBootstrapStatusRowsSkipsScheduler(t *testing.T) {
+	home := t.TempDir()
+	c := bsScanCfg(t, home, "", nil)
+	dir := fixtureGradle(t)
+	bsWriteState(t, c, dir, bootstrapState{
+		Project: dir, Stack: "gradle", Verdict: bsVerdictGaps,
+		Gaps: []bootstrapGap{{Prereq: "coverage"}}, FiledTasks: []string{},
+		AnalyzedAt: "2027-01-01T05:00:00Z",
+	})
+	bootstrapSaveSchedState(c, bootstrapSchedPass{
+		Kind: "timer", Outcome: "deferred",
+		At: "2027-01-01T05:00:00Z", Reason: "box busy",
+	})
+	rows := bootstrapStatusRows(c)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want exactly the one project (scheduler.json excluded)", rows)
+	}
+	if rows[0].Dir != dir {
+		t.Errorf("row = %q, want the project %q", rows[0].Dir, dir)
+	}
 }
 
 // ---------------------------------------------------------------------------

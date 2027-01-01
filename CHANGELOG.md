@@ -8,6 +8,21 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.23.2 — 2027-01-01
+
+- **fix: NVD matching is vendor-gated — family collisions no longer file (SCRE-888).** The
+  maintenance watcher's advisory matcher matched an artifact's name FRAGMENT
+  against NVD product families, so `org.apache.commons:commons-text` cited
+  Fedora Commons / Drupal Commons CVEs, `nl.martijndwars:web-push` cited
+  Engeman / Centreon "web" CVEs, and `com.typesafe.netty:netty-reactive-streams`
+  cited netty CVEs — false positives that buried the real findings (the
+  SCRE-784–803 triage). Product comparison now normalizes `-`≡`_` and exact
+  matches fire vendor-agnostic; the family rule fires only when the Maven
+  group's second segment agrees with the record's vendor (or no group was
+  passed — the old shape). A disagreeing family is suppressed and logged as
+  `~CVE-id vendor:product` for manual judgement, never filed. Covered by
+  tests/watcher.sh M48, the regression guard against name-fragment matching.
+
 ## 1.23.1 — 2027-01-01
 
 - **fix: stop automation stealing the human's tmux client (LOCA-282).** A

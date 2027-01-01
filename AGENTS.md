@@ -68,8 +68,10 @@ This file carries only the project-specific values the skills read.
   items (Task / Story / Bug); an Epic is a container, never work.
 - **One task at a time.** Adopt it, move it to In Progress immediately, and read
   its comment thread first — the description is a snapshot; the thread wins.
-- **Selection order:** newest active sprint first; In Progress before Todo;
-  highest importance first; then oldest.
+- **Selection order:** walk active sprints first (newest-first within the
+  class), then other non-completed sprints (e.g. the maintenance sprint)
+  newest-first; In Progress before Todo; highest importance first; then
+  oldest.
 - **The loop:** reproduce / inspect → implement with TDD (targeted checks while
   iterating, the full gate once at the end) → conventional commits on a
   per-task branch → version bump → merge → deploy → verify → resolution comment

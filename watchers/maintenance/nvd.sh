@@ -514,27 +514,62 @@ nvd_refresh() { # $1=api key
 
 # -------------------------------------------------------------- match core
 # Which CVEs cover this artifact at this version — "id|sev|score|summary"
-# lines, deduped by id. Pure: no findings, no board, no network. The product
-# match is exact (case-insensitive) or the FAMILY rule — the artifact starts
-# with the product followed by "-" (the NVD CPE dictionary names families:
-# log4j-core matches product "log4j"). Version ranges are judged with the
-# watcher's own ver_ge (the same comparator the currency cross-checks use);
-# an entry with no range stated matches only its exact CPE version (a
-# wildcard or empty version never matches — conservative: the core reports
-# only what it can prove). A malformed corpus line is skipped, never fatal.
-nvd_match_coordinate() { # $1=artifact(product) $2=version
-  local product_l version corpus id sev score summary cv sinc sexc enc eexc
+# lines (plus `~CVE-id vendor:product` suppression diagnostics), deduped by
+# id. Pure: no findings, no board, no network. The product match is exact
+# after -/_ normalization (case-insensitive — NVD's CPE dictionary writes
+# commons_text, Maven writes commons-text) or the FAMILY rule — the
+# normalized artifact starts with the normalized product followed by "_"
+# (log4j-core matches product "log4j"). The FAMILY rule is VENDOR-GATED
+# (SCRE-888, 2027-01-01): when the caller passes a Maven group, its second
+# segment suggests the vendor (org.apache.commons → apache); a family hit
+# whose record vendor disagrees is suppressed — emitted as a `~` diagnostic
+# line for manual judgement, never filed — while an exact match always
+# files. Without a group the family rule fires ungated, as before. Version
+# ranges are judged with the watcher's own ver_ge (the same comparator the
+# currency cross-checks use); an entry with no range stated matches only its
+# exact CPE version (a wildcard or empty version never matches —
+# conservative: the core reports only what it can prove). A malformed corpus
+# line is skipped, never fatal.
+nvd_match_coordinate() { # $1=artifact(product) $2=version [$3=Maven group — vendor hint for the family rule]
+  local product_l version corpus id sev score summary cv sinc sexc enc eexc group="${3:-}"
   product_l="${1,,}"
   version="$2"
   corpus="${NVD_STATE_DIR}/corpus.ndjson"
   [[ -s "$corpus" ]] || return 0
-  local -A seen=()
+  # Vendor gate (SCRE-888): a Maven group's second segment is its organization
+  # — the vendor signal (org.apache.commons → apache, nl.martijndwars →
+  # martijndwars; SCRE-793's web-push collision rides a non-enumerated TLD, so
+  # ANY dotted group qualifies). No group, or one without a second segment →
+  # empty hint = no gate (family fires as before); the jq projection compares
+  # the hint against each record's vendor and a mismatch suppresses.
+  local vh=""
+  if [[ "$group" == *.* ]]; then
+    vh="${group#*.}"; vh="${vh%%.*}"; vh="${vh,,}"
+  fi
+  local -A seen=() seen_supp=()
   # The fields ride the UNIT SEPARATOR (\x1f), never a tab: tab is IFS
   # WHITESPACE, so `IFS=$'\t' read` collapses consecutive tabs — an empty
   # range field would shift every later field (caught in M37, 2026-12-30).
   # \x1f is not whitespace: no collapsing, and NVD text never carries it.
   while IFS=$'\x1f' read -r id sev score summary cv sinc sexc enc eexc; do
     [[ -n "$id" ]] || continue
+    if [[ "$id" == "~"* ]]; then
+      # A suppressed family collision — the id column is the "~" marker, the
+      # CVE id rides in $sev and the "vendor:product" family in $score. Same
+      # range checks as a hit, then a diagnostic line for the caller to log;
+      # it never rides the hit path (deduped per CVE here).
+      [[ -n "${seen_supp[$sev]:-}" ]] && continue
+      if [[ -n "$sinc" ]] && ! ver_ge "$version" "$sinc"; then continue; fi
+      if [[ -n "$sexc" ]] && ver_ge "$sexc" "$version"; then continue; fi
+      if [[ -n "$enc" ]] && ! ver_ge "$enc" "$version"; then continue; fi
+      if [[ -n "$eexc" ]] && ver_ge "$version" "$eexc"; then continue; fi
+      if [[ -z "$sinc$sexc$enc$eexc" ]]; then
+        [[ -n "$cv" && "$cv" != "*" && "$cv" == "$version" ]] || continue
+      fi
+      seen_supp[$sev]=1
+      printf '~%s %s\n' "$sev" "$score"
+      continue
+    fi
     [[ -n "${seen[$id]:-}" ]] && continue
     # Range constraints: a version inside every stated bound is covered;
     # any bound it fails drops the match.
@@ -548,17 +583,22 @@ nvd_match_coordinate() { # $1=artifact(product) $2=version
     fi
     seen[$id]=1
     printf '%s|%s|%s|%s\n' "$id" "$sev" "$score" "$summary"
-  done < <(jq -R -r --arg p "$product_l" '
+  done < <(jq -R -r --arg p "${product_l//-/_}" --arg vh "$vh" '
     fromjson? // empty
     | . as $cve
     | (.matches // [])[]
     | select(.vuln == true)
     | . as $m
-    | ((.product // "") | ascii_downcase) as $cp
-    | select(($cp == $p) or ((($cp | length) > 0) and ($p | startswith($cp + "-"))))
-    | [($cve.id // "?"), ($cve.severity // "unknown"), ($cve.score // ""), ($cve.summary // ""),
-       ($m.cpeVersion // ""), ($m.startInc // ""), ($m.startExc // ""),
-       ($m.endInc // ""), ($m.endExc // "")]
+    | (((.product // "") | ascii_downcase) | gsub("-"; "_")) as $cp
+    | ((.vendor // "") | ascii_downcase) as $cv
+    | select(($cp == $p) or ((($cp | length) > 0) and (($p | startswith($cp + "_")))))
+    | (if ($cp == $p) or ($vh == "") or ($cv == $vh) then 0 else 1 end) as $sup
+    | [ (if $sup == 1 then "~" else ($cve.id // "?") end),
+        (if $sup == 1 then ($cve.id // "?") else ($cve.severity // "unknown") end),
+        (if $sup == 1 then ($cv + ":" + $cp) else ($cve.score // "") end),
+        (if $sup == 1 then "" else ($cve.summary // "") end),
+        ($m.cpeVersion // ""), ($m.startInc // ""), ($m.startExc // ""),
+        ($m.endInc // ""), ($m.endExc // "")]
     | join("")
   ' "$corpus" 2>/dev/null)
   return 0

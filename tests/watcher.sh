@@ -5935,6 +5935,81 @@ m37_nvd_match_core() {
     || bad "M37: exact-version match failed — got: $res"
 }
 
+# SCRE-888 — vendor-gated NVD matching. The watcher's family rule matched an
+# artifact's name FRAGMENT against NVD's product families, so
+# org.apache.commons:commons-text cited the CVEs of Fedora Commons / Drupal
+# Commons (product "commons") — the SCRE-784/785 false-positive class. M48
+# proves the gate: a family whose vendor disagrees with the coordinate's is
+# suppressed and surfaced for manual judgement, while genuine matches still
+# file — exact after -/_ normalization (Text4Shell class) and family with
+# vendor agreement (Log4Shell class). The vendor hint is the group's SECOND
+# SEGMENT of any dotted group (SCRE-793: nl.martijndwars → martijndwars),
+# so non-enumerated TLDs gate too.
+m48_nvd_vendor_gated_matching() {
+  echo "== M48 NVD vendor-gated matching — family collisions suppressed (SCRE-888) =="
+  new_sandbox m48
+  local nvmdir="$SB/home/.local/state/agenty/nvd" nvdsh
+  nvdsh="$(dirname "$MAINT_SH")/nvd.sh"
+  mkdir -p "$nvmdir"
+  sed -n '/^ver_ge()/,/^}/p' "$MAINT_SH" > "$SUITE/live/ver_ge_nvd.sh"
+  {
+    # The collision family — NVD's product "commons" belongs to Fedora Commons
+    # and to Acquia's Drupal Commons module, never to Apache Commons artifacts.
+    printf '%s\n' '{"id":"CVE-FP-FEDORA","severity":"high","score":"7.5","summary":"Fedora Commons","matches":[{"vendor":"fedoraproject","product":"commons","cpeVersion":"","startInc":"1.0","startExc":"","endInc":"9.9","endExc":"","vuln":true}]}'
+    printf '%s\n' '{"id":"CVE-FP-ACQUIA","severity":"medium","score":"5.0","summary":"Acquia Commons","matches":[{"vendor":"acquia","product":"commons","cpeVersion":"","startInc":"1.0","startExc":"","endInc":"9.9","endExc":"","vuln":true}]}'
+    # The web-push collision (SCRE-793) — product "web" is Engeman Web, and the
+    # coordinate's group carries a non-enumerated TLD: the second segment gates.
+    printf '%s\n' '{"id":"CVE-FP-ENGEMAN","severity":"high","score":"7.3","summary":"Engeman Web password recovery","matches":[{"vendor":"engeman","product":"web","cpeVersion":"","startInc":"1.0","startExc":"","endInc":"12.0.0.2","endExc":"","vuln":true}]}'
+    # The genuine records: an exact match after -/_ normalization, a family
+    # match with vendor agreement, and a hyphenated NVD product.
+    printf '%s\n' '{"id":"CVE-TP-EXACT","severity":"critical","score":"9.8","summary":"Commons Text interpolation","matches":[{"vendor":"apache","product":"commons_text","cpeVersion":"","startInc":"1.5","startExc":"","endInc":"1.11","endExc":"","vuln":true}]}'
+    printf '%s\n' '{"id":"CVE-TP-FAMILY","severity":"critical","score":"10.0","summary":"Log4Shell","matches":[{"vendor":"apache","product":"log4j","cpeVersion":"","startInc":"2.0","startExc":"","endInc":"2.14.1","endExc":"","vuln":true}]}'
+    printf '%s\n' '{"id":"CVE-TP-HYPHEN","severity":"high","score":"7.0","summary":"Commons HttpClient","matches":[{"vendor":"apache","product":"commons-httpclient","cpeVersion":"","startInc":"3.0","startExc":"","endInc":"4.0","endExc":"","vuln":true}]}'
+  } > "$nvmdir/corpus.ndjson"
+  local res
+  res=$("$BASH_RUN" -c '
+    source "$1"
+    MAINT_NVD_STATE="$2"
+    source "$3"
+    # The collision coordinate, with its real Maven group (vendor hint: apache).
+    o1=$(nvd_match_coordinate commons-text 1.10.0 org.apache.commons)
+    printf "r1_hits=%s\n" "$(grep -v "^~" <<<"$o1" | cut -d"|" -f1 | sort | paste -sd" " -)"
+    printf "r1_supp=%s\n" "$(grep "^~" <<<"$o1" | sort | paste -sd" " -)"
+    # The web-push coordinate — a non-enumerated-TLD group still gates.
+    o2=$(nvd_match_coordinate web-push 5.1.2 nl.martijndwars)
+    printf "r6_hits=%s\n" "$(grep -v "^~" <<<"$o2" | cut -d"|" -f1 | paste -sd" " -)"
+    printf "r6_supp=%s\n" "$(grep "^~" <<<"$o2" | paste -sd" " -)"
+    # A genuine family match with vendor agreement still files.
+    printf "r3=%s\n" "$(nvd_match_coordinate log4j-core 2.14.1 org.apache.logging.log4j | grep -c CVE-TP-FAMILY)"
+    # Backward compat: without a group the family rule fires ungated (M37 shape).
+    printf "r4=%s\n" "$(nvd_match_coordinate log4j-core 2.14.1 | grep -c CVE-TP-FAMILY)"
+    # A hyphenated NVD product matches its hyphenated artifact (normalization).
+    printf "r5=%s\n" "$(nvd_match_coordinate commons-httpclient 3.1 org.apache.httpcomponents | grep -c CVE-TP-HYPHEN)"
+  ' _ "$SUITE/live/ver_ge_nvd.sh" "$nvmdir" "$nvdsh")
+  local v
+  v=$(grep "^r1_hits=" <<<"$res" | cut -d= -f2-)
+  # The regression guard (AC3): if the matcher ever falls back to name-fragment
+  # matching, the FP CVEs reappear in r1_hits and this equality fails.
+  [[ "$v" == "CVE-TP-EXACT" ]] \
+    && ok "M48: the collision family is suppressed; the genuine match files" \
+    || bad "M48: family collision leaked into hits (or the genuine match was lost) — r1_hits: $v"
+  v=$(grep "^r1_supp=" <<<"$res" | cut -d= -f2-)
+  [[ "$v" == *"~CVE-FP-FEDORA fedoraproject:commons"* && "$v" == *"~CVE-FP-ACQUIA acquia:commons"* ]] \
+    && ok "M48: the suppressed collisions surface for manual judgement" \
+    || bad "M48: suppression lines missing — r1_supp: $v"
+  v=$(grep "^r6_hits=" <<<"$res" | cut -d= -f2-)
+  [[ -z "$v" ]] \
+    && ok "M48: the web-push collision files nothing (AC1)" \
+    || bad "M48: the web-push collision leaked a hit — r6_hits: $v"
+  v=$(grep "^r6_supp=" <<<"$res" | cut -d= -f2-)
+  [[ "$v" == *"~CVE-FP-ENGEMAN engeman:web"* ]] \
+    && ok "M48: a non-enumerated-TLD group gates too (SCRE-793 class)" \
+    || bad "M48: nl.* group not gated — r6_supp: $v"
+  [[ "$res" == *"r3=1"* && "$res" == *"r4=1"* && "$res" == *"r5=1"* ]] \
+    && ok "M48: genuine matches survive — family+vendor, no-group compat, hyphen normalization" \
+    || bad "M48: a genuine match was lost — got: $res"
+}
+
 # LOCA-260 — the context-aware maintainer. M38–M43 prove the six acceptance
 # criteria hermetically (no live network, no real tooling):
 #   M38 Go ecosystem — detection from go.mod contents, currency via the module
@@ -7052,7 +7127,8 @@ ALL_SCENARIOS=(s01_spawn_pull_on_work
   m44_nvd_no_window_over_120_days
   m45_nvd_seed_resumes_across_passes
   m46_nvd_incremental_chunks_and_per_chunk_watermark
-  m47_govulncheck_unreadable_stream_gap)
+  m47_govulncheck_unreadable_stream_gap
+  m48_nvd_vendor_gated_matching)
 
 # LC_WATCHER_ONLY="s18_typed_prompt_wrap_verifies,…" runs a subset — a
 # development aid for targeted iteration; the gate (tests/smoke.sh) and the

@@ -1049,23 +1049,30 @@ scan_npm() { # $1=scan-root $2=base
 }
 
 # LOCA-259: NVD corpus check for ONE gradle coordinate. The matching is pure
-# and offline (nvd.sh's nvd_match_coordinate — exact + family product match,
-# CPE version ranges judged with ver_ge); the FILING lives here: hits are
-# grouped by severity and ride the existing add_finding security path (the
-# maint:$base:$eco:$comp:$sev fingerprint — dedupe, comment-on-open-task and
-# Todo-lane routing are the security findings' established behavior). The
-# fixinfo names every covering CVE with its score and summary; the url points
-# at the first one's NVD page.
+# and offline (nvd.sh's nvd_match_coordinate — exact + vendor-gated family
+# product match, CPE version ranges judged with ver_ge); the FILING lives
+# here: hits are grouped by severity and ride the existing add_finding
+# security path (the maint:$base:$eco:$comp:$sev fingerprint — dedupe,
+# comment-on-open-task and Todo-lane routing are the security findings'
+# established behavior). The fixinfo names every covering CVE with its score
+# and summary; the url points at the first one's NVD page. SCRE-888: the
+# matcher's `~`-diagnostic lines (family collisions suppressed by the vendor
+# gate — e.g. Fedora/Drupal Commons vs Apache Commons) are logged for manual
+# judgement, never filed.
 nvd_check_coord() { # $1=base $2=eco $3=coordinate $4=version
   local base="$1" eco="$2" comp="$3" version="$4"
-  local product="${comp##*:}" hits sev id nsev=0
+  local product="${comp##*:}" group="${comp%%:*}" hits sev id nsev=0
   local -A SEVFIX=() SEVCUR=()
+  local -a SUPP=()
   # No artifact part (or an empty coordinate) → nothing to match.
   [[ "$product" == "$comp" || -z "$product" ]] && return 0
-  hits=$(nvd_match_coordinate "$product" "$version") || return 0
+  # SCRE-888: the group rides along as the family rule's vendor hint.
+  hits=$(nvd_match_coordinate "$product" "$version" "$group") || return 0
   [[ -n "$hits" ]] || return 0
   while IFS='|' read -r id sev score hits_summary; do
     [[ -n "$id" ]] || continue
+    # Suppressed family collision — a manual-judgement log line, never a hit.
+    if [[ "$id" == "~"* ]]; then SUPP+=("$id"); continue; fi
     sev="${sev:-unknown}"
     SEVFIX[$sev]+="${SEVFIX[$sev]:+; }$id (${score:-?}): $hits_summary"
     # The worst score per severity rides the finding's display.
@@ -1076,6 +1083,9 @@ nvd_check_coord() { # $1=base $2=eco $3=coordinate $4=version
     fi
     nsev=$((nsev + 1))
   done <<<"$hits"
+  if (( ${#SUPP[@]} )); then
+    log "  NVD: $comp — family collision(s) suppressed (vendor mismatch, manual judgement): ${SUPP[*]}"
+  fi
   (( nsev == 0 )) && return 0
   for sev in "${!SEVFIX[@]}"; do
     id=$(printf '%s' "${SEVFIX[$sev]}" | grep -oE 'CVE-[0-9]{4}-[0-9]+' | head -1 || true)

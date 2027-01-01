@@ -52,11 +52,12 @@ no type until a spawn surface wires them.
 
 The common development process — board workflow, task adoption and selection,
 the per-task loop and its Done gate, branch and version mechanics, handoff
-behavior, blocked parking, verification discipline, test-quality rules, context
-economy, the story procedure, code review and dependency hygiene — is **not**
-restated here. It ships with the framework as the agenty skills catalog
-(`templates/skills/`), attached to every worker session's prompt by
-`templates/workflows/worker*.md`. Those skills are the single source of truth
+behavior, blocked parking, verification discipline, test-quality rules, the
+quality-baseline contract, context economy, the story procedure, code review
+and dependency hygiene — is **not** restated here. It ships with the framework
+as the agenty skills catalog (`templates/skills/`), attached to every worker
+session's prompt by `templates/workflows/worker*.md` (quality-baseline also
+rides the maintenance workflow). Those skills are the single source of truth
 for process rules; a process change lands there.
 
 This file carries only the project-specific values the skills read.

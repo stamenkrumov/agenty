@@ -24,6 +24,14 @@ package main
 // filter, /tasks/<id>/activities and /tasks/<id>/attachments. Status lane IDs
 // are resolved from the live task-statuses feed by category/name — never
 // hardcoded, and never guessed (the LOCA-24 statusId lesson).
+//
+// LOCA-279 (story LOCA-273, docs/PLAN-bootstrap-autosetup.md §4.5) adds the
+// optional THIRD source: the per-project bootstrap state file LOCA-277
+// writes ($LCState/bootstrap/<slug>.json, refreshed by `agenty bootstrap
+// scan`) — one bounded Bootstrap section (stack, verdict, open gaps, filed
+// setup-task count) so a worker session sees the project's quality state
+// before adopting. No state file renders no section; corrupt JSON degrades
+// the same way — the digest never fails on bootstrap state.
 
 import (
 	"encoding/json"
@@ -528,9 +536,62 @@ func capContextDigest(header string, sections []string) string {
 	return header + "\n" + sec + "\n" + marker
 }
 
-// buildContextDigest is the builder: board half + git half → the capped
-// digest markdown. It returns an error only for programming faults; every
-// environmental surprise degrades into a section note.
+// contextBootstrapSection renders the digest's optional Bootstrap section
+// (LOCA-279, docs/PLAN-bootstrap-autosetup.md §4.5): the project's bootstrap
+// state file — LOCA-277's per-project record, refreshed by `agenty bootstrap
+// scan` — as ONE bounded line: stack, verdict, the open gaps and the COUNT
+// of filed setup tasks. The second result is false when there is no state to
+// render (no file, unreadable, corrupt JSON, nothing in it): the section is
+// simply absent — the digest never fails on bootstrap state, the same
+// degrade-never-abort discipline as the board half. The filed-task UUIDs stay
+// out of the line by design: they are board internals, and
+// `agenty bootstrap --status` is the face that names them.
+func contextBootstrapSection(c cfg, proj string) (string, bool) {
+	path := filepath.Join(c.LCState, "bootstrap", contextSlug(proj)+".json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	var st bootstrapState
+	if err := json.Unmarshal(b, &st); err != nil {
+		return "", false
+	}
+	if st.Stack == "" && st.Verdict == "" {
+		return "", false
+	}
+	line := "stack: " + st.Stack + " — verdict: " + st.Verdict
+	switch {
+	case len(st.Gaps) == 0:
+		line += " — no open gaps"
+	default:
+		shown := st.Gaps
+		trunc := 0
+		if len(shown) > 4 {
+			trunc = len(shown) - 4
+			shown = shown[:4]
+		}
+		var parts []string
+		for _, g := range shown {
+			parts = append(parts, g.Prereq+" ("+g.Status+")")
+		}
+		line += fmt.Sprintf(" — %d open gaps: %s", len(st.Gaps), strings.Join(parts, ", "))
+		if trunc > 0 {
+			line += fmt.Sprintf(", +%d more", trunc)
+		}
+	}
+	if len(st.FiledTasks) > 0 {
+		line += fmt.Sprintf(" — filed setup tasks: %d", len(st.FiledTasks))
+	}
+	if st.AnalyzedAt != "" {
+		line += " — analyzed " + st.AnalyzedAt
+	}
+	return "## Bootstrap\n" + line, true
+}
+
+// buildContextDigest is the builder: board half + git half (+ the optional
+// bootstrap half, LOCA-279) → the capped digest markdown. It returns an
+// error only for programming faults; every environmental surprise degrades
+// into a section note.
 func buildContextDigest(w *watcher, proj string, now time.Time) (string, error) {
 	var sections []string
 
@@ -576,12 +637,27 @@ func buildContextDigest(w *watcher, proj string, now time.Time) (string, error) 
 		}
 	}
 
+	// LOCA-279 — the optional third source: the project's bootstrap state
+	// (LOCA-277's per-project file). Absent file or corrupt JSON renders no
+	// section at all; it never fails the build. The section sits with the
+	// state half — before Git history — so the 8 KB cap drops the cheaper
+	// tail (git + pointer sections) first, keeping the adoption-relevant
+	// state (board, in-flight, bootstrap) alive.
+	bootstrapSec, hasBootstrap := contextBootstrapSection(w.cfg, proj)
+	if hasBootstrap {
+		sections = append(sections, bootstrapSec)
+	}
+
 	ttl := w.cfg.ContextTTLMin
 	if ttl <= 0 {
 		ttl = contextDefaultTTLMin
 	}
-	header := fmt.Sprintf("# Project context — %s\nBuilt: %s (TTL %dm) — sources: Paca board, git",
-		proj, now.UTC().Format(time.RFC3339), ttl)
+	sources := "Paca board, git"
+	if hasBootstrap {
+		sources += ", bootstrap"
+	}
+	header := fmt.Sprintf("# Project context — %s\nBuilt: %s (TTL %dm) — sources: %s",
+		proj, now.UTC().Format(time.RFC3339), ttl, sources)
 	sections = append(sections, "## Git history\n"+contextGit(proj))
 	return capContextDigest(header, sections), nil
 }

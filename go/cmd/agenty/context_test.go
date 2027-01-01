@@ -450,3 +450,97 @@ func TestRefreshContextDigest(t *testing.T) {
 		t.Fatal("WATCH_CONTEXT=off still wrote a digest")
 	}
 }
+
+// TestBuildContextDigestBootstrap — LOCA-279 (O3 of story LOCA-273,
+// docs/PLAN-bootstrap-autosetup.md §4.5): the digest carries the
+// project's bootstrap state as an optional third section — stack, verdict
+// and the open gaps — read from LOCA-277's per-project state file
+// ($LCState/bootstrap/<slug>.json). The section is absent when there is no
+// state to render (no file, corrupt JSON): the digest never fails on
+// bootstrap state, the same degrade-never-abort discipline as the board
+// half. The filed-task UUIDs stay OUT of the line by design (they are
+// board internals; `agenty bootstrap --status` is the face that names
+// them) — the line carries the COUNT.
+func TestBuildContextDigestBootstrap(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	proj := ctxGitRepo(t)
+	srv := ctxBoard(t, ctxDoneJSON, ctxInprogJSON, ctxBlockedJSON,
+		map[string]string{}, map[string]string{})
+	defer srv.Close()
+	w := ctxWatcher(t, srv.URL, ctxMap(t, proj, "p1"))
+	bsDir := filepath.Join(w.cfg.LCState, "bootstrap")
+	bsPath := filepath.Join(bsDir, contextSlug(proj)+".json")
+	writeBS := func(body string) {
+		t.Helper()
+		if err := os.MkdirAll(bsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bsPath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1) no state file → no Bootstrap section, sources name only board+git
+	got, err := buildContextDigest(w, proj, now)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if strings.Contains(got, "## Bootstrap") {
+		t.Fatalf("digest grew a Bootstrap section without a state file:\n%s", got)
+	}
+	if !strings.Contains(got, "sources: Paca board, git") {
+		t.Fatalf("header sources lack the board+git pair:\n%s", got)
+	}
+
+	// 2) fixture state file → the section renders from it
+	writeBS(`{"project":"` + proj + `","stack":"shell","verdict":"gaps",
+	  "gaps":[{"prereq":"gate","label":"Gate command wired","status":"absent","evidence":"no test or smoke script found"},
+	          {"prereq":"e2e","label":"E2E setup","status":"not-enforced","evidence":"e2e setup present but not enforced"}],
+	  "filed_tasks":["11111111-aaaa-4bbb-8ccc-000000000001","22222222-aaaa-4bbb-8ccc-000000000002"],
+	  "analyzed_at":"2027-01-01T05:00:12Z"}`)
+	got, err = buildContextDigest(w, proj, now)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	for _, want := range []string{
+		"## Bootstrap",
+		"stack: shell — verdict: gaps",
+		"2 open gaps: gate (absent), e2e (not-enforced)",
+		"filed setup tasks: 2",
+		"analyzed 2027-01-01T05:00:12Z",
+		"sources: Paca board, git, bootstrap",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("digest missing %q\n---\n%s", want, got)
+		}
+	}
+	// the filed UUIDs are board internals — they must not leak into the digest
+	if strings.Contains(got, "11111111-aaaa") {
+		t.Fatalf("filed-task UUID leaked into the digest:\n%s", got)
+	}
+	// the Bootstrap section sits with the state half — before Git history
+	if i, j := strings.Index(got, "## Bootstrap"), strings.Index(got, "## Git history"); i > j {
+		t.Fatalf("Bootstrap section is not before Git history:\n%s", got)
+	}
+
+	// 3) a clean baseline-met state renders the no-gaps line
+	writeBS(`{"project":"` + proj + `","stack":"go","verdict":"baseline-met",
+	  "gaps":[],"filed_tasks":[],"analyzed_at":"2027-01-01T05:00:12Z"}`)
+	got, err = buildContextDigest(w, proj, now)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if !strings.Contains(got, "stack: go — verdict: baseline-met — no open gaps") {
+		t.Fatalf("baseline-met state did not render the no-gaps line:\n%s", got)
+	}
+
+	// 4) corrupt JSON → degrades to NO section, never an error
+	writeBS(`{not json at all`)
+	got, err = buildContextDigest(w, proj, now)
+	if err != nil {
+		t.Fatalf("corrupt bootstrap state aborted the digest: %v", err)
+	}
+	if strings.Contains(got, "## Bootstrap") {
+		t.Fatalf("corrupt bootstrap state still rendered a section:\n%s", got)
+	}
+}

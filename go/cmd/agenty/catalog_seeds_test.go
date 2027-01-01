@@ -121,18 +121,31 @@ func TestSkillsSeedsByteIdentity(t *testing.T) {
 
 // TestSkillsSeedsSingleEmpty — acceptance criterion 2: `single` composes to
 // the empty string (opt-in injection: nothing is sent until the user
-// attaches skills); `maintenance` ships the same shape (named extension
-// point, no attachments yet).
+// attaches skills). LOCA-279 re-cuts the maintenance half: `maintenance`
+// was the same empty shape (named extension point, no attachments yet —
+// PLAN-skills-catalog.md §2) until the quality-baseline contract attached
+// to it; it now composes to exactly that one skill's body, and `single`
+// keeps the empty shape (still no attachments — opt-in by design).
 func TestSkillsSeedsSingleEmpty(t *testing.T) {
 	c := skillsSeedsCatalog(t)
-	for _, name := range []string{"single", "maintenance"} {
-		got, err := c.Compose(name)
-		if err != nil {
-			t.Fatalf("Compose(%q): %v", name, err)
-		}
-		if got != "" {
-			t.Fatalf("Compose(%q) = %q, want the empty string", name, got)
-		}
+	got, err := c.Compose("single")
+	if err != nil {
+		t.Fatalf("Compose(%q): %v", "single", err)
+	}
+	if got != "" {
+		t.Fatalf("Compose(%q) = %q, want the empty string", "single", got)
+	}
+	sdoc, err := c.skillsResolve(skillKindSkill, "quality-baseline")
+	if err != nil {
+		t.Fatalf("resolve skill quality-baseline: %v", err)
+	}
+	got, err = c.Compose("maintenance")
+	if err != nil {
+		t.Fatalf("Compose(%q): %v", "maintenance", err)
+	}
+	if got != sdoc.Body {
+		t.Fatalf("Compose(%q) does not compose to exactly the quality-baseline "+
+			"body — %s", "maintenance", skillsFirstDiff(got, sdoc.Body))
 	}
 }
 
@@ -179,17 +192,25 @@ func TestSkillsSeedsValidate(t *testing.T) {
 // right before the work-process skill (the numbered rules stay last),
 // mirrored paragraph-for-paragraph into both frozen anchors in the same
 // commit.
+//
+// LOCA-279 (O3 of story LOCA-273, docs/PLAN-bootstrap-autosetup.md §4.5)
+// inserts quality-baseline — the baseline contract every session is held to
+// (pinned gate command, what the gate covers, the ratchet rule, the
+// incident-derived guard-test pattern, no duplicated bootstrap tasks) —
+// right after test-quality (the quality cluster), mirrored paragraph-for-
+// paragraph into both frozen anchors in the same commit; the maintenance
+// workflow attaches it too (the first attachment to that extension point).
 var skillsSeedOrders = map[string][]string{
 	"worker": {"communication-style", "context-economy", "context-window",
 		"project-context", "docs-state", "operator-messages", "design-tool",
-		"agenty-mcp", "mutation-suspension", "test-quality", "story-procedure",
-		"code-review-workflow", "dependency-hygiene", "safe-operations",
-		"work-process-pull"},
+		"agenty-mcp", "mutation-suspension", "test-quality", "quality-baseline",
+		"story-procedure", "code-review-workflow", "dependency-hygiene",
+		"safe-operations", "work-process-pull"},
 	"worker-resume": {"communication-style", "context-economy", "context-window",
 		"project-context", "docs-state", "operator-messages", "design-tool",
-		"agenty-mcp", "mutation-suspension", "test-quality", "story-procedure",
-		"code-review-workflow", "dependency-hygiene", "safe-operations",
-		"work-process-resume"},
+		"agenty-mcp", "mutation-suspension", "test-quality", "quality-baseline",
+		"story-procedure", "code-review-workflow", "dependency-hygiene",
+		"safe-operations", "work-process-resume"},
 }
 
 // skillsSeedTemplates maps each worker workflow to its oracle template file
@@ -286,6 +307,49 @@ func TestSkillsSeedsAgentyMcpAwareness(t *testing.T) {
 				t.Errorf("Compose(%q) lacks the authoring anchor %q — the note must tell the session what it can do with the server", wf, anchor)
 			}
 		}
+	}
+}
+
+// TestSkillsSeedsQualityBaseline — LOCA-279 (O3 of story LOCA-273,
+// docs/PLAN-bootstrap-autosetup.md §4.5): the quality-baseline contract is
+// attached to every worker workflow AND the maintenance workflow, and each
+// composed prompt carries it exactly once. The byte-identity pins would
+// stay green if the note were dropped from the skill AND both frozen
+// anchors in the same commit, so the attachment and the contract's
+// substance are pinned here: the body names the pinned gate command, the
+// ratchet rule and the no-duplicated-bootstrap-tasks rule.
+func TestSkillsSeedsQualityBaseline(t *testing.T) {
+	c := skillsSeedsCatalog(t)
+	sdoc, err := c.skillsResolve(skillKindSkill, "quality-baseline")
+	if err != nil {
+		t.Fatalf("resolve skill quality-baseline: %v", err)
+	}
+	if !strings.Contains(sdoc.Body, "QUALITY BASELINE") {
+		t.Error("quality-baseline skill body lacks the anchor 'QUALITY BASELINE'")
+	}
+	for _, want := range []string{"pinned gate command", "ratchet rule",
+		"never loosen a threshold", "incident-derived guard-test",
+		"do not duplicate a filed bootstrap task"} {
+		if !strings.Contains(sdoc.Body, want) {
+			t.Errorf("quality-baseline body lacks the contract term %q — "+
+				"the skill states the baseline contract, these are its parts", want)
+		}
+	}
+	for wf := range skillsSeedTemplates {
+		got, err := c.Compose(wf)
+		if err != nil {
+			t.Fatalf("Compose(%q): %v", wf, err)
+		}
+		if n := strings.Count(got, "QUALITY BASELINE —"); n != 1 {
+			t.Errorf("Compose(%q) carries the quality-baseline note %d times, want exactly 1", wf, n)
+		}
+	}
+	mgot, err := c.Compose("maintenance")
+	if err != nil {
+		t.Fatalf("Compose(%q): %v", "maintenance", err)
+	}
+	if !strings.Contains(mgot, "QUALITY BASELINE —") {
+		t.Error("Compose(\"maintenance\") lacks the quality-baseline note — the maintenance workflow must attach it (LOCA-279)")
 	}
 }
 

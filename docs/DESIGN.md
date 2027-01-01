@@ -425,9 +425,10 @@ handoff protocol (reader)" in this project's CLAUDE.md exactly:
    the Paca board (list_tasks). If they disagree, ground truth wins; note the
    discrepancy.
 3. Announce in one line the state you adopted, then continue from the handoff's
-   "Next steps" — scoped to the CURRENT ACTIVE SPRINT only (list_sprints → the
-   newest sprint whose status is not completed; the product backlog is never
-   pulled), working only concrete work items (a Task, Story or Bug — never an
+   "Next steps" — scoped to the active sprints first (list_sprints → the
+   newest sprint whose status is `active`; only when no active sprint holds
+   work, the newest sprint whose status is not completed — LOCA-284; the
+   product backlog is never pulled), working only concrete work items (a Task, Story or Bug — never an
    Epic, which is a container that does not render on the board; a lane with only
    an Epic counts as empty): if a concrete work item is in that sprint's In
    Progress lane, adopt it (first
@@ -458,8 +459,10 @@ Check this project's Paca board (per the "Paca Board Workflow" in this project's
 CLAUDE.md) and pick up work if there is any:
 1. If HANDOFF.md exists at the repository root, read it in full first and verify
    its claims against git/board per the CLAUDE.md reader rules.
-2. Scope the check to the CURRENT ACTIVE SPRINT only (list_sprints → the newest
-   sprint whose status is not completed; the product backlog is never pulled).
+2. Scope the check to the active sprints first (list_sprints → the newest
+   sprint whose status is `active`; only when no active sprint holds work,
+   the newest sprint whose status is not completed — LOCA-284; the product
+   backlog is never pulled).
    If a task sits in that sprint's In Progress lane (possibly abandoned by a
    previous session), resume it — verify with git status / git log that the work
    is actually unfinished first.
@@ -505,6 +508,18 @@ This gives the human a clean "prepare, then release" flow: draft freely in the
 backlog at leisure, then move the ready tasks into the active sprint; the
 watcher picks them up from the sprint exactly as before — but only when they
 have been released.
+
+**LOCA-284 refinement (2027-01-02).** "The active sprint" means sprints whose
+status is `active` — not every non-completed sprint. The maintenance watcher
+files tasks into a standing `planned` maintenance sprint; when that sprint is
+newer than the project's active sprint, the old newest-non-completed-first
+walk let it shadow product work (the linux-phone camera task sat in the
+active sprint's Todo lane for ~70 minutes while two maintenance tasks were
+adopted instead — the operator filed LOCA-284). Selection now walks **active
+sprints first** (newest-first within the class), then the remaining
+non-completed sprints (newest-first): product work always wins, and the
+planned-sprint fallback keeps maintenance workable when there is no product
+work.
 
 **Workable item types.** The worker pulls and works **only concrete work items
 — a `Task`, `Story` or `Bug`.** An `Epic` is a *container*: it does not render

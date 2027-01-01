@@ -142,9 +142,10 @@ project's values they read.
   copy every `statusId` verbatim from the live output, never from memory):
   Backlog `<ID>`, Todo `<ID>`, In Progress `<ID>`, Blocked `<ID>`, Done
   `<ID>`. Task types: <TYPES — Bug / Story / Task / Epic ids>.
-- **Selection order** (the skills follow this project's rule): newest active
-  sprint first, In Progress before Todo, highest importance (priority)
-  first, then oldest by date.
+- **Selection order** (the skills follow this project's rule): walk
+  active sprints first (newest-first within the class), then other
+  non-completed sprints (e.g. the maintenance sprint) newest-first; In
+  Progress before Todo, highest importance (priority) first, then oldest by date.
 - **Reproduce / verify at** `<REPRODUCE-URL>`.
 - **Screenshot upload** (no MCP upload tool — raw API, `K` = `X-API-Key:
   <PACA_API_KEY>`; gateway `http://127.0.0.1:8002`):

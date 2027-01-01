@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.23.4 — 2027-01-02
+
+- **fix: task selection walks ACTIVE sprints first — a newer planned sprint
+  can no longer shadow product work (LOCA-284).** In the linux-phone project a
+  camera task the operator moved to Todo waited ~70 minutes while two sessions
+  adopted maintenance tasks instead: the standing maintenance sprint (status
+  `planned`, created 2026-12-31) was NEWER than the project's active product
+  sprint (2026-12-19), and the worker rule "walk ALL non-completed sprints
+  newest-first" let it outrank the active sprint. The task-pick rule in every
+  prompt source — both worker skills and their composed prompt twins, the
+  project skeletons, this repo's instruction file, and both builtin fallback
+  prompts — now walks active sprints first (newest-first within that class),
+  and only then the remaining non-completed sprints newest-first, so product
+  work always wins while the planned-sprint fallback keeps maintenance workable when no
+  product work exists. The daemon is unchanged (it only detects
+  that work exists; the session picks the task), and the new order is guarded
+  per source exactly like the priority rule (LOCA-63), with the byte-parity
+  contracts (builtin oracle, usage-text extraction, seed composition)
+  re-verified.
 ## 1.23.3 — 2027-01-02
 
 - **fix: record each bootstrap idle-gate deferral (LOCA-283).** The bootstrap

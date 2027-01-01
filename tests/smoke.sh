@@ -431,6 +431,59 @@ done
 rm -f "$sel_bc" "$sel_bp"
 [[ $sel_fail -eq 0 ]] && ok "all task-pick sources carry the priority-then-date rule (LOCA-63)"
 
+echo "== task-selection sprint order (LOCA-284) =="
+# LOCA-284 — the 2027-01-01 linux-phone incident: the maintenance watcher
+# files tasks into a standing PLANNED sprint, and when that sprint is NEWER
+# than the project's ACTIVE sprint the old "walk ALL non-completed sprints
+# newest-first" rule let it shadow product work sitting in the active
+# sprint's Todo lane (the camera task waited ~70 min while two maintenance
+# tasks were adopted instead). The fix: walk ACTIVE sprints first (newest-
+# first within the class), then the remaining non-completed sprints (e.g.
+# `planned`) newest-first — product work always wins, and the planned-sprint
+# fallback keeps maintenance workable when there is no product work. Guarded
+# per source exactly like the task-pick priority rule (LOCA-63) and the
+# comment-thread rule (LOCA-173): a rule landing in only some sources must
+# still fail; the builtins are extracted and checked individually, and the
+# byte-parity check above ties the bash oracle to the Go copies. Red until
+# the rule lands (TDD, written first).
+sel284_fail=0
+sel284_marker="active sprints first"
+# the old ambiguous walk phrase (skills lineage) and the old builtin scope
+# phrase — both must be gone from every guarded source after the fix
+sel284_stale_walk="walk the active sprints **in newest-first order**"
+sel284_stale_scope="CURRENT ACTIVE SPRINT only"
+for f in CLAUDE.md AGENTS.md templates/AGENTS.skeleton.md \
+         templates/skills/work-process-pull.md templates/skills/work-process-resume.md \
+         go/cmd/agenty/prompts.go watchers/task-rotation/watch.sh; do
+  if rule_guard_absent "$f"; then
+    skip "task-selection sprint order: $f" "absent + untracked (machine-local per LOCA-200)"
+    continue
+  fi
+  if grep -qF "$sel284_marker" "$f"; then
+    ok "task-selection sprint order present: $f"
+  else
+    bad "task-selection sprint order missing in $f (expect: $sel284_marker — active sprints walked before the other non-completed sprints, LOCA-284)"
+    sel284_fail=1
+  fi
+  if grep -qF "$sel284_stale_walk" "$f" || grep -qF "$sel284_stale_scope" "$f"; then
+    bad "stale sprint-selection wording still in $f (LOCA-284 — the newest-non-completed-first walk let a newer planned maintenance sprint shadow active-sprint work)"
+    sel284_fail=1
+  fi
+done
+sel284_bc="$(mktemp)"; sel284_bp="$(mktemp)"
+extract_builtin_prompts "$sel284_bc" "$sel284_bp"
+for v in "$sel284_bc" "$sel284_bp"; do
+  if [[ -s "$v" ]] && grep -qF "$sel284_marker" "$v" \
+     && ! grep -qF "$sel284_stale_scope" "$v"; then
+    ok "task-selection sprint order present in a watch.sh builtin ($(basename "$v"))"
+  else
+    bad "a builtin prompt is missing the active-first sprint order or still carries the old scope wording (or failed to extract) (LOCA-284)"
+    sel284_fail=1
+  fi
+done
+rm -f "$sel284_bc" "$sel284_bp"
+[[ $sel284_fail -eq 0 ]] && ok "all task-selection sources carry the active-first sprint order (LOCA-284)"
+
 echo "== builtin fallback board-reference wording (LOCA-161) =="
 # The builtin fallback prompts must point at the project's CLAUDE.md board
 # rules WITHOUT naming a section: pre-LOCA-159 every managed project carried

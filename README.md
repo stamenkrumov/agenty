@@ -225,6 +225,19 @@ agenty bootstrap [dir] # analyze a project's quality baseline: detect its
                        # (gate-less projects get an honest verdict, never an
                        # invented gate); --json for the machine face
 
+agenty bootstrap scan  # analyze every project in the board map on a cadence
+                       # and file each missing prerequisite as a
+                       # maintenance-sprint setup task (policy text from the
+                       # stack's baseline profile, detection evidence, a
+                       # verification command; open tasks dedupe by
+                       # fingerprint, closed ones re-file); --timer is the
+                       # idle-gated unit entry (agenty-bootstrap.timer, daily
+                       # 05:00)
+agenty bootstrap --status
+                      # the decision table from the recorded state: every
+                      # analyzed project with its stack, verdict, gap and
+                      # filed-task counts, and when it was last analyzed
+
 agenty notify tail     # the recent event stream — what the framework noticed
 
 agenty audit           # the self-audit: findings about the framework's own
@@ -412,8 +425,12 @@ config/
                            (never feeds tool resolution)
   mcp-keep.template.json   MCP allowlist template — placeholders only; the
                            real file with API keys stays out of git
+  audit.template.conf      audit scheduler knobs (seeded to the live conf,
+                           never overwritten)
+  bootstrap.template.conf  bootstrap scan knobs (same seed-and-keep rule)
 systemd/                   user units: agenty-watch, maintenance + custom
-                           timers, panel and ui (both opt-in)
+                           timers, audit (daily 04:00) and bootstrap (daily
+                           05:00) schedulers, panel and ui (both opt-in)
 tests/smoke.sh             the verification gate — hermetic suite the
                            pre-commit hook runs on every commit
 docs/

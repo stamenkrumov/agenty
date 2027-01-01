@@ -8,6 +8,32 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.21.0 — 2027-01-01
+
+- **feat: bootstrap scan pass — gap filing, status face and timer
+  (LOCA-278).** The filing half of the bootstrap autosetup (story LOCA-273,
+  outcome 2; plan §4.2/§4.3): `agenty bootstrap scan` analyzes every project
+  in the board map whose recorded analysis is stale (default: older than 30
+  days) and files each missing prerequisite as ONE setup task in the
+  maintenance sprint (ensure-if-missing, LOCA-37 canonical spelling with the
+  legacy alias kept), in dependency order — every task carries its
+  fingerprint line (BOOT-FP), the project/stack/detection evidence, the
+  stack's baseline-profile policy text, a ratchet rule for threshold
+  prerequisites and a verification command. Open tasks dedupe by fingerprint
+  (silently suppressed — the scan runs daily and must not spam threads);
+  closed tasks re-file when the gap re-emerges. Per-project degrade is the
+  pass's discipline: one project's board failure or missing directory is
+  recorded in its outcome and never aborts the pass, and a failed board read
+  fails closed (unknown ≠ empty — nothing is filed). `agenty bootstrap
+  --status` renders the decision table from the recorded state. The timer
+  (`agenty-bootstrap.timer`, daily 05:00 — after the audit's 04:00) is
+  idle-gated with the audit scheduler's bounded retry window and pass lock;
+  its knobs live in ~/.config/agenty/bootstrap.conf (seeded once, cadence
+  rendered into the unit). The findings-store seam stays with LOCA-280 (it
+  owns the `bootstrap` area enum); until then the per-project state's
+  AnalyzedAt is the last-pass record. Pinned end to end in tests/smoke.sh
+  (hermetic fake board + sandboxed install round-trips).
+
 ## 1.20.0 — 2027-01-01
 
 - **feat: bootstrap analysis core — stack detection, baseline profiles, gap

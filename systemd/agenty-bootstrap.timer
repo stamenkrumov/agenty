@@ -1,0 +1,19 @@
+[Unit]
+Description=daily timer for the agenty bootstrap scan pass
+
+[Timer]
+# Daily at 05:00 (LOCA-278, 2027-01-01): after the audit's 04:00, so the two
+# scheduled passes never compete for the box's idle samples. The period stays
+# configurable: BOOTSTRAP_ON_CALENDAR in ~/.config/agenty/bootstrap.conf (a
+# systemd OnCalendar expression) is rendered into this unit by install.sh; a
+# conf without the key keeps the shipped default on the line below. The idle
+# gate at run time is what actually decides whether the pass scans; the clock
+# only picks the attempt — product work keeps priority either way.
+OnCalendar=*-*-* 05:00:00
+# A missed fire (box off/asleep) is NOT replayed at boot: the pass defers
+# inside a bounded retry window and then skips the cycle, and the next daily
+# fire retries again — replaying at boot could land mid-product-work anyway.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

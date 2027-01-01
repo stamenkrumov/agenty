@@ -1149,6 +1149,30 @@ body[data-face="ui"][data-screen="notifications"] .nav-item[data-nav="settings"]
 .find-row .find-meta { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-faint); }
 .find-row .find-actions { display: flex; gap: var(--space-2); flex: none; }
 
+/* LOCA-280 (doop frame 63): the area chip on a finding row — every row names
+   the area it came from; the bootstrap chip carries the accent, the area the
+   autosetup story added to the vocabulary. */
+.area-chip {
+  flex: none; align-self: center;
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  color: var(--color-faint);
+  border: 1px solid var(--color-line); border-radius: var(--radius-sm);
+  padding: 1px 6px;
+}
+.area-chip.boot { color: var(--color-accent); border-color: var(--color-accent); }
+
+/* LOCA-280 (doop frame 64): the dashboard's baseline rows — verdict badge,
+   mono project name + stack line, the gap/task stats on the right. */
+.bs-row {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-3) 0; border-bottom: 1px solid var(--color-line);
+}
+.bs-row:last-child { border-bottom: none; }
+.bs-row .bs-t { flex: 1; min-width: 0; }
+.bs-row .bs-t b { display: block; font-weight: 500; font-size: var(--text-sm); font-family: var(--font-mono); }
+.bs-row .bs-t span { color: var(--color-muted); font-size: var(--text-xs); }
+.bs-row .bs-r { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-faint); flex: none; }
+
 /* the evidence and patch blocks: mono, horizontally scrollable, carrying the
    diff colours the frame shows — added lines green, removed red, the diff
    header dim. */

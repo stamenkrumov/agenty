@@ -685,8 +685,12 @@ type bootstrapOutcome struct {
 	Created  int      `json:"filed_created,omitempty"`
 	Deduped  int      `json:"filed_deduped,omitempty"`
 	Filed    []string `json:"filed_tasks,omitempty"`
-	Err      string   `json:"error,omitempty"`
-	Note     string   `json:"note,omitempty"`
+	// FindingsRecorded counts the audit-store findings this pass wrote for
+	// the project (created + updated + closed) — LOCA-280: the scan records
+	// one finding per open gap beside the board tasks it files.
+	FindingsRecorded int    `json:"findings_recorded,omitempty"`
+	Err              string `json:"error,omitempty"`
+	Note             string `json:"note,omitempty"`
 }
 
 // bootstrapScanPass walks every project in the board map, analyzes the ones
@@ -714,6 +718,25 @@ func bootstrapScanPass(c cfg) []bootstrapOutcome {
 		out = append(out, bootstrapScanProject(c, sc, dir, mapped[dir]))
 	}
 	return out
+}
+
+// bootstrapSyncIntoOutcome syncs the project's audit findings (LOCA-280) and
+// records the count on the outcome. A sync failure degrades into the outcome
+// instead of aborting the pass — the scan's per-project degradation discipline
+// covers the findings writer too. filedTasks is gap-aligned on the happy
+// path; nil wherever no filing happened this pass (the finding then carries
+// no task until a pass files one).
+func bootstrapSyncIntoOutcome(c cfg, o *bootstrapOutcome, dir string, st bootstrapState, filedTasks []string) {
+	res, err := bootstrapSyncFindings(c, dir, st, filedTasks)
+	if err != nil {
+		if o.Err == "" {
+			o.Err = "findings sync failed: " + err.Error()
+		} else {
+			o.Note += "; findings sync failed: " + err.Error()
+		}
+		return
+	}
+	o.FindingsRecorded = res.Created + res.Updated + res.Closed
 }
 
 // bootstrapScanProject is one project's slice of the pass: freshness skip,
@@ -758,9 +781,11 @@ func bootstrapScanProject(c cfg, sc bootstrapScanConf, dir, pid string) bootstra
 	if pid == "" {
 		// The unmapped shape (unmappedSkip's rule): the analysis is still
 		// recorded — the operator can see the gap — but there is no board
-		// to file against.
+		// to file against. The findings still record the gap (the audit
+		// faces are the operator's view even without a board).
 		o.Analyzed = true
 		o.Note = "unmapped — analysis recorded, nothing filed"
+		bootstrapSyncIntoOutcome(c, &o, dir, st, nil)
 		return o
 	}
 
@@ -768,6 +793,7 @@ func bootstrapScanProject(c cfg, sc bootstrapScanConf, dir, pid string) bootstra
 	if err != nil {
 		o.Analyzed = true
 		o.Err = "board unavailable — " + err.Error()
+		bootstrapSyncIntoOutcome(c, &o, dir, st, nil)
 		return o
 	}
 	res := bootstrapFileGaps(b, pid, dir, rep.Stack, rep.Gaps, st.Profile)
@@ -775,12 +801,16 @@ func bootstrapScanProject(c cfg, sc bootstrapScanConf, dir, pid string) bootstra
 	o.Created, o.Deduped, o.Filed = res.Created, res.Deduped, res.Filed
 	if res.Err != "" {
 		o.Err = res.Err
+		// Partial filing cannot be gap-aligned — the findings record the
+		// gaps without tasks this round; the next clean pass links them.
+		bootstrapSyncIntoOutcome(c, &o, dir, st, nil)
 		return o
 	}
 	st.FiledTasks = res.Filed
 	if err := bootstrapSaveState(statePath, st); err != nil {
 		o.Err = "state write failed: " + err.Error()
 	}
+	bootstrapSyncIntoOutcome(c, &o, dir, st, res.Filed)
 	return o
 }
 
@@ -851,17 +881,18 @@ func bootstrapScanScheduled(c cfg, jsonOut bool) {
 // ---------------------------------------------------------------------------
 
 // runBootstrapScan is the scan's report: one line per project, or the JSON
-// outcomes with --json.
-func runBootstrapScan(c cfg, jsonOut bool) {
+// outcomes with --json. It returns the outcomes so a caller (and the tests)
+// can assert on the pass without re-running it.
+func runBootstrapScan(c cfg, jsonOut bool) []bootstrapOutcome {
 	outcomes := bootstrapScanPass(c)
 	if jsonOut {
 		b, _ := json.MarshalIndent(outcomes, "", "  ")
 		fmt.Println(string(b))
-		return
+		return outcomes
 	}
 	if len(outcomes) == 0 {
 		fmt.Println("agenty bootstrap scan — no mapped projects (board map missing or empty)")
-		return
+		return outcomes
 	}
 	fmt.Printf("agenty bootstrap scan — %d project(s)\n", len(outcomes))
 	for _, o := range outcomes {
@@ -878,8 +909,14 @@ func runBootstrapScan(c cfg, jsonOut bool) {
 			line += fmt.Sprintf(" — %s — %d gap(s) — %d filed, %d deduped",
 				o.Verdict, o.Gaps, o.Created, o.Deduped)
 		}
+		if o.FindingsRecorded > 0 {
+			// The audit store is the durable record beside the board tasks
+			// (LOCA-280): say what the pass recorded there, too.
+			line += fmt.Sprintf(" — %d finding(s) recorded", o.FindingsRecorded)
+		}
 		fmt.Println(line)
 	}
+	return outcomes
 }
 
 // bootstrapStatusRow is one project's row in the status table.

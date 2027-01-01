@@ -225,16 +225,20 @@ agenty bootstrap [dir] # analyze a project's quality baseline: detect its
                        # stack from the manifests, check the stack's baseline
                        # prerequisites, report the gaps and the honest verdict
                        # (gate-less projects get an honest verdict, never an
-                       # invented gate); --json for the machine face
+                       # invented gate); open gaps are also recorded as audit
+                       # findings (area: bootstrap); --json for the machine
+                       # face
 
 agenty bootstrap scan  # analyze every project in the board map on a cadence
                        # and file each missing prerequisite as a
                        # maintenance-sprint setup task (policy text from the
                        # stack's baseline profile, detection evidence, a
                        # verification command; open tasks dedupe by
-                       # fingerprint, closed ones re-file); --timer is the
-                       # idle-gated unit entry (agenty-bootstrap.timer, daily
-                       # 05:00)
+                       # fingerprint, closed ones re-file); every pass also
+                       # records the open gaps as audit findings (area:
+                       # bootstrap), linked to the filed setup tasks; --timer
+                       # is the idle-gated unit entry (agenty-bootstrap.timer,
+                       # daily 05:00)
 agenty bootstrap --status
                       # the decision table from the recorded state: every
                       # analyzed project with its stack, verdict, gap and

@@ -1672,11 +1672,15 @@ story's later outcomes and read from the same store.
 `~/.local/state/agenty/audit/` — the same file shape as the event stream
 beside it (§18): `findings.jsonl`, one JSON object per finding, every key
 always present: `id`, `scan_id`, `ts` (RFC3339 UTC), `area`
-(prompts | watchers | flows | endpoints | config | engine | repo | mcp),
-`severity` (info | warning | error), `title`, `detail`, `action`
+(prompts | watchers | flows | endpoints | config | engine | repo | mcp |
+bootstrap), `severity` (info | warning | error), `title`, `detail`, `action`
 (`{text, patch}` — the patch is a path inside the store, `patches/<id>.patch`,
 empty when the finding carries no deterministic fix), `status`
-(new | seen | applied | dismissed). Patches live as `patches/<id>.patch`;
+(new | seen | applied | dismissed). One key is optional (LOCA-280): `task`
+— the board task the finding is tracked by; only the bootstrap area fills
+it (the filed setup task for the gap), and `omitempty` keeps every line
+written before LOCA-280 marshalling byte-identically. Patches live as
+`patches/<id>.patch`;
 one scan record per pass as `scans/<scan_id>.json`, the oldest rotating out
 past 30. The log is size-capped (1 MiB; `AGENTY_AUDIT_MAX_BYTES` overrides)
 and at the cap becomes `findings.jsonl.1` — ONE backup generation — with a
@@ -1687,6 +1691,29 @@ bad field and writes nothing — not even the directory. A corrupt line that
 reaches the file anyway (hand edit, a crash mid-write) is never silently
 dropped either: every read reports it with its line number and reason, and
 a status rewrite carries the raw line forward.
+
+### The bootstrap writer (added 2027-01-01, LOCA-280)
+
+The bootstrap analysis (story LOCA-273, `docs/PLAN-bootstrap-autosetup.md`)
+writes its findings into this store as area `bootstrap`: one finding per
+project per OPEN gap, so a project's missing prerequisites surface beside
+the framework's own audit findings instead of in a separate report. The
+title is the prerequisite, the detail is the detection evidence plus the
+filed setup task once the scan pass has one (the machine-readable id rides
+the optional `task` key), and the severity is warning — error only when the
+gate itself cannot run, i.e. a gate-less project. Both bootstrap faces sync
+through the same writer: `agenty bootstrap <dir>` records the gaps (it files
+no task), `agenty bootstrap scan` links each gap to the setup task it filed.
+The writer is an upsert against deterministic finding ids
+(`boot-<slug>-<prereq>`), so a re-sync of an unchanged store writes nothing
+and a dismissal is never re-litigated: a dismissal means "this project
+deliberately skips that prerequisite" and holds while its gap stays open;
+when the gap closes the close is recorded on the finding's detail and the
+finding resolves applied, and a gap that re-emerges afterwards comes back as
+new — the regression is fresh information. A finding id another area already
+holds is never overwritten; the gap simply goes without a finding that
+round. The dashboard's baseline card reads the same state store through
+`GET /api/bootstrap/status` (§27), one row per watched project.
 
 ### The CLI
 

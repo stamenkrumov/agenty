@@ -67,8 +67,14 @@ const (
 // "mcp" joined with LOCA-257 (the spawn-time MCP health pass files the
 // unhealthy servers it detects here — one open finding per server, so the
 // flag has a durable record with an action beside the in-session banner).
+//
+// "bootstrap" joined with LOCA-280 (story LOCA-273 outcome 4): the bootstrap
+// autosetup writes one finding per project per OPEN gap here, so the audit
+// faces carry what the daily pass detected and what it filed (plan §4.4 —
+// the existing faces carry bootstrap findings; the dashboard's baseline card
+// is the one new face, reading the state store through the panel API).
 var (
-	auditAreas      = []string{"prompts", "watchers", "flows", "endpoints", "config", "engine", "repo", "mcp"}
+	auditAreas      = []string{"prompts", "watchers", "flows", "endpoints", "config", "engine", "repo", "mcp", "bootstrap"}
 	auditSeverities = []string{"info", "warning", "error"}
 	auditStatuses   = []string{"new", "seen", "applied", "dismissed"}
 )
@@ -88,6 +94,11 @@ type auditFinding struct {
 	Detail   string      `json:"detail"`
 	Action   auditAction `json:"action"`
 	Status   string      `json:"status"`
+	// Task is the machine-readable board-task id a finding is about — the
+	// bootstrap area carries the filed setup task here (LOCA-280) so the
+	// faces can offer "View task" without parsing prose. Optional: with
+	// omitempty every line written before LOCA-280 marshals byte-identically.
+	Task string `json:"task,omitempty"`
 }
 
 // auditAction is the fix half of a finding: a text description always, and

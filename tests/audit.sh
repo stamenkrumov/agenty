@@ -1271,6 +1271,87 @@ else
   ok "conf edited without re-install: --status names the drift and the fix"
 fi
 
+echo "== bootstrap audit area (LOCA-280) =="
+# The bootstrap autosetup (story LOCA-273, plan docs/PLAN-bootstrap-autosetup.md
+# §4.4) writes one audit finding per project per OPEN gap. The one-shot
+# `agenty bootstrap <dir>` records them (it files nothing, so the findings
+# carry no task yet — the scan pass files and links); the audit faces carry
+# them; a re-run never duplicates. The writer's lifecycle is pinned by the Go
+# suite (TestBootstrapAudit*); this section pins the CLI faces end to end on a
+# throwaway HOME and a minimal gradle fixture.
+H_BS="$SUITE/h-boot-audit"
+BS_PROJ="$SUITE/boot-proj"
+mkdir -p "$H_BS" "$BS_PROJ/src/test/java"
+printf 'rootProject.name = "demo"\n' > "$BS_PROJ/settings.gradle"
+printf "plugins { id 'java' }\n" > "$BS_PROJ/build.gradle"
+printf 'class ExampleTest {}\n' > "$BS_PROJ/src/test/java/ExampleTest.java"
+
+out="$(run_cli "$H_BS" bootstrap "$BS_PROJ")"; rc=$?
+if [[ $rc -ne 0 ]]; then
+  bad "bootstrap one-shot failed (rc=$rc): $(tail -c 400 <<<"$out")"
+elif ! grep -q 'recorded:' <<<"$out" || ! grep -q 'finding' <<<"$out"; then
+  bad "bootstrap one-shot did not report the recorded findings: $(tail -c 400 <<<"$out")"
+else
+  ok "bootstrap one-shot: the run reports the findings it recorded in the audit store"
+fi
+
+# The faces carry them: --json is structured, the plain list shows the area.
+printf '%s' "$(run_cli "$H_BS" audit --json)" > "$SUITE/boot.json"
+if ! v="$(python3 - "$SUITE/boot.json" <<'PY' 2>&1
+import json, sys
+fs = json.load(open(sys.argv[1]))
+bs = [f for f in fs if f["area"] == "bootstrap"]
+assert bs, "no bootstrap findings in the store"
+assert all(f["scan_id"] == "bootstrap" for f in bs), "scan_id wrong"
+assert all(f["status"] == "seen" for f in bs), "the listing marks them seen, as `agenty audit` always does"
+assert all(f["severity"] in ("warning", "error") for f in bs), "severity wrong"
+assert all(f["detail"] for f in bs), "detail (evidence) missing"
+assert all("task" not in f or f["task"] for f in bs), "task key absent or empty"
+print(len(bs))
+PY
+)"; then
+  bad "audit --json bootstrap findings wrong: $v"
+else
+  ok "audit --json carries the bootstrap findings ($v recorded — area, scan_id, severity, evidence)"
+fi
+
+out="$(run_cli "$H_BS" audit)"
+if ! grep -q 'bootstrap' <<<"$out"; then
+  bad "audit list does not carry the bootstrap area: $(tail -c 300 <<<"$out")"
+else
+  ok "audit list: the bootstrap rows render with their area"
+fi
+
+# A re-run never duplicates: one finding per project per open gap, and the
+# one-shot has nothing new to report.
+n1="$(python3 - "$SUITE/boot.json" <<'PY'
+import json, sys
+print(len([f for f in json.load(open(sys.argv[1])) if f["area"] == "bootstrap"]))
+PY
+)"
+out="$(run_cli "$H_BS" bootstrap "$BS_PROJ")"; rc=$?
+printf '%s' "$(run_cli "$H_BS" audit --json)" > "$SUITE/boot2.json"
+n2="$(python3 - "$SUITE/boot2.json" <<'PY'
+import json, sys
+print(len([f for f in json.load(open(sys.argv[1])) if f["area"] == "bootstrap"]))
+PY
+)"
+if [[ $rc -ne 0 || "$n1" != "$n2" ]]; then
+  bad "re-run duplicated or dropped findings ($n1 → $n2, rc=$rc)"
+elif grep -q 'recorded:' <<<"$out"; then
+  bad "unchanged re-run still reports recorded findings: $(tail -c 300 <<<"$out")"
+else
+  ok "re-run: one finding per project per open gap — no duplicates, nothing new to report"
+fi
+
+# The status table renders what the one-shot recorded.
+out="$(run_cli "$H_BS" bootstrap --status)"
+if ! grep -q "$(basename "$BS_PROJ")" <<<"$out" || ! grep -q 'gradle' <<<"$out" || ! grep -q 'gaps' <<<"$out"; then
+  bad "bootstrap --status does not render the recorded project: $(tail -c 300 <<<"$out")"
+else
+  ok "bootstrap --status: the one-shot's project renders in the decision table"
+fi
+
 kill "$STUB_SRV" 2>/dev/null || true
 
 result

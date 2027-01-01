@@ -8,6 +8,27 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.23.1 — 2027-01-01
+
+- **fix: stop automation stealing the human's tmux client (LOCA-282).** A
+  human with two sessions open could have the screen they were typing in yanked
+  away mid-prompt by a framework process in the other session. Two holes caused
+  it. The attach gate only recognised watcher spawns (`LC_WORKER=1`), so an agent
+  running inside a *human*-created session read `LC_WORKER=0` and was treated as
+  interactive — and because tmux 3.4's `switch-client` falls back to the server's
+  current client when the calling pane has none of its own, that call moved the
+  human's client. The gate is now three-way: watcher spawn, anything inside an
+  agenty-managed session (the new `AGENTY_SESSION=1` stamp every session the
+  wrapper creates carries), or a pane in an agenty-named session (the `ag-`/`lc-`
+  backstop for sessions predating the stamp). Separately, `--help` and `-h` were
+  not flags — they fell through to the unknown-argument path and ended in the
+  attach path, which is exactly what an agent inspecting the tool does; help is
+  now first-class and exits before any session resolution, so it works on a
+  refusing or unseeded machine too. Both runners carry the same logic; the
+  decision table is pinned as a unit test and the tmux semantics end to end
+  through real panes (H1 `--help` parity, H2 the gate blocking `switch-client`
+  from an agenty-named pane while still attempting it from a human-named one).
+
 ## 1.23.0 — 2027-01-01
 
 - **feat: bootstrap audit area, audit faces and dashboard baseline card

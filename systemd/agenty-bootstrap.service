@@ -1,0 +1,26 @@
+[Unit]
+Description=agenty bootstrap scan pass (mapped projects -> quality-baseline tasks)
+# Report-and-file only: the pass analyzes every project in the board map
+# against its stack's baseline profile and files each missing prerequisite
+# as a maintenance-sprint setup task (BOOT-FP dedupe); it never changes a
+# project itself (design: docs/PLAN-bootstrap-autosetup.md §4.2/§4.3).
+
+[Service]
+Type=oneshot
+# %h = this user's home (systemd user-unit specifier) — keeps the unit portable.
+# The busy-deferral idle gate, its bounded retry window and the pass lock all
+# live in the binary (go/cmd/agenty/bootstrap_scan.go); the unit just invokes it.
+ExecStart=%h/.local/bin/agenty bootstrap scan --timer
+Nice=19
+CPUWeight=10
+# The idle-retry loop can hold the pass for hours inside the bounded window;
+# a long scan must never be killed by a start timeout.
+TimeoutStartSec=infinity
+# The pass is analysis only — no agent session, no build: it reads manifests
+# and talks to the board. Modest bounds, far below the audit unit's (an audit
+# pass runs one agent session; a bootstrap pass runs none).
+MemoryHigh=1G
+MemoryMax=2G
+# No [Install] section on purpose: the service is started only by the timer
+# (agenty-bootstrap.timer) or by hand — enabling it standalone would fire a
+# scan pass at every boot.

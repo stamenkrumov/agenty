@@ -813,6 +813,8 @@ func bootstrapProfileFor(stack string) string {
 const bootstrapUsage = `agenty bootstrap — analyze a project's quality baseline
 
 Usage: agenty bootstrap [--json] <dir>
+       agenty bootstrap scan [--timer] [--json]
+       agenty bootstrap --status [--json]
 
 Runs the deterministic analysis for one project: detects its stack from its
 manifests, checks the stack's baseline prerequisite checklist, and reports
@@ -821,8 +823,15 @@ project that cannot state a gate (never an invented one). Writes the state
 to ~/.local/state/agenty/bootstrap/<slug>.json; re-running refreshes it,
 never duplicates.
 
+Faces:
+  scan          analyze every project in the board map, file the gaps as
+                maintenance-sprint setup tasks (BOOT-FP dedupe, re-file
+                after close), and record the outcomes; --timer is the
+                idle-gated unit entry (agenty-bootstrap.timer)
+  --status      render the decision table from the recorded state
+
 Flags:
-  --json       emit the analysis as JSON (the state shape)
+  --json       emit the output as JSON
   -h, --help   show this help`
 
 // bootstrapResolveDir resolves the target directory: the argument, or the
@@ -851,12 +860,18 @@ func bootstrapResolveDir(dirs []string) (string, error) {
 }
 
 func bootstrapMain(args []string) {
-	var jsonOut bool
+	var jsonOut, scan, status, scanTimer bool
 	var dirs []string
 	for _, a := range args {
 		switch a {
 		case "--json":
 			jsonOut = true
+		case "--timer":
+			scanTimer = true
+		case "scan":
+			scan = true
+		case "--status", "status":
+			status = true
 		case "-h", "--help":
 			fmt.Println(bootstrapUsage)
 			return
@@ -867,6 +882,23 @@ func bootstrapMain(args []string) {
 			}
 			dirs = append(dirs, a)
 		}
+	}
+	if scanTimer && !scan {
+		fmt.Fprintln(os.Stderr, "agenty bootstrap: --timer belongs to `scan`\n"+bootstrapUsage)
+		os.Exit(2)
+	}
+	c := loadCfg()
+	if status {
+		bootstrapStatus(c, jsonOut)
+		return
+	}
+	if scan {
+		if scanTimer {
+			bootstrapScanScheduled(c, jsonOut)
+		} else {
+			runBootstrapScan(c, jsonOut)
+		}
+		return
 	}
 	if len(dirs) > 1 {
 		fmt.Fprintln(os.Stderr, "agenty bootstrap: one directory at a time\n"+bootstrapUsage)
@@ -882,7 +914,7 @@ func bootstrapMain(args []string) {
 	st := bootstrapStateFor(abs, rep)
 	st.Profile = bootstrapProfileFor(rep.Stack)
 
-	statePath := filepath.Join(loadCfg().LCState, "bootstrap", contextSlug(abs)+".json")
+	statePath := bootstrapStatePath(c, abs)
 	if err := bootstrapSaveState(statePath, st); err != nil {
 		fmt.Fprintln(os.Stderr, "agenty bootstrap: "+err.Error())
 		os.Exit(1)

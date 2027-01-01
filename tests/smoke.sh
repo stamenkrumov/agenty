@@ -3116,6 +3116,115 @@ else
     || bad "audit cadence: install overwrote the live audit.conf"
 fi
 
+# LOCA-278: the bootstrap scan's cadence tunable and units — the bootstrap
+# mirror of the audit test above. Checks: the shipped default is DAILY 05:00
+# (after the audit's 04:00 — the two scheduled passes never compete for the
+# box's idle samples; the idle gate at run time decides whether the box is
+# free), the conf template ships BOOTSTRAP_ON_CALENDAR at the same default,
+# the service carries the house-rule shape (oneshot, %h-portable, bounded,
+# no [Install]), a sandbox install lands both units and seeds the conf,
+# re-runs stay idempotent, a conf cadence wins (stable render), a conf
+# without the key falls back to the shipped default, and the live conf is
+# never overwritten. Skips cleanly without a Go toolchain — install.sh then
+# deploys the bash fallback and no bootstrap units with it (a timer firing
+# `agenty bootstrap scan --timer` against the wrapper would fail on every
+# fire).
+BOOTSTRAP_TIMER="$TMPHOME6/.config/systemd/user/agenty-bootstrap.timer"
+BOOTSTRAP_SERVICE="$TMPHOME6/.config/systemd/user/agenty-bootstrap.service"
+BOOTSTRAP_CONF_LIVE="$TMPHOME6/.config/agenty/bootstrap.conf"
+
+grep -qE '^OnCalendar=\*-\*-\* 05:00:00$' "$ROOT/systemd/agenty-bootstrap.timer" \
+  && ok "bootstrap cadence: shipped default is daily 05:00" \
+  || bad "bootstrap cadence: shipped default is not daily 05:00"
+if grep -qE '^[A-Za-z][A-Za-z0-9-]*=[^#]*#' "$ROOT/systemd/agenty-bootstrap.timer"; then
+  bad "bootstrap cadence: timer has an inline comment after a value (house rule)"
+else
+  ok "bootstrap cadence: timer has no inline comments after values"
+fi
+grep -qE '^BOOTSTRAP_ON_CALENDAR="\*-\*-\* 05:00:00"' "$ROOT/config/bootstrap.template.conf" \
+  && ok "bootstrap cadence: conf template ships BOOTSTRAP_ON_CALENDAR at the daily default" \
+  || bad "bootstrap cadence: conf template does not ship BOOTSTRAP_ON_CALENDAR at the daily default"
+if [[ ! -f "$ROOT/systemd/agenty-bootstrap.service" ]]; then
+  bad "bootstrap cadence: agenty-bootstrap.service is missing from the repo"
+else
+  grep -qE '^Type=oneshot$' "$ROOT/systemd/agenty-bootstrap.service" \
+    && ok "bootstrap unit: service is oneshot" || bad "bootstrap unit: service is not oneshot"
+  grep -qE '^ExecStart=%h/\.local/bin/agenty bootstrap scan --timer$' "$ROOT/systemd/agenty-bootstrap.service" \
+    && ok "bootstrap unit: service ExecStart runs the timer pass via the %h binary" \
+    || bad "bootstrap unit: service ExecStart missing or wrong"
+  grep -qE '^Nice=19$' "$ROOT/systemd/agenty-bootstrap.service" \
+    && ok "bootstrap unit: service Nice=19" || bad "bootstrap unit: service missing Nice=19"
+  grep -qE '^MemoryMax=' "$ROOT/systemd/agenty-bootstrap.service" \
+    && ok "bootstrap unit: service MemoryMax set" || bad "bootstrap unit: service missing MemoryMax"
+  if grep -q '^\[Install\]' "$ROOT/systemd/agenty-bootstrap.service"; then
+    bad "bootstrap unit: service must carry no [Install] (timer-or-hand start only)"
+  else
+    ok "bootstrap unit: service has no [Install] (never enabled standalone)"
+  fi
+fi
+grep -qE '^Persistent=false$' "$ROOT/systemd/agenty-bootstrap.timer" \
+  && ok "bootstrap cadence: timer does not replay missed fires" \
+  || bad "bootstrap cadence: timer replays missed fires"
+
+if [[ -z "$SMOKE_GO" ]]; then
+  skip "bootstrap cadence" "no Go toolchain — bootstrap units are not installed (bash fallback)"
+else
+  # 1) install lands both units with the shipped default cadence + seeds the conf
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "bootstrap cadence: install exits 0" || bad "bootstrap cadence: install exited non-zero"
+  grep -qE '^OnCalendar=\*-\*-\* 05:00:00$' "$BOOTSTRAP_TIMER" \
+    && ok "bootstrap cadence: installed timer fires daily 05:00 by default" \
+    || bad "bootstrap cadence: installed timer is not daily 05:00 by default"
+  grep -q 'bootstrap scan --timer' "$BOOTSTRAP_SERVICE" \
+    && ok "bootstrap cadence: installed service runs the timer pass" \
+    || bad "bootstrap cadence: installed service does not run the timer pass"
+  [[ -f "$BOOTSTRAP_CONF_LIVE" ]] \
+    && ok "bootstrap cadence: install seeds bootstrap.conf" \
+    || bad "bootstrap cadence: install did not seed bootstrap.conf"
+
+  # 2) idempotence: a re-run with no conf change adds no unit backups
+  bk_before="$(find "$TMPHOME6" -name 'agenty-bootstrap.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "bootstrap cadence: re-run exits 0" || bad "bootstrap cadence: re-run exited non-zero"
+  bk_after="$(find "$TMPHOME6" -name 'agenty-bootstrap.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  [[ "$bk_before" == "$bk_after" ]] \
+    && ok "bootstrap cadence: re-run idempotent (no new backups)" \
+    || bad "bootstrap cadence: re-run created backups — not idempotent"
+
+  # 3) configurable: the live conf's cadence wins, and the render is stable
+  #    (a second run with the same conf adds no backup)
+  sed -i 's|^BOOTSTRAP_ON_CALENDAR=.*|BOOTSTRAP_ON_CALENDAR="Mon *-*-* 06:30:00"|' "$BOOTSTRAP_CONF_LIVE"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "bootstrap cadence: conf-cadence run exits 0" || bad "bootstrap cadence: conf-cadence run exited non-zero"
+  grep -qE '^OnCalendar=Mon \*-\*-\* 06:30:00$' "$BOOTSTRAP_TIMER" \
+    && ok "bootstrap cadence: live-conf cadence installed (period configurable)" \
+    || bad "bootstrap cadence: live-conf cadence was ignored"
+  bk_before="$(find "$TMPHOME6" -name 'agenty-bootstrap.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "bootstrap cadence: conf-cadence re-run exits 0" || bad "bootstrap cadence: conf-cadence re-run exited non-zero"
+  bk_after="$(find "$TMPHOME6" -name 'agenty-bootstrap.timer.bak-pre-repo-*' 2>/dev/null | wc -l)"
+  [[ "$bk_before" == "$bk_after" ]] \
+    && ok "bootstrap cadence: conf-driven render is stable (no new backups)" \
+    || bad "bootstrap cadence: conf-driven render is not stable"
+
+  # 4) back-compat: a conf without the key falls back to the shipped default
+  grep -v '^BOOTSTRAP_ON_CALENDAR=' "$BOOTSTRAP_CONF_LIVE" > "$BOOTSTRAP_CONF_LIVE.new" \
+    && mv "$BOOTSTRAP_CONF_LIVE.new" "$BOOTSTRAP_CONF_LIVE"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "bootstrap cadence: no-key-conf run exits 0" || bad "bootstrap cadence: no-key-conf run exited non-zero"
+  grep -qE '^OnCalendar=\*-\*-\* 05:00:00$' "$BOOTSTRAP_TIMER" \
+    && ok "bootstrap cadence: conf without the key falls back to the daily default" \
+    || bad "bootstrap cadence: missing key did not fall back to the default"
+
+  # 5) the live conf is never overwritten — a user edit survives every re-run
+  printf '# user marker — must survive re-installs\n' >> "$BOOTSTRAP_CONF_LIVE"
+  sandbox5 "$ROOT/install.sh" >/dev/null 2>&1 \
+    && ok "bootstrap cadence: never-overwrite run exits 0" || bad "bootstrap cadence: never-overwrite run exited non-zero"
+  grep -q 'user marker' "$BOOTSTRAP_CONF_LIVE" \
+    && ok "bootstrap cadence: live conf never overwritten (user edit survives)" \
+    || bad "bootstrap cadence: install overwrote the live bootstrap.conf"
+fi
+
 echo "== maintenance seed coverage (LOCA-117) =="
 # LOCA-117 (2026-12-17, generalized in LOCA-198): the seed template's
 # MAINT_TARGETS is what a fresh install's maintenance watcher starts from.
@@ -6209,6 +6318,8 @@ else
     bad "bootstrap analysis: go test failed — $(tail -5 "$bs_log" | tr '\n' ';')"
     bs_fail=1
   fi
+  # LOCA-278 adds the scan pass, its filing and the status faces to the same
+  # -run 'TestBootstrap' filter — their names join the pinned list below.
   for bs_tn in TestBootstrapDetectStack \
                 TestBootstrapDetectStackPrecedence \
                 TestBootstrapAnalyzeGradle \
@@ -6222,7 +6333,31 @@ else
                 TestBootstrapNotEnforcedVsAbsent \
                 TestBootstrapStateIdempotent \
                 TestBootstrapCLIReport \
-                TestBootstrapResolveDir; do
+                TestBootstrapResolveDir \
+                TestBootstrapScanConfDefaults \
+                TestBootstrapScanConfParse \
+                TestBootstrapFileGapsCreatesSprintWhenMissing \
+                TestBootstrapFileGapsDependencyOrder \
+                TestBootstrapFileGapsDedupeOpenTask \
+                TestBootstrapFileGapsReFilesAfterClose \
+                TestBootstrapFileGapsLegacySprintAlias \
+                TestBootstrapFileGapsBoardReadFailureDegrades \
+                TestBootstrapFileGapsCarriesPolicyAndEvidence \
+                TestBootstrapScanPassFilesAndRecordsState \
+                TestBootstrapScanPassSkipsFreshProject \
+                TestBootstrapScanPassReanalyzesStaleProject \
+                TestBootstrapScanPassDegradesPerProject \
+                TestBootstrapScanPassUnmappedProjectIsSkipped \
+                TestBootstrapStatusRowsFromState \
+                TestBootstrapStatusRender \
+                TestBootstrapStatusRenderEmpty \
+                TestBootstrapTryPassLock \
+                TestBootstrapScanTimerWiring \
+                TestBootstrapDescTextShapes \
+                TestBootstrapDescBlocksSkipsEmptyLines \
+                TestBootstrapProfileSection \
+                TestBootstrapScanCLI \
+                TestBootstrapHelpMentionsNewFaces; do
     if grep -q -- "--- PASS: $bs_tn" "$bs_log"; then
       ok "bootstrap analysis: $bs_tn"
     else

@@ -54,6 +54,10 @@
 #                                   LOCA-250: the audit scheduler's knobs —
 #                                   AUDIT_ON_CALENDAR in the live file is
 #                                   rendered into agenty-audit.timer here)
+#   config/bootstrap.template.conf        -> ~/.config/agenty/bootstrap.conf (seed;
+#                                   LOCA-278: the bootstrap scan's knobs —
+#                                   BOOTSTRAP_ON_CALENDAR in the live file is
+#                                   rendered into agenty-bootstrap.timer here)
 #   ~/.config/agenty/watchers.d/           -> created EMPTY (LOCA-57: custom
 #                                   watcher definitions are always user-created;
 #                                   the framework ships none)
@@ -86,6 +90,14 @@
 #                                           cadence). Installed ONLY in Go
 #                                           mode — a bash-fallback deploy has
 #                                           no audit engine (LOCA-250)
+#   systemd/agenty-bootstrap.{service,timer}
+#                            -> ~/.config/systemd/user/ + daemon-reload; only
+#                                           the TIMER is enabled (DAILY 05:00
+#                                           by default; BOOTSTRAP_ON_CALENDAR
+#                                           in the live bootstrap.conf
+#                                           overrides the cadence). Installed
+#                                           ONLY in Go mode — the scan lives
+#                                           in the binary (LOCA-278)
 #   systemd/agenty-custom.{service,timer}
 #                            -> ~/.config/systemd/user/ + daemon-reload; only the
 #                                           TIMER is enabled (every minute →
@@ -752,6 +764,10 @@ seed_config "$REPO/config/notify.template.conf"  "$CONF_DIR/notify.conf" 600
 # every scheduled pass — a removed or empty key falls back to the shipped
 # default in both faces.
 seed_config "$REPO/config/audit.template.conf"  "$CONF_DIR/audit.conf"
+# LOCA-278: the bootstrap scan's conf — seeded only when missing, exactly
+# like the audit conf above. BOOTSTRAP_ON_CALENDAR in the live file is
+# rendered into agenty-bootstrap.timer by install.sh.
+seed_config "$REPO/config/bootstrap.template.conf"  "$CONF_DIR/bootstrap.conf"
 # LOCA-245: the mutation-suspension policy is operator-private machine state —
 # the repo ships no seed for it and install.sh never touches ~/.config/agenty/
 # MUTATION-SUSPENDED.md; the shipped prompts only CONSULT that path (the
@@ -1089,19 +1105,46 @@ if [[ -n "$audit_cadence" ]]; then
   audit_timer_src="$audit_timer_tmp"
   note "audit timer cadence: $audit_cadence (from audit.conf)"
 fi
+# LOCA-278: the bootstrap timer's cadence — the same LOCA-81/LOCA-250 pattern:
+# BOOTSTRAP_ON_CALENDAR in the live bootstrap.conf (seeded once, never
+# overwritten) is a systemd OnCalendar expression rendered into
+# agenty-bootstrap.timer below. No key (or an empty value) keeps the shipped
+# default on the template's line: DAILY 05:00.
+bootstrap_timer_src="$REPO/systemd/agenty-bootstrap.timer"
+bootstrap_timer_tmp=""
+bootstrap_cadence=""
+if [[ -f "$CONF_DIR/bootstrap.conf" ]]; then
+  bootstrap_cadence="$(
+    ( set +u
+      # shellcheck disable=SC1090
+      source "$CONF_DIR/bootstrap.conf" >/dev/null 2>&1 || true
+      printf '%s' "${BOOTSTRAP_ON_CALENDAR:-}" )
+  )"
+fi
+if [[ -n "$bootstrap_cadence" ]]; then
+  bootstrap_timer_tmp="$(mktemp "${TMPDIR:-/tmp}/agenty-bootstrap-timer.XXXXXX")"
+  trap 'rm -f "$maint_timer_tmp" "$audit_timer_tmp" "$bootstrap_timer_tmp"' EXIT
+  sed "s|^OnCalendar=.*|OnCalendar=$bootstrap_cadence|" \
+    "$bootstrap_timer_src" > "$bootstrap_timer_tmp"
+  bootstrap_timer_src="$bootstrap_timer_tmp"
+  note "bootstrap timer cadence: $bootstrap_cadence (from bootstrap.conf)"
+fi
 for u in agenty-maintenance.service agenty-maintenance.timer \
          agenty-custom.service agenty-custom.timer \
-         agenty-audit.service agenty-audit.timer; do
+         agenty-audit.service agenty-audit.timer \
+         agenty-bootstrap.service agenty-bootstrap.timer; do
   unit_dst="$SYSTEMD_DIR/$u"
   unit_src="$REPO/systemd/$u"
   [[ "$u" == "agenty-maintenance.timer" ]] && unit_src="$maint_timer_src"
   [[ "$u" == "agenty-audit.timer" ]] && unit_src="$audit_timer_src"
-  # LOCA-250: the audit units ship only with the Go binary — a bash-fallback
-  # deploy has no audit engine, and a timer firing `agenty audit scan --timer`
-  # against the wrapper would fail on every fire. The conf seed above still
-  # runs (harmless data; the binary reads it when Go mode returns).
-  if [[ "$u" == agenty-audit.* && $GO_MODE -eq 0 ]]; then
-    note "skipped $u — no Go toolchain (bash fallback has no audit engine)"
+  [[ "$u" == "agenty-bootstrap.timer" ]] && unit_src="$bootstrap_timer_src"
+  # LOCA-250/LOCA-278: the audit and bootstrap units ship only with the Go
+  # binary — a bash-fallback deploy has neither engine, and a timer firing
+  # `agenty audit scan --timer` / `agenty bootstrap scan --timer` against the
+  # wrapper would fail on every fire. The conf seeds above still run (harmless
+  # data; the binary reads them when Go mode returns).
+  if [[ ( "$u" == agenty-audit.* || "$u" == agenty-bootstrap.* ) && $GO_MODE -eq 0 ]]; then
+    note "skipped $u — no Go toolchain (bash fallback has no audit/bootstrap engine)"
     continue
   fi
   if [[ $HAVE_BUS -eq 0 ]]; then
@@ -1165,6 +1208,22 @@ if [[ $ENABLE -eq 1 && $GO_MODE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
   fi
 elif [[ $ENABLE -eq 1 && $GO_MODE -eq 1 && $DRY -eq 1 ]]; then
   note "would run: systemctl --user enable agenty-audit.timer"
+fi
+# LOCA-278: the bootstrap timer — the same enable pattern (only the timer is
+# enabled; the service has no [Install] and is run by the timer or by hand).
+# Go mode only, matching the unit-install guard above.
+if [[ $ENABLE -eq 1 && $GO_MODE -eq 1 && $HAVE_BUS -eq 1 && $DRY -eq 0 ]]; then
+  if systemctl --user enable agenty-bootstrap.timer >/dev/null 2>&1; then
+    if [[ -n "$bootstrap_cadence" ]]; then
+      note "enabled agenty-bootstrap.timer — next scan pass: next fire at $bootstrap_cadence (bootstrap.conf)"
+    else
+      note "enabled agenty-bootstrap.timer — next scan pass: next daily fire at 05:00"
+    fi
+  else
+    note "warning: timer enable failed — run: systemctl --user enable agenty-bootstrap.timer"
+  fi
+elif [[ $ENABLE -eq 1 && $GO_MODE -eq 1 && $DRY -eq 1 ]]; then
+  note "would run: systemctl --user enable agenty-bootstrap.timer"
 fi
 
 # --------------------------------------------- background ui refresh (LOCA-234)

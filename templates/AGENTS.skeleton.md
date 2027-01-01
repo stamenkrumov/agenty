@@ -87,12 +87,13 @@ into every worker session's prompt from the **agenty skills** attached to the
 project's worker workflow — the board workflow and sprint model, task
 adoption and selection, the per-task loop and its Done gate, branch and
 version mechanics, handoff behavior, blocked parking, verification
-discipline and the test-quality rules, context economy and context-window
-monitoring, the story procedure, the code-review workflow and dependency
-hygiene. The skills ship with the framework (agenty repo
-`templates/skills/`, attached by `templates/workflows/worker*.md`) and are
-the single source of truth for process rules: a process change lands there,
-never in a project's AGENTS.md.
+discipline, the test-quality rules and the quality-baseline contract, context
+economy and context-window monitoring, the story procedure, the code-review
+workflow and dependency hygiene. The skills ship with the framework (agenty
+repo `templates/skills/`, attached by `templates/workflows/worker*.md`;
+quality-baseline also rides the maintenance workflow) and are the single
+source of truth for process rules: a process change lands there, never in a
+project's AGENTS.md.
 
 This file carries only what is project-specific — the values and procedures
 those skills read: the board pins below, the commands, the code conventions,
@@ -278,6 +279,37 @@ a substitute for it). Targeted iteration runs: `<TARGETED TEST COMMAND>`.
 - <PROJECT QUALITY-GATE SPECIFICS — coverage/ratchet floors and their policy
   ("never loosen a threshold to make a red build green"), mutation gates if
   the project has any (follow the machine-wide policy in the session prompt).>
+
+## Quality baseline
+
+The **quality-baseline** skill (attached to every worker workflow and to the
+maintenance workflow) carries the baseline CONTRACT — the pinned gate command
+is the only verification pipeline, the ratchet rule ("never loosen a threshold
+to make a red build green"), the incident-derived guard-test pattern and the
+no-duplicated-bootstrap-tasks rule. This section carries the per-project
+VALUES the skill reads, filled per stack from the bootstrap baseline profile:
+`agenty bootstrap <dir>` detects the project's stack and reports its gaps
+against that stack's prerequisites, and the context digest shows the project's
+baseline state (stack, verdict, open gaps) before any task is adopted.
+
+- **Gate:** the gate command is pinned under **Verification** above — the
+  skill reads it from there, never from a second place.
+- **Coverage floors:** `<COVERAGE FLOORS — per stack: e.g. jacoco
+  verification rates, nyc thresholds, go cover wiring — or "none pinned">`
+- **Lint:** `<LINT CONFIG — e.g. checkstyle/spotless, eslint, golangci-lint,
+  ruff, shellcheck — or "none pinned">`
+- **Architecture tests:** `<ARCH-TEST SUITES — e.g. ArchUnit, dependency-fit,
+  or "none pinned">`
+- **E2E lane:** `<E2E LANE — e.g. the playwright suite, an integration
+  harness, or "none pinned">`
+- **Hook wiring:** `<HOOK WIRING — e.g. core.hooksPath set to .githooks,
+  husky — the gate's per-commit half>`
+- **Deploy drift-guard:** `<DRIFT-GUARD — what proves the deployed system
+  matches the repo: e.g. the copy-mode install + health checks, or "none">`
+
+Open gaps against these prerequisites are filed as board tasks by the
+bootstrap scan (`agenty bootstrap scan`, daily timer) — work them through the
+normal loop; never file the same gap twice.
 
 ## Git Flow (project specifics)
 

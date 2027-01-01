@@ -217,7 +217,9 @@ agenty watch --once    # one evaluation pass, then exit
 agenty watch --pause / --resume   # hold or release the watcher
 
 agenty context [dir]   # the project's context digest — recent board history
-                       # + git log, what worker sessions read before adopting
+                       # + git log + the bootstrap baseline state (stack,
+                       # verdict, open gaps), what worker sessions read before
+                       # adopting
 
 agenty bootstrap [dir] # analyze a project's quality baseline: detect its
                        # stack from the manifests, check the stack's baseline
@@ -462,7 +464,7 @@ deliberately not part of the public tree.
 | Watcher design doc, adapters, agents, tool catalog, workflow + skill catalog seeds | `~/.local/share/agenty/` |
 | Machine config (knobs, board map, registries, MCP allowlist, workflow + skill user catalog) | `~/.config/agenty/` |
 | Watcher state + log | `~/.local/state/agenty/` |
-| Per-project context digests (board + git history summaries, `agenty context`) | `~/.local/state/agenty/context/` |
+| Per-project context digests (board + git + bootstrap-state summaries, `agenty context`) | `~/.local/state/agenty/context/` |
 | Per-project markers (`HANDOFF.md`, `.agenty-done`, session marker) | inside each project repo, git-ignored there |
 
 `install.sh` **seeds config only when the file is missing** — a live config is

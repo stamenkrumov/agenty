@@ -968,6 +968,70 @@ for so_wf in templates/workflows/worker.md templates/workflows/worker-resume.md;
 done
 [[ $so_fail -eq 0 ]] && ok "safe-operations skill + attachment pinned (LOCA-239)"
 
+echo "== quality-baseline skill (LOCA-279) =="
+# The baseline contract (story LOCA-273, plan docs/PLAN-bootstrap-autosetup.md
+# §4.5, O3): every worker session — and the maintenance workflow, the first
+# attachment to that extension point — receives the quality-baseline skill at
+# spawn: the pinned gate command is the only verification pipeline, the gate
+# covers what it pins, the ratchet rule (never loosen a threshold to make a
+# red build green), the incident-derived guard-test pattern and the
+# no-duplicated-bootstrap-tasks rule. The Go seeds section pins the composed
+# prompt carries it verbatim (byte-identity + the attachment map +
+# TestSkillsSeedsQualityBaseline); this section pins the pieces the
+# byte-identity contract cannot: the seed file's frontmatter and the
+# contract markers in the body — the anchors move with the skill, so a gutted
+# body would still compose byte-identically; the markers are the guard.
+# Red until the skill lands (TDD, written first).
+qb_fail=0
+qb_skill="templates/skills/quality-baseline.md"
+if [[ ! -f "$qb_skill" ]]; then
+  bad "quality-baseline skill missing: $qb_skill (the baseline contract — LOCA-279)"
+  qb_fail=1
+else
+  # The catalog's parse contract: a frontmatter block carrying name + a
+  # non-empty description (Validate() over the seeds pins the full parse).
+  if [[ "$(head -1 "$qb_skill")" == "---" ]] \
+     && sed -n '2,10p' "$qb_skill" | grep -qx -- '---' \
+     && grep -qE '^name: quality-baseline$' "$qb_skill" \
+     && grep -qE '^description: .+$' "$qb_skill"; then
+    ok "quality-baseline skill: frontmatter carries name + description"
+  else
+    bad "quality-baseline skill: frontmatter missing the name/description parse contract"
+    qb_fail=1
+  fi
+  # The body: one marker per contract part — a removed or gutted part fails
+  # its marker (the phrases are what the plan and the task description name
+  # as required content).
+  for qb_m in "QUALITY BASELINE" \
+             "pinned gate command" \
+             "only verification pipeline" \
+             "ratchet rule" \
+             "never loosen a threshold" \
+             "incident-derived guard-test" \
+             "do not duplicate a filed bootstrap task"; do
+    if grep -qF -- "$qb_m" "$qb_skill"; then
+      ok "quality-baseline skill body carries: '$qb_m'"
+    else
+      bad "quality-baseline skill body missing contract content: '$qb_m'"
+      qb_fail=1
+    fi
+  done
+fi
+# The attachment: both worker workflows AND the maintenance workflow carry it
+# in their skills: lists (the position in the worker lists is pinned by the
+# Go seeds' order map; maintenance's whole prompt is the skill — pinned by
+# TestSkillsSeedsSingleEmpty).
+for qb_wf in templates/workflows/worker.md templates/workflows/worker-resume.md \
+             templates/workflows/maintenance.md; do
+  if grep -qxF -- '- quality-baseline' "$qb_wf"; then
+    ok "quality-baseline attached: $qb_wf"
+  else
+    bad "quality-baseline not attached in $qb_wf (worker + maintenance workflows must carry it — LOCA-279)"
+    qb_fail=1
+  fi
+done
+[[ $qb_fail -eq 0 ]] && ok "quality-baseline skill + attachment pinned (LOCA-279)"
+
 echo "== README safety disclaimer (LOCA-240) =="
 # The operator's ask (story LOCA-233, plan docs/PLAN-secure-dangerous-ops.md
 # §3 C4, §4 O2): the README carries the safety posture in a visible place
@@ -1416,8 +1480,10 @@ else
                 '## Nomenclature' '## Process rules live in the skills' \
                 '## Board pins' '## Per-task loop' '## Session handoff' \
                 '## Commands' '## Local dev env files' '## Code Conventions' \
-                '## Verification' '## Git Flow' '### Release tasks' \
+                '## Verification' '## Quality baseline' '## Git Flow' \
+                '### Release tasks' \
                 '## Ground rules & safety' \
+                '<COVERAGE FLOORS' '<DRIFT-GUARD' \
                 'list_task_statuses' 'HANDOFF.md'; do
     if grep -qF -- "$marker" "$skel"; then
       ok "skeleton carries: $marker"
@@ -5816,6 +5882,7 @@ else
                 TestSkillsSeedsPartitionTemplates \
                 TestSkillsSeedsWorkerAttachesSkills \
                 TestSkillsSeedsAgentyMcpAwareness \
+                TestSkillsSeedsQualityBaseline \
                 TestSkillsSeedsWorkerTypeLinks \
                 TestSkillsSeedsWorkerTypesShippedSet; do
     if grep -q -- "--- PASS: $scs_tn" "$SCS_LOG"; then
@@ -6174,7 +6241,8 @@ else
   for ctxd_tn in TestContextSlug TestContextPath TestContextStale \
                  TestFlattenBlockNote TestCapContextDigest \
                  TestBuildContextDigestFull TestBuildContextDigestCommentTruncation \
-                 TestBuildContextDigestDegraded TestRefreshContextDigest; do
+                 TestBuildContextDigestBootstrap TestBuildContextDigestDegraded \
+                 TestRefreshContextDigest; do
     if grep -q -- "--- PASS: $ctxd_tn" "$ctxd_log"; then
       ok "context digest: $ctxd_tn"
     else
@@ -6233,6 +6301,33 @@ else
       ok "context digest CLI: an unknown flag refuses with exit 2"
     else
       bad "context digest CLI: unknown flag exit=$rc, want 2"
+      ctxd_fail=1
+    fi
+    # LOCA-279: the bootstrap-state line — a fixture state file in the
+    # throwaway HOME's bootstrap dir (the location `agenty bootstrap scan`
+    # writes) renders the digest's Bootstrap section: stack, verdict, open
+    # gaps. Removing it again must remove the section — the digest never
+    # grows one out of thin air (the builder's own unit test pins both
+    # directions plus the corrupt-JSON degrade).
+    bs_dir="$ctxd_home/.local/state/agenty/bootstrap"
+    mkdir -p "$bs_dir"
+    printf '{"project":"%s","stack":"shell","verdict":"gaps","gaps":[{"prereq":"gate","label":"Gate command wired","status":"absent","evidence":"no test or smoke script found"}],"filed_tasks":[],"analyzed_at":"2027-01-01T05:00:12Z"}' \
+      "$ctxd_repo" > "$bs_dir/$ctxd_slug.json"
+    out="$(HOME="$ctxd_home" "$ctxd_bin" context "$ctxd_repo" --force)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" == *"## Bootstrap"* ]] \
+       && [[ "$out" == *"stack: shell — verdict: gaps"* ]] \
+       && [[ "$out" == *"gate (absent)"* ]]; then
+      ok "context digest CLI: the bootstrap state file renders the Bootstrap section"
+    else
+      bad "context digest CLI: bootstrap line broken — rc=$rc: $(printf '%s' "$out" | grep -A1 '## Bootstrap' | tr '\n' ';')"
+      ctxd_fail=1
+    fi
+    rm -rf "$bs_dir"
+    out="$(HOME="$ctxd_home" "$ctxd_bin" context "$ctxd_repo" --force)"; rc=$?
+    if (( rc == 0 )) && [[ "$out" != *"## Bootstrap"* ]]; then
+      ok "context digest CLI: no bootstrap state file → no Bootstrap section"
+    else
+      bad "context digest CLI: Bootstrap section leaked without a state file"
       ctxd_fail=1
     fi
   else

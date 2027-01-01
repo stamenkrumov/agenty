@@ -12,6 +12,7 @@ skills:
 - agenty-mcp
 - mutation-suspension
 - test-quality
+- quality-baseline
 - story-procedure
 - code-review-workflow
 - dependency-hygiene

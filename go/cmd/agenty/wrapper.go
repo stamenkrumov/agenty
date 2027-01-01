@@ -458,19 +458,62 @@ func sessionAlive(name string) bool {
 	return tmuxRun("has-session", "-t", name) == nil
 }
 
+// isAgentySessionName reports whether a tmux session name carries the
+// framework's own naming: ag-… since LOCA-25, lc-… before the rename.
+func isAgentySessionName(name string) bool {
+	return strings.HasPrefix(name, "ag-") || strings.HasPrefix(name, "lc-")
+}
+
+// agentyPaneSession returns the tmux session the calling pane lives in —
+// "" when not inside tmux or when the name cannot be resolved.
+func agentyPaneSession() string {
+	if os.Getenv("TMUX") == "" {
+		return ""
+	}
+	out, err := tmuxOutput("display-message", "-p", "#{session_name}")
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// callerIsAutomationFrom is the decision table of callerIsAutomation, split
+// out so the unit tests can drive every branch without a live tmux.
+func callerIsAutomationFrom(lcWorker, agentySession, paneSession string) bool {
+	if lcWorker == "1" || agentySession == "1" {
+		return true
+	}
+	return isAgentySessionName(paneSession)
+}
+
+// callerIsAutomation reports whether the current agenty invocation comes from
+// automation that must never move a human's tmux client (LOCA-282): a
+// watcher/worker spawn (LC_WORKER=1 — LOCA-225), anything running inside an
+// agenty-managed session (AGENTY_SESSION=1 — the stamp every session the
+// wrapper creates carries, so an agent's own agenty calls count as
+// automation too), or a pane inside an agenty-named session (the ag-/lc-
+// backstop for sessions created before the stamp existed).
+func callerIsAutomation() bool {
+	return callerIsAutomationFrom(os.Getenv("LC_WORKER"), os.Getenv("AGENTY_SESSION"), agentyPaneSession())
+}
+
 // attachSession is bin/agenty:158 attach_session — switch the current tmux
 // client if possible, otherwise attach when a TTY is available, otherwise
 // report how to attach later. Never returns: every path exits or execs.
 func attachSession(s string) {
-	// LOCA-225: automation spawns (LC_WORKER=1 — both watcher spawn paths
-	// set it) must never steal a human's tmux client: switch-client yanks
-	// the client of the pane the spawn ran from, so a watcher or worker
-	// started inside a session the human is watching drags their screen to
-	// the new session mid-work. Interactive runs (a human's own terminal,
-	// LC_WORKER unset) keep the switch — the same gating as the model-pick
-	// prompt; the attach branch needs no gate (automation never has a TTY
-	// on stdout).
-	if os.Getenv("LC_WORKER") != "1" && os.Getenv("TMUX") != "" && tmuxRun("switch-client", "-t", s) == nil {
+	// LOCA-225 + LOCA-282: automation must never steal a human's tmux client.
+	// The LOCA-225 gate (LC_WORKER=1, both watcher spawn paths) covered
+	// watcher spawns only; the incident (2026-12-31, LOCA-282) showed the
+	// wider hole: an agent inside a HUMAN-created session ran `agenty
+	// --help`, the unknown flag fell through to the attach path, and
+	// switch-client — which in tmux 3.4 falls back to the server's CURRENT
+	// client when the calling pane has no client of its own (verified:
+	// "no current client" only when the server has none at all) — dragged
+	// the human's client out of the session they were typing in, mid-prompt.
+	// Interactive runs (a human's own terminal, no stamps, human-named pane)
+	// keep the switch — the same gating as the model-pick prompt; the attach
+	// branch needs no gate (automation never has a TTY on stdout).
+	if !callerIsAutomation() && os.Getenv("TMUX") != "" && tmuxRun("switch-client", "-t", s) == nil {
 		os.Exit(0)
 	}
 	if wTTY(os.Stdout) {
@@ -515,6 +558,29 @@ func sessionMarkerBody(session, projectRoot, model, mode, mcpTag, agentID string
 	return body + fmt.Sprintf("started=%s\n", time.Now().Format("2006-01-02 15:04:05"))
 }
 
+// wrapperUsage is the --help surface (LOCA-282): the flags the launch path
+// understands, byte-identical to the bash oracle's usage heredoc — the
+// parity harness pins the two outputs against each other (H1).
+func wrapperUsage() {
+	fmt.Print(wrapperUsageText())
+}
+
+func wrapperUsageText() string {
+	return `agenty — launch an agent session for this project in tmux.
+
+usage: agenty [flags] [agent-args...]
+
+flags:
+  --new            force a new session
+  --list           list tmux sessions
+  --list-models    list models served by the engine
+  --list-agents    list the agent catalog
+  --session NAME   use NAME as the session name
+  --in-session     internal: run inside a managed pane
+  -h, --help       show this help
+`
+}
+
 func wrapperMain(args []string) {
 	// ---- env knobs (bin/agenty:88–136)
 	skipPerms := wFlag1("AGENTY_SKIP_PERMISSIONS", "1")
@@ -533,6 +599,7 @@ func wrapperMain(args []string) {
 	// ---- flag parse (bin/agenty:178–189): everything else goes to the agent.
 	inSession, forceNew, listModels, listSessions := false, false, false, false
 	listAgents := false
+	helpFlag := false
 	sessionOverride := ""
 	var agentArgs []string
 	for i := 0; i < len(args); i++ {
@@ -550,6 +617,11 @@ func wrapperMain(args []string) {
 			// on a refusing or unseeded machine too, exactly like
 			// `agenty agents list`. Handled before the resolve below.
 			listAgents = true
+		case "--help", "-h":
+			// LOCA-282: the incident's trigger — an agent inspecting the
+			// tool with `--help` used to fall into the unknown-arg path and
+			// end up in attachSession. Help is a first-class flag now.
+			helpFlag = true
 		case "--session":
 			if i+1 >= len(args) {
 				wDie("--session requires a value")
@@ -559,6 +631,14 @@ func wrapperMain(args []string) {
 		default:
 			agentArgs = append(agentArgs, a)
 		}
+	}
+
+	// ---- --help (LOCA-282): usage and exit — before any resolve, so help
+	// works on a refusing or unseeded machine too, and never touches a
+	// session or a tmux client.
+	if helpFlag {
+		wrapperUsage()
+		os.Exit(0)
 	}
 
 	// ---- --list-agents (LOCA-68): the agents catalog — same surface as the
@@ -1134,7 +1214,12 @@ func wrapperMain(args []string) {
 	newArgs := []string{"new-session", "-d", "-s", session,
 		"-e", "MCP_TIMEOUT=" + mcpTimeout,
 		"-e", "API_TIMEOUT_MS=" + apiTimeoutMS,
-		"-e", "LC_WORKER=" + wEnvStrC("LC_WORKER", "0")}
+		"-e", "LC_WORKER=" + wEnvStrC("LC_WORKER", "0"),
+		// LOCA-282: the automation stamp — every process inside this session
+		// (the agent and everything it spawns) counts as automation for the
+		// attach gate, even when a human's interactive run created the
+		// session (LC_WORKER would read 0 there — the incident's hole).
+		"-e", "AGENTY_SESSION=1"}
 	if model != "" {
 		newArgs = append(newArgs, "-e", "AGENTY_MODEL="+model)
 	}

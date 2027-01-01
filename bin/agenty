@@ -162,9 +162,21 @@ default_model_id() {
 # attach when a TTY is available, otherwise report how to attach later.
 attach_session() {
   local s="$1"
-  # LOCA-225: automation spawns (LC_WORKER=1 — both watcher spawn paths set
-  # it) must never steal a human's tmux client; only interactive runs switch.
-  if [[ "${LC_WORKER:-}" != "1" && -n "${TMUX:-}" ]] && tmux switch-client -t "$s" 2>/dev/null; then
+  # LOCA-225 + LOCA-282: automation must never steal a human's tmux client.
+  # tmux 3.4's switch-client falls back to the server's CURRENT client when
+  # the calling pane has no client of its own, so an agent inside its own
+  # session can yank the human's client from another session mid-typing
+  # (LOCA-282, 2026-12-31). Automation = watcher spawn (LC_WORKER=1),
+  # anything inside an agenty session (AGENTY_SESSION=1 stamp), or a pane
+  # in an agenty-named session (ag-/lc- backstop for pre-stamp sessions).
+  local auto=0 cur
+  if [[ "${LC_WORKER:-}" == "1" || "${AGENTY_SESSION:-}" == "1" ]]; then
+    auto=1
+  elif [[ -n "${TMUX:-}" ]]; then
+    cur="$(tmux display-message -p '#{session_name}' 2>/dev/null || true)"
+    if [[ "$cur" == ag-* || "$cur" == lc-* ]]; then auto=1; fi
+  fi
+  if [[ $auto -eq 0 && -n "${TMUX:-}" ]] && tmux switch-client -t "$s" 2>/dev/null; then
     exit 0
   elif [[ -t 1 ]]; then
     exec tmux attach-session -t "$s"
@@ -179,6 +191,7 @@ IN_SESSION=0
 FORCE_NEW=0
 LIST_MODELS=0
 LIST_SESSIONS=0
+SHOW_HELP=0
 SESSION_OVERRIDE=""
 CLAUDE_ARGS=()
 
@@ -188,12 +201,35 @@ while [[ $# -gt 0 ]]; do
     --new)         FORCE_NEW=1; shift ;;
     --list-models) LIST_MODELS=1; shift ;;
     --list)        LIST_SESSIONS=1; shift ;;
+    -h|--help)     SHOW_HELP=1; shift ;;
     --session)
       [[ $# -ge 2 ]] || die "--session requires a value"
       SESSION_OVERRIDE="$2"; shift 2 ;;
     *)             CLAUDE_ARGS+=("$1"); shift ;;
   esac
 done
+
+# --help (LOCA-282): usage and exit — before any resolve or query, so help
+# works anywhere and an agent inspecting the tool never falls into the attach
+# path (the incident's trigger). Byte-identical to the Go wrapper's usage
+# text; the parity harness pins the two outputs against each other (H1).
+if [[ $SHOW_HELP -eq 1 ]]; then
+  cat <<'EOF'
+agenty — launch an agent session for this project in tmux.
+
+usage: agenty [flags] [agent-args...]
+
+flags:
+  --new            force a new session
+  --list           list tmux sessions
+  --list-models    list models served by the engine
+  --list-agents    list the agent catalog
+  --session NAME   use NAME as the session name
+  --in-session     internal: run inside a managed pane
+  -h, --help       show this help
+EOF
+  exit 0
+fi
 
 # ------------------------------------------------------------ vLLM queries
 fetch_models_json() {
@@ -652,6 +688,7 @@ tmux new-session -d -s "$session" \
   -e "MCP_TIMEOUT=$MCP_TIMEOUT" \
   -e "API_TIMEOUT_MS=$API_TIMEOUT_MS" \
   -e "LC_WORKER=${LC_WORKER:-0}" \
+  -e "AGENTY_SESSION=1" \
   -e "AGENTY_MODEL=$MODEL" \
   -e "CLAUDE_CODE_MAX_CONTEXT_TOKENS=$CLAUDE_CODE_MAX_CONTEXT_TOKENS" \
   -e "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$CLAUDE_CODE_AUTO_COMPACT_WINDOW" \

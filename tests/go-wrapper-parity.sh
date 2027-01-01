@@ -169,7 +169,7 @@ rec="${CLAUDE_REC:-$HOME/claude-rec.txt}"
     printf 'ARG%d=%s\n' "$i" "${!i}"
   done
   printf 'ENV\n'
-  for k in ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_DEFAULT_HAIKU_MODEL \
+  for k in AGENTY_SESSION ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_DEFAULT_HAIKU_MODEL \
            ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL \
            ANTHROPIC_MODEL API_TIMEOUT_MS CLAUDE_CODE_AUTO_COMPACT_WINDOW \
            CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT \
@@ -182,6 +182,19 @@ rec="${CLAUDE_REC:-$HOME/claude-rec.txt}"
 exit 0
 EOF
 chmod +x "$SUITE/bin/claude"
+
+# LOCA-282: tmux shim for the gate scenario (H2). The real tmux path is
+# captured HERE — before $SUITE/shim is ever put on a PATH — and the shim
+# logs every tmux invocation it forwards, so the attach gate's decisions
+# (name backstop vs switch-client) are observable from outside the pane.
+REAL_TMUX="$(command -v tmux)"
+mkdir -p "$SUITE/shim"
+cat > "$SUITE/shim/tmux" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "\${TMUX_SHIM_LOG:-/dev/null}"
+exec '$REAL_TMUX' "\$@"
+EOF
+chmod +x "$SUITE/shim/tmux"
 
 # --------------------------------------------------------------- sandbox
 SB="$SUITE/sb"
@@ -843,7 +856,8 @@ grep -q "^session=$DERIVED$" "$SUITE/gart/marker" 2>/dev/null \
   || bad "S1: marker pins failed"
 grep -q '^ENV CLAUDE_CODE_MAX_CONTEXT_TOKENS=229376$' "$SUITE/gart/rec" \
   && grep -q '^ENV LC_WORKER=0$' "$SUITE/gart/rec" \
-  && ok "S1: pane env — -e flags (clamped caps, LC_WORKER=0) reach the pane through the server" \
+  && grep -q '^ENV AGENTY_SESSION=1$' "$SUITE/gart/rec" \
+  && ok "S1: pane env — -e flags (clamped caps, LC_WORKER=0, AGENTY_SESSION=1 stamp) reach the pane through the server" \
   || bad "S1: pane env pins failed"
 grep -q "Started tmux session '$DERIVED' in $PROJ_ROOT_REAL (model: $MODEL_DEF, mode: lean, mcp: allowlist(mcp-keep.lean.json), subagents<=2)." "$SUITE/go.out" \
   && grep -q 'No TTY to attach to' "$SUITE/go.out" \
@@ -979,6 +993,68 @@ then
 else
   bad "R5: legacy reattach pins failed — oracle.out: $(head -c 300 "$SUITE/oracle.out" | tr '\n' '|')"
 fi
+
+# ================================================== H — LOCA-282 focus-steal gate
+# H1 — --help is a first-class flag: usage text, rc 0, byte-identical on both
+# runners (diff_all), and — the incident's trigger — it must NEVER fall
+# through to the session-resolution/attach path.
+both_sides reset_keep "H1: --help prints usage, rc 0, no attach side effects" --help
+if [[ "$(cat "$SUITE/oracle.rc")" == 0 ]] \
+  && grep -qF 'usage: agenty' "$SUITE/oracle.out" \
+  && grep -qF 'show this help' "$SUITE/go.out" \
+  && ! grep -q "already running" "$SUITE/oracle.out"; then
+  ok "H1: --help usage on both sides, rc 0, never attaches"
+else
+  bad "H1: --help pins failed — out: $(head -c 200 "$SUITE/oracle.out" | tr '\n' '|')"
+fi
+
+# H2 — the attach gate end to end through REAL panes. The incident mechanism:
+# an agent pane invoked agenty; the attach path ran switch-client; tmux 3.4
+# falls back to the server's CURRENT client when the calling pane has no
+# client of its own, dragging the human's client out of the session they were
+# typing in. The shim logs every tmux call the wrapper makes, so the gate's
+# decision is observable from outside. LC_WORKER/AGENTY_SESSION are cleared
+# (env -i) so the session-NAME backstop does the work — the shape every
+# pre-stamp legacy session has. Zero clients on the private server makes the
+# fall-through deterministic: switch-client fails ("no current client"), the
+# runner ends on the no-TTY line, and the pins read the shim log.
+gate_pane() {  # $1=side (oracle|go), $2=pane session name, $3=shim log path
+  local side="$1" pname="$2" logf="$3" runner
+  if [[ "$side" == oracle ]]; then runner="bash $ROOT/bin/agenty"; else runner="$GO_BIN"; fi
+  kill_iso
+  rm -f "$logf"
+  new_iso new-session -d -s "$DERIVED" -c "$PROJ" "sleep 600"
+  seed_reattach "$MODEL_DEF"
+  new_iso new-session -d -s "$pname" \
+    "cd '$PROJ' && env -i PATH='$SUITE/shim:$SUITE/bin:$PATH' HOME='$SB/home' SHELL='$BASH_BIN' LANG=C.UTF-8 TMUX_TMPDIR='$SUITE/tmux' TMPDIR='$SUITE/tmp' AGENTY_VLLM_URL='$BASE_URL' TMUX_SHIM_LOG='$logf' TMUX=\"\$(printenv TMUX)\" timeout --foreground 60 $runner > '$SUITE/h2.$side.$pname.out' 2>&1; sleep 300"
+}
+wait_gate_done() {  # $1=runner output file — the wrapper's no-TTY line lands there when it ends
+  local i=0
+  while (( i < 200 )); do
+    grep -qF "No TTY to attach to" "$1" 2>/dev/null && return 0
+    sleep 0.1
+    i=$((i+1))
+  done
+  return 1
+}
+for side in oracle go; do
+  gate_pane "$side" "ag-gatepane-$side" "$SUITE/h2.$side.ag.log"
+  wait_gate_done "$SUITE/h2.$side.ag-gatepane-$side.out" || true
+  if grep -q "display-message" "$SUITE/h2.$side.ag.log" 2>/dev/null \
+    && ! grep -q "switch-client" "$SUITE/h2.$side.ag.log" 2>/dev/null; then
+    ok "H2-$side: agent pane (ag- session name, no stamps) — gate blocks switch-client"
+  else
+    bad "H2-$side: gate-block pin failed — log: $(tr '\n' '|' < "$SUITE/h2.$side.ag.log" 2>/dev/null | head -c 300)"
+  fi
+  gate_pane "$side" "work-gatepane-$side" "$SUITE/h2.$side.work.log"
+  wait_gate_done "$SUITE/h2.$side.work-gatepane-$side.out" || true
+  if grep -q "switch-client" "$SUITE/h2.$side.work.log" 2>/dev/null; then
+    ok "H2-$side: human pane (non-agenty session name) — switch-client still attempted"
+  else
+    bad "H2-$side: human-path pin failed — log: $(tr '\n' '|' < "$SUITE/h2.$side.work.log" 2>/dev/null | head -c 300)"
+  fi
+done
+kill_iso
 
 result
 (( FAIL == 0 )) || exit 1

@@ -8,6 +8,25 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.22.0 — 2027-01-01
+
+- **feat: quality-baseline skill — the written contract every session works
+  under (LOCA-279).** The baseline half of the bootstrap autosetup (story
+  LOCA-273, outcome 3; plan §4.5): a new catalog skill `quality-baseline`
+  states the contract every session is held to — the project's pinned gate
+  command, what the gate must cover, the ratchet rule (never loosen a
+  threshold to make a red build green), the incident-derived-guard-test
+  pattern, and "do not duplicate a filed bootstrap task — work it through
+  the normal loop". It rides the worker and worker-resume workflows (after
+  test-quality) and is the maintenance workflow's first attachment; the pull
+  and continue prompts carry a mirrored QUALITY BASELINE paragraph; the AGENTS
+  skeleton grows a Quality baseline section with per-stack placeholders (gate,
+  coverage floors, lint, arch tests, e2e lane, hook wiring, deploy
+  drift-guard); and the context digest grows an optional Bootstrap section
+  rendered from the bootstrap state file LOCA-277 produces, so a session sees
+  the project's quality state before adopting. Pinned in tests/smoke.sh
+  (catalog-seed parity, digest CLI fixtures) and the Go seeds/digest tests.
+
 ## 1.21.0 — 2027-01-01
 
 - **feat: bootstrap scan pass — gap filing, status face and timer

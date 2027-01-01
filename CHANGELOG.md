@@ -8,6 +8,24 @@ the project's instruction file → Deploy). Increment rules follow the sibling
 projects: `patch` for fixes/small work, `minor` for a meaningful feature,
 `major` only when a task explicitly states it.
 
+## 1.23.0 — 2027-01-01
+
+- **feat: bootstrap audit area, audit faces and dashboard baseline card
+  (LOCA-280).** The surfaces half of the bootstrap autosetup (story
+  LOCA-273, outcome 4; plan §4.4): the audit store grows a `bootstrap`
+  area, and every face that already shows findings now carries them —
+  `agenty audit` list/interactive/`--json`, the hint line under
+  `agenty watch --status` and the web UI Audit screen (area chip, counts,
+  badge). One finding per project per open gap, written by the filing pass
+  and the one-shot, with the filed setup task id on the finding so the
+  faces can offer "View task" without parsing prose. The dashboard grows
+  the one new face (doop frame 64): a baseline card reading the bootstrap
+  state store through the new read-only `/api/bootstrap/status` panel
+  endpoint — per project analyzed / setup tasks open / baseline met /
+  needs-a-decision, with an honest degradation line when the store is
+  unreadable. `agenty bootstrap --status` reports what the one-shot
+  recorded in the audit store.
+
 ## 1.22.0 — 2027-01-01
 
 - **feat: quality-baseline skill — the written contract every session works
